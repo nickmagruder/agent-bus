@@ -53,9 +53,15 @@ export function computerAction(toolName: string | undefined, input: unknown): st
   return typeof action === 'string' && /^[a-z_]{1,32}$/.test(action) ? action : undefined;
 }
 
-/** Arguments never shown in a summary: likely secrets, or bulky bodies. */
+/**
+ * Arguments never shown in a summary: likely secrets, or bulky bodies. A
+ * bare `key` (or `*_key`) is agent-bus's own session key (#107).
+ */
 const HIDDEN_ARGUMENT =
-  /token|secret|password|passwd|api[_-]?key|auth|cookie|credential|content|body/i;
+  /token|secret|password|passwd|api[_-]?key|(?:^|[_-])keys?(?:$|[_-])|auth|cookie|credential|content|body/i;
+
+/** An agent-bus session key anywhere in a value: never shown. */
+const SESSION_KEY_VALUE = /abk_[A-Za-z0-9_-]{8,}/;
 const ARGUMENT_CHARS = 80;
 const MAX_ARGUMENTS = 3;
 
@@ -87,6 +93,7 @@ function summarizeArguments(input: Payload): string | undefined {
       continue;
     }
     const text = String(value).replace(/\s+/g, ' ').trim();
+    if (SESSION_KEY_VALUE.test(text)) continue;
     if (text) parts.push(`${name}: ${clip(text, ARGUMENT_CHARS)}`);
   }
   return parts.length > 0 ? parts.join('; ') : undefined;

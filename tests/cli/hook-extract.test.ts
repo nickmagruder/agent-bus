@@ -139,6 +139,13 @@ describe('summarizeToolInput', () => {
     [{ questions: [{ question: 'Which DB?' }] }, 'Which DB?'],
     [{ description: 'only this' }, 'only this'],
     [{ content: 'nothing useful' }, undefined],
+    // agent-bus's session key never shows (#107), by name or by value.
+    [
+      { session: 'codex/agent-bus/3497', key: 'abk_EXAMPLEKEY0123456789', title: 'Add tests' },
+      'session: codex/agent-bus/3497; title: Add tests',
+    ],
+    [{ session_key: 'x', monkey: 'banana' }, 'monkey: banana'],
+    [{ note: 'my key is abk_EXAMPLEKEY0123456789', title: 'T' }, 'title: T'],
     ['not an object', undefined],
   ])('summarises %j', (input, summary) => {
     expect(summarizeToolInput(input)).toBe(summary);

@@ -101,6 +101,9 @@ const READ_ONLY_PAIR_MS = 10_000;
 const PROMPT_EVENTS: ReadonlySet<string> = new Set(['PermissionRequest', 'Notification']);
 
 const HOUR_MS = 60 * 60_000;
+
+/** An agent-bus session key in free text (`abk_` + base64url). */
+const SESSION_KEY_TEXT = /abk_[A-Za-z0-9_-]{8,}/g;
 const SNIPPET_CHARS = 300;
 
 export type BusErrorCode =
@@ -1300,7 +1303,9 @@ export function sessionContext(session: SessionRecord, key: string): string {
 
 export function permissionText(input: HookInput, ownTool = false): string {
   const tool = input.toolName ? `*${escapeSlackText(input.toolName)}*` : 'a tool';
-  const detail = input.toolSummary ?? input.message;
+  const raw = input.toolSummary ?? input.message;
+  // A session key must never reach Slack, even from an older hook CLI (#107).
+  const detail = raw?.replace(SESSION_KEY_TEXT, 'abk_[hidden]');
   const block = detail ? `\n${codeBlock(detail)}` : '';
   const why = ownTool
     ? "\nIt's an agent-bus tool: until you answer, this session can't reach you through the bus."

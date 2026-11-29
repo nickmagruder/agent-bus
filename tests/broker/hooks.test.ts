@@ -467,6 +467,22 @@ describe("approval prompts for agent-bus's own tools (#107)", () => {
     },
   );
 
+  it('never puts a session key in the held DM, even from an older hook CLI', () => {
+    const key = `abk_${'A'.repeat(43)}`;
+    hook({
+      event: 'PermissionRequest',
+      toolName: 'mcp__agent_bus__create_task',
+      toolSummary: `session: codex/agent-bus/3497; key: ${key}; title: Add tests`,
+    });
+    const held = store.db.prepare('SELECT text FROM held_pings').all() as { text: string }[];
+    expect(JSON.stringify(held)).not.toContain(key);
+    expect(elapse()).toBe(1);
+    const [dm] = queued(DM_TARGET);
+    expect(dm).not.toContain(key);
+    expect(dm).toContain('abk_[hidden]');
+    expect(dm).toContain('title: Add tests');
+  });
+
   it('marks the held DM as an agent-bus tool in the audit log', () => {
     hook({ event: 'PermissionRequest', toolName: 'mcp__agent_bus__register' });
     const [held] = store.db.prepare("SELECT data FROM events WHERE kind = 'ping.held'").all() as {

@@ -162,7 +162,8 @@ scripts/    install-task.ps1 (Task Scheduler), run-broker.ps1 (launcher with res
 
 - Approval prompts for agent-bus's own tools (`mcp__agent-bus__*` in
   Claude, `mcp__agent_bus__*` in Codex) send no DM; they're audited as
-  `own_tool`. Choosing "Always allow" for them in Codex also avoids the
+  `own_tool` (changed in 0.23.1, #107: they're held and DMed like other
+  prompts). Choosing "Always allow" for them in Codex also avoids the
   in-app prompt.
 - At sign-in the broker can take ~40 s to listen, so an app that starts
   with Windows may miss it: reconnect agent-bus from the app's MCP menu. If
