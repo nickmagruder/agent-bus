@@ -211,8 +211,6 @@ export type HookAction =
   | 'ignored'
   /** SessionEnd only: the ended session's leases were released (#100). */
   | 'released'
-  /** An approval prompt for agent-bus's own tools: no DM (see isOwnToolPrompt). */
-  | 'own_tool'
   /** An approval prompt for a tool that only reads: no DM (see isReadOnlyToolPrompt). */
   | 'read_only';
 
@@ -223,9 +221,11 @@ export type HookAction =
 const OWN_TOOL = /\bmcp__agent[-_]bus__/i;
 
 /**
- * An approval prompt for one of agent-bus's own tools. A DM asking me to
- * approve an agent's message to me is noise: the message itself arrives once
- * approved, and Codex asks on every MCP call. Claude's permission_prompt
+ * An approval prompt for one of agent-bus's own tools (Codex asks once per
+ * tool). It's held like any other, even for a tool that only reads: until
+ * it's answered the session can't reach me at all (#107). Approving it
+ * makes the agent-bus call, which cancels the held DM, so I only hear of a
+ * prompt left waiting past the grace period. Claude's permission_prompt
  * notification carries the tool name only in its message text.
  */
 export function isOwnToolPrompt(input: HookInput): boolean {
@@ -863,10 +863,10 @@ export class BusService {
    * PermissionRequest means the earlier prompt was answered and replaces it.
    */
   private holdPermission(session: SessionRecord, input: HookInput): HookAction {
-    if (isOwnToolPrompt(input)) return 'own_tool';
+    const ownTool = isOwnToolPrompt(input);
     // A read-only prompt leaves any held DM alone: parallel subagents share a
     // session, so it may be for a write prompt that still waits.
-    if (isReadOnlyToolPrompt(input)) return 'read_only';
+    if (!ownTool && isReadOnlyToolPrompt(input)) return 'read_only';
     const held = this.store.heldPings(session.id).filter((ping) => ping.kind === 'permission');
     if (input.event === 'Notification') {
       if (held.length > 0) return 'held';
@@ -879,14 +879,14 @@ export class BusService {
       const ping = this.store.holdPing({
         sessionId: session.id,
         kind: 'permission',
-        text: permissionText(input),
+        text: permissionText(input, ownTool),
         dueAt: new Date(this.now().getTime() + APPROVAL.graceMs),
       });
       this.store.appendEvent({
         kind: 'ping.held',
         platform: session.platform,
         sessionId: session.id,
-        data: { pingId: ping.id, kind: ping.kind, event: input.event },
+        data: { pingId: ping.id, kind: ping.kind, event: input.event, ownTool },
       });
     });
     return 'held';
@@ -1298,11 +1298,14 @@ export function sessionContext(session: SessionRecord, key: string): string {
   );
 }
 
-export function permissionText(input: HookInput): string {
+export function permissionText(input: HookInput, ownTool = false): string {
   const tool = input.toolName ? `*${escapeSlackText(input.toolName)}*` : 'a tool';
   const detail = input.toolSummary ?? input.message;
   const block = detail ? `\n${codeBlock(detail)}` : '';
-  return `:lock: Waiting for your approval to use ${tool}${block}\nAnswer in the app.`;
+  const why = ownTool
+    ? "\nIt's an agent-bus tool: until you answer, this session can't reach you through the bus."
+    : '';
+  return `:lock: Waiting for your approval to use ${tool}${block}${why}\nAnswer in the app.`;
 }
 
 /** `waiting`: my replies the agent hasn't read (e.g. past the Stop-hook cap). */
