@@ -1,3 +1,4 @@
+import { redactSessionKeys } from '../shared/session-key.ts';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
@@ -1106,11 +1107,11 @@ export class Store {
         post.target,
         post.sessionId ?? null,
         post.inThread ? 1 : 0,
-        post.text,
+        redactSessionKeys(post.text),
         post.username ?? null,
         post.icon ?? null,
         this.timestamp(),
-        post.blocks ? JSON.stringify(post.blocks) : null,
+        slackBlocks(post.blocks ?? null),
         post.replyTo ?? null,
       );
     return found(this.getPost(Number(result.lastInsertRowid)), 'new outbox post');
@@ -1128,7 +1129,8 @@ export class Store {
     text: string;
     blocks: unknown[] | null;
   }): OutboxRecord {
-    const blocks = edit.blocks ? JSON.stringify(edit.blocks) : null;
+    const blocks = slackBlocks(edit.blocks);
+    const text = redactSessionKeys(edit.text);
     const queued = this.db
       .prepare(
         `SELECT id FROM outbox WHERE state = 'queued' AND target = ? AND edit_ts = ?
@@ -1138,14 +1140,14 @@ export class Store {
     if (queued) {
       this.db
         .prepare('UPDATE outbox SET text = ?, blocks = ? WHERE id = ?')
-        .run(edit.text, blocks, Number(queued.id));
+        .run(text, blocks, Number(queued.id));
       return found(this.getPost(Number(queued.id)), 'queued edit');
     }
     const result = this.db
       .prepare(
         `INSERT INTO outbox (target, text, blocks, edit_ts, created_at) VALUES (?, ?, ?, ?, ?)`,
       )
-      .run(edit.channel, edit.text, blocks, edit.ts, this.timestamp());
+      .run(edit.channel, text, blocks, edit.ts, this.timestamp());
     return found(this.getPost(Number(result.lastInsertRowid)), 'new outbox edit');
   }
 
@@ -1160,7 +1162,7 @@ export class Store {
         `UPDATE outbox SET state = 'sent', attempts = attempts + 1, sent_at = ?, last_error = NULL
          WHERE id = ? AND state = 'queued' AND text = ? AND blocks IS ?`,
       )
-      .run(this.timestamp(), id, sent.text, sent.blocks ? JSON.stringify(sent.blocks) : null);
+      .run(this.timestamp(), id, sent.text, slackBlocks(sent.blocks));
     return Number(result.changes) === 1;
   }
 
@@ -1168,7 +1170,7 @@ export class Store {
   updateQueuedPost(id: number, text: string, blocks: unknown[] | null): boolean {
     const result = this.db
       .prepare("UPDATE outbox SET text = ?, blocks = ? WHERE id = ? AND state = 'queued'")
-      .run(text, blocks ? JSON.stringify(blocks) : null, id);
+      .run(redactSessionKeys(text), slackBlocks(blocks), id);
     return Number(result.changes) === 1;
   }
 
@@ -1219,6 +1221,11 @@ export class Store {
       )
       .run(error, final ? 1 : 0, network ? 1 : 0, this.timestamp(), id);
   }
+}
+
+/** Blocks as stored for Slack, with any session key blanked (#107). */
+function slackBlocks(blocks: unknown[] | null): string | null {
+  return blocks ? redactSessionKeys(JSON.stringify(blocks)) : null;
 }
 
 function toSession(row: Row): SessionRecord {

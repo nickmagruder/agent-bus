@@ -155,7 +155,8 @@ broker enforces its rules itself rather than trusting agent instructions:
   refused and audited. Phase 3's task and lease tools will require it;
   Phase 1–2 tools adopt it in
   [#66](https://github.com/nickmagruder/agent-bus/issues/66). The key never
-  reaches Slack, the audit log or the log files, but it does sit in the
+  reaches Slack (the broker blanks anything shaped like one in what it
+  posts, even text an agent wrote), the audit log or the log files, but it does sit in the
   agent's own context and transcript. **Scope:** it stops one session acting
   as another through the MCP tools (a mix-up, or prompt injection without
   shell access). A local process with shell access and the platform token
@@ -472,7 +473,10 @@ are made.
   which cancels the DM, so a prompt answered in time stays quiet.
   Read-only agent-bus tools are held too. A tool summary never shows a
   session key: the hook hides `key` arguments and anything shaped like
-  one, and the broker blanks any `abk_…` it is sent.
+  one. And the broker now blanks anything shaped like a key in every
+  Slack-bound text it stores (posts, edits, held approval DMs), so a key
+  an agent writes into a message, a task or its last reply never reaches
+  Slack either.
 
 ### 0.23.0 (2026-11-28)
 

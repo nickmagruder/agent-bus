@@ -1,3 +1,4 @@
+import { SESSION_KEY_IN_TEXT } from '../shared/session-key.ts';
 import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { HOOK_LIMITS, type HookRequest, type HookResponse } from '../shared/hook-protocol.ts';
@@ -60,8 +61,6 @@ export function computerAction(toolName: string | undefined, input: unknown): st
 const HIDDEN_ARGUMENT =
   /token|secret|password|passwd|api[_-]?key|(?:^|[_-])keys?(?:$|[_-])|auth|cookie|credential|content|body/i;
 
-/** An agent-bus session key anywhere in a value: never shown. */
-const SESSION_KEY_VALUE = /abk_[A-Za-z0-9_-]{8,}/;
 const ARGUMENT_CHARS = 80;
 const MAX_ARGUMENTS = 3;
 
@@ -93,7 +92,7 @@ function summarizeArguments(input: Payload): string | undefined {
       continue;
     }
     const text = String(value).replace(/\s+/g, ' ').trim();
-    if (SESSION_KEY_VALUE.test(text)) continue;
+    if (SESSION_KEY_IN_TEXT.test(text)) continue;
     if (text) parts.push(`${name}: ${clip(text, ARGUMENT_CHARS)}`);
   }
   return parts.length > 0 ? parts.join('; ') : undefined;
