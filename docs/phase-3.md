@@ -791,7 +791,9 @@ that session had moved on and never checked its inbox again.
 4. **Codex waits silently on its own tool-approval prompt.** The first time
    Codex used `create_task` it sat on the app's approval prompt for 40
    minutes (12:26–1:06 PM on 11-25) while Nick was away. The broker doesn't
-   ping for prompts on its own tools (`PermissionRequest` → `own_tool`), so
+   ping for prompts on its own tools (`PermissionRequest` → `own_tool`; fixed
+   in 0.23.1 by [#107](https://github.com/nickmagruder/agent-bus/issues/107):
+   they are held and DMed like other prompts), so
    Slack showed nothing. Codex asks once per new agent-bus tool, by
    design. Follow-up:
    [#107](https://github.com/nickmagruder/agent-bus/issues/107).

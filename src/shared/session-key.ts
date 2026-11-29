@@ -15,6 +15,18 @@ export const SESSION_KEY_PREFIX = 'abk_';
 /** 32 random bytes, base64url: `abk_` + 43 characters. */
 export const SESSION_KEY_PATTERN = /^abk_[A-Za-z0-9_-]{43}$/;
 
+/** Something shaped like a session key anywhere in text (not global: safe for `.test()`). */
+export const SESSION_KEY_IN_TEXT = /abk_[A-Za-z0-9_-]{8,}/;
+
+/**
+ * Blanks every session key in text. Everything bound for Slack goes through
+ * it (the outbox, held approval DMs), so a key an agent or a hook let slip
+ * never reaches Slack (#107).
+ */
+export function redactSessionKeys(text: string): string {
+  return text.replace(new RegExp(SESSION_KEY_IN_TEXT.source, 'g'), 'abk_[hidden]');
+}
+
 export function mintSessionKey(): string {
   return SESSION_KEY_PREFIX + randomBytes(32).toString('base64url');
 }

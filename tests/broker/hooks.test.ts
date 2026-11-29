@@ -408,49 +408,87 @@ describe('approval prompts for read-only tools (#27)', () => {
   });
 });
 
-describe("approval prompts for agent-bus's own tools", () => {
+describe("approval prompts for agent-bus's own tools (#107)", () => {
   it.each([
     ['Claude', 'mcp__agent-bus__register'],
-    ['Codex', 'mcp__agent_bus__notify_human'],
-  ])('sends no DM for %s naming (%s)', (_, toolName) => {
-    expect(hook({ event: 'PermissionRequest', toolName }).action).toBe('own_tool');
+    ['Codex', 'mcp__agent_bus__create_task'],
+  ])('holds the DM for %s naming (%s), then sends it after the grace period', (_, toolName) => {
+    expect(hook({ event: 'PermissionRequest', toolName }).action).toBe('held');
+    expect(queued(DM_TARGET)).toEqual([]);
+    expect(elapse(APPROVAL.graceMs - 1)).toBe(0);
+    expect(elapse(1)).toBe(1);
+    const [dm] = queued(DM_TARGET);
+    expect(dm).toContain(toolName);
+    expect(dm).toContain("this session can't reach you through the bus");
+  });
+
+  it('holds even a read-only agent-bus tool: the session is stuck all the same', () => {
+    expect(
+      hook({ event: 'PermissionRequest', toolName: 'mcp__agent_bus__list_tasks' }).action,
+    ).toBe('held');
+    expect(elapse()).toBe(1);
+  });
+
+  it('cancels the DM once the prompt is answered and the agent-bus call arrives', () => {
+    const { session } = hook({
+      event: 'PermissionRequest',
+      toolName: 'mcp__agent_bus__create_task',
+    });
+    service.notify({
+      platform: 'claude',
+      session,
+      text: 'task created',
+      urgency: 'fyi',
+    });
+    expect(elapse()).toBe(0);
+    expect(pingStates()).toEqual(['cancelled']);
     expect(queued(DM_TARGET)).toEqual([]);
   });
 
-  it("recognises Claude's permission_prompt notification by its message", () => {
+  it("joins Claude's permission_prompt notification to the held DM, by its message", () => {
+    hook({ event: 'PermissionRequest', toolName: 'mcp__agent-bus__notify_human' });
     expect(
       hook({
         event: 'Notification',
         notificationType: 'permission_prompt',
         message: 'Claude needs your permission to use mcp__agent-bus__notify_human',
       }).action,
-    ).toBe('own_tool');
-    expect(queued(DM_TARGET)).toEqual([]);
-  });
-
-  it("doesn't use up the throttle, so the next real prompt still DMs", () => {
-    hook({ event: 'PermissionRequest', toolName: 'mcp__agent-bus__register' });
-    expect(hook({ event: 'PermissionRequest', toolName: 'PowerShell' }).action).toBe('held');
+    ).toBe('held');
     expect(elapse()).toBe(1);
+    expect(pingStates()).toEqual(['sent']);
   });
 
   it.each(['mcp__agent-busy__x', 'mcp__other__agent-bus', 'agent-bus', 'mcp__slack__post'])(
-    'still DMs for other tools such as %s',
+    'treats other tools such as %s as ordinary prompts',
     (toolName) => {
       expect(hook({ event: 'PermissionRequest', toolName }).action).toBe('held');
       expect(elapse()).toBe(1);
+      expect(queued(DM_TARGET)[0]).not.toContain('agent-bus tool');
     },
   );
 
-  it('audits the skipped prompt', () => {
+  it('never puts a session key in the held DM, even from an older hook CLI', () => {
+    const key = `abk_${'A'.repeat(43)}`;
+    hook({
+      event: 'PermissionRequest',
+      toolName: 'mcp__agent_bus__create_task',
+      toolSummary: `session: codex/agent-bus/3497; key: ${key}; title: Add tests`,
+    });
+    const held = store.db.prepare('SELECT text FROM held_pings').all() as { text: string }[];
+    expect(JSON.stringify(held)).not.toContain(key);
+    expect(elapse()).toBe(1);
+    const [dm] = queued(DM_TARGET);
+    expect(dm).not.toContain(key);
+    expect(dm).toContain('abk_[hidden]');
+    expect(dm).toContain('title: Add tests');
+  });
+
+  it('marks the held DM as an agent-bus tool in the audit log', () => {
     hook({ event: 'PermissionRequest', toolName: 'mcp__agent_bus__register' });
-    expect(
-      store.countEvents({
-        kind: 'hook',
-        since: new Date(0),
-        dataField: { name: 'action', value: 'own_tool' },
-      }),
-    ).toBe(1);
+    const [held] = store.db.prepare("SELECT data FROM events WHERE kind = 'ping.held'").all() as {
+      data: string;
+    }[];
+    expect(JSON.parse(held?.data ?? '{}')).toMatchObject({ ownTool: true });
   });
 });
 
