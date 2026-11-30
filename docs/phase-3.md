@@ -804,8 +804,9 @@ session reports them: it reads `get_usage` and passes the plan windows to
 `report_usage` (keyed, Claude Code sessions only). The broker keeps the
 label (with a trailing " limit" dropped), percent used and reset time,
 labelled `self-reported`. Readings go stale after 6 hours. A window name is
-an agent's words, so labels may hold only letters, digits, spaces and
-`· - /` (at most 40 characters). That rules out formatting, mentions,
+an agent's words, so labels may hold only letters, digits, spaces,
+`· - /`, and a `.` between digits for a model version such as
+"Weekly · Opus 5.5" (at most 40 characters). That rules out formatting, mentions,
 control, bidi and zero-width characters, and punctuation that could close a
 card's parenthesis and add a sentence that reads as the broker's (#122
 review). Cards and the DM show the name quoted, the cards' note names it as

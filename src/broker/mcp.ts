@@ -65,11 +65,18 @@ const usageWindowArg = z.object({
     .min(1)
     .max(USAGE_REPORT.labelChars)
     // An agent's words, shown in Slack and on other agents' cards: letters,
-    // digits, spaces and `· - /` only, so it can't format, mention, hide
-    // text (control, bidi, zero-width) or close a card's parenthesis and add
-    // a forged sentence (#122 review).
-    .regex(/^[\p{L}\p{N} ·\-/]+$/u, 'letters, digits, spaces and · - / only')
-    .describe('The window as get_usage names it, e.g. "5-hour limit" or "Weekly · all models".'),
+    // digits, spaces and `· - /` only, plus a `.` between digits (a model
+    // version, "Opus 5.5"), so it can't format, mention, hide text
+    // (control, bidi, zero-width) or close a card's parenthesis and add a
+    // forged sentence (#122 review).
+    .regex(
+      /^(?:[\p{L}\p{N} ·\-/]|(?<=\p{N})\.(?=\p{N}))+$/u,
+      'letters, digits, spaces, · - / and a . between digits only',
+    )
+    .describe(
+      'The window as get_usage names it, e.g. "5-hour limit", "Weekly · all models" or ' +
+        '"Weekly · Opus 5.5".',
+    ),
   percent_used: z.number().min(0).max(100).describe('Percent of the window used, 0-100.'),
   resets_at: z.iso
     .datetime({ offset: true })
