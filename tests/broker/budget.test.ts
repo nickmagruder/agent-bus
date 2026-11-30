@@ -162,7 +162,7 @@ describe('headroomLine', () => {
     budget.record('claude', 'self-reported', [windowOf('weekly', 60, 30 * 86_400_000)]);
     now = new Date(now.getTime() + BUDGET.staleMs['self-reported'] + 1);
     expect(headroomLine(budget.headroom('claude'), time)).toBe(
-      'Claude Code: 40% left in its weekly window, resets <20:00> (self-reported) (stale: read <20:00>)',
+      'Claude Code: 40% left in its "weekly" window, resets <20:00> (self-reported) (stale: read <20:00>)',
     );
     expect(headroomLine(budget.headroom('copilot'), time)).toBe('Copilot: quota left unknown');
   });
@@ -552,5 +552,30 @@ describe('the approval DM', () => {
     taskFor();
     await expect.poll(() => lines).toEqual(['warn could not refresh the quota on an approval DM']);
     expect(dmText()).toContain('quota left unknown');
+  });
+
+  it("escapes a window name, since a self-reported one is an agent's text", () => {
+    budget.record('codex', 'self-reported', [windowOf('<!here> weekly', 50)]);
+    const { taskFor, dmText } = setup({
+      headroom: (platform) => budget.headroom(platform),
+      refresh: () => Promise.resolve(false),
+    });
+    taskFor();
+    expect(dmText()).not.toContain('<!here>');
+    expect(dmText()).toContain('&lt;!here&gt; weekly');
+  });
+});
+
+describe('report caps', () => {
+  it('counts a session’s readings in the last hour', () => {
+    for (let i = 0; i < 3; i += 1) {
+      budget.record('claude', 'self-reported', [windowOf('5-hour', 10)], 'claude/x/0001');
+    }
+    budget.record('claude', 'self-reported', [windowOf('5-hour', 10)], 'claude/x/0002');
+    expect(budget.reportsSince('claude/x/0001', 3)).toBe(true);
+    expect(budget.reportsSince('claude/x/0001', 4)).toBe(false);
+    expect(budget.reportsSince('claude/x/0002', 2)).toBe(false);
+    now = new Date(now.getTime() + 60 * 60_000 + 1);
+    expect(budget.reportsSince('claude/x/0001', 1)).toBe(false);
   });
 });
