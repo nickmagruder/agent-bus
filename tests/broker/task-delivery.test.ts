@@ -55,6 +55,14 @@ beforeEach(() => {
 
 afterEach(() => store.close());
 
+/** Undelivered task-inbox pointers for a session. */
+function waitingFor(sessionId: string): number {
+  const row = store.db
+    .prepare('SELECT COUNT(*) AS n FROM task_inbox WHERE session_id = ? AND delivered_at IS NULL')
+    .get(sessionId) as { n: number };
+  return row.n;
+}
+
 interface Agent {
   id: string;
   key: string;
@@ -194,7 +202,7 @@ describe('the task inbox, after the #89 review', () => {
     const mine = claimed(claude, codex);
     approvedTask(claude, { platform: 'codex', project: 'clankers' });
     taskInbox.take(sessionOf(codex), 'wait_for_reply', { task: mine.id });
-    expect(taskInbox.countWaiting(codex.id)).toBe(0);
+    expect(waitingFor(codex.id)).toBe(0);
   });
 
   it(`hands over at most ${TASK_INBOX_TAKE} items at once, the rest later`, () => {

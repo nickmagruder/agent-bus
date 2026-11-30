@@ -229,7 +229,8 @@ returns my replies (and says the key was rejected), as before.
 **Key required ([#66](https://github.com/nickmagruder/agent-bus/issues/66) part 2, 0.27.0, 2026-11-30).**
 The audit log had one `session.keyless` event after part 1 went live, a
 manual test of mine, so the transition ended. Every tool but a new
-`register` now goes through `requireKeyedSession`: a missing or empty key
+`register` now goes through the same key check (`keyedSession` in the
+service, or `requireKeyedSession` for the MCP layer): a missing or empty key
 is `missing_key`, a stale or wrong one `bad_key`, both audited, both
 before anything is posted, asked, read or marked used. The keyless audit,
 the key notice and `check_inbox`'s stale-key fallback are gone (the #118

@@ -603,19 +603,21 @@ describe('MCP tools end to end', () => {
         return [
           {
             name: 'notify_human',
-            arguments: { session, key: keyOf(session), text: 'As you', urgency: 'urgent', ...k },
+            arguments: { session, text: 'As you', urgency: 'urgent', ...k },
           },
-          { name: 'check_inbox', arguments: { session, key: keyOf(session), ...k } },
-          { name: 'ask_human', arguments: { ...askArgs(session), ...k } },
+          { name: 'check_inbox', arguments: { session, ...k } },
+          {
+            name: 'ask_human',
+            arguments: { session, question: 'Ship it?', default_action: 'Wait', ...k },
+          },
           {
             name: 'wait_for_reply',
-            arguments: { session, key: keyOf(session), timeout_seconds: 1, ...k },
+            arguments: { session, timeout_seconds: 1, ...k },
           },
           {
             name: 'wait_for_reply',
             arguments: {
               session,
-              key: keyOf(session),
               question_id: 'q-000000',
               timeout_seconds: 1,
               ...k,
@@ -648,10 +650,11 @@ describe('MCP tools end to end', () => {
       const { session } = await keyed(client);
       const refused = await client.callTool({
         name: 'check_inbox',
-        arguments: { session, key: keyOf(session) },
+        arguments: { session },
       });
       expect(text(refused)).toContain('pass it as `key`');
       expect(text(refused)).toContain('startup context');
+      expect(text(refused)).toContain('register result');
       expect(text(refused)).toContain('register without a session');
       await client.close();
     });

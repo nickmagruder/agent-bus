@@ -301,14 +301,6 @@ export class TaskInbox {
     return this.store.transaction(work);
   }
 
-  /** Undelivered pointers for a session (tests check delivery with it). */
-  countWaiting(sessionId: string): number {
-    const row = this.store.db
-      .prepare('SELECT COUNT(*) AS n FROM task_inbox WHERE session_id = ? AND delivered_at IS NULL')
-      .get(sessionId) as Row;
-    return Number(row.n);
-  }
-
   private offerPoolTasks(session: SessionRecord): void {
     const rows = this.store.db
       .prepare(

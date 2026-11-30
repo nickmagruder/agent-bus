@@ -1195,8 +1195,8 @@ export class BusService {
       this.deny(platform, null, 'missing_key', action, id);
       throw new BusError(
         'missing_key',
-        "This tool needs your session key: pass it as `key`. It's in your startup context; " +
-          'if you lost it, call register without a session to start a new one.',
+        "This tool needs your session key: pass it as `key`. It's in your startup context or " +
+          'your last register result; if you lost it, call register without a session to start a new one.',
       );
     }
     const stored = this.store.sessionKeyHash(id);
@@ -1305,8 +1305,7 @@ function joinContext(...parts: (string | undefined)[]): string | undefined {
 export function sessionContext(session: SessionRecord, key: string): string {
   return (
     `agent-bus: this session's bus ID is ${session.id}. ` +
-    'Pass it as `session` to the agent-bus MCP tools ' +
-    '(register, notify_human, ask_human, wait_for_reply, check_inbox). ' +
+    'Pass it as `session` to every agent-bus MCP tool. ' +
     `Its secret key is ${key}: pass it as \`key\` to every agent-bus tool. ` +
     'Never post, share or write the key anywhere else; a newer key replaces this one.'
   );

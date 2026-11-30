@@ -68,6 +68,14 @@ beforeEach(() => {
 
 afterEach(() => store.close());
 
+/** Undelivered task-inbox pointers for a session. */
+function waitingFor(sessionId: string): number {
+  const row = store.db
+    .prepare('SELECT COUNT(*) AS n FROM task_inbox WHERE session_id = ? AND delivered_at IS NULL')
+    .get(sessionId) as { n: number };
+  return row.n;
+}
+
 interface Agent {
   id: string;
   key: string;
@@ -251,7 +259,7 @@ describe('my replies in a task thread', () => {
     expect(lines).toEqual({ n: 1 });
     expect(woken).toEqual([]);
     expect(records.taskMessages(t.id)).toEqual([]);
-    expect(taskInbox.countWaiting(claude.id) + taskInbox.countWaiting(codex.id)).toBe(1); // the completed notice
+    expect(waitingFor(claude.id) + waitingFor(codex.id)).toBe(1); // the completed notice
     const note = store.db
       .prepare("SELECT text FROM outbox WHERE target = 'agents' ORDER BY id DESC LIMIT 1")
       .get() as { text: string };

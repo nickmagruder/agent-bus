@@ -173,6 +173,46 @@ describe('permission pings', () => {
     expect(pingStates()).toEqual(['cancelled']);
   });
 
+  it('keeps the DM, and the session unmarked, when a call is refused for its key (#66)', () => {
+    // A refused call proves nothing about the prompt: it may not even be from
+    // this session. Only a call whose key matches cancels the held DM.
+    const { session } = hook({ event: 'PermissionRequest', toolName: 'Bash' });
+    keyFor(session);
+    const refusals: [() => unknown, BusError['code']][] = [
+      [
+        () => service.notify({ platform: 'claude', session, text: 'x', urgency: 'fyi' }),
+        'missing_key',
+      ],
+      [
+        () =>
+          service.notify({
+            platform: 'claude',
+            session,
+            key: mintSessionKey(),
+            text: 'x',
+            urgency: 'fyi',
+          }),
+        'bad_key',
+      ],
+      [() => service.register({ platform: 'claude', purpose: 'Renamed', session }), 'missing_key'],
+      [
+        () => service.requireKeyedSession('claude', session, undefined, 'check_inbox'),
+        'missing_key',
+      ],
+    ];
+    for (const [call, code] of refusals) {
+      try {
+        call();
+        expect.unreachable();
+      } catch (error) {
+        expect(error).toBeInstanceOf(BusError);
+        expect((error as BusError).code).toBe(code);
+      }
+    }
+    expect(pingStates()).toEqual(['held']);
+    expect(store.countEvents({ kind: 'session.used', since: new Date(0) })).toBe(0);
+  });
+
   it("keeps the DM for Claude's Notification about the same prompt", () => {
     hook({ event: 'PermissionRequest', toolName: 'Write' });
     const again = hook({
