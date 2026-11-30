@@ -162,7 +162,7 @@ describe('headroomLine', () => {
     budget.record('claude', 'self-reported', [windowOf('weekly', 60, 30 * 86_400_000)]);
     now = new Date(now.getTime() + BUDGET.staleMs['self-reported'] + 1);
     expect(headroomLine(budget.headroom('claude'), time)).toBe(
-      'Claude Code: 40% left in its weekly window, resets <20:00> (self-reported) (stale: read <20:00>)',
+      'Claude Code: 40% left in its "weekly" window, resets <20:00> (self-reported) (stale: read <20:00>)',
     );
     expect(headroomLine(budget.headroom('copilot'), time)).toBe('Copilot: quota left unknown');
   });

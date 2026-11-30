@@ -477,7 +477,8 @@ are made.
   ([#70](https://github.com/nickmagruder/agent-bus/issues/70), part 2):
   the broker can't read Claude Code's plan limits, but a desktop session can,
   with the app's `get_usage` tool. The new `report_usage` tool takes those
-  windows (plain-text label, percent used, reset time) and needs the session
+  windows (a label of letters, digits and spaces, percent used, reset time)
+  and needs the session
   key. Cards and approval DMs then show Claude Code's tightest window,
   marked self-reported and stale after 6 hours. Codex and Copilot sessions
   are refused (the broker reads Codex itself; Copilot is #121). At most 6
