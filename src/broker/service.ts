@@ -138,6 +138,8 @@ export interface AskInput {
   /** What the agent will do if I don't answer in time. */
   defaultAnswer: string;
   timeoutMinutes?: number | undefined;
+  /** The session's key: refused if wrong; optional until #66 makes it required. */
+  key?: string | undefined;
 }
 
 /** An error the calling agent should see and can act on. */
@@ -160,8 +162,9 @@ export interface RegisterInput {
   session?: string | undefined;
   /**
    * The session's current key. With `session`, a matching key gets a new
-   * one (the old stops working); without it, register still updates the
-   * purpose but hands out no key (#65).
+   * one (the old stops working) and a wrong one is refused; without it,
+   * register still updates the purpose but hands out no key (#65), and the
+   * call is audited as keyless until #66 makes the key required.
    */
   key?: string | undefined;
 }
@@ -180,6 +183,8 @@ export interface NotifyInput {
   session: string;
   text: string;
   urgency: Urgency;
+  /** The session's key: refused if wrong; optional until #66 makes it required. */
+  key?: string | undefined;
 }
 
 /** What the hook CLI extracted from an app's hook payload (already size-limited). */
@@ -536,7 +541,7 @@ export class BusService {
   }
 
   notify(input: NotifyInput): { route: Route } {
-    const session = this.ownedSession(input.platform, input.session, 'notify');
+    const session = this.keyOptional(input.platform, input.session, input.key, 'notify');
     const route = this.deliver(session, input.urgency, toSlackMrkdwn(input.text), {
       source: 'mcp',
       text: input.text,
@@ -550,7 +555,7 @@ export class BusService {
    * the caps; at most QUESTION_LIMITS.openPerSession open at once.
    */
   ask(input: AskInput): QuestionRecord {
-    const session = this.ownedSession(input.platform, input.session, 'ask_human');
+    const session = this.keyOptional(input.platform, input.session, input.key, 'ask_human');
     const open = this.store.openQuestions(session.id).length;
     if (open >= QUESTION_LIMITS.openPerSession) {
       this.deny(session.platform, session.id, 'too_many_questions', 'ask_human');
@@ -597,8 +602,13 @@ export class BusService {
   }
 
   /** A question this platform's session asked. */
-  requireQuestion(platform: Platform, sessionId: string, questionId: string): QuestionRecord {
-    const session = this.requireSession(platform, sessionId, 'wait_for_reply');
+  requireQuestion(
+    platform: Platform,
+    sessionId: string,
+    questionId: string,
+    key?: string,
+  ): QuestionRecord {
+    const session = this.requireSessionKeyOptional(platform, sessionId, key, 'wait_for_reply');
     const question = this.store.getQuestion(questionId);
     if (!question || question.sessionId !== session.id) {
       this.deny(platform, session.id, 'unknown_question', 'wait_for_reply', questionId);
@@ -1106,10 +1116,8 @@ export class BusService {
 
   private reregister(input: RegisterInput, id: string): RegisterResult {
     // A wrong key is refused before anything changes; no key (or an empty
-    // one) is the Phase 1-2 call (#66 makes it required later).
-    const session = !input.key
-      ? this.ownedSession(input.platform, id, 'register')
-      : this.keyedSession(input.platform, id, input.key, 'register');
+    // one) is the Phase 1-2 call, audited until #66 makes the key required.
+    const session = this.keyOptional(input.platform, id, input.key, 'register');
     const purposeChanged = input.purpose !== session.purpose;
     const key = this.store.transaction(() => {
       this.store.touchSession(id, {
@@ -1139,7 +1147,7 @@ export class BusService {
    * A session the caller may act on, proven by its key as well as the
    * platform token (#65): without the key, any session of the same platform
    * could act as another. For the Phase 3 task and lease tools; Phase 1-2
-   * tools adopt it in #66. A missing or wrong key is refused and audited,
+   * tools accept it now and will require it (#66). A missing or wrong key is refused and audited,
    * and the key itself is never written anywhere.
    */
   requireKeyedSession(
@@ -1213,6 +1221,40 @@ export class BusService {
   requireSession(platform: Platform, id: string, action: string): SessionRecord {
     const session = this.ownedSession(platform, id, action);
     this.store.touchSession(session.id);
+    return session;
+  }
+
+  /**
+   * The Phase 1-2 tools' check during the move to required keys (#66): a
+   * key, when given, must be the session's current one; without one the
+   * call still works but is audited as `session.keyless`, so I can see when
+   * no agent calls without a key any more and the key can become required.
+   */
+  requireSessionKeyOptional(
+    platform: Platform,
+    id: string,
+    key: string | undefined,
+    action: string,
+  ): SessionRecord {
+    const session = this.keyOptional(platform, id, key, action);
+    this.store.touchSession(session.id);
+    return session;
+  }
+
+  private keyOptional(
+    platform: Platform,
+    id: string,
+    key: string | undefined,
+    action: string,
+  ): SessionRecord {
+    if (key) return this.keyedSession(platform, id, key, action);
+    const session = this.ownedSession(platform, id, action);
+    this.store.appendEvent({
+      kind: 'session.keyless',
+      platform,
+      sessionId: session.id,
+      data: { action },
+    });
     return session;
   }
 
