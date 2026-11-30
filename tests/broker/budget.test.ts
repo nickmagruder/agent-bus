@@ -3,6 +3,7 @@ import { BUDGET, Budget, headroomLine, type BudgetWindow } from '../../src/broke
 import {
   CODEX_LIMITS,
   CodexBudgetPoller,
+  childEnv,
   parseRateLimits,
   readFromAppServer,
   windowName,
@@ -126,6 +127,16 @@ describe('Budget', () => {
     expect(budget.headroom('claude')).toMatchObject({ stale: true });
   });
 
+  it('keeps the more used of two windows with the same name, instead of failing', () => {
+    budget.record('codex', 'codex-app-server', [
+      windowOf('weekly', 20),
+      windowOf('weekly', 70),
+      windowOf('weekly', 40),
+    ]);
+    expect(budget.headroom('codex')).toMatchObject({ window: 'weekly', percentLeft: 30 });
+    expect(readings()[0]?.data.windows).toHaveLength(1);
+  });
+
   it('clamps percentages to 0-100 and keeps at most maxWindows windows', () => {
     const many = Array.from({ length: BUDGET.maxWindows + 3 }, (_, i) => windowOf(`w${i}`, 10));
     budget.record('codex', 'codex-app-server', [windowOf('over', 140), ...many]);
@@ -235,6 +246,13 @@ describe('readFromAppServer', () => {
       if (msg.method === 'initialize') {
         process.stdout.write('not json\\n');
         say({ method: 'some/notification', params: {} });
+        // A request from the server reusing id 1, even with an error: not an answer.
+        say({ id: 1, method: 'some/request', params: {} });
+        say({ id: 1, method: 'some/request', error: { message: 'not an answer' } });
+        if (mode === 'env') {
+          const leaked = Object.keys(process.env).filter((k) => /TOKEN|SLACK/i.test(k));
+          if (leaked.length) say({ id: msg.id, error: { message: 'leaked ' + leaked.join(',') } });
+        }
         say({ id: msg.id, result: { userAgent: 'fake' } });
       } else if (msg.method === 'account/rateLimits/read') {
         if (mode === 'error') say({ id: msg.id, error: { code: -1, message: 'not signed in' } });
@@ -264,7 +282,37 @@ describe('readFromAppServer', () => {
     await expect(readFromAppServer(fake('bad'))).rejects.toThrow("didn't parse");
     await expect(readFromAppServer(fake('exit'))).rejects.toThrow('exited');
     await expect(readFromAppServer(fake('flood'))).rejects.toThrow('too much');
-    await expect(readFromAppServer(fake('silent'), 300)).rejects.toThrow("didn't answer");
+    await expect(readFromAppServer(fake('silent'), { timeoutMs: 300 })).rejects.toThrow(
+      "didn't answer",
+    );
+  });
+
+  it("never hands the broker's tokens to the app-server", async () => {
+    const saved = { ...process.env };
+    process.env.SLACK_BOT_TOKEN = 'xoxb-secret';
+    process.env.AGENT_BUS_TOKEN_CODEX = 'secret';
+    try {
+      await expect(readFromAppServer(fake('env'))).resolves.toHaveLength(1);
+    } finally {
+      for (const key of ['SLACK_BOT_TOKEN', 'AGENT_BUS_TOKEN_CODEX']) {
+        if (saved[key] === undefined) Reflect.deleteProperty(process.env, key);
+        else process.env[key] = saved[key];
+      }
+    }
+    expect(childEnv({ Path: 'p', SystemRoot: 'r', SLACK_APP_TOKEN: 'x', OTHER: 'y' })).toEqual({
+      Path: 'p',
+      SystemRoot: 'r',
+    });
+  });
+
+  it('kills the app-server when the signal aborts', async () => {
+    const controller = new AbortController();
+    const read = readFromAppServer(fake('silent'), { signal: controller.signal });
+    controller.abort();
+    await expect(read).rejects.toThrow('stopped');
+    await expect(readFromAppServer(fake('ok'), { signal: AbortSignal.abort() })).rejects.toThrow(
+      'stopped',
+    );
   });
 
   it('rejects when the executable is missing', async () => {
@@ -358,17 +406,43 @@ describe('CodexBudgetPoller', () => {
     await new Promise((resolve) => setTimeout(resolve, 60));
     expect(source.calls).toBe(calls);
   });
+
+  it('ends a read in flight on stop, quietly, and reads no more', async () => {
+    const { lines, log } = logs();
+    let calls = 0;
+    const hanging: CodexLimitsReader = {
+      read: (signal) => {
+        calls += 1;
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener('abort', () => {
+            reject(new Error('stopped'));
+          });
+        });
+      },
+    };
+    const poller = new CodexBudgetPoller({ budget, reader: hanging, log, now: () => now });
+    const read = poller.refresh();
+    poller.stop();
+    await expect(read).resolves.toBe(false);
+    now = new Date(now.getTime() + CODEX_LIMITS.minGapMs);
+    await expect(poller.refresh()).resolves.toBe(false);
+    expect(calls).toBe(1);
+    expect(lines).toEqual([]);
+  });
 });
 
 describe('the approval DM', () => {
-  function setup(view: TaskBudget): { taskFor: () => string; dmText: () => string } {
+  function setup(
+    view: TaskBudget,
+    log: Logger = silentLogger,
+  ): { taskFor: () => string; dmText: () => string; slack: TaskSlack } {
     const service = new BusService(store, { kick: () => undefined }, () => now);
     const slack = new TaskSlack({
       store,
       queue: { kick: () => undefined },
       editor: { update: () => undefined },
       humanUserId: USER_ID,
-      log: silentLogger,
+      log,
       now: () => now,
       budget: view,
     });
@@ -381,6 +455,7 @@ describe('the approval DM', () => {
     };
     let taskId = '';
     return {
+      slack,
       taskFor: () => {
         const claude = reg('claude');
         const codex = reg('codex');
@@ -438,6 +513,44 @@ describe('the approval DM', () => {
     taskFor();
     await expect.poll(() => calls).toBe(1);
     await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(dmText()).toContain('quota left unknown');
+  });
+
+  it('never brings the buttons back once the task was approved or canceled', async () => {
+    for (const action of ['approve', 'cancel'] as const) {
+      let resolveRead: (changed: boolean) => void = () => undefined;
+      let asked = false;
+      const { taskFor, dmText, slack } = setup({
+        headroom: (platform) => budget.headroom(platform),
+        refresh: () =>
+          new Promise((resolve) => {
+            asked = true;
+            resolveRead = resolve;
+          }),
+      });
+      const id = taskFor();
+      await expect.poll(() => asked).toBe(true);
+      slack.decideByButton(id, action, USER_ID);
+      const decided = dmText();
+      expect(decided).not.toContain('agentbus_task_approve');
+      budget.record('codex', 'codex-app-server', [windowOf('30-day', 24)]);
+      resolveRead(true);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(dmText(), action).toBe(decided);
+    }
+  });
+
+  it('logs a failed refresh and leaves the DM as it was', async () => {
+    const lines: string[] = [];
+    const { taskFor, dmText } = setup(
+      {
+        headroom: (platform) => budget.headroom(platform),
+        refresh: () => Promise.reject(new Error('boom')),
+      },
+      (level, message) => lines.push(`${level} ${message}`),
+    );
+    taskFor();
+    await expect.poll(() => lines).toEqual(['warn could not refresh the quota on an approval DM']);
     expect(dmText()).toContain('quota left unknown');
   });
 });

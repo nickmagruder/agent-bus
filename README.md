@@ -177,9 +177,10 @@ broker enforces its rules itself rather than trusting agent instructions:
   [`src/shared/hook-protocol.ts`](src/shared/hook-protocol.ts), with size
   limits.
 - **One local program, read-only.** To show Codex's quota left, the broker
-  starts the Codex app's own `codex app-server` every 30 minutes (no shell,
-  fixed arguments, killed after its answer or 20 s) and keeps only the
-  rate-limit window fields of its answer.
+  starts the Codex app's own `codex app-server` every 30 minutes and when a
+  task for Codex waits for my approval (no shell, fixed arguments, none of
+  the broker's tokens in its environment, killed after its answer or 20 s)
+  and keeps only the rate-limit window fields of its answer.
 - **Who wrote it travels with it.** Every message and question outcome
   carries `from` and `trust` in the structured result, not only in the text,
   because Codex and VS Code Copilot show the model only the structured part.

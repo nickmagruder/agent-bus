@@ -760,8 +760,9 @@ Spike results (2026-11-19, re-checked 2026-11-29):
 Decided with Nick, 2026-11-29:
 
 - **Three PRs:** this one (the table, Codex, and the display, with Copilot
-  shown as unknown), then Claude Code's `report_usage` tool. Copilot gets a
-  follow-up issue until there's a source that sees all of its usage: an
+  shown as unknown), then Claude Code's `report_usage` tool (#122), then
+  clankers#67 telling agents when to report. Copilot gets a follow-up issue
+  (#121) until there's a source that sees all of its usage: an
   estimate from the local table would have shown plenty left on the day
   the quota ran out.
 - **Codex:** the broker reads it every 30 minutes, and again when a task
@@ -780,12 +781,20 @@ Built (`src/broker/budget.ts`, `src/broker/codex-limits.ts`):
   approval DM shows the target platform's line. When a fresh Codex reading
   arrives while the task still waits, the DM is updated.
 - **The Codex reader** finds `codex.exe` through
-  `Get-AppxPackage OpenAI.Codex` each time. It starts the app-server with
-  no shell, fixed arguments and stderr ignored. It kills the server after
-  the answer, after 20 s, or after 1 MB of output, and parses the answer
-  with zod. A failed read is logged once until a read works again, and
-  leaves the last reading to go stale. Tests don't read Codex: only the
-  process entry point passes the real reader.
+  `Get-AppxPackage OpenAI.Codex` (PowerShell by its full path) each time. It
+  starts the app-server with no shell, fixed arguments, stderr ignored and
+  an allowlisted environment, so the broker's Slack and platform tokens
+  never reach it. It kills the server after the answer, after 20 s, after
+  1 MB of output, or when the broker stops, and parses the answer with zod;
+  only responses to its own two requests count. A failed read is logged
+  once until a read works again, and leaves the last reading to go stale.
+  Tests don't read Codex: only the process entry point passes the real
+  reader.
+- **Dropped: the rollout-file fallback.** The issue planned a hook reading
+  the last `token_count` event from Codex's session files as a fallback.
+  It isn't built: the app-server answers with no Codex session running, so
+  the fallback would only help when the Codex app itself is missing, and
+  then there's no Codex to hand work to either.
 - **No routing on it (D2):** nothing chooses a target by quota. I approve
   every task anyway.
 

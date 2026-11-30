@@ -32,7 +32,8 @@ export interface AppServerCommand {
 }
 
 export interface CodexLimitsReader {
-  read(): Promise<BudgetWindow[]>;
+  /** `signal` ends a read in flight (the broker stopping). */
+  read(signal?: AbortSignal): Promise<BudgetWindow[]>;
 }
 
 const windowSchema = z
@@ -76,25 +77,69 @@ export function windowName(minutes: number): string {
 }
 
 /**
+ * The environment the app-server and the PowerShell lookup get: only what a
+ * Windows program needs to find its profile and temp folders. Never the
+ * broker's Slack or platform tokens (#120 review).
+ */
+const CHILD_ENV_KEYS = [
+  'SystemRoot',
+  'SystemDrive',
+  'windir',
+  'ComSpec',
+  'PATH',
+  'PATHEXT',
+  'TEMP',
+  'TMP',
+  'USERPROFILE',
+  'USERNAME',
+  'HOMEDRIVE',
+  'HOMEPATH',
+  'HOME',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'CODEX_HOME',
+] as const;
+
+export function childEnv(from: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const wanted = new Set(CHILD_ENV_KEYS.map((key) => key.toLowerCase()));
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(from)) {
+    // Windows environment names are case-insensitive ("Path", "PATH").
+    if (value !== undefined && wanted.has(key.toLowerCase())) env[key] = value;
+  }
+  return env;
+}
+
+/**
  * Asks an app-server for its rate limits: starts it, runs the three calls,
  * and kills it. Rejects on a JSON-RPC error, a bad answer, too much output,
- * an early exit or the timeout.
+ * an early exit, the timeout or `signal` (the broker stopping).
  */
 export function readFromAppServer(
   command: AppServerCommand,
-  timeoutMs: number = CODEX_LIMITS.timeoutMs,
+  options: { timeoutMs?: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv } = {},
 ): Promise<BudgetWindow[]> {
+  const timeoutMs = options.timeoutMs ?? CODEX_LIMITS.timeoutMs;
   return new Promise((resolve, reject) => {
+    if (options.signal?.aborted) {
+      reject(new Error('stopped'));
+      return;
+    }
     const child = spawn(command.file, [...command.args], {
       stdio: ['pipe', 'pipe', 'ignore'],
       windowsHide: true,
+      env: options.env ?? childEnv(),
     });
     let settled = false;
     let bytes = 0;
+    const onAbort = () => {
+      finish(new Error('stopped'));
+    };
     const finish = (error: Error | undefined, windows?: BudgetWindow[]) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onAbort);
       child.kill();
       if (error) reject(error);
       else resolve(windows ?? []);
@@ -102,13 +147,17 @@ export function readFromAppServer(
     const timer = setTimeout(() => {
       finish(new Error(`codex app-server didn't answer within ${timeoutMs} ms`));
     }, timeoutMs);
+    // A read never keeps the broker's process alive.
+    timer.unref();
+    options.signal?.addEventListener('abort', onAbort, { once: true });
     const send = (message: unknown) => {
       child.stdin.write(`${JSON.stringify(message)}\n`);
     };
     child.on('error', (error) => {
       finish(error);
     });
-    child.on('exit', (code) => {
+    // `close`, not `exit`: by then every line it wrote has been read.
+    child.on('close', (code) => {
       finish(new Error(`codex app-server exited (code ${String(code)}) before answering`));
     });
     child.stdin.on('error', (error) => {
@@ -119,18 +168,26 @@ export function readFromAppServer(
       if (bytes > CODEX_LIMITS.maxOutputBytes) finish(new Error('codex app-server said too much'));
     });
     createInterface({ input: child.stdout }).on('line', (line) => {
-      let message: { id?: unknown; result?: unknown; error?: { message?: unknown } };
+      let message: {
+        id?: unknown;
+        method?: unknown;
+        result?: unknown;
+        error?: { message?: unknown };
+      };
       try {
         message = JSON.parse(line) as typeof message;
       } catch {
         return; // not a JSON-RPC line
       }
+      // Only responses to our two requests count: a line with a method is a
+      // notification or a request from the server.
+      if (message.method !== undefined || (message.id !== 1 && message.id !== 2)) return;
       if (message.error) {
         finish(new Error(`codex app-server: ${String(message.error.message ?? 'error')}`));
       } else if (message.id === 1) {
         send({ method: 'initialized' });
         send({ id: 2, method: 'account/rateLimits/read' });
-      } else if (message.id === 2) {
+      } else {
         try {
           finish(undefined, parseRateLimits(message.result));
         } catch (error) {
@@ -156,15 +213,23 @@ export function findCodexExe(): Promise<string> {
       reject(new Error('the Codex app is only looked up on Windows'));
       return;
     }
-    execFile(
+    // By full path, so a powershell.exe in the working folder can't stand in.
+    const powershell = path.join(
+      process.env.SystemRoot ?? 'C:\\Windows',
+      'System32',
+      'WindowsPowerShell',
+      'v1.0',
       'powershell.exe',
+    );
+    execFile(
+      powershell,
       [
         '-NoProfile',
         '-NonInteractive',
         '-Command',
         '(Get-AppxPackage OpenAI.Codex).InstallLocation',
       ],
-      { timeout: 15_000, windowsHide: true },
+      { timeout: 15_000, windowsHide: true, env: childEnv() },
       (error, stdout) => {
         const folder = stdout.trim().split(/\r?\n/)[0] ?? '';
         const exe = path.join(folder, 'app', 'resources', 'codex.exe');
@@ -183,9 +248,9 @@ export function createCodexLimitsReader(
   find: () => Promise<string> = findCodexExe,
 ): CodexLimitsReader {
   return {
-    async read() {
+    async read(signal) {
       const file = await find();
-      return readFromAppServer({ file, args: ['app-server'] });
+      return readFromAppServer({ file, args: ['app-server'] }, { signal });
     },
   };
 }
@@ -204,6 +269,7 @@ export class CodexBudgetPoller {
   private inFlight: Promise<boolean> | undefined;
   private lastAttempt = 0;
   private failing = false;
+  private readonly stopping = new AbortController();
 
   constructor(options: {
     budget: Budget;
@@ -224,9 +290,11 @@ export class CodexBudgetPoller {
     this.timer.unref();
   }
 
+  /** Stops the timer and kills a read in flight; no read starts after this. */
   stop(): void {
     clearInterval(this.timer);
     this.timer = undefined;
+    this.stopping.abort();
   }
 
   /**
@@ -244,9 +312,10 @@ export class CodexBudgetPoller {
   /** Never rejects. */
   private read(): Promise<boolean> {
     if (this.inFlight) return this.inFlight;
+    if (this.stopping.signal.aborted) return Promise.resolve(false);
     this.lastAttempt = this.now().getTime();
     this.inFlight = this.reader
-      .read()
+      .read(this.stopping.signal)
       .then((windows) => {
         this.budget.record('codex', 'codex-app-server', windows);
         if (this.failing) this.log('info', 'reading Codex rate limits works again');
@@ -254,6 +323,7 @@ export class CodexBudgetPoller {
         return true;
       })
       .catch((error: unknown) => {
+        if (this.stopping.signal.aborted) return false;
         if (!this.failing) {
           this.log('warn', 'could not read Codex rate limits', { error: errorMessage(error) });
         }

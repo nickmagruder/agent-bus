@@ -71,7 +71,14 @@ export class Budget {
 
   /** Replaces the platform's reading with these windows, and audits it. */
   record(platform: Platform, source: BudgetSource, windows: readonly BudgetWindow[]): void {
-    const kept = windows.slice(0, BUDGET.maxWindows);
+    // One row per window name: two windows with the same name (e.g. Codex's
+    // two slots with the same length) keep the more used one.
+    const byName = new Map<string, BudgetWindow>();
+    for (const w of windows) {
+      const seen = byName.get(w.window);
+      if (!seen || w.usedPercent > seen.usedPercent) byName.set(w.window, w);
+    }
+    const kept = [...byName.values()].slice(0, BUDGET.maxWindows);
     const observedAt = this.now().toISOString();
     this.store.transaction(() => {
       this.store.db.prepare('DELETE FROM platform_budget WHERE platform = ?').run(platform);
