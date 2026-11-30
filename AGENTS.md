@@ -100,6 +100,8 @@ into tracked files.
 - `src/shared/guard.ts`: Host/Origin/per-platform bearer checks
 - `src/shared/session-key.ts`: per-session secret keys (mint, hash, constant-time match; #65)
 - `src/broker/task-store.ts`: Phase 3 tasks and task messages (compare-and-swap moves, audited; #57)
+- `src/broker/budget.ts`: each platform's quota left (#70): readings in `platform_budget`, the tightest window, stale marks, the one-line summary
+- `src/broker/codex-limits.ts`: reads Codex's rate limits from the Codex app's `codex app-server` (JSON-RPC, zod), every 30 min and on a task for Codex
 - `src/broker/leases.ts`: repo leases: claim at SessionStart, keep while active, lapse after 2 h idle; contention DM with Break; broken notice on the next prompt (#31)
 - `src/broker/task-slack.ts`: tasks in Slack: approval DM with Approve/Cancel, reminder and expiry, task threads in `#agents`, mirrored moves, stuck and unclaimed flags with Cancel/Release DMs (#61)
 - `src/broker/tasks.ts`: Phase 3 task rules: create, list, claim and update; targets, hops, loops, caps, secrets, visibility, roles (#59)

@@ -2,6 +2,7 @@ import type { Platform } from '../shared/platform.ts';
 import { postStyle } from '../shared/platform.ts';
 import { escapeSlackText } from '../shared/slack-text.ts';
 import type { TaskState } from '../shared/task-states.ts';
+import { headroomLine, shortTime, type Headroom } from './budget.ts';
 import { errorMessage, type Logger } from './log.ts';
 import type { MessageEditor } from './questions.ts';
 import { AGENT_CARDS } from './service.ts';
@@ -63,6 +64,13 @@ export interface TaskEvents {
   messaged(task: TaskRecord, message: TaskMessageRecord): void;
 }
 
+/** What the approval DM needs from the quota readings (#70). */
+export interface TaskBudget {
+  headroom(platform: Platform): Headroom;
+  /** A fresh reading where the broker can make one; true when it got one. */
+  refresh(platform: Platform): Promise<boolean>;
+}
+
 const PLATFORM_NAMES: Record<Platform, string> = {
   claude: 'Claude Code',
   codex: 'Codex',
@@ -79,6 +87,7 @@ export class TaskSlack implements TaskEvents {
   private readonly now: () => Date;
   private timer: NodeJS.Timeout | undefined;
   private readonly wake: ((sessionId: string) => void) | undefined;
+  private readonly budget: TaskBudget | undefined;
 
   constructor(options: {
     store: Store;
@@ -89,8 +98,11 @@ export class TaskSlack implements TaskEvents {
     now?: () => Date;
     /** Wakes a session's held wait_for_reply when a notice arrives for it (#60). */
     wake?: (sessionId: string) => void;
+    /** The target platform's quota left, on my approval DM (#70). */
+    budget?: TaskBudget;
   }) {
     this.wake = options.wake;
+    this.budget = options.budget;
     this.store = options.store;
     this.queue = options.queue;
     this.editor = options.editor;
@@ -116,7 +128,7 @@ export class TaskSlack implements TaskEvents {
   created(task: TaskRecord): void {
     this.store.transaction(() => {
       const root = this.store.enqueue({ target: FALLBACK_CHANNEL, text: threadRootText(task) });
-      const message = approvalMessage(task, this.noSessionHint(task));
+      const message = approvalMessage(task, this.noSessionHint(task), this.budgetLine(task));
       const dm = this.store.enqueue({
         target: DM_TARGET,
         text: message.text,
@@ -134,6 +146,7 @@ export class TaskSlack implements TaskEvents {
       );
     });
     this.kickAfterCommit();
+    this.refreshBudget(task);
   }
 
   /** A state change, mirrored into the task's thread (and the holder's thread when it claims). */
@@ -480,10 +493,47 @@ export class TaskSlack implements TaskEvents {
     return `:warning: No ${app} session in \`${task.targetProject}\` was seen in 2 hours. ${start}`;
   }
 
+  /** The target platform's quota left, for the approval DM. */
+  private budgetLine(task: TaskRecord): string | undefined {
+    if (!this.budget) return undefined;
+    return `Quota: ${headroomLine(this.budget.headroom(task.targetPlatform), shortTime)}.`;
+  }
+
+  /**
+   * Asks for a fresh reading of the target platform's quota (#70) and, if
+   * one came in while the task still waits for me, shows it on the DM.
+   */
+  private refreshBudget(task: TaskRecord): void {
+    if (!this.budget) return;
+    this.budget
+      .refresh(task.targetPlatform)
+      .then((changed) => {
+        if (!changed) return;
+        const current = this.tasks.getTask(task.id);
+        if (current?.approval !== 'pending') return;
+        this.store.transaction(() => {
+          this.showApproval(
+            current,
+            approvalMessage(current, this.noSessionHint(current), this.budgetLine(current)),
+          );
+        });
+        this.kickAfterCommit();
+      })
+      .catch((error: unknown) => {
+        this.log('warn', 'could not refresh the quota on an approval DM', {
+          task: task.id,
+          error: errorMessage(error),
+        });
+      });
+  }
+
   /** Shows the decision on the approval DM: rewrites it if still queued, or edits it in Slack. */
   private refreshApproval(task: TaskRecord): void {
+    this.showApproval(task, approvalMessage(task, undefined, undefined));
+  }
+
+  private showApproval(task: TaskRecord, message: { text: string; blocks: unknown[] }): void {
     if (task.approvalPostId === null) return;
-    const message = approvalMessage(task, undefined);
     if (this.store.updateQueuedPost(task.approvalPostId, message.text, message.blocks)) return;
     const post = this.store.getPost(task.approvalPostId);
     if (post?.state === 'sent' && post.slackChannelId && post.slackTs) {
@@ -595,6 +645,7 @@ function moveLine(task: TaskRecord, from: TaskState, by: string, given?: string)
 export function approvalMessage(
   task: TaskRecord,
   hint: string | undefined,
+  budget: string | undefined,
 ): { text: string; blocks: unknown[] } {
   const head =
     `:inbox_tray: Task \`${task.id}\` from \`${task.createdBy}\` to \`${targetName(task)}\`` +
@@ -612,6 +663,7 @@ export function approvalMessage(
       `Approve delivers it to the target; it doesn't mean you endorse it. ` +
         `No answer by ${localTime(task.approvalExpiresAt).slice(3)}: it expires.`,
       ...(hint ? [hint] : []),
+      ...(budget ? [budget] : []),
     ].join('\n');
     return {
       text: fallback,

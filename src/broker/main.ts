@@ -5,6 +5,12 @@
 import path from 'node:path';
 import { defaultDataDir, loadBrokerConfig, type BrokerConfig } from '../shared/config.ts';
 import { startHttpServer, type RunningHttpServer } from './http.ts';
+import { Budget } from './budget.ts';
+import {
+  CodexBudgetPoller,
+  createCodexLimitsReader,
+  type CodexLimitsReader,
+} from './codex-limits.ts';
 import { Digest } from './digest.ts';
 import { createGitHubApi, type GitHubApi } from './github.ts';
 import { HeldCalls } from './held-calls.ts';
@@ -79,6 +85,13 @@ export interface BrokerDeps {
   queueOptions?: Partial<ConstructorParameters<typeof PostQueue>[3]>;
   /** How often held approval DMs are checked (tests shorten it). */
   heldPingTickMs?: number;
+  /**
+   * Reads Codex's quota left (#70). Unset: not read (tests); the process
+   * entry point passes the real reader.
+   */
+  codexLimits?: CodexLimitsReader;
+  /** How often Codex's quota is read (tests shorten it). */
+  codexLimitsIntervalMs?: number;
   /** Daily digest settings (tests); `null` turns the scheduler off. */
   digest?: {
     timeZone?: string;
@@ -105,6 +118,12 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
   const service = new BusService(store, queue, undefined, directory);
   const notifier = new Notifier();
   const heldCalls = new HeldCalls();
+  // Each platform's quota left (#70), on agent cards and approval DMs.
+  const budget = new Budget(store, service.clock);
+  service.useBudget(budget);
+  const codexPoller = deps.codexLimits
+    ? new CodexBudgetPoller({ budget, reader: deps.codexLimits, log, now: service.clock })
+    : undefined;
   /**
    * Edits a message the bot sent (a question, task, flag or lease DM's
    * outcome) through the outbox, so it's retried and survives a restart
@@ -134,6 +153,11 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     humanUserId: config.slack.userId,
     log,
     wake: (sessionId) => notifier.notify(sessionId),
+    budget: {
+      headroom: (platform) => budget.headroom(platform),
+      refresh: (platform) =>
+        platform === 'codex' && codexPoller ? codexPoller.refresh() : Promise.resolve(false),
+    },
   });
   const tasks = new TaskService(store, service, undefined, taskSlack, (sessionId) =>
     notifier.notify(sessionId),
@@ -259,6 +283,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
       })
     : undefined;
   watchdog?.start(deps.watchdog?.tickMs);
+  codexPoller?.start(deps.codexLimitsIntervalMs);
   log('info', 'agent-bus broker listening', { url: `http://127.0.0.1:${http.port}/mcp` });
 
   const server = http;
@@ -277,6 +302,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
       clearInterval(heldPingTimer);
       digest?.stop();
       watchdog?.stop();
+      codexPoller?.stop();
       // Held calls answer "pending" before their connections close, so an
       // agent isn't left waiting out its tool timeout (it calls
       // wait_for_reply again once the broker is back).
@@ -329,6 +355,7 @@ if (import.meta.main) {
     });
     running.broker = await startBroker(config, {
       log,
+      codexLimits: createCodexLimitsReader(),
       onSlackStuck: () => {
         shutdown('Slack link stuck', 1);
       },

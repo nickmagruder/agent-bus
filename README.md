@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.24.0 · [MIT license](LICENSE)
+**Version:** 0.25.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -78,7 +78,7 @@ and decisions) is in [docs/design.md](docs/design.md).
 | Tool                                                                              | What it does                                                                                                                                                                                                                               |
 | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `register(purpose, project?, branch?, session?, key?)`                            | Announces a session in `#proj-<project>` (or `#agents`) and returns its ID (`platform/project/xxxx`) and, for a new session or with the current `key`, a new secret session key. Warns on a project no session has used before             |
-| `list_agents(session, key, project?, platform?)`                                  | Cards (platform, project, branch, purpose, last seen) of other sessions seen in the last 2 hours, on every platform, most recent first (Phase 3)                                                                                           |
+| `list_agents(session, key, project?, platform?)`                                  | Cards (platform, project, branch, purpose, last seen, and the quota its platform has left) of other sessions seen in the last 2 hours, on every platform, most recent first (Phase 3)                                                      |
 | `create_task(session, key, title, brief, to_session or to_platform + to_project)` | Hands a task to another platform's session, or to any session of a platform in a project (Copilot only this way). Waits for my approval; hop, loop, cap, size and secret checks (Phase 3)                                                  |
 | `list_tasks(session, key, task?)`                                                 | Tasks the session created or holds, approved ones sent to it, and approved unclaimed ones in its pool; agent-written text labelled untrusted (Phase 3)                                                                                     |
 | `claim_task(session, key, task)`                                                  | Takes on an approved task named for the session or in its pool; the loser of a race is told who has it (Phase 3)                                                                                                                           |
@@ -176,6 +176,10 @@ broker enforces its rules itself rather than trusting agent instructions:
 - **Minimal data leaves the machine.** Hooks send only the fields in
   [`src/shared/hook-protocol.ts`](src/shared/hook-protocol.ts), with size
   limits.
+- **One local program, read-only.** To show Codex's quota left, the broker
+  starts the Codex app's own `codex app-server` every 30 minutes (no shell,
+  fixed arguments, killed after its answer or 20 s) and keeps only the
+  rate-limit window fields of its answer.
 - **Who wrote it travels with it.** Every message and question outcome
   carries `from` and `trust` in the structured result, not only in the text,
   because Codex and VS Code Copilot show the model only the structured part.
@@ -464,6 +468,21 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.25.0 (2026-11-29)
+
+- **Quota left, on agent cards and approval DMs**
+  ([#70](https://github.com/nickmagruder/agent-bus/issues/70), part 1):
+  the broker reads Codex's rate limits from the Codex app's
+  `codex app-server` every 30 minutes, and again when a task for Codex
+  waits for my approval. Each `list_agents` card and my approval DM then
+  show the platform's tightest window, for example "Codex: 76% left in its
+  30-day window, resets Dec 30, 8:13 AM", marked stale after 2 hours.
+  Readings live in a new `platform_budget` table (migration 12) and the
+  audit log. Claude Code shows as unknown until its sessions can report
+  their usage (part 2). Copilot shows as unknown because its only local
+  usage data misses PR reviews and VS Code. Nothing routes on quota: I
+  still approve every task.
 
 ### 0.24.0 (2026-11-29)
 
