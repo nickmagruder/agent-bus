@@ -452,6 +452,35 @@ describe('MCP tools end to end', () => {
       await client.close();
     });
 
+    it('treats an empty key as no key on every Phase 1-2 tool, never as a refusal', async () => {
+      const client = await connect('codex');
+      const { session } = await keyed(client);
+      const calls = [
+        { name: 'notify_human', arguments: { session, text: 'Done', urgency: 'fyi', key: '' } },
+        { name: 'check_inbox', arguments: { session, key: '' } },
+        { name: 'wait_for_reply', arguments: { session, key: '', timeout_seconds: 1 } },
+        { name: 'register', arguments: { purpose: 'Key notice', session, key: '' } },
+      ];
+      for (const call of calls) {
+        const result = await client.callTool(call);
+        expect(result.isError, call.name).toBeFalsy();
+        expect(text(result), call.name).toContain(NOTICE);
+      }
+      const [asked] = await Promise.all([
+        client.callTool({ name: 'ask_human', arguments: { ...askArgs(session), key: '' } }),
+        answerWhenHeld(session, 0),
+      ]);
+      expect(keyNotice(asked)).toMatchObject(brokerNotice);
+      // A task still needs a real key.
+      const task = await client.callTool({
+        name: 'wait_for_reply',
+        arguments: { session, key: '', task: 't-000000', timeout_seconds: 1 },
+      });
+      expect(task.isError).toBe(true);
+      expect(text(task)).toContain('needs your session key');
+      await client.close();
+    });
+
     it('ask_human: the notice without a key, none with it, and a wrong key asks nothing', async () => {
       const client = await connect('codex');
       const { session, key } = await keyed(client);

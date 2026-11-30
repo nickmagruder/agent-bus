@@ -414,8 +414,10 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
         key: keyArg.optional().describe('Your secret session key: also returns task items.'),
       },
     },
-    async ({ session, key }) =>
+    async ({ session, key: givenKey }) =>
       run(() => {
+        // An empty key is no key, as on the other Phase 1-2 tools (#66).
+        const key = givenKey || undefined;
         const keyless = (rejected: boolean) => {
           // A rejected key was audited as one; no key is audited as keyless (#66).
           const owned = rejected
@@ -550,8 +552,10 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
           .describe('How long to wait at most (default and maximum: the hold limit).'),
       },
     },
-    async ({ session, question_id, key, task, timeout_seconds }, extra) =>
+    async ({ session, question_id, key: givenKey, task, timeout_seconds }, extra) =>
       runAsync(async () => {
+        // An empty key is no key, as on the other Phase 1-2 tools (#66).
+        const key = givenKey || undefined;
         const ms =
           timeout_seconds === undefined ? holdMs : Math.min(timeout_seconds * 1000, holdMs);
         if (question_id && task !== undefined) {
