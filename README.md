@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.26.0 · [MIT license](LICENSE)
+**Version:** 0.26.1 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -470,6 +470,17 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.26.1 (2026-11-30)
+
+- **Tests no longer time out under a loaded run**
+  ([#123](https://github.com/nickmagruder/agent-bus/issues/123)): the store
+  migration tests built each old database statement by statement, a sync
+  per `CREATE` on Windows, so they ran past Vitest's 5 s limit when the
+  machine was busy. They now build it in one transaction (about 20 ms
+  instead of up to 490 ms) and check the same things. The Codex app-server
+  error test, which started five processes in one test, is now one test
+  per case. Test-only; nothing in the broker changed.
 
 ### 0.26.0 (2026-11-29)
 

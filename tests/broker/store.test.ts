@@ -24,12 +24,17 @@ afterEach(() => {
  */
 function oldDatabase(file: string, version: number, seed: string): void {
   const db = new DatabaseSync(file);
-  db.exec('BEGIN');
-  for (const migration of MIGRATIONS.slice(0, version)) db.exec(migration);
-  db.exec(`PRAGMA user_version = ${version}`);
-  db.exec(seed);
-  db.exec('COMMIT');
-  db.close();
+  try {
+    db.exec('BEGIN');
+    for (const migration of MIGRATIONS.slice(0, version)) db.exec(migration);
+    db.exec(`PRAGMA user_version = ${version}`);
+    db.exec(seed);
+    db.exec('COMMIT');
+  } finally {
+    // Closing with the transaction open rolls it back and frees the file,
+    // so a failing statement surfaces instead of a locked-file error.
+    db.close();
+  }
 }
 
 describe('Store migrations', () => {
