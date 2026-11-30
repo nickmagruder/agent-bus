@@ -16,6 +16,27 @@ afterEach(() => {
   for (const store of open.splice(0)) store.close();
 });
 
+/**
+ * A database file at an old schema version, built in one transaction. Run
+ * statement by statement, each CREATE is its own transaction with its own
+ * journal file and sync: 120-490 ms per file on Windows, and several
+ * seconds under a loaded full run, past the test timeout.
+ */
+function oldDatabase(file: string, version: number, seed: string): void {
+  const db = new DatabaseSync(file);
+  try {
+    db.exec('BEGIN');
+    for (const migration of MIGRATIONS.slice(0, version)) db.exec(migration);
+    db.exec(`PRAGMA user_version = ${version}`);
+    db.exec(seed);
+    db.exec('COMMIT');
+  } finally {
+    // Closing with the transaction open rolls it back and frees the file,
+    // so a failing statement surfaces instead of a locked-file error.
+    db.close();
+  }
+}
+
 describe('Store migrations', () => {
   it('creates the schema at the current version', () => {
     expect(memoryStore().schemaVersion).toBe(SCHEMA_VERSION);
@@ -25,14 +46,12 @@ describe('Store migrations', () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'agent-bus-store-'));
     try {
       const file = path.join(dir, 'bus.db');
-      const v1 = new DatabaseSync(file);
-      v1.exec(MIGRATIONS[0] ?? '');
-      v1.exec('PRAGMA user_version = 1');
-      v1.exec(
+      oldDatabase(
+        file,
+        1,
         `INSERT INTO sessions (id, platform, project, channel, created_at, last_seen_at)
          VALUES ('claude/x/abcd', 'claude', 'x', 'proj-x', '2026-11-17T10:00:00.000Z', '2026-11-17T10:00:00.000Z')`,
       );
-      v1.close();
 
       const store = new Store(file);
       expect(store.schemaVersion).toBe(SCHEMA_VERSION);
@@ -69,13 +88,11 @@ describe('Store migrations', () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'agent-bus-store-'));
     try {
       const file = path.join(dir, 'bus.db');
-      const old = new DatabaseSync(file);
-      for (const migration of MIGRATIONS.slice(0, from)) old.exec(migration);
-      old.exec(`PRAGMA user_version = ${from}`);
-      old.exec(
+      oldDatabase(
+        file,
+        from,
         "INSERT INTO outbox (target, text, created_at) VALUES ('agents', 'hi', '2026-11-18T10:00:00.000Z')",
       );
-      old.close();
 
       const store = new Store(file);
       expect(store.schemaVersion).toBe(SCHEMA_VERSION);
