@@ -35,7 +35,9 @@ beforeAll(async () => {
   );
 });
 
-const HOLD_MS = 400;
+// Long enough that a loaded run can't let the hold lapse before a test that
+// answers during it has seen the call start holding (#96).
+const HOLD_MS = 1_000;
 
 afterAll(async () => {
   await broker.stop();
@@ -168,6 +170,15 @@ describe('MCP tools end to end', () => {
     return (result.structuredContent as { session: string }).session;
   }
 
+  // Answers the session's open question once ask_human is holding for it,
+  // instead of after a fixed delay that a loaded run can overtake (#96).
+  async function answerWhenHeld(session: string, optionIndex: number): Promise<void> {
+    await expect.poll(() => broker.notifier.waiting(session), { interval: 5 }).toBe(1);
+    const [open] = broker.store.openQuestions(session);
+    if (!open) throw new Error('ask_human is holding but no question is open');
+    expect(broker.questions.answerByButton(open.id, optionIndex, USER_ID)).toBe('answered');
+  }
+
   const askArgs = (session: string) => ({
     session,
     question: 'Ship it?',
@@ -200,11 +211,10 @@ describe('MCP tools end to end', () => {
   it('ask_human returns the answer when it comes during the hold', async () => {
     const client = await connect('codex');
     const session = await registered(client);
-    setTimeout(() => {
-      const [open] = broker.store.openQuestions(session);
-      if (open) broker.questions.answerByButton(open.id, 1, USER_ID);
-    }, 50);
-    const asked = await client.callTool({ name: 'ask_human', arguments: askArgs(session) });
+    const [asked] = await Promise.all([
+      client.callTool({ name: 'ask_human', arguments: askArgs(session) }),
+      answerWhenHeld(session, 1),
+    ]);
     expect(asked.structuredContent).toMatchObject({ state: 'answered', answer: 'No' });
     await client.close();
   });
@@ -484,11 +494,10 @@ describe('MCP tools end to end', () => {
     it('labels an ask_human answered during its hold, with the note', async () => {
       const client = await connect('copilot');
       const session = await registered(client);
-      setTimeout(() => {
-        const [open] = broker.store.openQuestions(session);
-        if (open) broker.questions.answerByButton(open.id, 1, USER_ID);
-      }, 50);
-      const asked = await client.callTool({ name: 'ask_human', arguments: askArgs(session) });
+      const [asked] = await Promise.all([
+        client.callTool({ name: 'ask_human', arguments: askArgs(session) }),
+        answerWhenHeld(session, 1),
+      ]);
       expect(asked.structuredContent).toMatchObject({
         state: 'answered',
         answer: 'No',
