@@ -215,6 +215,17 @@ Decided with Nick before building (all as recommended):
   behaviour until #66) and returns none, so a same-platform session can't
   take another's key. A session that lost its key registers a new session.
 
+**Phase 1–2 tools ([#66](https://github.com/nickmagruder/agent-bus/issues/66), 0.24.0, 2026-11-29).**
+Decided with Nick: two PRs, and `register` on an existing session counts
+as a Phase 1–2 tool. The first PR makes `notify_human`, `ask_human`,
+`check_inbox`, `wait_for_reply` and re-`register` take an optional key
+(`requireSessionKeyOptional` in the service): a given key must be current,
+and a call without one works but is audited as `session.keyless` with its
+action, and its result carries a broker-labelled key notice. The second PR
+makes the key required once the audit shows no keyless calls for a few
+days; until then #66 stays open. `check_inbox` with a stale key still
+returns my replies (and says the key was rejected), as before.
+
 Shape: `abk_` plus 32 random bytes (base64url); SHA-256 in `sessions.key_hash`
 (migration 7), compared in constant time, and kept out of `SessionRecord`.
 `requireKeyedSession` checks session, platform, then key, and audits

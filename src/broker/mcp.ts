@@ -52,6 +52,14 @@ const sessionArg = z
 /** A session's secret key (#65): `abk_` and 43 base64url characters. */
 const keyArg = z.string().max(64);
 
+/** The key on a Phase 1-2 tool: optional until #66 makes it required. */
+const transitionKeyArg = keyArg
+  .optional()
+  .describe(
+    'Your secret session key, from your startup context or register. Pass it: ' +
+      'agent-bus will soon refuse this tool without it.',
+  );
+
 /**
  * Who an item came from, in the structured result itself. Codex and VS Code
  * Copilot pass only `structuredContent` to the model when it's present and
@@ -117,7 +125,8 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
         key: keyArg
           .optional()
           .describe(
-            "With `session`: the session's current secret key, to get a new one. Leave out otherwise.",
+            "With `session`: the session's current secret key (gets a new one; agent-bus will soon " +
+              'require it). Leave out when registering a new session.',
           ),
       },
     },
@@ -129,7 +138,7 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
           ? ` Your secret session key is ${result.key}: pass it as \`key\` to agent-bus tools ` +
             'that ask for one, and never post, share or write it anywhere else. It replaces any earlier key.'
           : '';
-        return {
+        return withKeyNotice(session === undefined || key, {
           content: [
             {
               type: 'text',
@@ -147,7 +156,7 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
               ? 'Pass `session` to every agent-bus tool, and `key` to those that ask for it. Keep the key secret.'
               : 'Pass this as `session` to every agent-bus tool.',
           },
-        };
+        });
       }),
   );
 
@@ -376,13 +385,16 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
           .max(3000)
           .describe('Self-contained: project, what you are doing, and what you need.'),
         urgency: z.enum(URGENCIES).default('normal'),
+        key: transitionKeyArg,
       },
     },
-    async ({ session, text, urgency }) =>
+    async ({ session, text, urgency, key }) =>
       run(() => {
-        const { route } = service.notify({ platform, session, text, urgency });
+        const { route } = service.notify({ platform, session, text, urgency, key });
         const where = { dm: 'DM to Nick', thread: 'session thread', digest: 'daily digest' }[route];
-        return { content: [{ type: 'text', text: `Queued for the ${where}.` }] };
+        return withKeyNotice(key, {
+          content: [{ type: 'text', text: `Queued for the ${where}.` }],
+        });
       }),
   );
 
@@ -405,9 +417,18 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
     async ({ session, key }) =>
       run(() => {
         const keyless = (rejected: boolean) => {
-          const owned = service.requireSession(platform, session, 'check_inbox');
+          // A rejected key was audited as one; no key is audited as keyless (#66).
+          const owned = rejected
+            ? service.requireSession(platform, session, 'check_inbox')
+            : service.requireSessionKeyOptional(platform, session, undefined, 'check_inbox');
           const waiting = deps.taskInbox.countWaiting(owned.id);
-          return inboxResult(inbox.take(owned, 'check_inbox'), undefined, waiting, rejected);
+          const result = inboxResult(
+            inbox.take(owned, 'check_inbox'),
+            undefined,
+            waiting,
+            rejected,
+          );
+          return rejected ? result : withKeyNotice(undefined, result);
         };
         if (key === undefined) return keyless(false);
         let owned;
@@ -472,9 +493,10 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
           .describe(
             `When the question expires (default ${QUESTION_LIMITS.defaultTimeoutMinutes}).`,
           ),
+        key: transitionKeyArg,
       },
     },
-    async ({ session, question, options, default_action, timeout_minutes }, extra) =>
+    async ({ session, question, options, default_action, timeout_minutes, key }, extra) =>
       runAsync(async () => {
         const asked = service.ask({
           platform,
@@ -483,6 +505,7 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
           options,
           defaultAnswer: default_action,
           timeoutMinutes: timeout_minutes,
+          key,
         });
         const outcome = await hold(
           asked.sessionId,
@@ -491,7 +514,7 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
           () => questions.takeOutcome(asked.id, 'ask_human'),
           (taken) => questions.untakeOutcome(taken, 'ask_human'),
         );
-        return outcome ? questionResult(outcome) : pendingResult(asked);
+        return withKeyNotice(key, outcome ? questionResult(outcome) : pendingResult(asked));
       }),
   );
 
@@ -507,7 +530,12 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
       inputSchema: {
         session: sessionArg,
         question_id: z.string().max(20).optional().describe('From ask_human, e.g. "q-3f2a1b".'),
-        key: keyArg.optional().describe('Your secret session key: also waits for task items.'),
+        key: keyArg
+          .optional()
+          .describe(
+            'Your secret session key: also waits for task items. Pass it: agent-bus will soon ' +
+              'refuse this tool without it.',
+          ),
         task: z
           .string()
           .max(20)
@@ -530,7 +558,7 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
           throw new BusError('bad_state', 'Wait for a question_id or a task, not both.');
         }
         if (question_id) {
-          const asked = service.requireQuestion(platform, session, question_id);
+          const asked = service.requireQuestion(platform, session, question_id, key);
           const outcome = await hold(
             asked.sessionId,
             extra,
@@ -538,7 +566,7 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
             () => questions.takeOutcome(asked.id, 'wait_for_reply'),
             (taken) => questions.untakeOutcome(taken, 'wait_for_reply'),
           );
-          return outcome ? questionResult(outcome) : pendingResult(asked);
+          return withKeyNotice(key, outcome ? questionResult(outcome) : pendingResult(asked));
         }
         if (task !== undefined || key !== undefined) {
           const owned = service.requireKeyedSession(platform, session, key, 'wait_for_reply');
@@ -574,7 +602,12 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
           }
           return pendingWait();
         }
-        const owned = service.requireSession(platform, session, 'wait_for_reply');
+        const owned = service.requireSessionKeyOptional(
+          platform,
+          session,
+          undefined,
+          'wait_for_reply',
+        );
         const taken = await hold(
           owned.id,
           extra,
@@ -585,8 +618,7 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
           },
           (result) => inbox.untake(owned, result, 'wait_for_reply'),
         );
-        if (taken) return inboxResult(taken);
-        return pendingWait();
+        return withKeyNotice(undefined, taken ? inboxResult(taken) : pendingWait());
       }),
   );
 
@@ -739,6 +771,31 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
 }
 
 /** Adds the broker's broken-lease notice (#102) to a check_inbox result, if any. */
+/** What a keyless Phase 1-2 call is told, until #66 makes the key required. */
+const KEY_NOTICE =
+  'No session key given. Pass your secret session key as `key` (from your startup context, ' +
+  'or the register result): agent-bus will soon refuse this call without it.';
+
+/**
+ * Adds the key notice to a result when the call came without a key (#66).
+ * `key` is the key given, or `true` where none is needed (a new register).
+ * Some clients read only `structuredContent` when there is one (#64), so
+ * the notice goes there too; a text-only result stays text-only.
+ */
+function withKeyNotice(key: string | true | undefined, result: CallToolResult): CallToolResult {
+  if (key) return result;
+  const content = [...result.content, { type: 'text' as const, text: KEY_NOTICE }];
+  if (!result.structuredContent) return { ...result, content };
+  return {
+    ...result,
+    content,
+    structuredContent: {
+      ...result.structuredContent,
+      keyNotice: { text: KEY_NOTICE, from: FROM.broker, trust: TRUST.broker },
+    },
+  };
+}
+
 function withLeaseNotice(result: CallToolResult, notice: string | undefined): CallToolResult {
   if (!notice) return result;
   return {

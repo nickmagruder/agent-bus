@@ -282,7 +282,7 @@ describe('MCP tools end to end', () => {
       name: 'register',
       arguments: { purpose: 'Inbox test', project: 'clankers' },
     });
-    const { session } = registered.structuredContent as { session: string };
+    const { session, key } = registered.structuredContent as { session: string; key: string };
     await broker.queue.idle();
     const root = slack.posts.find((p) => p.text.includes(session));
     if (!root) throw new Error('no thread root');
@@ -303,11 +303,11 @@ describe('MCP tools end to end', () => {
     expect(stolen.isError).toBe(true);
     await copilot.close();
 
-    const first = await client.callTool({ name: 'check_inbox', arguments: { session } });
+    const first = await client.callTool({ name: 'check_inbox', arguments: { session, key } });
     expect(text(first)).toContain('1 message from Nick');
     expect(text(first)).toContain('Use the *second* option & ship it');
     expect(first.structuredContent).toMatchObject({ remaining: 0 });
-    const second = await client.callTool({ name: 'check_inbox', arguments: { session } });
+    const second = await client.callTool({ name: 'check_inbox', arguments: { session, key } });
     expect(text(second)).toBe('No new messages from Nick.');
     await client.close();
 
@@ -374,6 +374,131 @@ describe('MCP tools end to end', () => {
     });
     expect(result.isError).toBe(true);
     await client.close();
+  });
+
+  describe('the session key on Phase 1-2 tools (#66)', () => {
+    const NOTICE = 'No session key given';
+
+    async function keyed(client: Client): Promise<{ session: string; key: string }> {
+      const result = await client.callTool({
+        name: 'register',
+        arguments: { purpose: 'Key notice', project: 'clankers' },
+      });
+      return result.structuredContent as { session: string; key: string };
+    }
+
+    function keyNotice(result: Awaited<ReturnType<Client['callTool']>>): unknown {
+      return (result.structuredContent as { keyNotice?: unknown } | undefined)?.keyNotice;
+    }
+
+    const brokerNotice = { from: 'agent-bus', trust: 'agent-bus' };
+
+    it('register: a new session gets no notice; re-registering without the key does', async () => {
+      const client = await connect('codex');
+      const created = await client.callTool({
+        name: 'register',
+        arguments: { purpose: 'Key notice', project: 'clankers' },
+      });
+      expect(text(created)).not.toContain(NOTICE);
+      expect(keyNotice(created)).toBeUndefined();
+      const { session } = created.structuredContent as { session: string };
+      const again = await client.callTool({
+        name: 'register',
+        arguments: { purpose: 'Key notice', session },
+      });
+      expect(text(again)).toContain(NOTICE);
+      expect(keyNotice(again)).toMatchObject(brokerNotice);
+      await client.close();
+    });
+
+    it('notify_human: the notice stays in the text (text-only result), and a wrong key is refused', async () => {
+      const client = await connect('codex');
+      const { session, key } = await keyed(client);
+      const withKey = await client.callTool({
+        name: 'notify_human',
+        arguments: { session, text: 'Done', urgency: 'fyi', key },
+      });
+      expect(text(withKey)).not.toContain(NOTICE);
+      const without = await client.callTool({
+        name: 'notify_human',
+        arguments: { session, text: 'Done', urgency: 'fyi' },
+      });
+      expect(text(without)).toContain('Queued for the daily digest.');
+      expect(text(without)).toContain(NOTICE);
+      expect(without.structuredContent).toBeUndefined();
+      const wrong = await client.callTool({
+        name: 'notify_human',
+        arguments: { session, text: 'Done', urgency: 'fyi', key: `abk_${'x'.repeat(43)}` },
+      });
+      expect(wrong.isError).toBe(true);
+      expect(text(wrong)).toContain("isn't the current key");
+      await client.close();
+    });
+
+    it('check_inbox: the notice without a key, none with it or with a rejected one', async () => {
+      const client = await connect('codex');
+      const { session, key } = await keyed(client);
+      const without = await client.callTool({ name: 'check_inbox', arguments: { session } });
+      expect(text(without)).toContain(NOTICE);
+      expect(keyNotice(without)).toMatchObject(brokerNotice);
+      const withKey = await client.callTool({ name: 'check_inbox', arguments: { session, key } });
+      expect(keyNotice(withKey)).toBeUndefined();
+      const rejected = await client.callTool({
+        name: 'check_inbox',
+        arguments: { session, key: `abk_${'x'.repeat(43)}` },
+      });
+      expect(rejected.structuredContent).toMatchObject({ keyRejected: true });
+      expect(keyNotice(rejected)).toBeUndefined();
+      await client.close();
+    });
+
+    it('ask_human: the notice without a key, none with it, and a wrong key asks nothing', async () => {
+      const client = await connect('codex');
+      const { session, key } = await keyed(client);
+      const [withKey] = await Promise.all([
+        client.callTool({ name: 'ask_human', arguments: { ...askArgs(session), key } }),
+        answerWhenHeld(session, 0),
+      ]);
+      expect(withKey.structuredContent).toMatchObject({ state: 'answered' });
+      expect(keyNotice(withKey)).toBeUndefined();
+      const [without] = await Promise.all([
+        client.callTool({ name: 'ask_human', arguments: askArgs(session) }),
+        answerWhenHeld(session, 0),
+      ]);
+      expect(without.structuredContent).toMatchObject({ state: 'answered' });
+      expect(keyNotice(without)).toMatchObject(brokerNotice);
+      const wrong = await client.callTool({
+        name: 'ask_human',
+        arguments: { ...askArgs(session), key: `abk_${'x'.repeat(43)}` },
+      });
+      expect(wrong.isError).toBe(true);
+      expect(broker.store.openQuestions(session)).toEqual([]);
+      await client.close();
+    });
+
+    it('wait_for_reply: the notice on a keyless wait, and a wrong key on a question is refused', async () => {
+      const client = await connect('codex');
+      const { session, key } = await keyed(client);
+      const idle = await client.callTool({
+        name: 'wait_for_reply',
+        arguments: { session, timeout_seconds: 1 },
+      });
+      expect(idle.structuredContent).toMatchObject({ state: 'pending' });
+      expect(keyNotice(idle)).toMatchObject(brokerNotice);
+      const wrong = await client.callTool({
+        name: 'wait_for_reply',
+        arguments: { session, question_id: 'q-000000', key: `abk_${'x'.repeat(43)}` },
+      });
+      expect(wrong.isError).toBe(true);
+      expect(text(wrong)).toContain("isn't the current key");
+      const right = await client.callTool({
+        name: 'wait_for_reply',
+        arguments: { session, question_id: 'q-000000', key },
+      });
+      // Past the key check: refused for the question, not the key.
+      expect(text(right)).toContain('Unknown question');
+      await client.close();
+    });
   });
 
   describe('who wrote it, inside structuredContent (#64)', () => {
