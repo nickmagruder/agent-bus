@@ -78,7 +78,7 @@ into tracked files.
 - `docs/phase-1.md`: Phase 1 plan, decisions, checklist and build notes
 - `src/broker/main.ts`: broker entry (`npm run broker`); wires store, Slack, queue, HTTP
 - `src/broker/service.ts`: register/notify/hook rules, routing, ownership checks, caps and throttles
-- `src/broker/mcp.ts`: MCP tools (`register`, `notify_human`, `check_inbox`, `ask_human`, `wait_for_reply`, `list_agents`, `create_task`, `list_tasks`, `claim_task`, `update_task`, `send_message`)
+- `src/broker/mcp.ts`: MCP tools (`register`, `notify_human`, `check_inbox`, `ask_human`, `wait_for_reply`, `list_agents`, `report_usage`, `create_task`, `list_tasks`, `claim_task`, `update_task`, `send_message`, `claim_lease`, `release_lease`)
 - `src/broker/inbox.ts`: my Slack replies → session inboxes, or both sides of a task when in its thread (sender gating, routing, reactions, DM hint)
 - `src/broker/slack/inbound.ts`: Bolt `message` listener feeding the inbox; question and task (Approve/Cancel) button handlers
 - `src/broker/digest.ts`: daily digest in `#agents` (questions, tasks, merged PRs, `fyi` items, sessions seen; catch-up at start)

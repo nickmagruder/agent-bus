@@ -69,8 +69,16 @@ export class Budget {
     this.now = now;
   }
 
-  /** Replaces the platform's reading with these windows, and audits it. */
-  record(platform: Platform, source: BudgetSource, windows: readonly BudgetWindow[]): void {
+  /**
+   * Replaces the platform's reading with these windows, and audits it.
+   * `sessionId`: the session that reported it, for a self-reported reading.
+   */
+  record(
+    platform: Platform,
+    source: BudgetSource,
+    windows: readonly BudgetWindow[],
+    sessionId?: string,
+  ): void {
     // One row per window name: two windows with the same name (e.g. Codex's
     // two slots with the same length) keep the more used one.
     const byName = new Map<string, BudgetWindow>();
@@ -101,6 +109,7 @@ export class Budget {
       this.store.appendEvent({
         kind: 'budget.reading',
         platform,
+        sessionId: sessionId ?? null,
         data: {
           source,
           windows: kept.map((w) => ({
@@ -111,6 +120,12 @@ export class Budget {
         },
       });
     });
+  }
+
+  /** Whether a session has made `limit` readings in the last hour (the `report_usage` cap). */
+  reportsSince(sessionId: string, limit: number): boolean {
+    const since = new Date(this.now().getTime() - 60 * 60_000);
+    return this.store.countEvents({ kind: 'budget.reading', since, sessionId }) >= limit;
   }
 
   /**

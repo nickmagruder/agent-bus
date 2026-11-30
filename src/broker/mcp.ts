@@ -4,7 +4,7 @@ import {
   type CallToolResult,
 } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { headroomLine } from './budget.ts';
+import { headroomLine, type Budget } from './budget.ts';
 import { PLATFORMS, type Platform } from '../shared/platform.ts';
 import { TASK_STATES } from '../shared/task-states.ts';
 import { HeldCalls } from './held-calls.ts';
@@ -24,7 +24,7 @@ import {
 import type { TaskNotice, TaskRecord } from './task-store.ts';
 import { TASK_LIMITS, type TaskService, type TaskTarget } from './tasks.ts';
 
-export const SERVER_INFO = { name: 'agent-bus', version: '0.19.2' } as const;
+export const SERVER_INFO = { name: 'agent-bus', version: '0.26.0' } as const;
 
 export interface McpDeps {
   service: BusService;
@@ -41,7 +41,33 @@ export interface McpDeps {
   taskInbox: TaskInbox;
   /** Repo leases (#31); none leased when not given. */
   leases?: Leases | undefined;
+  /** Each platform's quota left (#70); `report_usage` refuses without it. */
+  budget?: Budget | undefined;
 }
+
+/** `report_usage` limits (#70). */
+export const USAGE_REPORT = {
+  /** Reports per session per hour. */
+  perSessionPerHour: 12,
+  maxWindows: 6,
+  labelChars: 40,
+} as const;
+
+const usageWindowArg = z.object({
+  label: z
+    .string()
+    .trim()
+    .min(1)
+    .max(USAGE_REPORT.labelChars)
+    // Plain text: it's shown in Slack and on other agents' cards.
+    .regex(/^[^\r\n\t<>&*_`~|]+$/, 'plain text only')
+    .describe('The window as get_usage names it, e.g. "5-hour limit" or "Weekly · all models".'),
+  percent_used: z.number().min(0).max(100).describe('Percent of the window used, 0-100.'),
+  resets_at: z.iso
+    .datetime({ offset: true })
+    .optional()
+    .describe('When the window resets (ISO 8601), as get_usage gives it.'),
+});
 
 const sessionArg = z
   .string()
@@ -187,6 +213,61 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
         return {
           content: [{ type: 'text', text: agentsText(agents) }],
           structuredContent: { agents, note: AGENTS_NOTE },
+        };
+      }),
+  );
+
+  server.registerTool(
+    'report_usage',
+    {
+      title: "Report your platform's quota left",
+      description:
+        'Claude Code only: report your plan limits so other agents and Nick can see how much room ' +
+        'Claude Code has when handing off work. Read them with your get_usage tool (the plan windows: ' +
+        'label, percentUsed, resetsAt) and pass each window here. Call it when you register and before ' +
+        'create_task or claim_task. Shown as self-reported. Needs your session key.',
+      inputSchema: {
+        session: sessionArg,
+        key: keyArg.optional().describe('Your secret session key. Required.'),
+        windows: z.array(usageWindowArg).min(1).max(USAGE_REPORT.maxWindows),
+      },
+    },
+    async ({ session, key, windows }) =>
+      run(() => {
+        const caller = service.requireKeyedSession(platform, session, key, 'report_usage');
+        if (platform !== 'claude') {
+          throw new BusError(
+            'not_allowed',
+            platform === 'codex'
+              ? "agent-bus reads Codex's quota itself: no need to report it."
+              : "Copilot's quota isn't tracked yet (#121): no need to report it.",
+          );
+        }
+        const budget = deps.budget;
+        if (!budget) throw new BusError('not_allowed', 'Quota tracking is off in this broker.');
+        if (budget.reportsSince(caller.id, USAGE_REPORT.perSessionPerHour)) {
+          throw new BusError('rate_limited', 'Too many usage reports this hour; try again later.');
+        }
+        budget.record(
+          'claude',
+          'self-reported',
+          windows.map((w) => ({
+            window: w.label.replace(/\s+limit$/i, ''),
+            usedPercent: w.percent_used,
+            windowMinutes: null,
+            resetsAt: w.resets_at ? new Date(w.resets_at).toISOString() : null,
+          })),
+          caller.id,
+        );
+        const line = headroomLine(budget.headroom('claude'), (iso) => iso);
+        return {
+          content: [{ type: 'text', text: `Recorded. ${line}.` }],
+          structuredContent: {
+            recorded: true,
+            headroom: budget.headroom('claude'),
+            from: FROM.broker,
+            trust: TRUST.broker,
+          },
         };
       }),
   );

@@ -798,6 +798,19 @@ Built (`src/broker/budget.ts`, `src/broker/codex-limits.ts`):
 - **No routing on it (D2):** nothing chooses a target by quota. I approve
   every task anyway.
 
+**Claude Code ([#70](https://github.com/nickmagruder/agent-bus/issues/70) part 2, 0.26.0, 2026-11-29).**
+Nothing outside the agent can read Claude Code's plan limits, so a desktop
+session reports them: it reads `get_usage` and passes the plan windows to
+`report_usage` (keyed, Claude Code sessions only). The broker keeps the
+label (with a trailing " limit" dropped), percent used and reset time,
+labelled `self-reported`. Readings go stale after 6 hours. Labels are plain
+text (no newlines or Slack formatting characters, at most 40 characters),
+and the DM escapes the window name anyway, since it's an agent's text. A
+session may report 12 times an hour and 6 windows at a time. Codex
+sessions are refused (the broker reads Codex itself), as are Copilot ones
+(#121). clankers `agent-comms.md` tells Claude Code sessions when to
+report: at register, and before `create_task` or `claim_task`.
+
 ## Live check ([#63](https://github.com/nickmagruder/agent-bus/issues/63), 2026-11-25 to 2026-11-27)
 
 Run on the live broker (0.22.0) with Claude Code, Codex and the Copilot

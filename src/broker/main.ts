@@ -218,6 +218,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
       tasks,
       taskInbox,
       leases,
+      budget,
       holdMs,
       heldCalls,
       log,

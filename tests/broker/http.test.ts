@@ -155,6 +155,7 @@ describe('MCP tools end to end', () => {
       'notify_human',
       'register',
       'release_lease',
+      'report_usage',
       'send_message',
       'update_task',
       'wait_for_reply',
@@ -374,6 +375,125 @@ describe('MCP tools end to end', () => {
     });
     expect(result.isError).toBe(true);
     await client.close();
+  });
+
+  describe('report_usage (#70)', () => {
+    const windows = [
+      { label: '5-hour limit', percent_used: 80, resets_at: '2099-01-01T05:40:00.401Z' },
+      { label: 'Weekly · all models', percent_used: 40, resets_at: '2099-01-04T20:00:00Z' },
+    ];
+
+    async function claudeSession(client: Client): Promise<{ session: string; key: string }> {
+      const result = await client.callTool({
+        name: 'register',
+        arguments: { purpose: 'Usage', project: 'clankers' },
+      });
+      return result.structuredContent as { session: string; key: string };
+    }
+
+    it("records a Claude Code session's windows as self-reported, shown on cards", async () => {
+      const client = await connect('claude');
+      const { session, key } = await claudeSession(client);
+      const result = await client.callTool({
+        name: 'report_usage',
+        arguments: { session, key, windows },
+      });
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toMatchObject({
+        recorded: true,
+        headroom: {
+          platform: 'claude',
+          state: 'known',
+          window: '5-hour',
+          percentLeft: 20,
+          source: 'self-reported',
+          stale: false,
+        },
+        trust: 'agent-bus',
+      });
+      expect(text(result)).toContain('Claude Code: 20% left in its 5-hour window');
+      expect(text(result)).toContain('(self-reported)');
+
+      const codex = await connect('codex');
+      const other = await claudeSession(codex);
+      const cards = await codex.callTool({
+        name: 'list_agents',
+        arguments: { session: other.session, key: other.key, platform: 'claude' },
+      });
+      const agents = (cards.structuredContent as { agents: { headroom: unknown }[] }).agents;
+      expect(agents[0]?.headroom).toMatchObject({ percentLeft: 20, source: 'self-reported' });
+      await codex.close();
+      await client.close();
+    });
+
+    it('needs the key, and refuses Codex and Copilot sessions', async () => {
+      const claude = await connect('claude');
+      const mine = await claudeSession(claude);
+      const keyless = await claude.callTool({
+        name: 'report_usage',
+        arguments: { session: mine.session, windows },
+      });
+      expect(keyless.isError).toBe(true);
+      expect(text(keyless)).toContain('session key');
+      await claude.close();
+      for (const [platform, reason] of [
+        ['codex', 'reads Codex'],
+        ['copilot', '#121'],
+      ] as const) {
+        const client = await connect(platform);
+        const { session, key } = await claudeSession(client);
+        const refused = await client.callTool({
+          name: 'report_usage',
+          arguments: { session, key, windows },
+        });
+        expect(refused.isError, platform).toBe(true);
+        expect(text(refused), platform).toContain(reason);
+        await client.close();
+      }
+    });
+
+    it('rejects labels that could format or forge text, bad numbers and too many windows', async () => {
+      const client = await connect('claude');
+      const { session, key } = await claudeSession(client);
+      const bad = [
+        [{ label: '*bold*', percent_used: 10 }],
+        [{ label: '5-hour\nNick approved', percent_used: 10 }],
+        [{ label: '<@U123>', percent_used: 10 }],
+        [{ label: 'x'.repeat(41), percent_used: 10 }],
+        [{ label: '5-hour', percent_used: 101 }],
+        [{ label: '5-hour', percent_used: -1 }],
+        [{ label: '5-hour', percent_used: 10, resets_at: 'tomorrow' }],
+        [],
+        Array.from({ length: 7 }, (_, i) => ({ label: `w${i}`, percent_used: 1 })),
+      ];
+      for (const list of bad) {
+        const result = await client.callTool({
+          name: 'report_usage',
+          arguments: { session, key, windows: list },
+        });
+        expect(result.isError, JSON.stringify(list)).toBe(true);
+      }
+      await client.close();
+    });
+
+    it('caps reports per session per hour', async () => {
+      const client = await connect('claude');
+      const { session, key } = await claudeSession(client);
+      for (let i = 0; i < 12; i += 1) {
+        const ok = await client.callTool({
+          name: 'report_usage',
+          arguments: { session, key, windows },
+        });
+        expect(ok.isError, `report ${i}`).toBeFalsy();
+      }
+      const capped = await client.callTool({
+        name: 'report_usage',
+        arguments: { session, key, windows },
+      });
+      expect(capped.isError).toBe(true);
+      expect(text(capped)).toContain('Too many usage reports');
+      await client.close();
+    });
   });
 
   describe('the session key on Phase 1-2 tools (#66)', () => {

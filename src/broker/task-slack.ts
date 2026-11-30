@@ -496,7 +496,9 @@ export class TaskSlack implements TaskEvents {
   /** The target platform's quota left, for the approval DM. */
   private budgetLine(task: TaskRecord): string | undefined {
     if (!this.budget) return undefined;
-    return `Quota: ${headroomLine(this.budget.headroom(task.targetPlatform), shortTime)}.`;
+    // A self-reported window name is an agent's text: escaped like any other.
+    const line = headroomLine(this.budget.headroom(task.targetPlatform), shortTime);
+    return `Quota: ${escapeSlackText(line)}.`;
   }
 
   /**
