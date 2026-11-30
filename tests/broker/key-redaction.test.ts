@@ -27,10 +27,12 @@ describe('no session key reaches Slack (#107)', () => {
   });
 
   it('blanks a key in an agent message (notify_human)', () => {
-    const { session } = service.register({ platform: 'claude', purpose: 'K', project: 'clankers' });
+    const registered = service.register({ platform: 'claude', purpose: 'K', project: 'clankers' });
+    const { session } = registered;
     service.notify({
       platform: 'claude',
       session: session.id,
+      key: registered.key,
       text: `my key is ${key}`,
       urgency: 'urgent',
     });

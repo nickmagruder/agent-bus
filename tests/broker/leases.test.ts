@@ -544,11 +544,13 @@ describe('the lease tools over MCP', () => {
         name: 'check_inbox',
         arguments: { session: registered.session.id, ...(key ? { key } : {}) },
       });
-    // Without the key: not handed over (anyone may know a session ID).
-    expect(JSON.stringify(await inboxCall())).not.toContain('broke your lease');
-    // Nor with a wrong key, which falls back to the keyless answer.
+    // Without the key, or with a wrong one, the call is refused (#66) and
+    // nothing is handed over (anyone may know a session ID).
+    const keyless = await inboxCall();
+    expect(keyless.isError).toBe(true);
+    expect(JSON.stringify(keyless)).not.toContain('broke your lease');
     const wrong = await inboxCall(`abk_${'x'.repeat(43)}`);
-    expect(wrong.structuredContent).toMatchObject({ keyRejected: true });
+    expect(wrong.isError).toBe(true);
     expect(JSON.stringify(wrong)).not.toContain('broke your lease');
     const told = await inboxCall(registered.key);
     expect(told.structuredContent).toMatchObject({

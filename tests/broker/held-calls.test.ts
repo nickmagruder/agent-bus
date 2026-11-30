@@ -63,16 +63,23 @@ async function connect(broker: Broker): Promise<Client> {
   return client;
 }
 
+/** Each registered session's key: every tool needs it (#66). */
+const keys = new Map<string, string>();
+const keyOf = (session: string): string | undefined => keys.get(session);
+
 async function register(client: Client): Promise<string> {
   const result = await client.callTool({
     name: 'register',
     arguments: { purpose: 'Held calls', project: 'clankers' },
   });
-  return (result.structuredContent as { session: string }).session;
+  const { session, key } = result.structuredContent as { session: string; key: string };
+  keys.set(session, key);
+  return session;
 }
 
 const askArgs = (session: string) => ({
   session,
+  key: keyOf(session),
   question: 'Ship it?',
   options: ['Yes', 'No'],
   default_action: 'Wait for review',
@@ -104,7 +111,10 @@ describe('held calls across a broker restart', () => {
     expect(second.questions.answerByButton(questionId, 0, USER_ID)).toBe('answered');
     const answered = await (
       await connect(second)
-    ).callTool({ name: 'wait_for_reply', arguments: { session, question_id: questionId } });
+    ).callTool({
+      name: 'wait_for_reply',
+      arguments: { session, key: keyOf(session), question_id: questionId },
+    });
     expect(answered.structuredContent).toMatchObject({
       state: 'answered',
       question_id: questionId,
@@ -131,7 +141,7 @@ describe('held calls across a broker restart', () => {
     });
     const reply = await (
       await connect(second)
-    ).callTool({ name: 'wait_for_reply', arguments: { session } });
+    ).callTool({ name: 'wait_for_reply', arguments: { session, key: keyOf(session) } });
     expect(reply.structuredContent).toMatchObject({
       messages: [expect.objectContaining({ text: 'Use plan B', from: 'nick' })],
     });
@@ -144,9 +154,13 @@ describe('a client disconnecting mid-hold', () => {
     const session = await register(await connect(broker));
     const holder = await connect(broker);
     const waiting = holder
-      .callTool({ name: 'wait_for_reply', arguments: { session } }, undefined, {
-        timeout: HOLD_MS * 2,
-      })
+      .callTool(
+        { name: 'wait_for_reply', arguments: { session, key: keyOf(session) } },
+        undefined,
+        {
+          timeout: HOLD_MS * 2,
+        },
+      )
       .then(
         () => 'returned',
         () => 'failed',
@@ -197,10 +211,14 @@ describe('a client cancelling a held call (Esc), #48', () => {
     const holder = await connect(broker);
     const controller = new AbortController();
     const waiting = holder
-      .callTool({ name: 'wait_for_reply', arguments: { session } }, undefined, {
-        signal: controller.signal,
-        timeout: HOLD_MS * 2,
-      })
+      .callTool(
+        { name: 'wait_for_reply', arguments: { session, key: keyOf(session) } },
+        undefined,
+        {
+          signal: controller.signal,
+          timeout: HOLD_MS * 2,
+        },
+      )
       .then(
         () => 'returned',
         () => 'cancelled',
@@ -227,7 +245,10 @@ describe('a client cancelling a held call (Esc), #48', () => {
     // Nobody took it: the cancelled call is gone, so it waits for the next one.
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(broker.store.countUndelivered(session)).toBe(1);
-    const next = await holder.callTool({ name: 'check_inbox', arguments: { session } });
+    const next = await holder.callTool({
+      name: 'check_inbox',
+      arguments: { session, key: keyOf(session) },
+    });
     expect(next.structuredContent).toMatchObject({
       messages: [expect.objectContaining({ text: 'Reply after the cancel' })],
     });
@@ -255,7 +276,7 @@ describe('a client cancelling a held call (Esc), #48', () => {
     expect(broker.store.getQuestion(questionId)?.deliveredAt).toBeNull();
     const answer = await holder.callTool({
       name: 'wait_for_reply',
-      arguments: { session, question_id: questionId },
+      arguments: { session, key: keyOf(session), question_id: questionId },
     });
     expect(answer.structuredContent).toMatchObject({ state: 'answered', answer: 'No' });
   }, 15_000);
@@ -265,17 +286,24 @@ describe('a client cancelling a held call (Esc), #48', () => {
     const session = await register(await connect(broker));
     const keep = await connect(broker);
     const kept = keep
-      .callTool({ name: 'wait_for_reply', arguments: { session, timeout_seconds: 2 } })
+      .callTool({
+        name: 'wait_for_reply',
+        arguments: { session, key: keyOf(session), timeout_seconds: 2 },
+      })
       .then((result) => result.content);
     const cancelled = await connect(broker);
     const controller = new AbortController();
     // Register first, so this client's next request ID differs from `keep`'s.
-    await cancelled.callTool({ name: 'check_inbox', arguments: { session } });
+    await cancelled.callTool({ name: 'check_inbox', arguments: { session, key: keyOf(session) } });
     const cancelling = cancelled
-      .callTool({ name: 'wait_for_reply', arguments: { session } }, undefined, {
-        signal: controller.signal,
-        timeout: HOLD_MS * 2,
-      })
+      .callTool(
+        { name: 'wait_for_reply', arguments: { session, key: keyOf(session) } },
+        undefined,
+        {
+          signal: controller.signal,
+          timeout: HOLD_MS * 2,
+        },
+      )
       .catch(() => 'cancelled');
     await expect.poll(() => broker.notifier.waiting(session)).toBe(2);
     controller.abort();
@@ -330,7 +358,9 @@ describe('a cancel that races the answer (#50)', () => {
     reply(broker, session, 'Use plan B');
 
     // The answer is written; the client had already given up on the call.
-    expect(await callTool(broker, 77, 'wait_for_reply', { session })).toContain('Use plan B');
+    expect(
+      await callTool(broker, 77, 'wait_for_reply', { session, key: keyOf(session) }),
+    ).toContain('Use plan B');
     expect(broker.store.countUndelivered(session)).toBe(0);
     expect(broker.heldCalls.undoable).toBe(1);
 
@@ -343,7 +373,7 @@ describe('a cancel that races the answer (#50)', () => {
       await connect(broker)
     ).callTool({
       name: 'check_inbox',
-      arguments: { session },
+      arguments: { session, key: keyOf(session) },
     });
     expect(next.structuredContent).toMatchObject({
       messages: [expect.objectContaining({ text: 'Use plan B' })],
@@ -368,7 +398,7 @@ describe('a cancel that races the answer (#50)', () => {
       await connect(broker)
     ).callTool({
       name: 'wait_for_reply',
-      arguments: { session, question_id: questionId },
+      arguments: { session, key: keyOf(session), question_id: questionId },
     });
     expect(again.structuredContent).toMatchObject({ state: 'answered', answer: 'Yes' });
   }, 15_000);
@@ -390,7 +420,11 @@ describe('a cancel that races the answer (#50)', () => {
     const questionId = broker.store.openQuestions(session)[0]?.id ?? '';
     expect(broker.questions.answerByButton(questionId, 1, USER_ID)).toBe('answered');
     expect(
-      await callTool(broker, 81, 'wait_for_reply', { session, question_id: questionId }),
+      await callTool(broker, 81, 'wait_for_reply', {
+        session,
+        key: keyOf(session),
+        question_id: questionId,
+      }),
     ).toContain('answered');
     await cancel(broker, 81);
     expect(broker.store.getQuestion(questionId)?.deliveredAt).toBeNull();
@@ -400,7 +434,9 @@ describe('a cancel that races the answer (#50)', () => {
     const broker = await start();
     const session = await register(await connect(broker));
     reply(broker, session, 'Read it');
-    expect(await callTool(broker, 78, 'wait_for_reply', { session })).toContain('Read it');
+    expect(
+      await callTool(broker, 78, 'wait_for_reply', { session, key: keyOf(session) }),
+    ).toContain('Read it');
     await cancel(broker, 79);
     expect(broker.store.countUndelivered(session)).toBe(0);
   }, 15_000);
@@ -415,7 +451,7 @@ describe('a cancel that races the answer (#50)', () => {
     const controller = new AbortController();
     const answer = await (
       await connect(broker)
-    ).callTool({ name: 'wait_for_reply', arguments: { session } }, undefined, {
+    ).callTool({ name: 'wait_for_reply', arguments: { session, key: keyOf(session) } }, undefined, {
       signal: controller.signal,
     });
     expect(JSON.stringify(answer)).toContain('Use plan B');

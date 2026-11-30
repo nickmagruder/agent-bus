@@ -226,6 +226,17 @@ makes the key required once the audit shows no keyless calls for a few
 days; until then #66 stays open. `check_inbox` with a stale key still
 returns my replies (and says the key was rejected), as before.
 
+**Key required ([#66](https://github.com/nickmagruder/agent-bus/issues/66) part 2, 0.27.0, 2026-11-30).**
+The audit log had one `session.keyless` event after part 1 went live, a
+manual test of mine, so the transition ended. Every tool but a new
+`register` now goes through `requireKeyedSession`: a missing or empty key
+is `missing_key`, a stale or wrong one `bad_key`, both audited, both
+before anything is posted, asked, read or marked used. The keyless audit,
+the key notice and `check_inbox`'s stale-key fallback are gone (the #118
+review asked for the last: a rejected key must have no side effects).
+Re-`register` always swaps the key, and every `register` result carries
+one. The startup context now says to pass the key to every tool.
+
 Shape: `abk_` plus 32 random bytes (base64url); SHA-256 in `sessions.key_hash`
 (migration 7), compared in constant time, and kept out of `SessionRecord`.
 `requireKeyedSession` checks session, platform, then key, and audits

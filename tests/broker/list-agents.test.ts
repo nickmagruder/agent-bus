@@ -165,7 +165,12 @@ describe('register warns on a project never seen before (Q13)', () => {
     ).toBeUndefined();
     expect(service.register({ platform: 'codex', purpose: 'x' }).warning).toBeUndefined();
     expect(
-      service.register({ platform: 'copilot', purpose: 'y', session: first.session.id }).warning,
+      service.register({
+        platform: 'copilot',
+        purpose: 'y',
+        session: first.session.id,
+        key: first.key,
+      }).warning,
     ).toBeUndefined();
   });
 

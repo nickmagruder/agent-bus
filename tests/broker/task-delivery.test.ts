@@ -541,9 +541,10 @@ describe('over MCP', () => {
     // A message as the holder (through the service: the client is Claude's).
     send(codex, task, forged);
 
+    // Without the key the call is refused (#66), and leaves the item waiting.
     const noKey = await client.callTool({ name: 'check_inbox', arguments: { session: claude.id } });
-    expect(textOf(noKey)).toContain('1 task item(s) wait for you');
-    expect(noKey.structuredContent).toMatchObject({ messages: [], taskItemsWaiting: 1 });
+    expect(noKey.isError).toBe(true);
+    expect(textOf(noKey)).toContain('needs your session key');
 
     const result = await client.callTool({
       name: 'check_inbox',
@@ -612,7 +613,7 @@ describe('over MCP', () => {
     await client.close();
   });
 
-  it("still returns Nick's replies when the key is stale, and says the key was rejected", async () => {
+  it("refuses a stale key outright, and keeps Nick's replies for the current one (#66)", async () => {
     const claude = agent('claude');
     store.setThread(claude.id, 'C_K', '1800000200.000001');
     inbox.receive({
@@ -629,14 +630,16 @@ describe('over MCP', () => {
       name: 'check_inbox',
       arguments: { session: claude.id, key: `abk_${'z'.repeat(43)}` },
     });
-    expect(result.isError).toBeFalsy();
-    expect(result.structuredContent).toMatchObject({
-      messages: [{ text: 'Still there?' }],
-      keyRejected: true,
-    });
-    expect(textOf(result)).toContain('Your session key was rejected');
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain("isn't the current key");
+    expect(textOf(result)).not.toContain('Still there?');
     const denied = store.db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'denied'").get();
     expect(denied).toEqual({ n: 1 });
+    const current = await client.callTool({
+      name: 'check_inbox',
+      arguments: { session: claude.id, key: claude.key },
+    });
+    expect(current.structuredContent).toMatchObject({ messages: [{ text: 'Still there?' }] });
     await client.close();
   });
 
@@ -665,7 +668,10 @@ describe('over MCP', () => {
       .catch((error: unknown) => error);
     expect(failed).toBeDefined();
     taskInbox.take = original;
-    const again = await client.callTool({ name: 'check_inbox', arguments: { session: claude.id } });
+    const again = await client.callTool({
+      name: 'check_inbox',
+      arguments: { session: claude.id, key: claude.key },
+    });
     expect(again.structuredContent).toMatchObject({ messages: [{ text: 'Do not lose me' }] });
     await client.close();
   });

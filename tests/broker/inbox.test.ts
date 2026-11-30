@@ -28,6 +28,8 @@ let reactions: { channel: string; ts: string; name: string }[];
 let kicks: number;
 let now: Date;
 let session: SessionRecord;
+/** The session's key: every tool needs it (#66). */
+let key: string;
 let service: BusService;
 let nextTs: number;
 
@@ -57,7 +59,11 @@ beforeEach(() => {
     now: () => now,
   });
   service = new BusService(store, queue, () => now);
-  session = service.register({ platform: 'claude', purpose: 'Inbox', project: 'clankers' }).session;
+  ({ session, key } = service.register({
+    platform: 'claude',
+    purpose: 'Inbox',
+    project: 'clankers',
+  }));
   // What the post queue records once the thread root and an urgent DM are sent.
   store.setThread(session.id, CHANNEL, ROOT_TS);
   const dm = store.enqueue({ target: DM_TARGET, sessionId: session.id, text: 'needs you' });
@@ -365,6 +371,7 @@ describe('StopDelivery', () => {
     service.ask({
       platform: 'claude',
       session: session.id,
+      key,
       question: 'A or B?',
       defaultAnswer: 'A',
     });

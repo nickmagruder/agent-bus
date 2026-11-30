@@ -48,12 +48,17 @@ function posts(): string[] {
   return rows.map((row) => row.text).filter((text) => text.includes('Agent digest'));
 }
 
+/** Each registered session's key: every tool needs it (#66). */
+const keys = new Map<string, string>();
+
 function register(purpose: string, project = 'clankers'): string {
-  return service.register({ platform: 'claude', purpose, project }).session.id;
+  const result = service.register({ platform: 'claude', purpose, project });
+  keys.set(result.session.id, result.key);
+  return result.session.id;
 }
 
 function fyi(session: string, text: string): void {
-  service.notify({ platform: 'claude', session, text, urgency: 'fyi' });
+  service.notify({ platform: 'claude', session, text, urgency: 'fyi', key: keys.get(session) });
 }
 
 /** Marks today's 08:00 slot done, so tests start from a known last digest. */
@@ -622,6 +627,7 @@ describe('digest content', () => {
     const old = service.ask({
       platform: 'claude',
       session,
+      key: keys.get(session),
       question: 'Old?',
       defaultAnswer: 'skip',
     });
@@ -630,6 +636,7 @@ describe('digest content', () => {
     const expired = service.ask({
       platform: 'claude',
       session,
+      key: keys.get(session),
       question: 'Rename it?',
       defaultAnswer: 'keep the name',
     });
@@ -637,6 +644,7 @@ describe('digest content', () => {
     const open = service.ask({
       platform: 'claude',
       session,
+      key: keys.get(session),
       question: 'Ship <it>?',
       defaultAnswer: 'wait',
     });
@@ -674,6 +682,7 @@ describe('digest content', () => {
     const open = service.ask({
       platform: 'claude',
       session,
+      key: keys.get(session),
       question: 'Ship it?',
       defaultAnswer: 'wait',
     });

@@ -1307,7 +1307,7 @@ export function sessionContext(session: SessionRecord, key: string): string {
     `agent-bus: this session's bus ID is ${session.id}. ` +
     'Pass it as `session` to the agent-bus MCP tools ' +
     '(register, notify_human, ask_human, wait_for_reply, check_inbox). ' +
-    `Its secret key is ${key}: pass it as \`key\` to agent-bus tools that ask for one. ` +
+    `Its secret key is ${key}: pass it as \`key\` to every agent-bus tool. ` +
     'Never post, share or write the key anywhere else; a newer key replaces this one.'
   );
 }
