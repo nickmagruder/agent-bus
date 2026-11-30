@@ -277,11 +277,18 @@ describe('readFromAppServer', () => {
     ]);
   });
 
-  it('rejects a JSON-RPC error, a bad answer, an early exit, a flood and silence', async () => {
-    await expect(readFromAppServer(fake('error'))).rejects.toThrow('not signed in');
-    await expect(readFromAppServer(fake('bad'))).rejects.toThrow("didn't parse");
-    await expect(readFromAppServer(fake('exit'))).rejects.toThrow('exited');
-    await expect(readFromAppServer(fake('flood'))).rejects.toThrow('too much');
+  // One fake server per test: under a loaded run each Node start can take
+  // over a second, so five in one test ran past the 5 s timeout.
+  it.each([
+    ['a JSON-RPC error', 'error', 'not signed in'],
+    ['a bad answer', 'bad', "didn't parse"],
+    ['an early exit', 'exit', 'exited'],
+    ['a flood', 'flood', 'too much'],
+  ])('rejects %s', async (_name, mode, message) => {
+    await expect(readFromAppServer(fake(mode))).rejects.toThrow(message);
+  });
+
+  it('rejects silence at its timeout', async () => {
     await expect(readFromAppServer(fake('silent'), { timeoutMs: 300 })).rejects.toThrow(
       "didn't answer",
     );
