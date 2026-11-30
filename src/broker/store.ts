@@ -262,6 +262,20 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE outbox ADD COLUMN edit_ts TEXT;
   ALTER TABLE outbox ADD COLUMN failing_since TEXT;
   `,
+  // v12: each platform's quota left (#70): its latest reading, one row per
+  // window. A new reading replaces the platform's rows; readings are audited.
+  `
+  CREATE TABLE platform_budget (
+    platform TEXT NOT NULL,
+    window TEXT NOT NULL,
+    used_percent REAL NOT NULL CHECK (used_percent BETWEEN 0 AND 100),
+    window_minutes INTEGER,
+    resets_at TEXT,
+    source TEXT NOT NULL,
+    observed_at TEXT NOT NULL,
+    PRIMARY KEY (platform, window)
+  );
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

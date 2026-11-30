@@ -3,6 +3,7 @@ import { postStyle, type Platform } from '../shared/platform.ts';
 import { newSessionId, NO_PROJECT, projectSlug } from '../shared/session-id.ts';
 import { hashSessionKey, mintSessionKey, sessionKeyMatches } from '../shared/session-key.ts';
 import { escapeSlackText, toSlackMrkdwn } from '../shared/slack-text.ts';
+import type { Headroom } from './budget.ts';
 import { FALLBACK_CHANNEL } from './slack/directory.ts';
 import {
   newQuestionId,
@@ -63,6 +64,8 @@ export interface AgentCard {
   branch: string | null;
   purpose: string | null;
   lastSeen: string;
+  /** Its platform's quota left (#70); the same for every card of a platform. */
+  headroom: Headroom;
 }
 
 export interface ListAgentsInput {
@@ -444,6 +447,13 @@ export class BusService {
     this.leases = leases;
   }
 
+  private budget: { headroom(platform: Platform): Headroom } | undefined;
+
+  /** Shows each platform's quota left on agent cards (#70). */
+  useBudget(budget: { headroom(platform: Platform): Headroom }): void {
+    this.budget = budget;
+  }
+
   // MCP tools
 
   register(input: RegisterInput): RegisterResult {
@@ -537,6 +547,10 @@ export class BusService {
         branch: session.branch,
         purpose: session.purpose,
         lastSeen: session.lastSeenAt,
+        headroom: this.budget?.headroom(session.platform) ?? {
+          platform: session.platform,
+          state: 'unknown',
+        },
       }));
   }
 

@@ -1,0 +1,556 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { BUDGET, Budget, headroomLine, type BudgetWindow } from '../../src/broker/budget.ts';
+import {
+  CODEX_LIMITS,
+  CodexBudgetPoller,
+  childEnv,
+  parseRateLimits,
+  readFromAppServer,
+  windowName,
+  type CodexLimitsReader,
+} from '../../src/broker/codex-limits.ts';
+import type { Logger } from '../../src/broker/log.ts';
+import { silentLogger } from '../../src/broker/log.ts';
+import { BusService } from '../../src/broker/service.ts';
+import { Store } from '../../src/broker/store.ts';
+import { TaskSlack, type TaskBudget } from '../../src/broker/task-slack.ts';
+import { TaskStore } from '../../src/broker/task-store.ts';
+import { TaskService } from '../../src/broker/tasks.ts';
+import type { Platform } from '../../src/shared/platform.ts';
+import { USER_ID } from './fakes.ts';
+
+let store: Store;
+let budget: Budget;
+let now: Date;
+
+beforeEach(() => {
+  now = new Date('2026-11-29T20:00:00Z');
+  store = new Store(':memory:', { now: () => now });
+  budget = new Budget(store, () => now);
+});
+
+afterEach(() => store.close());
+
+const later = (ms: number) => new Date(now.getTime() + ms).toISOString();
+
+function windowOf(window: string, usedPercent: number, resetsIn = 3_600_000): BudgetWindow {
+  return { window, usedPercent, windowMinutes: null, resetsAt: later(resetsIn) };
+}
+
+function readings(): { platform: string; data: { source: string; windows: unknown[] } }[] {
+  const rows = store.db
+    .prepare("SELECT platform, data FROM events WHERE kind = 'budget.reading' ORDER BY id")
+    .all() as { platform: string; data: string }[];
+  return rows.map((row) => ({
+    platform: row.platform,
+    data: JSON.parse(row.data) as { source: string; windows: unknown[] },
+  }));
+}
+
+describe('Budget', () => {
+  it('is unknown with no reading, on every platform', () => {
+    for (const platform of ['claude', 'codex', 'copilot'] as const) {
+      expect(budget.headroom(platform)).toEqual({ platform, state: 'unknown' });
+    }
+  });
+
+  it('shows the tightest window: the one most used', () => {
+    budget.record('codex', 'codex-app-server', [windowOf('5-hour', 30), windowOf('weekly', 81.4)]);
+    expect(budget.headroom('codex')).toEqual({
+      platform: 'codex',
+      state: 'known',
+      window: 'weekly',
+      percentLeft: 19,
+      resetsAt: later(3_600_000),
+      observedAt: now.toISOString(),
+      source: 'codex-app-server',
+      stale: false,
+    });
+    expect(budget.headroom('claude').state).toBe('unknown');
+  });
+
+  it('replaces the last reading, and audits each one with only the window fields', () => {
+    budget.record('codex', 'codex-app-server', [windowOf('5-hour', 90), windowOf('weekly', 10)]);
+    budget.record('codex', 'codex-app-server', [windowOf('30-day', 24)]);
+    expect(budget.headroom('codex')).toMatchObject({ window: '30-day', percentLeft: 76 });
+    const count = store.db
+      .prepare("SELECT COUNT(*) AS n FROM platform_budget WHERE platform = 'codex'")
+      .get() as { n: number };
+    expect(count.n).toBe(1);
+    expect(readings()).toEqual([
+      {
+        platform: 'codex',
+        data: {
+          source: 'codex-app-server',
+          windows: [
+            { window: '5-hour', usedPercent: 90, resetsAt: later(3_600_000) },
+            { window: 'weekly', usedPercent: 10, resetsAt: later(3_600_000) },
+          ],
+        },
+      },
+      {
+        platform: 'codex',
+        data: {
+          source: 'codex-app-server',
+          windows: [{ window: '30-day', usedPercent: 24, resetsAt: later(3_600_000) }],
+        },
+      },
+    ]);
+  });
+
+  it('skips a window that has reset since it was read, and is unknown once all have', () => {
+    budget.record('codex', 'codex-app-server', [
+      windowOf('5-hour', 95, 60_000),
+      windowOf('weekly', 40, 86_400_000),
+    ]);
+    expect(budget.headroom('codex')).toMatchObject({ window: '5-hour', percentLeft: 5 });
+    now = new Date(now.getTime() + 120_000);
+    expect(budget.headroom('codex')).toMatchObject({ window: 'weekly', percentLeft: 60 });
+    now = new Date(now.getTime() + 86_400_000);
+    expect(budget.headroom('codex')).toEqual({ platform: 'codex', state: 'unknown' });
+  });
+
+  it('keeps a window with no reset time', () => {
+    budget.record('codex', 'codex-app-server', [
+      { window: 'primary', usedPercent: 50, windowMinutes: null, resetsAt: null },
+    ]);
+    expect(budget.headroom('codex')).toMatchObject({ window: 'primary', resetsAt: null });
+  });
+
+  it('marks a Codex reading stale after 2 hours, a self-reported one after 6', () => {
+    budget.record('codex', 'codex-app-server', [windowOf('weekly', 10, 30 * 86_400_000)]);
+    budget.record('claude', 'self-reported', [windowOf('weekly', 10, 30 * 86_400_000)]);
+    now = new Date(now.getTime() + BUDGET.staleMs['codex-app-server'] + 1);
+    expect(budget.headroom('codex')).toMatchObject({ stale: true });
+    expect(budget.headroom('claude')).toMatchObject({ stale: false });
+    now = new Date(now.getTime() + BUDGET.staleMs['self-reported']);
+    expect(budget.headroom('claude')).toMatchObject({ stale: true });
+  });
+
+  it('keeps the more used of two windows with the same name, instead of failing', () => {
+    budget.record('codex', 'codex-app-server', [
+      windowOf('weekly', 20),
+      windowOf('weekly', 70),
+      windowOf('weekly', 40),
+    ]);
+    expect(budget.headroom('codex')).toMatchObject({ window: 'weekly', percentLeft: 30 });
+    expect(readings()[0]?.data.windows).toHaveLength(1);
+  });
+
+  it('clamps percentages to 0-100 and keeps at most maxWindows windows', () => {
+    const many = Array.from({ length: BUDGET.maxWindows + 3 }, (_, i) => windowOf(`w${i}`, 10));
+    budget.record('codex', 'codex-app-server', [windowOf('over', 140), ...many]);
+    const count = store.db.prepare('SELECT COUNT(*) AS n FROM platform_budget').get() as {
+      n: number;
+    };
+    expect(count.n).toBe(BUDGET.maxWindows);
+    expect(budget.headroom('codex')).toMatchObject({ window: 'over', percentLeft: 0 });
+  });
+});
+
+describe('headroomLine', () => {
+  const time = (iso: string) => `<${iso.slice(11, 16)}>`;
+
+  it('names the platform, percent left, window and reset', () => {
+    budget.record('codex', 'codex-app-server', [windowOf('30-day', 24)]);
+    expect(headroomLine(budget.headroom('codex'), time)).toBe(
+      'Codex: 76% left in its 30-day window, resets <21:00>',
+    );
+  });
+
+  it('labels self-reported and stale readings, and unknown ones', () => {
+    budget.record('claude', 'self-reported', [windowOf('weekly', 60, 30 * 86_400_000)]);
+    now = new Date(now.getTime() + BUDGET.staleMs['self-reported'] + 1);
+    expect(headroomLine(budget.headroom('claude'), time)).toBe(
+      'Claude Code: 40% left in its weekly window, resets <20:00> (self-reported) (stale: read <20:00>)',
+    );
+    expect(headroomLine(budget.headroom('copilot'), time)).toBe('Copilot: quota left unknown');
+  });
+});
+
+describe('parseRateLimits', () => {
+  it('keeps only the window fields, naming each window by its length', () => {
+    const windows = parseRateLimits({
+      accountId: 'acct-should-not-survive',
+      ordinaryUsageAllowed: true,
+      rateLimits: {
+        planType: 'free',
+        credits: { balance: 3 },
+        primary: { usedPercent: 24, windowDurationMins: 43_200, resetsAt: 1_797_474_829 },
+        secondary: { usedPercent: 5, windowDurationMins: 300, resetsAt: 1_797_400_000 },
+      },
+    });
+    expect(windows).toEqual([
+      {
+        window: '30-day',
+        usedPercent: 24,
+        windowMinutes: 43_200,
+        resetsAt: new Date(1_797_474_829_000).toISOString(),
+      },
+      {
+        window: '5-hour',
+        usedPercent: 5,
+        windowMinutes: 300,
+        resetsAt: new Date(1_797_400_000_000).toISOString(),
+      },
+    ]);
+    expect(JSON.stringify(windows)).not.toContain('acct');
+  });
+
+  it('skips a missing window and names one with no length by its slot', () => {
+    expect(
+      parseRateLimits({ rateLimits: { primary: { usedPercent: 120 }, secondary: null } }),
+    ).toEqual([{ window: 'primary', usedPercent: 100, windowMinutes: null, resetsAt: null }]);
+  });
+
+  it('rejects malformed answers', () => {
+    for (const bad of [
+      undefined,
+      null,
+      'rate limits',
+      {},
+      { rateLimits: null },
+      { rateLimits: { primary: { usedPercent: '24' } } },
+      { rateLimits: { primary: { usedPercent: 24, windowDurationMins: -5 } } },
+      { rateLimits: { primary: { usedPercent: Number.NaN } } },
+    ]) {
+      expect(() => parseRateLimits(bad), JSON.stringify(bad)).toThrow();
+    }
+  });
+
+  it('names windows by length', () => {
+    expect([300, 10_080, 43_200, 1_440, 90].map(windowName)).toEqual([
+      '5-hour',
+      'weekly',
+      '30-day',
+      '1-day',
+      '90-minute',
+    ]);
+  });
+});
+
+describe('readFromAppServer', () => {
+  /**
+   * A stand-in for `codex app-server`: answers on stdin/stdout like the real
+   * one, misbehaving as `mode` says.
+   */
+  const FAKE = `
+    const mode = process.argv[1];
+    const rl = require('node:readline').createInterface({ input: process.stdin });
+    const say = (m) => process.stdout.write(JSON.stringify(m) + '\\n');
+    if (mode === 'exit') process.exit(3);
+    if (mode === 'flood') { process.stdout.write('x'.repeat(2_000_000)); }
+    rl.on('line', (line) => {
+      const msg = JSON.parse(line);
+      if (mode === 'silent') return;
+      if (msg.method === 'initialize') {
+        process.stdout.write('not json\\n');
+        say({ method: 'some/notification', params: {} });
+        // A request from the server reusing id 1, even with an error: not an answer.
+        say({ id: 1, method: 'some/request', params: {} });
+        say({ id: 1, method: 'some/request', error: { message: 'not an answer' } });
+        if (mode === 'env') {
+          const leaked = Object.keys(process.env).filter((k) => /TOKEN|SLACK/i.test(k));
+          if (leaked.length) say({ id: msg.id, error: { message: 'leaked ' + leaked.join(',') } });
+        }
+        say({ id: msg.id, result: { userAgent: 'fake' } });
+      } else if (msg.method === 'account/rateLimits/read') {
+        if (mode === 'error') say({ id: msg.id, error: { code: -1, message: 'not signed in' } });
+        else if (mode === 'bad') say({ id: msg.id, result: { rateLimits: { primary: { usedPercent: 'lots' } } } });
+        else say({ id: msg.id, result: { rateLimits: {
+          primary: { usedPercent: 24, windowDurationMins: 43200, resetsAt: 1797474829 },
+          secondary: null } } });
+      }
+    });
+  `;
+
+  const fake = (mode: string) => ({ file: process.execPath, args: ['-e', FAKE, mode] });
+
+  it('runs initialize, initialized and account/rateLimits/read, skipping other lines', async () => {
+    await expect(readFromAppServer(fake('ok'))).resolves.toEqual([
+      {
+        window: '30-day',
+        usedPercent: 24,
+        windowMinutes: 43_200,
+        resetsAt: new Date(1_797_474_829_000).toISOString(),
+      },
+    ]);
+  });
+
+  it('rejects a JSON-RPC error, a bad answer, an early exit, a flood and silence', async () => {
+    await expect(readFromAppServer(fake('error'))).rejects.toThrow('not signed in');
+    await expect(readFromAppServer(fake('bad'))).rejects.toThrow("didn't parse");
+    await expect(readFromAppServer(fake('exit'))).rejects.toThrow('exited');
+    await expect(readFromAppServer(fake('flood'))).rejects.toThrow('too much');
+    await expect(readFromAppServer(fake('silent'), { timeoutMs: 300 })).rejects.toThrow(
+      "didn't answer",
+    );
+  });
+
+  it("never hands the broker's tokens to the app-server", async () => {
+    const saved = { ...process.env };
+    process.env.SLACK_BOT_TOKEN = 'xoxb-secret';
+    process.env.AGENT_BUS_TOKEN_CODEX = 'secret';
+    try {
+      await expect(readFromAppServer(fake('env'))).resolves.toHaveLength(1);
+    } finally {
+      for (const key of ['SLACK_BOT_TOKEN', 'AGENT_BUS_TOKEN_CODEX']) {
+        if (saved[key] === undefined) Reflect.deleteProperty(process.env, key);
+        else process.env[key] = saved[key];
+      }
+    }
+    expect(childEnv({ Path: 'p', SystemRoot: 'r', SLACK_APP_TOKEN: 'x', OTHER: 'y' })).toEqual({
+      Path: 'p',
+      SystemRoot: 'r',
+    });
+  });
+
+  it('kills the app-server when the signal aborts', async () => {
+    const controller = new AbortController();
+    const read = readFromAppServer(fake('silent'), { signal: controller.signal });
+    controller.abort();
+    await expect(read).rejects.toThrow('stopped');
+    await expect(readFromAppServer(fake('ok'), { signal: AbortSignal.abort() })).rejects.toThrow(
+      'stopped',
+    );
+  });
+
+  it('rejects when the executable is missing', async () => {
+    await expect(
+      readFromAppServer({ file: 'agent-bus-no-such-codex.exe', args: [] }),
+    ).rejects.toThrow();
+  });
+});
+
+describe('CodexBudgetPoller', () => {
+  function reader(results: (BudgetWindow[] | Error)[]): CodexLimitsReader & { calls: number } {
+    const state = {
+      calls: 0,
+      read(): Promise<BudgetWindow[]> {
+        const next = results[Math.min(state.calls, results.length - 1)];
+        state.calls += 1;
+        return next instanceof Error ? Promise.reject(next) : Promise.resolve(next ?? []);
+      },
+    };
+    return state;
+  }
+
+  function logs(): { lines: string[]; log: Logger } {
+    const lines: string[] = [];
+    return { lines, log: (level, message) => lines.push(`${level} ${message}`) };
+  }
+
+  it('records a read, and skips an on-demand read within minGapMs of the last', async () => {
+    const source = reader([[windowOf('30-day', 24)]]);
+    const poller = new CodexBudgetPoller({
+      budget,
+      reader: source,
+      log: silentLogger,
+      now: () => now,
+    });
+    await expect(poller.refresh()).resolves.toBe(true);
+    expect(budget.headroom('codex')).toMatchObject({ percentLeft: 76 });
+    await expect(poller.refresh()).resolves.toBe(false);
+    expect(source.calls).toBe(1);
+    now = new Date(now.getTime() + CODEX_LIMITS.minGapMs);
+    await expect(poller.refresh()).resolves.toBe(true);
+    expect(source.calls).toBe(2);
+  });
+
+  it('shares a read in flight', async () => {
+    const source = reader([[windowOf('30-day', 24)]]);
+    const poller = new CodexBudgetPoller({
+      budget,
+      reader: source,
+      log: silentLogger,
+      now: () => now,
+    });
+    const [a, b] = await Promise.all([poller.refresh(), poller.refresh()]);
+    expect([a, b]).toEqual([true, true]);
+    expect(source.calls).toBe(1);
+  });
+
+  it('logs a failure once until a read works again, and keeps the last reading', async () => {
+    const { lines, log } = logs();
+    const source = reader([
+      [windowOf('30-day', 24)],
+      new Error('boom'),
+      new Error('boom'),
+      [windowOf('30-day', 30)],
+    ]);
+    const poller = new CodexBudgetPoller({ budget, reader: source, log, now: () => now });
+    for (let i = 0; i < 4; i += 1) {
+      await poller.refresh();
+      now = new Date(now.getTime() + CODEX_LIMITS.minGapMs);
+    }
+    expect(lines).toEqual([
+      'warn could not read Codex rate limits',
+      'info reading Codex rate limits works again',
+    ]);
+    expect(budget.headroom('codex')).toMatchObject({ percentLeft: 70 });
+    expect(readings()).toHaveLength(2);
+  });
+
+  it('reads at start and on its timer until stopped', async () => {
+    const source = reader([[windowOf('30-day', 24)]]);
+    const poller = new CodexBudgetPoller({
+      budget,
+      reader: source,
+      log: silentLogger,
+      now: () => now,
+    });
+    poller.start(20);
+    await expect.poll(() => source.calls).toBeGreaterThanOrEqual(2);
+    poller.stop();
+    const calls = source.calls;
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(source.calls).toBe(calls);
+  });
+
+  it('ends a read in flight on stop, quietly, and reads no more', async () => {
+    const { lines, log } = logs();
+    let calls = 0;
+    const hanging: CodexLimitsReader = {
+      read: (signal) => {
+        calls += 1;
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener('abort', () => {
+            reject(new Error('stopped'));
+          });
+        });
+      },
+    };
+    const poller = new CodexBudgetPoller({ budget, reader: hanging, log, now: () => now });
+    const read = poller.refresh();
+    poller.stop();
+    await expect(read).resolves.toBe(false);
+    now = new Date(now.getTime() + CODEX_LIMITS.minGapMs);
+    await expect(poller.refresh()).resolves.toBe(false);
+    expect(calls).toBe(1);
+    expect(lines).toEqual([]);
+  });
+});
+
+describe('the approval DM', () => {
+  function setup(
+    view: TaskBudget,
+    log: Logger = silentLogger,
+  ): { taskFor: () => string; dmText: () => string; slack: TaskSlack } {
+    const service = new BusService(store, { kick: () => undefined }, () => now);
+    const slack = new TaskSlack({
+      store,
+      queue: { kick: () => undefined },
+      editor: { update: () => undefined },
+      humanUserId: USER_ID,
+      log,
+      now: () => now,
+      budget: view,
+    });
+    const tasks = new TaskService(store, service, () => now, slack);
+    const records = new TaskStore(store, () => now);
+    const reg = (platform: Platform) => {
+      const r = service.register({ platform, purpose: 'Working', project: 'clankers' });
+      if (!r.key) throw new Error('no key');
+      return { id: r.session.id, key: r.key };
+    };
+    let taskId = '';
+    return {
+      slack,
+      taskFor: () => {
+        const claude = reg('claude');
+        const codex = reg('codex');
+        taskId = tasks.createTask({
+          platform: 'claude',
+          session: claude.id,
+          key: claude.key,
+          title: 'Implement the plan',
+          brief: 'Plan in docs/plan.md.',
+          to: { session: codex.id },
+        }).id;
+        return taskId;
+      },
+      dmText: () => {
+        const id = records.getTask(taskId)?.approvalPostId ?? -1;
+        return JSON.stringify(store.getPost(id)?.blocks ?? []);
+      },
+    };
+  }
+
+  it("shows the target platform's quota, then a fresh reading once it comes in", async () => {
+    let refreshed = false;
+    let resolveRead: (changed: boolean) => void = () => undefined;
+    const view: TaskBudget = {
+      headroom: (platform) => budget.headroom(platform),
+      refresh: (platform) => {
+        expect(platform).toBe('codex');
+        return new Promise((resolve) => {
+          resolveRead = (changed) => {
+            refreshed = true;
+            resolve(changed);
+          };
+        });
+      },
+    };
+    const { taskFor, dmText } = setup(view);
+    taskFor();
+    expect(dmText()).toContain('Quota: Codex: quota left unknown.');
+    budget.record('codex', 'codex-app-server', [windowOf('30-day', 24)]);
+    resolveRead(true);
+    await expect.poll(() => refreshed && dmText().includes('Codex: 76% left')).toBe(true);
+    expect(dmText()).not.toContain('quota left unknown');
+  });
+
+  it('leaves the DM alone when no new reading came in', async () => {
+    let calls = 0;
+    const { taskFor, dmText } = setup({
+      headroom: (platform) => budget.headroom(platform),
+      refresh: () => {
+        calls += 1;
+        budget.record('codex', 'codex-app-server', [windowOf('30-day', 24)]);
+        return Promise.resolve(false);
+      },
+    });
+    taskFor();
+    await expect.poll(() => calls).toBe(1);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(dmText()).toContain('quota left unknown');
+  });
+
+  it('never brings the buttons back once the task was approved or canceled', async () => {
+    for (const action of ['approve', 'cancel'] as const) {
+      let resolveRead: (changed: boolean) => void = () => undefined;
+      let asked = false;
+      const { taskFor, dmText, slack } = setup({
+        headroom: (platform) => budget.headroom(platform),
+        refresh: () =>
+          new Promise((resolve) => {
+            asked = true;
+            resolveRead = resolve;
+          }),
+      });
+      const id = taskFor();
+      await expect.poll(() => asked).toBe(true);
+      slack.decideByButton(id, action, USER_ID);
+      const decided = dmText();
+      expect(decided).not.toContain('agentbus_task_approve');
+      budget.record('codex', 'codex-app-server', [windowOf('30-day', 24)]);
+      resolveRead(true);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(dmText(), action).toBe(decided);
+    }
+  });
+
+  it('logs a failed refresh and leaves the DM as it was', async () => {
+    const lines: string[] = [];
+    const { taskFor, dmText } = setup(
+      {
+        headroom: (platform) => budget.headroom(platform),
+        refresh: () => Promise.reject(new Error('boom')),
+      },
+      (level, message) => lines.push(`${level} ${message}`),
+    );
+    taskFor();
+    await expect.poll(() => lines).toEqual(['warn could not refresh the quota on an approval DM']);
+    expect(dmText()).toContain('quota left unknown');
+  });
+});
