@@ -697,7 +697,7 @@ After the [#99](https://github.com/nickmagruder/agent-bus/pull/99) review:
   and Break on a lapsed lease clears it without telling the holder to stop.
 - Accepted: the broken notice counts as told when the hook answers, not
   when the app confirms it (a dropped response loses it; leases only warn,
-  and prompt context is still unverified live, #82). A Break DM isn't
+  and prompt context was checked live later, #82). A Break DM isn't
   edited when the lease is released or lapses; a click then changes
   nothing, or breaks a re-claim by the same holder, which the DM names.
   A clean session exit doesn't release its lease: it lapses within 2 h
@@ -707,8 +707,9 @@ On session end ([#100](https://github.com/nickmagruder/agent-bus/issues/100),
 0.22.3, 2026-11-27):
 
 - **Both hook apps send `SessionEnd`:** Claude Code on exit, `/clear`,
-  `/resume` and logout (1.5 s budget by default); Codex when a conversation
-  closes, is archived or sits idle 30 min, never for subagents (1 s
+  `/resume` and logout (1.5 s budget by default); Codex, per its docs, when
+  a conversation closes, is archived or sits idle 30 min (not seen from the
+  Codex desktop app; see the live check below), never for subagents (1 s
   default, 3 s max; `reason` is always `other`). Both are advisory: the
   output is ignored, and the hook can't block anything.
 - **The broker releases every lease the session holds** (audited
@@ -730,6 +731,18 @@ On session end ([#100](https://github.com/nickmagruder/agent-bus/issues/100),
   that should land with this one), with a 3 s timeout; the hook CLI waits
   up to 2 s, and Codex's 1 s default would cut it short. Without the hook,
   and on Copilot, a lease still lapses after 2 h idle.
+- **Live check, 2026-12-01
+  ([#112](https://github.com/nickmagruder/agent-bus/issues/112)),** with
+  `AGENT_BUS_LEASE_REPOS` naming a scratch repo:
+  - Claude Code (desktop app): a new session claimed the lease at
+    SessionStart, and archiving it logged `lease.released` with
+    `via: session_end` 3 s later. The 3 s hook timeout is enough. The CLI's
+    `/exit` wasn't tried; the CLI isn't installed on that machine.
+  - Codex (desktop app): a new session claimed the lease, but `/exit`,
+    archiving the thread and quitting the app sent no SessionEnd at all.
+    Codex's own logs show no SessionEnd either, so the hook never ran
+    (rather than being cut off). The lease lapses after 2 h idle, as
+    before. Codex's idle-30-minute end wasn't tried.
 
 After the clankers#57 review
 ([#102](https://github.com/nickmagruder/agent-bus/issues/102), 0.22.2,
