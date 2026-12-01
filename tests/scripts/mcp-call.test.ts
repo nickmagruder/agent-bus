@@ -42,9 +42,11 @@ describe('mcpCall', () => {
     expect(registered.exitCode).toBe(0);
     const session = /claude\/agent-bus\/[0-9a-f]{4}/.exec(registered.output)?.[0];
     expect(session).toBeDefined();
+    const key = /abk_[A-Za-z0-9_-]{43}/.exec(registered.output)?.[0];
+    expect(key).toBeDefined();
 
     const inbox = await mcpCall({
-      argv: ['claude', 'check_inbox', JSON.stringify({ session })],
+      argv: ['claude', 'check_inbox', JSON.stringify({ session, key })],
       env: env(),
     });
     expect(inbox).toEqual({

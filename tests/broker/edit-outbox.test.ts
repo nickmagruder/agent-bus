@@ -38,7 +38,7 @@ it('sends a DM outcome edit through the outbox, retrying a network failure (#105
     },
   );
   stopBroker = () => broker.stop();
-  const { session } = broker.service.register({
+  const { session, key } = broker.service.register({
     platform: 'claude',
     purpose: 'Edits',
     project: 'clankers',
@@ -46,6 +46,7 @@ it('sends a DM outcome edit through the outbox, retrying a network failure (#105
   const question = broker.service.ask({
     platform: 'claude',
     session: session.id,
+    key,
     question: 'Push or open a PR?',
     options: ['Push', 'Open a PR'],
     defaultAnswer: 'Open a PR',

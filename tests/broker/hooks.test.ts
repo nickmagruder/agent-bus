@@ -12,6 +12,7 @@ import {
 } from '../../src/broker/service.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { DM_TARGET, Store } from '../../src/broker/store.ts';
+import { hashSessionKey, mintSessionKey } from '../../src/shared/session-key.ts';
 
 let store: Store;
 let service: BusService;
@@ -42,6 +43,16 @@ const base: HookInput = {
   project: 'clankers',
   branch: 'main',
 };
+
+/**
+ * A fresh key for a hook-made session, as its next SessionStart or prompt
+ * context would hand over: every tool needs it (#66).
+ */
+function keyFor(session: string): string {
+  const key = mintSessionKey();
+  store.setSessionKeyHash(session, hashSessionKey(key));
+  return key;
+}
 
 function hook(
   input: Partial<HookInput>,
@@ -151,9 +162,55 @@ describe('permission pings', () => {
 
   it('drops the DM when the session calls an agent-bus tool (it was answered)', () => {
     const { session } = hook({ event: 'PermissionRequest', toolName: 'Bash' });
-    service.notify({ platform: 'claude', session, text: 'carrying on', urgency: 'fyi' });
+    service.notify({
+      platform: 'claude',
+      session,
+      key: keyFor(session),
+      text: 'carrying on',
+      urgency: 'fyi',
+    });
     expect(elapse()).toBe(0);
     expect(pingStates()).toEqual(['cancelled']);
+  });
+
+  it('keeps the DM, and the session unmarked, when a call is refused for its key (#66)', () => {
+    // A refused call proves nothing about the prompt: it may not even be from
+    // this session. Only a call whose key matches cancels the held DM.
+    const { session } = hook({ event: 'PermissionRequest', toolName: 'Bash' });
+    keyFor(session);
+    const refusals: [() => unknown, BusError['code']][] = [
+      [
+        () => service.notify({ platform: 'claude', session, text: 'x', urgency: 'fyi' }),
+        'missing_key',
+      ],
+      [
+        () =>
+          service.notify({
+            platform: 'claude',
+            session,
+            key: mintSessionKey(),
+            text: 'x',
+            urgency: 'fyi',
+          }),
+        'bad_key',
+      ],
+      [() => service.register({ platform: 'claude', purpose: 'Renamed', session }), 'missing_key'],
+      [
+        () => service.requireKeyedSession('claude', session, undefined, 'check_inbox'),
+        'missing_key',
+      ],
+    ];
+    for (const [call, code] of refusals) {
+      try {
+        call();
+        expect.unreachable();
+      } catch (error) {
+        expect(error).toBeInstanceOf(BusError);
+        expect((error as BusError).code).toBe(code);
+      }
+    }
+    expect(pingStates()).toEqual(['held']);
+    expect(store.countEvents({ kind: 'session.used', since: new Date(0) })).toBe(0);
   });
 
   it("keeps the DM for Claude's Notification about the same prompt", () => {
@@ -212,7 +269,13 @@ describe('permission pings', () => {
   it('stops DMing at the hourly urgent cap without failing anything', () => {
     const { session } = hook({});
     for (let i = 0; i < LIMITS.urgentPerSession; i++) {
-      service.notify({ platform: 'claude', session, text: `u${i}`, urgency: 'urgent' });
+      service.notify({
+        platform: 'claude',
+        session,
+        key: keyFor(session),
+        text: `u${i}`,
+        urgency: 'urgent',
+      });
     }
     // notify_human above was an agent-bus call, so the hold below starts clean.
     expect(hook({ event: 'PermissionRequest', toolName: 'Bash' }).action).toBe('held');
@@ -437,6 +500,7 @@ describe("approval prompts for agent-bus's own tools (#107)", () => {
     service.notify({
       platform: 'claude',
       session,
+      key: keyFor(session),
       text: 'task created',
       urgency: 'fyi',
     });
@@ -591,30 +655,60 @@ describe('UserPromptSubmit', () => {
   it('stays quiet once the agent used the ID in an MCP call', () => {
     const { session } = prompt();
     service.markContextDelivered('claude', session, 'UserPromptSubmit', SLOW);
-    service.notify({ platform: 'claude', session, text: 'hi', urgency: 'fyi' });
+    service.notify({
+      platform: 'claude',
+      session,
+      key: keyFor(session),
+      text: 'hi',
+      urgency: 'fyi',
+    });
     expect(prompt().action).toBe('ignored');
     // Recorded once, not on every call.
-    service.notify({ platform: 'claude', session, text: 'again', urgency: 'fyi' });
+    service.notify({
+      platform: 'claude',
+      session,
+      key: keyFor(session),
+      text: 'again',
+      urgency: 'fyi',
+    });
     expect(store.countEvents({ kind: 'session.used', since: new Date(0) })).toBe(1);
   });
 
   it("doesn't count a call another platform made with the ID", () => {
     const { session } = prompt();
     expect(() =>
-      service.notify({ platform: 'codex', session, text: 'hi', urgency: 'fyi' }),
+      service.notify({
+        platform: 'codex',
+        session,
+        key: keyFor(session),
+        text: 'hi',
+        urgency: 'fyi',
+      }),
     ).toThrow(BusError);
     expect(prompt().action).toBe('context');
   });
 
   it('starts over at each SessionStart (after /clear or compaction the agent lost it)', () => {
     const { session } = prompt();
-    service.notify({ platform: 'claude', session, text: 'hi', urgency: 'fyi' });
+    service.notify({
+      platform: 'claude',
+      session,
+      key: keyFor(session),
+      text: 'hi',
+      urgency: 'fyi',
+    });
     expect(prompt().action).toBe('ignored');
     // SessionStart (compact) reaches the broker, but its response is slow.
     hook({ event: 'SessionStart', source: 'compact' });
     service.markContextDelivered('claude', session, 'SessionStart', SLOW);
     expect(prompt().action).toBe('context');
-    service.notify({ platform: 'claude', session, text: 'hi', urgency: 'fyi' });
+    service.notify({
+      platform: 'claude',
+      session,
+      key: keyFor(session),
+      text: 'hi',
+      urgency: 'fyi',
+    });
     expect(prompt().action).toBe('ignored');
   });
 
@@ -816,7 +910,7 @@ describe('Stop with Slack replies waiting', () => {
 describe('hook sessions and MCP tools', () => {
   it('lets the agent register the hook-minted ID; the root carries the purpose', () => {
     const { session } = hook({});
-    service.register({ platform: 'claude', purpose: 'Build PR 2', session });
+    service.register({ platform: 'claude', purpose: 'Build PR 2', session, key: keyFor(session) });
     const posts = queued('proj-clankers');
     expect(posts).toHaveLength(1);
     expect(posts[0]).toContain('Build PR 2');
@@ -824,11 +918,25 @@ describe('hook sessions and MCP tools', () => {
 
   it('accepts notify_human for a hook-minted ID from the same platform only', () => {
     const { session } = hook({});
-    expect(service.notify({ platform: 'claude', session, text: 'hi', urgency: 'normal' })).toEqual({
+    expect(
+      service.notify({
+        platform: 'claude',
+        session,
+        key: keyFor(session),
+        text: 'hi',
+        urgency: 'normal',
+      }),
+    ).toEqual({
       route: 'thread',
     });
     expect(() =>
-      service.notify({ platform: 'codex', session, text: 'x', urgency: 'urgent' }),
+      service.notify({
+        platform: 'codex',
+        session,
+        key: keyFor(session),
+        text: 'x',
+        urgency: 'urgent',
+      }),
     ).toThrow(BusError);
   });
 

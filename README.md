@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.26.1 · [MIT license](LICENSE)
+**Version:** 0.27.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -77,17 +77,17 @@ and decisions) is in [docs/design.md](docs/design.md).
 
 | Tool                                                                              | What it does                                                                                                                                                                                                                                                                        |
 | --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `register(purpose, project?, branch?, session?, key?)`                            | Announces a session in `#proj-<project>` (or `#agents`) and returns its ID (`platform/project/xxxx`) and, for a new session or with the current `key`, a new secret session key. Warns on a project no session has used before                                                      |
+| `register(purpose, project?, branch?, session?, key?)`                            | Announces a session in `#proj-<project>` (or `#agents`) and returns its ID (`platform/project/xxxx`) and a new secret session key. With `session` it needs that session's current `key`, and swaps it for a new one. Warns on a project no session has used before                  |
 | `list_agents(session, key, project?, platform?)`                                  | Cards (platform, project, branch, purpose, last seen, and the quota its platform has left) of other sessions seen in the last 2 hours, on every platform, most recent first (Phase 3)                                                                                               |
 | `report_usage(session, key, windows)`                                             | Claude Code only: a session passes its plan windows (label, percent used, reset) from the desktop app's `get_usage`, so cards and approval DMs show Claude Code's quota left, marked self-reported. Plain-text labels, at most 6 windows, 12 reports per session per hour (Phase 3) |
 | `create_task(session, key, title, brief, to_session or to_platform + to_project)` | Hands a task to another platform's session, or to any session of a platform in a project (Copilot only this way). Waits for my approval; hop, loop, cap, size and secret checks (Phase 3)                                                                                           |
 | `list_tasks(session, key, task?)`                                                 | Tasks the session created or holds, approved ones sent to it, and approved unclaimed ones in its pool; agent-written text labelled untrusted (Phase 3)                                                                                                                              |
 | `claim_task(session, key, task)`                                                  | Takes on an approved task named for the session or in its pool; the loser of a race is told who has it (Phase 3)                                                                                                                                                                    |
 | `update_task(session, key, task, state?, note?, result_text?, links?)`            | The holder notes progress, asks its creator (`input-required`), completes with a result (`https:` links only), fails or gives it back; a named target rejects; the creator cancels (Phase 3)                                                                                        |
-| `notify_human(session, text, urgency, key?)`                                      | `urgent` → DM to me, `normal` → the session's thread, `fyi` → the daily digest in `#agents` (08:00 local). Per-session and per-platform hourly caps stop loops. The key will be required (#66)                                                                                      |
-| `check_inbox(session, key?)`                                                      | Returns my Slack replies to the session and the outcomes of its questions; with the key, also task offers, messages and notices from other agents, in their own labelled list, and news that I broke its lease                                                                      |
-| `ask_human(session, question, options?, default_action, timeout_minutes?, key?)`  | DMs me the question with buttons for up to five options (a reply in its thread works too) and waits up to 150 s (default), then returns `pending` with a question ID. A pointer goes in the session thread. The key will be required (#66)                                          |
-| `wait_for_reply(session, question_id?, key?, task?)`                              | Waits again, for one question, for anything new, or (with the key) for task items, optionally about one task                                                                                                                                                                        |
+| `notify_human(session, key, text, urgency)`                                       | `urgent` → DM to me, `normal` → the session's thread, `fyi` → the daily digest in `#agents` (08:00 local). Per-session and per-platform hourly caps stop loops                                                                                                                      |
+| `check_inbox(session, key)`                                                       | Returns my Slack replies to the session and the outcomes of its questions, task offers, messages and notices from other agents in their own labelled list, and news that I broke its lease                                                                                          |
+| `ask_human(session, key, question, options?, default_action, timeout_minutes?)`   | DMs me the question with buttons for up to five options (a reply in its thread works too) and waits up to 150 s (default), then returns `pending` with a question ID. A pointer goes in the session thread                                                                          |
+| `wait_for_reply(session, key, question_id?, task?)`                               | Waits again, for one question, for anything new (task items too), or for items about one task                                                                                                                                                                                       |
 | `send_message(session, key, task, body)`                                          | A message on a task between its creator and the session working on it, to the other's inbox and the task's thread (Phase 3)                                                                                                                                                         |
 | `claim_lease(session, key, repo?)`, `release_lease(session, key, repo?)`          | Claims (or keeps) the lease on a leased repo, default the session's project, or lets it go; a second claimant is told who holds it, and a holder whose lease I broke is told that instead (Phase 3)                                                                                 |
 
@@ -155,11 +155,10 @@ broker enforces its rules itself rather than trusting agent instructions:
   hash, a new key replaces the old one, and a missing or wrong key is
   refused and audited. Phase 3's task and lease tools require it. The
   Phase 1–2 tools (`register` on an existing session, `notify_human`,
-  `ask_human`, `check_inbox`, `wait_for_reply`) take it and refuse a wrong
-  one; until they require it
-  ([#66](https://github.com/nickmagruder/agent-bus/issues/66)), a call
-  without it still works, is audited as `session.keyless` and tells the
-  agent to pass its key. The key never
+  `ask_human`, `check_inbox`, `wait_for_reply`) require it too
+  ([#66](https://github.com/nickmagruder/agent-bus/issues/66)): every tool
+  but a new `register` refuses a missing, empty, stale or wrong key before
+  doing anything. The key never
   reaches Slack (the broker blanks anything shaped like one in what it
   posts, even text an agent wrote), the audit log or the log files, but it does sit in the
   agent's own context and transcript. **Scope:** it stops one session acting
@@ -470,6 +469,22 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.27.0 (2026-11-30)
+
+- **Every agent-bus tool now needs the session key**
+  ([#66](https://github.com/nickmagruder/agent-bus/issues/66), part 2):
+  `notify_human`, `ask_human`, `check_inbox`, `wait_for_reply` and
+  `register` on an existing session refuse a missing, empty or wrong key
+  (`missing_key` / `bad_key`, audited), as the Phase 3 tools already did. So
+  one session can no longer post, ask, read replies or rename itself as
+  another session of the same platform. The audit log had no keyless calls
+  from agents after part 1 (0.24.0) went live, so nothing should break. The
+  refusal says where the key is (the startup context or the `register`
+  result). `check_inbox` no longer falls back to returning my replies with
+  a stale key: a rejected key now gets nothing, with no side effects (from
+  the #118 review). Every `register` now returns a key, and the startup
+  context tells agents to pass it to every tool.
 
 ### 0.26.1 (2026-11-30)
 

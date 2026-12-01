@@ -259,25 +259,44 @@ describe('requireKeyedSession', () => {
 });
 
 describe('register with an existing session', () => {
-  it('updates the purpose without a key, and hands out none (Phase 1-2 call)', () => {
+  it('refuses without a key, changing nothing (#66)', () => {
     const { id, key } = registered();
-    const again = service.register({ platform: 'codex', purpose: 'New purpose', session: id });
-    expect(again.key).toBeUndefined();
-    expect(again.session.purpose).toBe('New purpose');
+    expectBusError(
+      () => service.register({ platform: 'codex', purpose: 'New purpose', session: id }),
+      'missing_key',
+    );
+    expect(store.getSession(id)?.purpose).toBe('Keys');
     service.requireKeyedSession('codex', id, key, 'test');
+    expect(denials()).toEqual([{ reason: 'missing_key', action: 'register', claimedSession: id }]);
   });
 
   it("can't be used by another session of the same platform to take a key", () => {
     const victim = registered();
-    const result = service.register({ platform: 'codex', purpose: 'mine now', session: victim.id });
-    expect(result.key).toBeUndefined();
+    const other = registered();
+    expectBusError(
+      () => service.register({ platform: 'codex', purpose: 'mine now', session: victim.id }),
+      'missing_key',
+    );
+    expectBusError(
+      () =>
+        service.register({
+          platform: 'codex',
+          purpose: 'mine now',
+          session: victim.id,
+          key: other.key,
+        }),
+      'bad_key',
+    );
+    expect(store.getSession(victim.id)?.purpose).toBe('Keys');
     service.requireKeyedSession('codex', victim.id, victim.key, 'test');
   });
 
-  it('treats an empty key as no key', () => {
+  it('treats an empty key as missing', () => {
     const { id, key } = registered();
-    const again = service.register({ platform: 'codex', purpose: 'Keys', session: id, key: '' });
-    expect(again.key).toBeUndefined();
+    expectBusError(
+      () => service.register({ platform: 'codex', purpose: 'Keys', session: id, key: '' }),
+      'missing_key',
+    );
     service.requireKeyedSession('codex', id, key, 'test');
   });
 
@@ -308,17 +327,7 @@ describe('register with an existing session', () => {
   });
 });
 
-describe('Phase 1-2 tools while the key is optional (#66)', () => {
-  function keyless(): { action: string; sessionId: string | null }[] {
-    const rows = store.db
-      .prepare("SELECT session_id, data FROM events WHERE kind = 'session.keyless' ORDER BY id")
-      .all() as { session_id: string | null; data: string }[];
-    return rows.map((row) => ({
-      action: (JSON.parse(row.data) as { action: string }).action,
-      sessionId: row.session_id,
-    }));
-  }
-
+describe('Phase 1-2 tools need the key (#66)', () => {
   function outboxRows(): number {
     return (store.db.prepare('SELECT COUNT(*) AS n FROM outbox').get() as { n: number }).n;
   }
@@ -332,18 +341,35 @@ describe('Phase 1-2 tools while the key is optional (#66)', () => {
       ...(key === undefined ? {} : { key }),
     });
 
-  it('notify works with the current key, and audits nothing as keyless', () => {
+  it('notify works with the current key', () => {
     const { id, key } = registered();
+    const before = outboxRows();
     service.notify({ platform: 'codex', session: id, text: 'hi', urgency: 'normal', key });
-    expect(keyless()).toEqual([]);
+    expect(outboxRows()).toBe(before + 1);
+    expect(denials()).toEqual([]);
   });
 
-  it('notify without a key still works, audited as keyless', () => {
+  it('notify refuses no key or an empty one, posts nothing, and audits it', () => {
     const { id } = registered();
     const before = outboxRows();
-    service.notify({ platform: 'codex', session: id, text: 'hi', urgency: 'normal' });
-    expect(outboxRows()).toBe(before + 1);
-    expect(keyless()).toEqual([{ action: 'notify', sessionId: id }]);
+    for (const key of [undefined, '']) {
+      expectBusError(
+        () =>
+          service.notify({
+            platform: 'codex',
+            session: id,
+            text: 'hi',
+            urgency: 'normal',
+            ...(key === undefined ? {} : { key }),
+          }),
+        'missing_key',
+      );
+    }
+    expect(outboxRows()).toBe(before);
+    expect(denials()).toEqual([
+      { reason: 'missing_key', action: 'notify', claimedSession: id },
+      { reason: 'missing_key', action: 'notify', claimedSession: id },
+    ]);
   });
 
   it('notify refuses a wrong key, or another session of the same platform using its own, and posts nothing', () => {
@@ -368,64 +394,50 @@ describe('Phase 1-2 tools while the key is optional (#66)', () => {
       { reason: 'bad_key', action: 'notify', claimedSession: victim.id },
       { reason: 'bad_key', action: 'notify', claimedSession: victim.id },
     ]);
-    expect(keyless()).toEqual([]);
   });
 
-  it('ask_human takes the key, audits a keyless ask, and refuses a wrong key before asking', () => {
+  it('ask_human needs the key, and refuses a missing or wrong one before asking', () => {
     const { id, key } = registered();
     ask(id, key);
-    expect(keyless()).toEqual([]);
-    ask(id);
-    expect(keyless()).toEqual([{ action: 'ask_human', sessionId: id }]);
+    expectBusError(() => ask(id), 'missing_key');
     expectBusError(() => ask(id, mintSessionKey()), 'bad_key');
-    expect(store.openQuestions(id)).toHaveLength(2);
+    expect(store.openQuestions(id)).toHaveLength(1);
   });
 
-  it('wait_for_reply on a question takes the key, audits a keyless wait, and refuses a wrong key', () => {
+  it('wait_for_reply on a question needs the key', () => {
     const { id, key } = registered();
     const question = ask(id, key);
     expect(service.requireQuestion('codex', id, question.id, key).id).toBe(question.id);
-    expect(keyless()).toEqual([]);
-    service.requireQuestion('codex', id, question.id);
-    expect(keyless()).toEqual([{ action: 'wait_for_reply', sessionId: id }]);
+    expectBusError(() => service.requireQuestion('codex', id, question.id), 'missing_key');
     expectBusError(
       () => service.requireQuestion('codex', id, question.id, mintSessionKey()),
       'bad_key',
     );
   });
 
-  it('requireSessionKeyOptional (check_inbox, wait_for_reply) treats an empty key as none', () => {
-    const { id, key } = registered();
-    expect(service.requireSessionKeyOptional('codex', id, key, 'check_inbox').id).toBe(id);
-    expect(service.requireSessionKeyOptional('codex', id, '', 'check_inbox').id).toBe(id);
-    expect(service.requireSessionKeyOptional('codex', id, undefined, 'wait_for_reply').id).toBe(id);
-    expect(keyless()).toEqual([
-      { action: 'check_inbox', sessionId: id },
-      { action: 'wait_for_reply', sessionId: id },
-    ]);
-    expectBusError(
-      () => service.requireSessionKeyOptional('codex', id, mintSessionKey(), 'check_inbox'),
-      'bad_key',
-    );
-  });
-
-  it('checks the platform and session before auditing a keyless call', () => {
+  it('checks the platform and session before the key', () => {
     const { id } = registered();
     expectBusError(
-      () => service.requireSessionKeyOptional('claude', id, undefined, 'check_inbox'),
+      () => service.requireKeyedSession('claude', id, undefined, 'check_inbox'),
       'wrong_platform',
     );
     expectBusError(
-      () => service.requireSessionKeyOptional('codex', 'codex/none/0000', undefined, 'check_inbox'),
+      () => service.requireKeyedSession('codex', 'codex/none/0000', undefined, 'check_inbox'),
       'unknown_session',
     );
-    expect(keyless()).toEqual([]);
+    expect(denials().map((d) => d.reason)).toEqual(['wrong_platform', 'unknown_session']);
   });
 
-  it('audits register with an existing session and no key, but not a new register', () => {
+  it('never audits a call as keyless any more: it is refused instead', () => {
     const { id } = registered();
-    service.register({ platform: 'codex', purpose: 'Again', session: id });
-    expect(keyless()).toEqual([{ action: 'register', sessionId: id }]);
+    expectBusError(
+      () => service.requireKeyedSession('codex', id, undefined, 'check_inbox'),
+      'missing_key',
+    );
+    const keyless = store.db
+      .prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'session.keyless'")
+      .get() as { n: number };
+    expect(keyless.n).toBe(0);
   });
 });
 
@@ -520,11 +532,12 @@ describe('over HTTP', () => {
     expect(textOf(result)).toContain(structured.key);
     expect(structured.next).toContain('`key`');
 
+    // Without the key, re-registering is refused, and the refusal never shows a key (#66).
     const again = await client.callTool({
       name: 'register',
       arguments: { purpose: 'Keys', session: structured.session },
     });
-    expect(again.structuredContent).not.toHaveProperty('key');
+    expect(again.isError).toBe(true);
     expect(textOf(again)).not.toContain('abk_');
 
     const wrong = await client.callTool({

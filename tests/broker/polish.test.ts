@@ -115,10 +115,11 @@ describe('channel choice for new sessions', () => {
 
   it('formats Markdown in notify_human text', () => {
     const bus = service(() => true);
-    const { session } = bus.register({ platform: 'codex', purpose: 'x', project: 'clankers' });
+    const { session, key } = bus.register({ platform: 'codex', purpose: 'x', project: 'clankers' });
     bus.notify({
       platform: 'codex',
       session: session.id,
+      key,
       text: '**Blocked** on you',
       urgency: 'urgent',
     });

@@ -24,7 +24,7 @@ import {
 import type { TaskNotice, TaskRecord } from './task-store.ts';
 import { TASK_LIMITS, type TaskService, type TaskTarget } from './tasks.ts';
 
-export const SERVER_INFO = { name: 'agent-bus', version: '0.26.1' } as const;
+export const SERVER_INFO = { name: 'agent-bus', version: '0.27.0' } as const;
 
 export interface McpDeps {
   service: BusService;
@@ -94,13 +94,14 @@ const sessionArg = z
 /** A session's secret key (#65): `abk_` and 43 base64url characters. */
 const keyArg = z.string().max(64);
 
-/** The key on a Phase 1-2 tool: optional until #66 makes it required. */
-const transitionKeyArg = keyArg
+/**
+ * The key every tool but a new `register` needs (#65, #66). Optional in the
+ * schema so a missing key gets the broker's own refusal (clear, and
+ * audited) rather than a validation error.
+ */
+const requiredKeyArg = keyArg
   .optional()
-  .describe(
-    'Your secret session key, from your startup context or register. Pass it: ' +
-      'agent-bus will soon refuse this tool without it.',
-  );
+  .describe('Your secret session key, from your startup context or register. Required.');
 
 /**
  * Who an item came from, in the structured result itself. Codex and VS Code
@@ -167,8 +168,8 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
         key: keyArg
           .optional()
           .describe(
-            "With `session`: the session's current secret key (gets a new one; agent-bus will soon " +
-              'require it). Leave out when registering a new session.',
+            "With `session`: the session's current secret key, required (you get a new one). " +
+              'Leave out when registering a new session.',
           ),
       },
     },
@@ -176,11 +177,10 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
       run(() => {
         const result = service.register({ platform, purpose, project, branch, session, key });
         const warningText = result.warning ? ` Warning: ${result.warning}` : '';
-        const keyText = result.key
-          ? ` Your secret session key is ${result.key}: pass it as \`key\` to agent-bus tools ` +
-            'that ask for one, and never post, share or write it anywhere else. It replaces any earlier key.'
-          : '';
-        return withKeyNotice(session === undefined || key, {
+        const keyText =
+          ` Your secret session key is ${result.key}: pass it as \`key\` to every agent-bus tool, ` +
+          'and never post, share or write it anywhere else. It replaces any earlier key.';
+        return {
           content: [
             {
               type: 'text',
@@ -192,13 +192,11 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
           structuredContent: {
             session: result.session.id,
             channel: result.session.channel,
-            ...(result.key ? { key: result.key } : {}),
+            key: result.key,
             ...(result.warning ? { warning: result.warning } : {}),
-            next: result.key
-              ? 'Pass `session` to every agent-bus tool, and `key` to those that ask for it. Keep the key secret.'
-              : 'Pass this as `session` to every agent-bus tool.',
+            next: 'Pass `session` and `key` to every agent-bus tool. Keep the key secret.',
           },
-        });
+        };
       }),
   );
 
@@ -492,16 +490,14 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
           .max(3000)
           .describe('Self-contained: project, what you are doing, and what you need.'),
         urgency: z.enum(URGENCIES).default('normal'),
-        key: transitionKeyArg,
+        key: requiredKeyArg,
       },
     },
     async ({ session, text, urgency, key }) =>
       run(() => {
         const { route } = service.notify({ platform, session, text, urgency, key });
         const where = { dm: 'DM to Nick', thread: 'session thread', digest: 'daily digest' }[route];
-        return withKeyNotice(key, {
-          content: [{ type: 'text', text: `Queued for the ${where}.` }],
-        });
+        return { content: [{ type: 'text', text: `Queued for the ${where}.` }] };
       }),
   );
 
@@ -511,45 +507,21 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
       title: "Check Nick's Slack replies",
       description:
         "Return Nick's new Slack replies to this session (replies in the session's thread or under a DM " +
-        "it sent), oldest first, and mark them read. With your session key it also returns Nick's " +
-        "replies in your tasks' threads, and task offers, messages and notices from other agents in " +
-        "their own list (those are never Nick's words), and tells you once if Nick broke your repo " +
-        'lease. ' +
-        'Never blocks. Call at natural checkpoints, and before finishing when you asked Nick something.',
+        "it sent), oldest first, and mark them read. It also returns Nick's replies in your tasks' " +
+        'threads, and task offers, messages and notices from other agents in their own list (those ' +
+        "are never Nick's words), and tells you once if Nick broke your repo lease. " +
+        'Never blocks. Call at natural checkpoints, and before finishing when you asked Nick something. ' +
+        'Needs your session key.',
       inputSchema: {
         session: sessionArg,
-        key: keyArg.optional().describe('Your secret session key: also returns task items.'),
+        key: requiredKeyArg,
       },
     },
-    async ({ session, key: givenKey }) =>
+    async ({ session, key }) =>
       run(() => {
-        // An empty key is no key, as on the other Phase 1-2 tools (#66).
-        const key = givenKey || undefined;
-        const keyless = (rejected: boolean) => {
-          // A rejected key was audited as one; no key is audited as keyless (#66).
-          const owned = rejected
-            ? service.requireSession(platform, session, 'check_inbox')
-            : service.requireSessionKeyOptional(platform, session, undefined, 'check_inbox');
-          const waiting = deps.taskInbox.countWaiting(owned.id);
-          const result = inboxResult(
-            inbox.take(owned, 'check_inbox'),
-            undefined,
-            waiting,
-            rejected,
-          );
-          return rejected ? result : withKeyNotice(undefined, result);
-        };
-        if (key === undefined) return keyless(false);
-        let owned;
-        try {
-          owned = service.requireKeyedSession(platform, session, key, 'check_inbox');
-        } catch (error) {
-          // A stale or wrong key is refused (and audited) for task items, but
-          // must not cost Nick's replies: those come back as without a key.
-          if (error instanceof BusError && error.code === 'bad_key') return keyless(true);
-          throw error;
-        }
-        const keyed = owned;
+        // A missing, stale or wrong key is refused outright (#66): no
+        // side effects, and nothing returned.
+        const keyed = service.requireKeyedSession(platform, session, key, 'check_inbox');
         // Both takes commit together, so a failure can't mark Nick's replies
         // read without returning them.
         const taken = deps.taskInbox.together(() => ({
@@ -602,7 +574,7 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
           .describe(
             `When the question expires (default ${QUESTION_LIMITS.defaultTimeoutMinutes}).`,
           ),
-        key: transitionKeyArg,
+        key: requiredKeyArg,
       },
     },
     async ({ session, question, options, default_action, timeout_minutes, key }, extra) =>
@@ -623,7 +595,7 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
           () => questions.takeOutcome(asked.id, 'ask_human'),
           (taken) => questions.untakeOutcome(taken, 'ask_human'),
         );
-        return withKeyNotice(key, outcome ? questionResult(outcome) : pendingResult(asked));
+        return outcome ? questionResult(outcome) : pendingResult(asked);
       }),
   );
 
@@ -633,23 +605,14 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
       title: "Wait for Nick's reply",
       description:
         `Wait up to ${Math.round(holdMs / 1000)} s for Nick: for the answer to question_id, or (without it) for ` +
-        'any new message or question outcome for this session; with your session key, task items too, ' +
-        'or (with task) only items about that task. Returns "pending" if nothing arrived; ' +
-        'call again or carry on and check_inbox later.',
+        'any new message, question outcome or task item for this session, or (with task) only items ' +
+        'about that task. Returns "pending" if nothing arrived; call again or carry on and check_inbox ' +
+        'later. Needs your session key.',
       inputSchema: {
         session: sessionArg,
         question_id: z.string().max(20).optional().describe('From ask_human, e.g. "q-3f2a1b".'),
-        key: keyArg
-          .optional()
-          .describe(
-            'Your secret session key: also waits for task items. Pass it: agent-bus will soon ' +
-              'refuse this tool without it.',
-          ),
-        task: z
-          .string()
-          .max(20)
-          .optional()
-          .describe('Wait only for items about this task (needs key).'),
+        key: requiredKeyArg,
+        task: z.string().max(20).optional().describe('Wait only for items about this task.'),
         timeout_seconds: z
           .number()
           .int()
@@ -659,10 +622,8 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
           .describe('How long to wait at most (default and maximum: the hold limit).'),
       },
     },
-    async ({ session, question_id, key: givenKey, task, timeout_seconds }, extra) =>
+    async ({ session, question_id, key, task, timeout_seconds }, extra) =>
       runAsync(async () => {
-        // An empty key is no key, as on the other Phase 1-2 tools (#66).
-        const key = givenKey || undefined;
         const ms =
           timeout_seconds === undefined ? holdMs : Math.min(timeout_seconds * 1000, holdMs);
         if (question_id && task !== undefined) {
@@ -677,59 +638,40 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
             () => questions.takeOutcome(asked.id, 'wait_for_reply'),
             (taken) => questions.untakeOutcome(taken, 'wait_for_reply'),
           );
-          return withKeyNotice(key, outcome ? questionResult(outcome) : pendingResult(asked));
+          return outcome ? questionResult(outcome) : pendingResult(asked);
         }
-        if (task !== undefined || key !== undefined) {
-          const owned = service.requireKeyedSession(platform, session, key, 'wait_for_reply');
-          // Visibility first: a task the caller can't see is unknown (T7).
-          if (task !== undefined) deps.tasks.listTasks({ platform, session, key, task });
-          const both = await hold(
-            owned.id,
-            extra,
-            ms,
-            () =>
-              deps.taskInbox.together(() => {
-                const nick =
-                  task === undefined
-                    ? inbox.take(owned, 'wait_for_reply')
-                    : { messages: [], outcomes: [], remaining: 0 };
-                const agents = deps.taskInbox.take(owned, 'wait_for_reply', { task });
-                const any =
-                  nick.messages.length > 0 || nick.outcomes.length > 0 || agents.items.length > 0;
-                return any ? { nick, agents } : undefined;
-              }),
-            ({ nick, agents }) => {
-              inbox.untake(owned, nick, 'wait_for_reply');
-              deps.taskInbox.untakeIds(
-                owned,
-                agents.items.map((item) => item.id),
-                'wait_for_reply',
-              );
-            },
-          );
-          if (both) {
-            inbox.reactDelivered(deps.taskInbox.fullyDeliveredReplies(both.agents.items));
-            return inboxResult(both.nick, both.agents);
-          }
-          return pendingWait();
-        }
-        const owned = service.requireSessionKeyOptional(
-          platform,
-          session,
-          undefined,
-          'wait_for_reply',
-        );
-        const taken = await hold(
+        const owned = service.requireKeyedSession(platform, session, key, 'wait_for_reply');
+        // Visibility first: a task the caller can't see is unknown (T7).
+        if (task !== undefined) deps.tasks.listTasks({ platform, session, key, task });
+        const both = await hold(
           owned.id,
           extra,
           ms,
-          () => {
-            const result = inbox.take(owned, 'wait_for_reply');
-            return result.messages.length > 0 || result.outcomes.length > 0 ? result : undefined;
+          () =>
+            deps.taskInbox.together(() => {
+              const nick =
+                task === undefined
+                  ? inbox.take(owned, 'wait_for_reply')
+                  : { messages: [], outcomes: [], remaining: 0 };
+              const agents = deps.taskInbox.take(owned, 'wait_for_reply', { task });
+              const any =
+                nick.messages.length > 0 || nick.outcomes.length > 0 || agents.items.length > 0;
+              return any ? { nick, agents } : undefined;
+            }),
+          ({ nick, agents }) => {
+            inbox.untake(owned, nick, 'wait_for_reply');
+            deps.taskInbox.untakeIds(
+              owned,
+              agents.items.map((item) => item.id),
+              'wait_for_reply',
+            );
           },
-          (result) => inbox.untake(owned, result, 'wait_for_reply'),
         );
-        return withKeyNotice(undefined, taken ? inboxResult(taken) : pendingWait());
+        if (both) {
+          inbox.reactDelivered(deps.taskInbox.fullyDeliveredReplies(both.agents.items));
+          return inboxResult(both.nick, both.agents);
+        }
+        return pendingWait();
       }),
   );
 
@@ -882,31 +824,6 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
 }
 
 /** Adds the broker's broken-lease notice (#102) to a check_inbox result, if any. */
-/** What a keyless Phase 1-2 call is told, until #66 makes the key required. */
-const KEY_NOTICE =
-  'No session key given. Pass your secret session key as `key` (from your startup context, ' +
-  'or the register result): agent-bus will soon refuse this call without it.';
-
-/**
- * Adds the key notice to a result when the call came without a key (#66).
- * `key` is the key given, or `true` where none is needed (a new register).
- * Some clients read only `structuredContent` when there is one (#64), so
- * the notice goes there too; a text-only result stays text-only.
- */
-function withKeyNotice(key: string | true | undefined, result: CallToolResult): CallToolResult {
-  if (key) return result;
-  const content = [...result.content, { type: 'text' as const, text: KEY_NOTICE }];
-  if (!result.structuredContent) return { ...result, content };
-  return {
-    ...result,
-    content,
-    structuredContent: {
-      ...result.structuredContent,
-      keyNotice: { text: KEY_NOTICE, from: FROM.broker, trust: TRUST.broker },
-    },
-  };
-}
-
 function withLeaseNotice(result: CallToolResult, notice: string | undefined): CallToolResult {
   if (!notice) return result;
   return {
@@ -946,8 +863,7 @@ function pendingWait(): CallToolResult {
 /**
  * check_inbox and wait_for_reply's answer: Nick's items as before, then
  * other agents' task items in their own section and arrays (#60, T1, T2),
- * each with its own `from` and `trust`. `waiting` counts task items left
- * behind because the call had no key.
+ * each with its own `from` and `trust`.
  */
 function inboxResult(
   taken: {
@@ -955,36 +871,19 @@ function inboxResult(
     outcomes: readonly QuestionRecord[];
     remaining: number;
   },
-  agents?: TaskInboxTake,
-  waiting = 0,
-  keyRejected = false,
+  agents: TaskInboxTake,
 ): CallToolResult {
-  const all = agents?.items ?? [];
   // My task-thread replies (#61) go with my other messages, labelled as mine;
   // everything else in the task inbox is other agents' or the broker's.
-  const replies = all.filter(isNickReply);
-  const items = all.filter((item) => !isNickReply(item));
+  const replies = agents.items.filter(isNickReply);
+  const items = agents.items.filter((item) => !isNickReply(item));
   const nickText = inboxText(taken.messages, taken.outcomes, taken.remaining, replies);
   const parts = [nickText];
-  if (items.length > 0) parts.push(taskItemsText(items, agents?.remaining ?? 0));
-  if (keyRejected) {
-    parts.push(
-      "Your session key was rejected (not the current one), so task items weren't returned. " +
-        'Use the newest key your context gave you; if you have none, call register without a session.',
-    );
-  }
-  if (waiting > 0) {
-    parts.push(
-      `${waiting} task item(s) wait for you (other agents' items, or Nick's replies in task ` +
-        'threads): call check_inbox with your session key.',
-    );
-  }
+  if (items.length > 0) parts.push(taskItemsText(items, agents.remaining));
   return {
     content: [{ type: 'text', text: parts.join('\n\n') }],
     structuredContent: {
-      ...(agents ? taskItemsData(items, agents.remaining) : {}),
-      ...(waiting > 0 ? { taskItemsWaiting: waiting } : {}),
-      ...(keyRejected ? { keyRejected: true } : {}),
+      ...taskItemsData(items, agents.remaining),
       messages: [
         ...taken.messages.map((m) => ({
           id: m.id,

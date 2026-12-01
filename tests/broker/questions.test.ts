@@ -31,6 +31,8 @@ let inbox: Inbox;
 let notifier: Notifier;
 let now: Date;
 let session: SessionRecord;
+/** The session's key: every tool needs it (#66). */
+let key: string;
 let edits: { channel: string; ts: string; text: string; blocks: unknown[] }[];
 let reactions: { ts: string; name: string }[];
 let nextTs: number;
@@ -62,7 +64,7 @@ beforeEach(() => {
     reactions: { add: (_channel, ts, name) => reactions.push({ ts, name }) },
     now: () => now,
   });
-  session = service.register({ platform: 'claude', purpose: 'Q', project: 'clankers' }).session;
+  ({ session, key } = service.register({ platform: 'claude', purpose: 'Q', project: 'clankers' }));
   store.setThread(session.id, CHANNEL, ROOT_TS);
 });
 
@@ -75,6 +77,7 @@ function ask(overrides: Partial<Parameters<BusService['ask']>[0]> = {}): Questio
     question: 'Push to **main** or open a PR?',
     options: ['Push', 'Open a PR'],
     defaultAnswer: 'Open a PR',
+    key,
     ...overrides,
   });
 }
@@ -180,7 +183,13 @@ describe('asking', () => {
 
   it('counts against the urgent cap', () => {
     for (let i = 0; i < LIMITS.urgentPerSession; i++) {
-      service.notify({ platform: 'claude', session: session.id, text: 'x', urgency: 'urgent' });
+      service.notify({
+        platform: 'claude',
+        session: session.id,
+        text: 'x',
+        urgency: 'urgent',
+        key,
+      });
     }
     expectBusError(() => ask(), 'rate_limited');
   });

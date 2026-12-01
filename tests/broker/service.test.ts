@@ -34,8 +34,13 @@ function expectBusError(work: () => unknown, code: BusError['code']): void {
   }
 }
 
+/** Each registered session's key: every tool needs it (#66). */
+const keys = new Map<string, string>();
+
 function register(platform: Platform = 'claude', project?: string) {
-  return service.register({ platform, purpose: 'Phase 1 broker', project, branch: 'main' }).session;
+  const result = service.register({ platform, purpose: 'Phase 1 broker', project, branch: 'main' });
+  keys.set(result.session.id, result.key);
+  return result.session;
 }
 
 describe('register', () => {
@@ -67,6 +72,7 @@ describe('register', () => {
       platform: 'claude',
       purpose: 'New purpose',
       session: session.id,
+      key: keys.get(session.id),
     });
     expect(again).toMatchObject({
       created: false,
@@ -85,7 +91,13 @@ describe('register', () => {
   it("refuses another platform's session and audits it", () => {
     const session = register('claude', 'clankers');
     expectBusError(
-      () => service.register({ platform: 'codex', purpose: 'hijack', session: session.id }),
+      () =>
+        service.register({
+          platform: 'codex',
+          purpose: 'hijack',
+          session: session.id,
+          key: keys.get(session.id),
+        }),
       'wrong_platform',
     );
     expect(store.getSession(session.id)?.purpose).toBe('Phase 1 broker');
@@ -108,6 +120,7 @@ describe('notify', () => {
       service.notify({
         platform: 'claude',
         session: session.id,
+        key: keys.get(session.id),
         text: 'Blocked on you',
         urgency: 'urgent',
       }),
@@ -116,12 +129,19 @@ describe('notify', () => {
       service.notify({
         platform: 'claude',
         session: session.id,
+        key: keys.get(session.id),
         text: 'Step 2 done',
         urgency: 'normal',
       }),
     ).toEqual({ route: 'thread' });
     expect(
-      service.notify({ platform: 'claude', session: session.id, text: 'trivia', urgency: 'fyi' }),
+      service.notify({
+        platform: 'claude',
+        session: session.id,
+        key: keys.get(session.id),
+        text: 'trivia',
+        urgency: 'fyi',
+      }),
     ).toEqual({ route: 'digest' });
 
     const [dm] = queued(DM_TARGET);
@@ -138,7 +158,13 @@ describe('notify', () => {
 
   it('posts with the platform name and icon', () => {
     const session = register('codex', 'clankers');
-    service.notify({ platform: 'codex', session: session.id, text: 'hi', urgency: 'normal' });
+    service.notify({
+      platform: 'codex',
+      session: session.id,
+      key: keys.get(session.id),
+      text: 'hi',
+      urgency: 'normal',
+    });
     const row = store.db.prepare("SELECT username, icon FROM outbox WHERE text = 'hi'").get() as {
       username: string;
       icon: string;
@@ -151,6 +177,7 @@ describe('notify', () => {
     service.notify({
       platform: 'claude',
       session: session.id,
+      key: keys.get(session.id),
       text: '<!here> <@U999>',
       urgency: 'urgent',
     });
@@ -161,7 +188,13 @@ describe('notify', () => {
     const session = register('claude', 'clankers');
     expectBusError(
       () =>
-        service.notify({ platform: 'copilot', session: session.id, text: 'x', urgency: 'urgent' }),
+        service.notify({
+          platform: 'copilot',
+          session: session.id,
+          key: keys.get(session.id),
+          text: 'x',
+          urgency: 'urgent',
+        }),
       'wrong_platform',
     );
     expect(queued(DM_TARGET)).toEqual([]);
@@ -183,33 +216,64 @@ describe('notify', () => {
   it('caps urgent DMs per session per hour', () => {
     const session = register('claude', 'clankers');
     for (let i = 0; i < LIMITS.urgentPerSession; i++) {
-      service.notify({ platform: 'claude', session: session.id, text: `u${i}`, urgency: 'urgent' });
+      service.notify({
+        platform: 'claude',
+        session: session.id,
+        key: keys.get(session.id),
+        text: `u${i}`,
+        urgency: 'urgent',
+      });
     }
     expectBusError(
       () =>
         service.notify({
           platform: 'claude',
           session: session.id,
+          key: keys.get(session.id),
           text: 'more',
           urgency: 'urgent',
         }),
       'rate_limited',
     );
     // Normal updates still go through until the overall cap.
-    service.notify({ platform: 'claude', session: session.id, text: 'status', urgency: 'normal' });
+    service.notify({
+      platform: 'claude',
+      session: session.id,
+      key: keys.get(session.id),
+      text: 'status',
+      urgency: 'normal',
+    });
   });
 
   it('caps all notifications per session per hour, then resets', () => {
     const session = register('claude', 'clankers');
     for (let i = 0; i < LIMITS.notifyPerSession; i++) {
-      service.notify({ platform: 'claude', session: session.id, text: `n${i}`, urgency: 'fyi' });
+      service.notify({
+        platform: 'claude',
+        session: session.id,
+        key: keys.get(session.id),
+        text: `n${i}`,
+        urgency: 'fyi',
+      });
     }
     expectBusError(
       () =>
-        service.notify({ platform: 'claude', session: session.id, text: 'x', urgency: 'normal' }),
+        service.notify({
+          platform: 'claude',
+          session: session.id,
+          key: keys.get(session.id),
+          text: 'x',
+          urgency: 'normal',
+        }),
       'rate_limited',
     );
     now = new Date(now.getTime() + 61 * 60_000);
-    service.notify({ platform: 'claude', session: session.id, text: 'x', urgency: 'normal' });
+    service.notify({
+      platform: 'claude',
+      session: session.id,
+      key: keys.get(session.id),
+      text: 'x',
+      urgency: 'normal',
+    });
   });
 });
