@@ -221,10 +221,17 @@ agent has lost it.
 Known limit: if a `/clear` or compaction `SessionStart` misses the broker
 (down or restarting), the broker can't know the agent lost its ID, so
 prompts stay quiet. The agent can still call `register` for a new ID.
-Claude Code's `UserPromptSubmit` hook has returned the bus ID live (6 times
-in the audit log by 2026-11-22), but no run has checked that the agent used
-it, and Codex hasn't triggered it yet
-([#82](https://github.com/nickmagruder/agent-bus/issues/82)).
+Live check, 2026-12-01
+([#82](https://github.com/nickmagruder/agent-bus/issues/82)): on each app, a
+session started with the broker down, then the broker started. The first
+prompt's hook registered the session and returned its bus ID and key
+(`hook.context_delivered`, `UserPromptSubmit`, 22 ms on Claude Code, 23 ms
+on Codex). Both agents read the ID, and the second prompt got no context
+(`action: ignored`). The app's own agent-bus MCP connection had failed at
+startup, though. After the desktop app's "Reconnect agent-bus", Claude Code
+called `check_inbox` with the hook's ID and key. The Codex app offered no
+reconnect, so on Codex the hook does its part but the agent can't use the
+tools until a new session.
 
 ## Decisions
 
