@@ -707,8 +707,9 @@ On session end ([#100](https://github.com/nickmagruder/agent-bus/issues/100),
 0.22.3, 2026-11-27):
 
 - **Both hook apps send `SessionEnd`:** Claude Code on exit, `/clear`,
-  `/resume` and logout (1.5 s budget by default); Codex when a conversation
-  closes, is archived or sits idle 30 min, never for subagents (1 s
+  `/resume` and logout (1.5 s budget by default); Codex, per its docs, when
+  a conversation closes, is archived or sits idle 30 min (not seen from the
+  Codex desktop app; see the live check below), never for subagents (1 s
   default, 3 s max; `reason` is always `other`). Both are advisory: the
   output is ignored, and the hook can't block anything.
 - **The broker releases every lease the session holds** (audited

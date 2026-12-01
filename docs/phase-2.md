@@ -231,7 +231,8 @@ on Codex). Both agents read the ID, and the second prompt got no context
 startup, though. After the desktop app's "Reconnect agent-bus", Claude Code
 called `check_inbox` with the hook's ID and key. The Codex app offered no
 reconnect, so on Codex the hook does its part but the agent can't use the
-tools until a new session.
+tools until a new session. #82 closes with that gap accepted: it's the
+app's MCP client, which agent-bus can't change.
 
 ## Decisions
 
