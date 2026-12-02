@@ -106,6 +106,7 @@ describe('createCopilotBillingReader', () => {
     url: string;
     headers: Record<string, string>;
     signal: AbortSignal | undefined;
+    redirect: RequestInit['redirect'];
   }
 
   /** A fake `fetch` answering each URL from `routes`, and recording calls. */
@@ -120,6 +121,7 @@ describe('createCopilotBillingReader', () => {
         url,
         headers: init?.headers as Record<string, string>,
         signal: init?.signal ?? undefined,
+        redirect: init?.redirect,
       });
       const path = url.replace(`${COPILOT_BILLING.apiUrl}/`, '').split('?')[0] ?? '';
       const route = routes[path];
@@ -154,7 +156,78 @@ describe('createCopilotBillingReader', () => {
     for (const call of calls) {
       expect(call.headers.authorization).toBe(`Bearer ${TOKEN}`);
       expect(call.signal).toBeInstanceOf(AbortSignal);
+      // A redirect could only take the token somewhere else: refused outright.
+      expect(call.redirect).toBe('error');
     }
+  });
+
+  it('asks for the month of each read, across the UTC month boundary', async () => {
+    const months: string[] = [];
+    let at = new Date('2026-11-30T23:59:59Z');
+    const doFetch = ((input: string | URL | Request) => {
+      const url = String(input);
+      if (url.endsWith('/user')) return Promise.resolve(json({ login: 'someone' }));
+      const month = Number(new URL(url).searchParams.get('month'));
+      months.push(`${new URL(url).searchParams.get('year')}-${month}`);
+      return Promise.resolve(json(usage([{ grossQuantity: 150 }], month)));
+    }) as typeof fetch;
+    const reader = createCopilotBillingReader({
+      token: TOKEN,
+      allowance: 1500,
+      fetch: doFetch,
+      now: () => at,
+    });
+    await expect(reader.read()).resolves.toEqual([
+      expect.objectContaining({ resetsAt: '2026-12-01T00:00:00.000Z' }),
+    ]);
+    at = new Date('2026-12-01T00:00:01Z');
+    await expect(reader.read()).resolves.toEqual([
+      expect.objectContaining({ resetsAt: '2027-01-01T00:00:00.000Z' }),
+    ]);
+    expect(months).toEqual(['2026-11', '2026-12']);
+  });
+
+  it("replaces a network error's text, which could quote the token, with a fixed one", async () => {
+    const failing = (() =>
+      Promise.reject(new TypeError(`invalid header value: Bearer ${TOKEN}`))) as typeof fetch;
+    const reader = createCopilotBillingReader({
+      token: TOKEN,
+      allowance: 1500,
+      fetch: failing,
+      now: () => NOW,
+    });
+    const lines: string[] = [];
+    const poller = new BudgetPoller({
+      platform: 'copilot',
+      source: 'github-billing',
+      what: 'Copilot billing usage',
+      budget: new Budget(new Store(':memory:'), () => NOW),
+      reader,
+      log: (level, message, fields) => lines.push(`${level} ${message} ${JSON.stringify(fields)}`),
+      now: () => NOW,
+    });
+    await expect(poller.refresh()).resolves.toBe(false);
+    expect(lines).toEqual([
+      'warn could not read Copilot billing usage {"error":"could not reach api.github.com"}',
+    ]);
+    expect(lines.join('\n')).not.toContain(TOKEN);
+  });
+
+  it('times out a request GitHub never answers', async () => {
+    const hanging = ((_input: string | URL | Request, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(new DOMException('aborted', 'AbortError'));
+        });
+      })) as typeof fetch;
+    const reader = createCopilotBillingReader({
+      token: TOKEN,
+      allowance: 1500,
+      fetch: hanging,
+      now: () => NOW,
+      timeoutMs: 20,
+    });
+    await expect(reader.read()).rejects.toThrow('timed out');
   });
 
   it('refuses a login that could change the request path', async () => {
@@ -289,6 +362,24 @@ describe('Copilot billing config', () => {
     expect(() => loadBrokerConfig({ ...validEnv, AGENT_BUS_COPILOT_CREDITS: value })).toThrow(
       'AGENT_BUS_COPILOT_CREDITS',
     );
+  });
+
+  it.each([
+    ['a space', `${TOKEN} extra`],
+    ['a newline', `${TOKEN}\nx`],
+    ['a non-ASCII letter', `${TOKEN}é`],
+    ['nothing', ''],
+  ])('rejects a token with %s, without quoting it', (_name, value) => {
+    const error = (() => {
+      try {
+        loadBrokerConfig({ ...validEnv, AGENT_BUS_COPILOT_BILLING_TOKEN: value });
+        return undefined;
+      } catch (e) {
+        return e as Error;
+      }
+    })();
+    expect(error?.message).toContain('AGENT_BUS_COPILOT_BILLING_TOKEN');
+    expect(error?.message).not.toContain(TOKEN);
   });
 });
 

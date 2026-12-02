@@ -6,14 +6,14 @@ import { NO_PROJECT, PROJECT_PATTERN } from './session-id.ts';
 
 export const DEFAULT_PORT = 47823;
 
+/** Copilot Pro's monthly AI credits, the `AGENT_BUS_COPILOT_CREDITS` default (#121). */
+export const COPILOT_PRO_CREDITS = 1500;
+
 /**
  * `AGENT_BUS_HOLD_SECONDS` bounds: for live checks that a client's progress
  * handling keeps a call alive past its own timeout (Codex 300 s, Copilot
  * 180 s), not for everyday use.
  */
-/** Copilot Pro's monthly AI credits, the `AGENT_BUS_COPILOT_CREDITS` default (#121). */
-export const COPILOT_PRO_CREDITS = 1500;
-
 export const HOLD_SECONDS_RANGE = { min: 30, max: 900 } as const;
 
 /**
@@ -83,7 +83,15 @@ const envSchema = z
     AGENT_BUS_DIGEST_REPOS: repoList,
     AGENT_BUS_GITHUB_TOKEN: z.string().min(1).optional(),
     AGENT_BUS_LEASE_REPOS: leaseRepoList,
-    AGENT_BUS_COPILOT_BILLING_TOKEN: z.string().min(1).optional(),
+    // Printable ASCII only: fetch rejects a header with anything else, and
+    // its error could quote the value into the log.
+    AGENT_BUS_COPILOT_BILLING_TOKEN: z
+      .string()
+      .regex(
+        /^[\x21-\x7e]+$/,
+        'AGENT_BUS_COPILOT_BILLING_TOKEN must be one word of printable ASCII',
+      )
+      .optional(),
     AGENT_BUS_COPILOT_CREDITS: z.coerce
       .number()
       .int()

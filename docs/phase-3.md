@@ -880,6 +880,15 @@ Built (`src/broker/copilot-billing.ts`, `src/broker/budget-poller.ts`):
   month fail the read; only product names and quantities are kept. Errors
   name the variable and a likely cause (401: expired; 403/404: missing the
   Plan permission), never the token.
+- **After the #129 review:** a redirect fails the request
+  (`redirect: 'error'`), so the token can't follow one anywhere. A network
+  error or timeout is replaced with a fixed message, since a network
+  error's text can quote request headers. The token must be printable ASCII
+  with no spaces, checked at startup.
+- **If the read breaks:** the request pins GitHub's REST API version
+  (`x-github-api-version: 2026-03-10`). Check that first if GitHub starts
+  answering 400. The token also expires (30 days by default), which shows
+  as a 401 warning in the broker log, and Copilot goes back to unknown.
 
 ## Live check ([#63](https://github.com/nickmagruder/agent-bus/issues/63), 2026-11-25 to 2026-11-27)
 

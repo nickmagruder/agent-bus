@@ -82,10 +82,20 @@ export function createCopilotBillingReader(options: {
 
   const getJson = async (path: string, signal?: AbortSignal): Promise<unknown> => {
     const timeout = AbortSignal.timeout(options.timeoutMs ?? COPILOT_BILLING.timeoutMs);
-    const response = await doFetch(`${COPILOT_BILLING.apiUrl}/${path}`, {
-      headers,
-      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    });
+    let response: Response;
+    try {
+      response = await doFetch(`${COPILOT_BILLING.apiUrl}/${path}`, {
+        headers,
+        // api.github.com only, by construction: a redirect anywhere fails.
+        redirect: 'error',
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      });
+    } catch {
+      // A fixed message: a network error's text can quote request headers.
+      throw new Error(
+        timeout.aborted ? 'GitHub billing request timed out' : 'could not reach api.github.com',
+      );
+    }
     if (!response.ok) {
       throw new Error(`GitHub answered ${response.status}${statusHint(response.status)}`);
     }
