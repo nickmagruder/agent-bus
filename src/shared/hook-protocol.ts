@@ -20,6 +20,8 @@ export const hookRequestSchema = z.strictObject({
   project: text(HOOK_LIMITS.name),
   branch: text(HOOK_LIMITS.name),
   cwd: text(HOOK_LIMITS.path),
+  /** The folder holding `.git` (a linked worktree's own folder); approvable edits stay inside it. */
+  repoRoot: text(HOOK_LIMITS.path),
   source: text(40),
   notificationType: text(60),
   message: text(HOOK_LIMITS.text),

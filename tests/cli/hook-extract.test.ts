@@ -23,7 +23,7 @@ describe('extractHookRequest', () => {
         tool_input: { command: 'git push', description: 'Push' },
         permission_suggestions: [],
       },
-      { repo: { project: 'repo', branch: 'main' } },
+      { repo: { project: 'repo', branch: 'main', root: 'C:/repo' } },
     );
     expect(request).toEqual({
       event: 'PermissionRequest',
@@ -31,6 +31,7 @@ describe('extractHookRequest', () => {
       project: 'repo',
       branch: 'main',
       cwd: 'C:/repo',
+      repoRoot: 'C:/repo',
       toolName: 'PowerShell',
       toolSummary: 'git push',
     });
@@ -46,7 +47,7 @@ describe('extractHookRequest', () => {
         cwd: 'C:/repo',
         reason: 'other',
       },
-      { repo: { project: 'repo', branch: 'main' } },
+      { repo: { project: 'repo', branch: 'main', root: 'C:/repo' } },
     );
     expect(request).toEqual({
       event: 'SessionEnd',
@@ -54,6 +55,7 @@ describe('extractHookRequest', () => {
       project: 'repo',
       branch: 'main',
       cwd: 'C:/repo',
+      repoRoot: 'C:/repo',
     });
     expect(
       renderHookOutput('claude', 'SessionEnd', { session: 'claude/repo/1', action: 'released' }),
@@ -239,6 +241,7 @@ describe('findRepo', () => {
     expect(findRepo(path.join(root, 'main-repo', 'src', 'deep'))).toEqual({
       project: 'main-repo',
       branch: 'feat/x',
+      root: path.join(root, 'main-repo'),
     });
   });
 
@@ -246,7 +249,37 @@ describe('findRepo', () => {
     expect(findRepo(path.join(root, 'wt1'))).toEqual({
       project: 'main-repo',
       branch: 'phase-1/hooks',
+      root: path.join(root, 'wt1'),
     });
+  });
+
+  it('sends the repo root', () => {
+    const cwd = path.join(root, 'main-repo', 'src', 'deep');
+    const request = extractHookRequest(
+      { hook_event_name: 'PermissionRequest', session_id: 'abc', cwd, tool_name: 'Edit' },
+      { repo: findRepo(cwd) },
+    );
+    expect(request).toMatchObject({ project: 'main-repo', cwd });
+    expect(request?.repoRoot).toBe(path.join(root, 'main-repo'));
+  });
+
+  it('sends the worktree folder as the root', () => {
+    const cwd = path.join(root, 'wt1');
+    const request = extractHookRequest(
+      { hook_event_name: 'PermissionRequest', session_id: 'abc', cwd, tool_name: 'Edit' },
+      { repo: findRepo(cwd) },
+    );
+    expect(request?.project).toBe('main-repo');
+    expect(request?.repoRoot).toBe(path.join(root, 'wt1'));
+  });
+
+  it('no repo, no repoRoot', () => {
+    const request = extractHookRequest(
+      { hook_event_name: 'PermissionRequest', session_id: 'abc', cwd: path.join(root, 'plain') },
+      { repo: undefined },
+    );
+    expect(request).toBeDefined();
+    expect(request).not.toHaveProperty('repoRoot');
   });
 
   it('shortens a detached HEAD', () => {
