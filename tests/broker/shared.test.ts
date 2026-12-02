@@ -103,6 +103,29 @@ describe('loadBrokerConfig', () => {
     expect(() => loadBrokerConfig({ ...validEnv, [name]: value })).toThrow(name);
   });
 
+  it('remote approvals default to none', () => {
+    expect(loadBrokerConfig(validEnv).remoteApprovals).toEqual([]);
+  });
+
+  it('parses AGENT_BUS_REMOTE_APPROVALS', () => {
+    expect(
+      loadBrokerConfig({ ...validEnv, AGENT_BUS_REMOTE_APPROVALS: ' claude, codex ' })
+        .remoteApprovals,
+    ).toEqual(['claude', 'codex']);
+    expect(
+      loadBrokerConfig({ ...validEnv, AGENT_BUS_REMOTE_APPROVALS: '' }).remoteApprovals,
+    ).toEqual([]);
+  });
+
+  it.each(['copilot', 'claud', 'claude,copilot', 'Claude'])(
+    'rejects copilot and unknown platforms (%s)',
+    (value) => {
+      expect(() => loadBrokerConfig({ ...validEnv, AGENT_BUS_REMOTE_APPROVALS: value })).toThrow(
+        'AGENT_BUS_REMOTE_APPROVALS',
+      );
+    },
+  );
+
   it('names a missing variable', () => {
     const env: Record<string, string> = { ...validEnv };
     delete env.AGENT_BUS_TOKEN_COPILOT;

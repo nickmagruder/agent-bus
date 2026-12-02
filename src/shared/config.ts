@@ -59,6 +59,32 @@ const leaseRepoList = z
       '(lowercase letters, digits and hyphens, e.g. code-notes)',
   );
 
+/** Platforms whose permission prompts can be answered from Slack (Phase 4, A4). */
+const REMOTE_APPROVAL_PLATFORMS = ['claude', 'codex'] as const satisfies readonly Platform[];
+
+/**
+ * `AGENT_BUS_REMOTE_APPROVALS` (Phase 4): comma-separated platforms whose
+ * permission prompts wait for my answer in Slack. Unset: none. Copilot has no
+ * hook that can return a decision, so it is rejected (A4).
+ */
+const remoteApprovalList = z
+  .string()
+  .optional()
+  .transform((value) =>
+    (value ?? '')
+      .split(',')
+      .map((platform) => platform.trim())
+      .filter((platform) => platform.length > 0),
+  )
+  .refine(
+    (platforms) =>
+      platforms.every((platform) =>
+        (REMOTE_APPROVAL_PLATFORMS as readonly string[]).includes(platform),
+      ),
+    `AGENT_BUS_REMOTE_APPROVALS must be a comma-separated list of ${REMOTE_APPROVAL_PLATFORMS.join(', ')} (copilot is not supported)`,
+  )
+  .transform((platforms) => [...new Set(platforms)] as Platform[]);
+
 const platformToken = (name: string) =>
   z
     .string({ error: `${name} is not set (open a new terminal after setting it)` })
@@ -83,6 +109,7 @@ const envSchema = z
     AGENT_BUS_DIGEST_REPOS: repoList,
     AGENT_BUS_GITHUB_TOKEN: z.string().min(1).optional(),
     AGENT_BUS_LEASE_REPOS: leaseRepoList,
+    AGENT_BUS_REMOTE_APPROVALS: remoteApprovalList,
     // Printable ASCII only: fetch rejects a header with anything else, and
     // its error could quote the value into the log.
     AGENT_BUS_COPILOT_BILLING_TOKEN: z
@@ -125,6 +152,8 @@ export interface BrokerConfig {
   holdSeconds?: number | undefined;
   /** Project names whose repos are leased (#31); empty: no leases. */
   leaseRepos?: string[];
+  /** Platforms whose permission prompts can be answered from Slack (Phase 4); empty: none. */
+  remoteApprovals?: readonly Platform[];
   /**
    * Copilot's quota from GitHub's billing API (#121): a token with the "Plan"
    * permission and the plan's monthly AI credits. No token: Copilot's quota
@@ -156,6 +185,7 @@ export function loadBrokerConfig(env: NodeJS.ProcessEnv = process.env): BrokerCo
     github: { repos: e.AGENT_BUS_DIGEST_REPOS, token: e.AGENT_BUS_GITHUB_TOKEN },
     holdSeconds: e.AGENT_BUS_HOLD_SECONDS,
     leaseRepos: e.AGENT_BUS_LEASE_REPOS,
+    remoteApprovals: e.AGENT_BUS_REMOTE_APPROVALS,
     copilotBilling: e.AGENT_BUS_COPILOT_BILLING_TOKEN
       ? { token: e.AGENT_BUS_COPILOT_BILLING_TOKEN, credits: e.AGENT_BUS_COPILOT_CREDITS }
       : undefined,

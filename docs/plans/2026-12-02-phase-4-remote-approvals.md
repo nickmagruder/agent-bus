@@ -60,7 +60,7 @@
   - `closeApproval(id: string, state: Exclude<ApprovalState, 'waiting'>, reason: string): boolean` (compare-and-swap on `state = 'waiting'`)
   - `setApprovalPost(id: string, postId: number): void`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 In `tests/broker/shared.test.ts`, `loadBrokerConfig`:
 
@@ -75,21 +75,21 @@ In `tests/broker/store.test.ts`:
 - `lists overdue and waiting approvals`: one past deadline, one not, one closed → `overdueApprovals(now)` has only the first; `waitingApprovals()` has the first two; `waitingApprovals(sessionId)` filters.
 - `rejects an unknown tier or state`: raw `INSERT` with `tier = 'maybe'` throws (CHECK constraint).
 
-- [ ] **Step 2: Run them to verify they fail**
+- [x] **Step 2: Run them to verify they fail**
 
 Run: `npx vitest run tests/broker/shared.test.ts tests/broker/store.test.ts`
 Expected: FAIL (`remoteApprovals` undefined, `createApproval` is not a function).
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Config: `AGENT_BUS_REMOTE_APPROVALS` as a comma list like `leaseRepoList`, each entry in `['claude', 'codex']`. Migration: table `approvals` with the record's columns (`id TEXT PRIMARY KEY`, `held_ping_id INTEGER NOT NULL REFERENCES held_pings (id)`, `post_id INTEGER REFERENCES outbox (id)`, CHECKs on `tier` and `state`), indexes `(session_id, state)` and `(state, deadline_at)`, commented `// vN: Phase 4 approvals waiting for a Slack answer.` `startBroker` passes `deps.now` (default `() => new Date()`) as `BusService`'s third argument.
 
-- [ ] **Step 4: Run them to verify they pass**
+- [x] **Step 4: Run them to verify they pass**
 
 Run: `npx vitest run tests/broker/shared.test.ts tests/broker/store.test.ts tests/broker/held-pings.test.ts`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/shared/config.ts src/broker/store.ts src/broker/main.ts tests/broker/shared.test.ts tests/broker/store.test.ts

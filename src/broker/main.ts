@@ -64,6 +64,8 @@ export interface Broker {
 }
 
 export interface BrokerDeps {
+  /** The broker's clock (tests drive time with it); defaults to the real one. */
+  now?: () => Date;
   /** ask_human / wait_for_reply hold limit (tests shorten it). */
   holdMs?: number;
   /** Reminder/expiry check interval. */
@@ -114,11 +116,12 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
   if (config.holdSeconds !== undefined) {
     log('info', 'hold limit set by AGENT_BUS_HOLD_SECONDS', { seconds: config.holdSeconds });
   }
-  const store = new Store(path.join(config.dataDir, 'bus.db'));
+  const now = deps.now ?? (() => new Date());
+  const store = new Store(path.join(config.dataDir, 'bus.db'), { now });
   const slackApi = deps.slackApi ?? createWebSlackApi(config.slack.botToken);
   const directory = new ChannelDirectory(slackApi, config.slack.userId);
   const queue = new PostQueue(store, slackApi, directory, { log, ...deps.queueOptions });
-  const service = new BusService(store, queue, undefined, directory);
+  const service = new BusService(store, queue, now, directory);
   const notifier = new Notifier();
   const heldCalls = new HeldCalls();
   // Each platform's quota left (#70), on agent cards and approval DMs.
