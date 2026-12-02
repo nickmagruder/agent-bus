@@ -45,6 +45,11 @@ into tracked files.
 - **Git, PRs and AI review:** clankers `standards/git.md`. agent-bus facts:
   PRs squash-merge; reviewers use `.github/skills/code-review/` (synced from
   clankers `skills/pr-review`).
+- **Plans:** always write them with the `writing-plans` skill and save them
+  in `docs/plans/` (clankers `standards/docs.md` "Implementation plans").
+  `.github/skills/` carries it and its executors (`executing-plans`,
+  `subagent-driven-development`, `using-git-worktrees`), copied from clankers
+  `skills/` for agents that don't load clankers.
 - **Memory:** clankers `global/AGENTS.md` "Memory". Read `memory/MEMORY.md`
   and, if present, `memory/local/MEMORY.md` at the start of a session
   (`CLAUDE.md` imports both). This repo is public: a memory is tracked only
@@ -119,6 +124,7 @@ into tracked files.
 - `scripts/change-guards.ts` (rules in `scripts/change-guards-rules.ts`, tests in `tests/scripts/`): CI check for weakened tests, suppressions and PR size. Copies of clankers `templates/change-guards/` (the test differs only in its import path): change the rules there and re-sync; this repo's settings live in `scripts/change-guards.config.ts`
 - `knip.json`: unused files, exports and dependencies (`ignoreExportsUsedInFile`; husky runs `scripts/commit-msg.ts`)
 - `.github/copilot-instructions.md`, `.github/instructions/security.instructions.md`, `.github/skills/code-review/`: PR reviewers' instructions
+- `.github/skills/writing-plans/` (+ `executing-plans`, `subagent-driven-development`, `using-git-worktrees`): vendored planning skills; see each `UPSTREAM.md`
 - `.github/ISSUE_TEMPLATE/`, `.github/pull_request_template.md`: issue forms and PR template
 
 ## Docs kept in this repo

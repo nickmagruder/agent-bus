@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.28.0 · [MIT license](LICENSE)
+**Version:** 0.28.1 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -466,6 +466,14 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.28.1 (2026-12-02)
+
+- **Planning skills for cloud agents:** vendored obra/superpowers'
+  `writing-plans`, `executing-plans`, `subagent-driven-development` and
+  `using-git-worktrees` skills into `.github/skills/` (same copies as
+  clankers `skills/`), so agents working here write every plan with
+  `writing-plans` and save it in `docs/plans/`.
 
 ### 0.28.0 (2026-12-01)
 
