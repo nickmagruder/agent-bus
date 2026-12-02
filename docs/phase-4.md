@@ -1,0 +1,122 @@
+# Phase 4: Approve lower-risk prompts from Slack
+
+Status (2026-12-02): planned. Plan:
+[`plans/2026-12-02-phase-4-remote-approvals.md`](plans/2026-12-02-phase-4-remote-approvals.md).
+The plan was reviewed by a separate Claude session on 2026-12-02 (3
+blockers, 12 should-fix, 3 nits); all its findings are folded in below.
+Issues: build [#133](https://github.com/nickmagruder/agent-bus/issues/133)
+(plan Tasks 1–6), live check
+[#134](https://github.com/nickmagruder/agent-bus/issues/134) (Task 7).
+
+Until now a permission prompt only pings me (Phase 1, held 60 s since
+0.11.0) and the app's own prompt decides. Phase 4 lets the
+`PermissionRequest` hook wait for my answer in Slack and return it to the
+app, for prompts that are low risk. Risky prompts stay approvable only in
+the app; I can still deny them from Slack.
+
+## What exists to build on
+
+- `PermissionRequest` fires on Claude Code and Codex desktop; Copilot
+  desktop runs no hooks, so it's out of scope.
+- Phase 0: a `PermissionRequest` hook can wait (120 s tested) and decide.
+  On Claude Code the in-app prompt shows in parallel and an in-app answer
+  wins; a later hook answer is ignored. Both apps honoured
+  `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":…}}}`.
+  `allow` was never tried live, and whether Codex shows its in-app prompt
+  while the hook waits is unknown.
+- Held approval DMs (`held_pings`, `APPROVAL` in `src/broker/service.ts`):
+  60 s grace, cancelled by any later hook event from the session or an
+  agent-bus call from it; read-only prompts are never held (#27).
+- Slack buttons, sender gating to `SLACK_USER_ID`, message edits through the
+  outbox (`questions.ts`, `leases.ts`).
+
+## Decisions (2026-12-02)
+
+| #   | Topic                  | Decision                                                                                                                                                                                                                                                                                      |
+| --- | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A1  | What I can approve     | An allowlist: file edits inside the session's git repo (not its config, build or agent files), a short list of single shell commands, and agent-bus's own non-task tools. Everything else is `deny_only`.                                                                                     |
+| A2  | Deny                   | Every held prompt gets a Deny button. App-only prompts say "approve in the app".                                                                                                                                                                                                              |
+| A3  | How long it waits      | Until the DM's grace (60 s) plus 10 minutes. The hook polls in rounds of at most 50 s (Node's `fetch` drops a response after 300 s), up to 690 s. The hook's own `timeout` in app config is 720 s; with the flag on and a shorter timeout, the app kills the hook and nothing useful happens. |
+| A4  | Switch                 | Opt-in: `AGENT_BUS_REMOTE_APPROVALS` lists the platforms (`claude`, `codex`). Unset or empty means today's notify-only behaviour.                                                                                                                                                             |
+| A5  | What allow means       | Allow this one call. The hook never returns `updatedInput` or `updatedPermissions` ("always allow"), so Slack can't widen a rule.                                                                                                                                                             |
+| A6  | Never allow by default | A timeout, cancel, broker restart, bad response or any error ends in empty output: the app's prompt. Only an `approved` answer for the hook's own approval ID prints allow.                                                                                                                   |
+| A7  | Read-only prompts      | Unchanged: not held, no DM, no wait (#27). Holding them would make every read wait on a hook.                                                                                                                                                                                                 |
+| A8  | One wait per session   | A new `PermissionRequest` supersedes the session's waiting approval (its hook prints nothing), as it supersedes a held DM today. Parallel subagents in one session fall back to the app for the older prompt.                                                                                 |
+| A9  | Tier is the broker's   | The broker classifies from the fields the hook sends; a clipped command or path, or one longer than the DM shows (300 chars), is `deny_only`. The stored tier is checked again when I press Approve.                                                                                          |
+| A10 | Buttons tell the truth | Approve and Deny decide only while a hook is still listening (a poll is open, or one ended under 15 s ago). Otherwise the click closes the approval as expired, the DM says "The app stopped waiting: answer in the app", and nothing is recorded as approved.                                |
+| A11 | Cancels cover the wait | An in-app answer (the session's next hook event or agent-bus call) cancels the approval at any point in the wait, not only during the 60 s grace.                                                                                                                                             |
+
+### Approvable (A1)
+
+- **File edits** (Claude Code `Edit`, `MultiEdit`, `Write`; Codex's edit
+  tool once the live check shows its summary is the one file it writes):
+  - the hook sends the repo root (`findRepo`); no repo means `deny_only`;
+  - the path is absolute, resolves inside the repo root with no `..`
+    escape, and still does after resolving links and junctions on disk;
+  - Windows forms are refused outright: a `:` after the drive prefix
+    (streams), a segment ending in `.` or a space, a segment with `~` and a
+    digit (8.3 short names), a path starting with `\\` or `//`;
+  - no segment (case-insensitive) is `.git`, `.github`, `.claude`,
+    `.codex`, `.husky`, `.vscode` or `node_modules`;
+  - the file name (case-insensitive) isn't `.env*`, `.npmrc`, `*.pem`,
+    `*.key`, `package.json`, `package-lock.json`, `npm-shrinkwrap.json`,
+    `yarn.lock`, `pnpm-lock.yaml`, `*.config.*`, `tsconfig*.json`,
+    `.mcp.json`, `CLAUDE.md`, `AGENTS.md`, `.gitattributes`.
+- **Shell** (Claude Code `Bash`, `PowerShell`; Codex's shell tool once the
+  live check shows its summary is the whole command): the command is
+  unclipped, at most 300 chars, only printable ASCII and tabs, contains none
+  of ``; | & $ ( ) < > ` { } ' "``, has no word starting with `//`, `\\`,
+  `--ext`, `--out` or `--exec`, and its words start with one of these
+  (extra words allowed only where marked `…`):
+  - `git status …`, `git diff …`, `git log …`, `git show …`,
+    `git branch --show-current`
+  - `npm test`, `npm run check`, `npm run lint`, `npm run typecheck`,
+    `npm run test:coverage`, `npx vitest run`
+  - `gh pr view …`, `gh pr checks …`, `gh pr diff …`, `gh pr list …`,
+    `gh issue view …`, `gh issue list …`, `gh run view …`, `gh run list …`
+  - `ls …`, `pwd`
+- **agent-bus's own tools** (#107), matched exactly per platform (Claude
+  `mcp__agent-bus__<name>`, Codex `mcp__agent_bus__<name>`): `register`,
+  `notify_human`, `check_inbox`, `ask_human`, `wait_for_reply`,
+  `list_agents`, `list_tasks`, `report_usage`. Task, message and lease
+  tools reach other agents: app-only.
+
+**Accepted risk:** an approvable source or test edit followed by an
+approvable `npm test` runs that code, and the DM shows the edit's path, not
+its content. That is the ordinary edit-and-test loop; the exclusions above
+keep config, build, hook and agent-instruction files out of it, so two taps
+can't change what future sessions load or how the toolchain runs.
+
+Changing these lists is a security change: it needs tests for each entry
+added (CONTRIBUTING).
+
+## Flow
+
+1. The hook CLI sends `PermissionRequest` to `/hook` as today, plus the repo
+   root. With the platform enabled and the prompt held (not read-only), the
+   broker also creates an approval and answers `{action: 'held', approvalId}`.
+2. The CLI then calls `POST /approval {approvalId}` in rounds: each round
+   answers within 50 s with `waiting` or a final outcome, and the CLI asks
+   again until 690 s have passed.
+3. When the grace ends the held DM is sent with buttons: Approve (tier
+   `approvable` only) and Deny.
+4. My click (only `SLACK_USER_ID`) decides it while a hook is listening
+   (A10); the DM is edited to the outcome. A click on a closed approval gets
+   an ephemeral "too late".
+5. The next `/approval` round returns the outcome; the CLI prints allow or
+   deny for `approved` / `denied`, nothing otherwise.
+6. Any later hook event from the session or agent-bus call from it cancels
+   the approval (A11) and edits the DM. At broker start, approvals still
+   `waiting` are expired.
+
+## Live check
+
+Run on Claude Code and Codex desktop after the build (results below):
+allow and deny from Slack honoured, including after minute 5; an in-app
+answer during the wait wins; deny in the app, then Approve in Slack before
+the session's next event: the tool must not run; a second tool call in the
+same session still prompts while one hook waits; Codex shows its in-app
+prompt while the hook waits (if not, Codex stays out of
+`AGENT_BUS_REMOTE_APPROVALS`); which input field Codex's shell and edit
+summaries come from; a 720 s hook timeout accepted by both apps; a risky
+command shows Deny only.
