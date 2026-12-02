@@ -6,6 +6,9 @@ import { NO_PROJECT, PROJECT_PATTERN } from './session-id.ts';
 
 export const DEFAULT_PORT = 47823;
 
+/** Copilot Pro's monthly AI credits, the `AGENT_BUS_COPILOT_CREDITS` default (#121). */
+export const COPILOT_PRO_CREDITS = 1500;
+
 /**
  * `AGENT_BUS_HOLD_SECONDS` bounds: for live checks that a client's progress
  * handling keeps a call alive past its own timeout (Codex 300 s, Copilot
@@ -80,6 +83,20 @@ const envSchema = z
     AGENT_BUS_DIGEST_REPOS: repoList,
     AGENT_BUS_GITHUB_TOKEN: z.string().min(1).optional(),
     AGENT_BUS_LEASE_REPOS: leaseRepoList,
+    // Printable ASCII only: fetch rejects a header with anything else, and
+    // its error could quote the value into the log.
+    AGENT_BUS_COPILOT_BILLING_TOKEN: z
+      .string()
+      .regex(
+        /^[\x21-\x7e]+$/,
+        'AGENT_BUS_COPILOT_BILLING_TOKEN must be one word of printable ASCII',
+      )
+      .optional(),
+    AGENT_BUS_COPILOT_CREDITS: z.coerce
+      .number()
+      .int()
+      .min(1, 'AGENT_BUS_COPILOT_CREDITS must be a whole number of AI credits above 0')
+      .default(COPILOT_PRO_CREDITS),
     AGENT_BUS_HOLD_SECONDS: z.coerce
       .number()
       .int()
@@ -108,6 +125,12 @@ export interface BrokerConfig {
   holdSeconds?: number | undefined;
   /** Project names whose repos are leased (#31); empty: no leases. */
   leaseRepos?: string[];
+  /**
+   * Copilot's quota from GitHub's billing API (#121): a token with the "Plan"
+   * permission and the plan's monthly AI credits. No token: Copilot's quota
+   * shows as unknown.
+   */
+  copilotBilling?: { token: string; credits: number } | undefined;
 }
 
 export function defaultDataDir(localAppData: string | undefined): string {
@@ -133,5 +156,8 @@ export function loadBrokerConfig(env: NodeJS.ProcessEnv = process.env): BrokerCo
     github: { repos: e.AGENT_BUS_DIGEST_REPOS, token: e.AGENT_BUS_GITHUB_TOKEN },
     holdSeconds: e.AGENT_BUS_HOLD_SECONDS,
     leaseRepos: e.AGENT_BUS_LEASE_REPOS,
+    copilotBilling: e.AGENT_BUS_COPILOT_BILLING_TOKEN
+      ? { token: e.AGENT_BUS_COPILOT_BILLING_TOKEN, credits: e.AGENT_BUS_COPILOT_CREDITS }
+      : undefined,
   };
 }

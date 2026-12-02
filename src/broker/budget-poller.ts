@@ -1,0 +1,110 @@
+import type { Platform } from '../shared/platform.ts';
+import type { Budget, BudgetSource, BudgetWindow } from './budget.ts';
+import { errorMessage, type Logger } from './log.ts';
+
+/** A source of one platform's quota windows (#70, #121). */
+export interface BudgetReader {
+  /** `signal` ends a read in flight (the broker stopping). */
+  read(signal?: AbortSignal): Promise<BudgetWindow[]>;
+}
+
+export const BUDGET_POLL = {
+  /** How often the broker reads a platform's quota. */
+  intervalMs: 30 * 60_000,
+  /** An on-demand read (a task-approval DM) is skipped within this long of the last. */
+  minGapMs: 5 * 60_000,
+} as const;
+
+/**
+ * Reads one platform's quota every 30 minutes and on demand (a task for
+ * that platform waits for approval), and records it. A failed read is
+ * logged once until a read works again, and leaves the last reading to go
+ * stale. Codex (`codex-limits.ts`) and Copilot (`copilot-billing.ts`) each
+ * get one.
+ */
+export class BudgetPoller {
+  private readonly platform: Platform;
+  private readonly source: BudgetSource;
+  /** What the log calls the reading, e.g. "Codex rate limits". */
+  private readonly what: string;
+  private readonly budget: Budget;
+  private readonly reader: BudgetReader;
+  private readonly log: Logger;
+  private readonly now: () => Date;
+  private timer: NodeJS.Timeout | undefined;
+  private inFlight: Promise<boolean> | undefined;
+  private lastAttempt = 0;
+  private failing = false;
+  private readonly stopping = new AbortController();
+
+  constructor(options: {
+    platform: Platform;
+    source: BudgetSource;
+    what: string;
+    budget: Budget;
+    reader: BudgetReader;
+    log: Logger;
+    now?: () => Date;
+  }) {
+    this.platform = options.platform;
+    this.source = options.source;
+    this.what = options.what;
+    this.budget = options.budget;
+    this.reader = options.reader;
+    this.log = options.log;
+    this.now = options.now ?? (() => new Date());
+  }
+
+  /** Reads now, then every `intervalMs`. */
+  start(intervalMs: number = BUDGET_POLL.intervalMs): void {
+    void this.read();
+    this.timer = setInterval(() => void this.read(), intervalMs);
+    this.timer.unref();
+  }
+
+  /** Stops the timer and ends a read in flight; no read starts after this. */
+  stop(): void {
+    clearInterval(this.timer);
+    this.timer = undefined;
+    this.stopping.abort();
+  }
+
+  /**
+   * A read unless one ran in the last 5 minutes (or is running: it's shared).
+   * Resolves true when a new reading was recorded.
+   */
+  refresh(): Promise<boolean> {
+    if (this.inFlight) return this.inFlight;
+    if (this.now().getTime() - this.lastAttempt < BUDGET_POLL.minGapMs) {
+      return Promise.resolve(false);
+    }
+    return this.read();
+  }
+
+  /** Never rejects. */
+  private read(): Promise<boolean> {
+    if (this.inFlight) return this.inFlight;
+    if (this.stopping.signal.aborted) return Promise.resolve(false);
+    this.lastAttempt = this.now().getTime();
+    this.inFlight = this.reader
+      .read(this.stopping.signal)
+      .then((windows) => {
+        this.budget.record(this.platform, this.source, windows);
+        if (this.failing) this.log('info', `reading ${this.what} works again`);
+        this.failing = false;
+        return true;
+      })
+      .catch((error: unknown) => {
+        if (this.stopping.signal.aborted) return false;
+        if (!this.failing) {
+          this.log('warn', `could not read ${this.what}`, { error: errorMessage(error) });
+        }
+        this.failing = true;
+        return false;
+      })
+      .finally(() => {
+        this.inFlight = undefined;
+      });
+    return this.inFlight;
+  }
+}

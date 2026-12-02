@@ -484,7 +484,7 @@ describe('MCP tools end to end', () => {
       await claude.close();
       for (const [platform, reason] of [
         ['codex', 'reads Codex'],
-        ['copilot', '#121'],
+        ['copilot', 'from GitHub billing'],
       ] as const) {
         const client = await connect(platform);
         const { session, key } = await claudeSession(client);

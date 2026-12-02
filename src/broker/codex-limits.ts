@@ -3,8 +3,9 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { z } from 'zod';
-import type { Budget, BudgetWindow } from './budget.ts';
-import { errorMessage, type Logger } from './log.ts';
+import type { BudgetWindow } from './budget.ts';
+import type { BudgetReader } from './budget-poller.ts';
+import { errorMessage } from './log.ts';
 
 /**
  * Codex's quota left (#70), read from the Codex app's own `codex app-server`
@@ -15,10 +16,6 @@ import { errorMessage, type Logger } from './log.ts';
  * (account ID, plan, credits) is dropped.
  */
 export const CODEX_LIMITS = {
-  /** How often the broker reads Codex's limits. */
-  intervalMs: 30 * 60_000,
-  /** An on-demand read (a task-approval DM) is skipped within this long of the last. */
-  minGapMs: 5 * 60_000,
   /** The app-server gets this long to answer before it's killed. */
   timeoutMs: 20_000,
   /** More output than this from the app-server is treated as a failure. */
@@ -31,10 +28,8 @@ export interface AppServerCommand {
   args: readonly string[];
 }
 
-export interface CodexLimitsReader {
-  /** `signal` ends a read in flight (the broker stopping). */
-  read(signal?: AbortSignal): Promise<BudgetWindow[]>;
-}
+/** Reads Codex's windows; `BudgetPoller` records them. */
+export type CodexLimitsReader = BudgetReader;
 
 const windowSchema = z
   .object({
@@ -253,86 +248,4 @@ export function createCodexLimitsReader(
       return readFromAppServer({ file, args: ['app-server'] }, { signal });
     },
   };
-}
-
-/**
- * Reads Codex's limits every 30 minutes and on demand (a task for Codex
- * waits for approval), and records them. A failed read is logged once until
- * a read works again, and leaves the last reading to go stale.
- */
-export class CodexBudgetPoller {
-  private readonly budget: Budget;
-  private readonly reader: CodexLimitsReader;
-  private readonly log: Logger;
-  private readonly now: () => Date;
-  private timer: NodeJS.Timeout | undefined;
-  private inFlight: Promise<boolean> | undefined;
-  private lastAttempt = 0;
-  private failing = false;
-  private readonly stopping = new AbortController();
-
-  constructor(options: {
-    budget: Budget;
-    reader: CodexLimitsReader;
-    log: Logger;
-    now?: () => Date;
-  }) {
-    this.budget = options.budget;
-    this.reader = options.reader;
-    this.log = options.log;
-    this.now = options.now ?? (() => new Date());
-  }
-
-  /** Reads now, then every `intervalMs`. */
-  start(intervalMs: number = CODEX_LIMITS.intervalMs): void {
-    void this.read();
-    this.timer = setInterval(() => void this.read(), intervalMs);
-    this.timer.unref();
-  }
-
-  /** Stops the timer and kills a read in flight; no read starts after this. */
-  stop(): void {
-    clearInterval(this.timer);
-    this.timer = undefined;
-    this.stopping.abort();
-  }
-
-  /**
-   * A read unless one ran in the last 5 minutes (or is running: it's shared).
-   * Resolves true when a new reading was recorded.
-   */
-  refresh(): Promise<boolean> {
-    if (this.inFlight) return this.inFlight;
-    if (this.now().getTime() - this.lastAttempt < CODEX_LIMITS.minGapMs) {
-      return Promise.resolve(false);
-    }
-    return this.read();
-  }
-
-  /** Never rejects. */
-  private read(): Promise<boolean> {
-    if (this.inFlight) return this.inFlight;
-    if (this.stopping.signal.aborted) return Promise.resolve(false);
-    this.lastAttempt = this.now().getTime();
-    this.inFlight = this.reader
-      .read(this.stopping.signal)
-      .then((windows) => {
-        this.budget.record('codex', 'codex-app-server', windows);
-        if (this.failing) this.log('info', 'reading Codex rate limits works again');
-        this.failing = false;
-        return true;
-      })
-      .catch((error: unknown) => {
-        if (this.stopping.signal.aborted) return false;
-        if (!this.failing) {
-          this.log('warn', 'could not read Codex rate limits', { error: errorMessage(error) });
-        }
-        this.failing = true;
-        return false;
-      })
-      .finally(() => {
-        this.inFlight = undefined;
-      });
-    return this.inFlight;
-  }
 }
