@@ -1,2 +1,11 @@
 node_modules
 package-lock.json
+# Vendored upstream skills stay verbatim (see each folder's UPSTREAM.md).
+.github/skills/writing-plans/SKILL.md
+.github/skills/executing-plans/SKILL.md
+.github/skills/using-git-worktrees/SKILL.md
+.github/skills/subagent-driven-development/SKILL.md
+.github/skills/subagent-driven-development/*-prompt.md
+.github/skills/subagent-driven-development/references/
+.github/skills/requesting-code-review/SKILL.md
+.github/skills/requesting-code-review/code-reviewer.md

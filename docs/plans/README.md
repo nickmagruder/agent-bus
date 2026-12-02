@@ -1,0 +1,57 @@
+# Implementation plans
+
+Every implementation plan for agent-bus is written with the `writing-plans`
+skill and saved here as `YYYY-MM-DD-<feature>.md`. Use the skill for every
+plan, whatever its size: a one-file change gets one task. These rules
+override the skill where they differ. They copy what the maintainer's
+shared standards say, so agents that can't read those standards still
+follow them.
+
+The skill and its executors are vendored in `.github/skills/` from
+[obra/superpowers](https://github.com/obra/superpowers) (see each folder's
+`UPSTREAM.md`): `writing-plans`, `executing-plans`,
+`subagent-driven-development`, `using-git-worktrees` and
+`requesting-code-review`.
+
+## Rules
+
+- **Public repo.** Plans are tracked. Before committing one, read every line
+  as a stranger would: no tokens, Slack IDs, personal paths, local setup or
+  private-repo details (the same check as `AGENTS.md` "Memory").
+- **Committing.** Commit the plan on the work's branch, so it merges with the
+  work's PR.
+- **Spec.** The plan header's **Spec** line links the design doc
+  (`docs/design.md` or a phase doc) or, failing that, the GitHub issue.
+- **Status** lives in the issue. The steps' `- [ ]` boxes are the executor's
+  working list.
+- **Commit messages** are a plain imperative summary of 72 characters or
+  less ("Add CSV export"), not the template's `feat:` prefix. Agents end them
+  with their tool's co-author line.
+- **Executing.** The handoff's two options are `subagent-driven-development`
+  and `executing-plans`. Both run the final whole-branch review with
+  `requesting-code-review/code-reviewer.md`. The PR still gets its own AI
+  review afterwards, using `.github/skills/code-review/`.
+- **Worktrees** (`using-git-worktrees`): this is the declared preference, so
+  don't ask. Use one the session already has, else the harness's worktree
+  tool, else a worktree outside the repo (the session's scratch or temp
+  folder). Set it up by linking `node_modules` from the main checkout (or `npm ci`
+  if there isn't one) and running `npx husky`, not `npm install`. Never use `.worktrees/` in the repo: the skill would then
+  commit a `.gitignore` change.
+- **Merging.** Executors never merge, push to `main` or publish without
+  asking. A PR merges only when the maintainer asks. `requesting-code-review`
+  is the author's own in-branch review: it never replaces the PR's AI review,
+  in a plan or outside one.
+
+## Skill names
+
+`superpowers:<name>` means the vendored `<name>` skill. The ones that aren't
+vendored map like this:
+
+| Named, not vendored              | Use instead                                                             |
+| -------------------------------- | ----------------------------------------------------------------------- |
+| `brainstorming`                  | Split the spec into separate plans yourself                             |
+| `test-driven-development`        | Write the failing test first, watch it fail, then make it pass (Vitest) |
+| `systematic-debugging`           | Find the root cause, simplest checks first; never patch the symptom     |
+| `verification-before-completion` | Run `npm run check` and read its output before saying it's done         |
+| `finishing-a-development-branch` | Push the branch, open a PR and request its AI review                    |
+| `using-superpowers` references   | Without a subagent tool, use `executing-plans`                          |
