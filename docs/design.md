@@ -1,10 +1,11 @@
 # agent-bus design
 
-Status (2026-11-27): Phases 0 to 3 complete (Phase 2 checked live on all
+Status (2026-12-02): Phases 0 to 3 complete (Phase 2 checked live on all
 three apps, #25; Phase 3's tasks, Slack approval and repo leases checked live
-across Claude Code, Codex and Copilot, #63). Phase 4 is next. Each phase's plan,
+across Claude Code, Codex and Copilot, #63). Phase 4 is planned
+([spec](phase-4.md), #133, #134). Each phase's plan,
 decisions and live results live in its own doc: [Phase 0](spikes/phase-0.md),
-[Phase 1](phase-1.md), [Phase 2](phase-2.md), [Phase 3](phase-3.md).
+[Phase 1](phase-1.md), [Phase 2](phase-2.md), [Phase 3](phase-3.md), [Phase 4](phase-4.md).
 
 This document is the overall design: goals, what the platforms allow, the
 architecture, safety rules and the phase roadmap. It started as a plan in my
