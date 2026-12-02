@@ -34,11 +34,13 @@ The skill and its executors are vendored in `.github/skills/` from
 - **Worktrees** (`using-git-worktrees`): this is the declared preference, so
   don't ask. Use one the session already has, else the harness's worktree
   tool, else a worktree outside the repo (the session's scratch or temp
-  folder). Set it up by linking `node_modules` and running `npx husky`, not
-  `npm install`. Never use `.worktrees/` in the repo: the skill would then
+  folder). Set it up by linking `node_modules` from the main checkout (or `npm ci`
+  if there isn't one) and running `npx husky`, not `npm install`. Never use `.worktrees/` in the repo: the skill would then
   commit a `.gitignore` change.
 - **Merging.** Executors never merge, push to `main` or publish without
-  asking. A PR merges only when the maintainer asks.
+  asking. A PR merges only when the maintainer asks. `requesting-code-review`
+  is the author's own in-branch review: it never replaces the PR's AI review,
+  in a plan or outside one.
 
 ## Skill names
 
