@@ -15,6 +15,8 @@
     ".github/skills/writing-plans/SKILL.md",
     ".github/skills/executing-plans/SKILL.md",
     ".github/skills/using-git-worktrees/SKILL.md",
+    ".github/skills/requesting-code-review/SKILL.md",
+    ".github/skills/requesting-code-review/code-reviewer.md",
     ".github/skills/subagent-driven-development/SKILL.md",
     ".github/skills/subagent-driven-development/*-prompt.md",
     ".github/skills/subagent-driven-development/references/*.md",

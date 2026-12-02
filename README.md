@@ -470,10 +470,11 @@ are made.
 ### 0.28.1 (2026-12-02)
 
 - **Planning skills for cloud agents:** vendored obra/superpowers'
-  `writing-plans`, `executing-plans`, `subagent-driven-development` and
-  `using-git-worktrees` skills into `.github/skills/` (same copies as
-  clankers `skills/`), so agents working here write every plan with
-  `writing-plans` and save it in `docs/plans/`.
+  `writing-plans`, `executing-plans`, `subagent-driven-development`,
+  `using-git-worktrees` and `requesting-code-review` skills into
+  `.github/skills/` (same copies as clankers `skills/`), so agents working
+  here write every plan with `writing-plans` and save it in `docs/plans/`.
+  `docs/plans/README.md` holds the rules that override the skills.
 
 ### 0.28.0 (2026-12-01)
 
