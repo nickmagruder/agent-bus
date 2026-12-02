@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BUDGET, Budget, headroomLine, type BudgetWindow } from '../../src/broker/budget.ts';
+import { BUDGET_POLL, BudgetPoller } from '../../src/broker/budget-poller.ts';
 import {
-  CODEX_LIMITS,
-  CodexBudgetPoller,
   childEnv,
   parseRateLimits,
   readFromAppServer,
@@ -329,7 +328,19 @@ describe('readFromAppServer', () => {
   });
 });
 
-describe('CodexBudgetPoller', () => {
+describe('BudgetPoller (Codex)', () => {
+  /** A poller set up as the broker sets up Codex's. */
+  function codexPoller(
+    options: Omit<ConstructorParameters<typeof BudgetPoller>[0], 'platform' | 'source' | 'what'>,
+  ): BudgetPoller {
+    return new BudgetPoller({
+      platform: 'codex',
+      source: 'codex-app-server',
+      what: 'Codex rate limits',
+      ...options,
+    });
+  }
+
   function reader(results: (BudgetWindow[] | Error)[]): CodexLimitsReader & { calls: number } {
     const state = {
       calls: 0,
@@ -349,7 +360,7 @@ describe('CodexBudgetPoller', () => {
 
   it('records a read, and skips an on-demand read within minGapMs of the last', async () => {
     const source = reader([[windowOf('30-day', 24)]]);
-    const poller = new CodexBudgetPoller({
+    const poller = codexPoller({
       budget,
       reader: source,
       log: silentLogger,
@@ -359,14 +370,14 @@ describe('CodexBudgetPoller', () => {
     expect(budget.headroom('codex')).toMatchObject({ percentLeft: 76 });
     await expect(poller.refresh()).resolves.toBe(false);
     expect(source.calls).toBe(1);
-    now = new Date(now.getTime() + CODEX_LIMITS.minGapMs);
+    now = new Date(now.getTime() + BUDGET_POLL.minGapMs);
     await expect(poller.refresh()).resolves.toBe(true);
     expect(source.calls).toBe(2);
   });
 
   it('shares a read in flight', async () => {
     const source = reader([[windowOf('30-day', 24)]]);
-    const poller = new CodexBudgetPoller({
+    const poller = codexPoller({
       budget,
       reader: source,
       log: silentLogger,
@@ -385,10 +396,10 @@ describe('CodexBudgetPoller', () => {
       new Error('boom'),
       [windowOf('30-day', 30)],
     ]);
-    const poller = new CodexBudgetPoller({ budget, reader: source, log, now: () => now });
+    const poller = codexPoller({ budget, reader: source, log, now: () => now });
     for (let i = 0; i < 4; i += 1) {
       await poller.refresh();
-      now = new Date(now.getTime() + CODEX_LIMITS.minGapMs);
+      now = new Date(now.getTime() + BUDGET_POLL.minGapMs);
     }
     expect(lines).toEqual([
       'warn could not read Codex rate limits',
@@ -400,7 +411,7 @@ describe('CodexBudgetPoller', () => {
 
   it('reads at start and on its timer until stopped', async () => {
     const source = reader([[windowOf('30-day', 24)]]);
-    const poller = new CodexBudgetPoller({
+    const poller = codexPoller({
       budget,
       reader: source,
       log: silentLogger,
@@ -427,11 +438,11 @@ describe('CodexBudgetPoller', () => {
         });
       },
     };
-    const poller = new CodexBudgetPoller({ budget, reader: hanging, log, now: () => now });
+    const poller = codexPoller({ budget, reader: hanging, log, now: () => now });
     const read = poller.refresh();
     poller.stop();
     await expect(read).resolves.toBe(false);
-    now = new Date(now.getTime() + CODEX_LIMITS.minGapMs);
+    now = new Date(now.getTime() + BUDGET_POLL.minGapMs);
     await expect(poller.refresh()).resolves.toBe(false);
     expect(calls).toBe(1);
     expect(lines).toEqual([]);

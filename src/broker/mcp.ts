@@ -24,7 +24,7 @@ import {
 import type { TaskNotice, TaskRecord } from './task-store.ts';
 import { TASK_LIMITS, type TaskService, type TaskTarget } from './tasks.ts';
 
-export const SERVER_INFO = { name: 'agent-bus', version: '0.27.0' } as const;
+export const SERVER_INFO = { name: 'agent-bus', version: '0.28.0' } as const;
 
 export interface McpDeps {
   service: BusService;
@@ -262,7 +262,7 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
             'not_allowed',
             platform === 'codex'
               ? "agent-bus reads Codex's quota itself: no need to report it."
-              : "Copilot's quota isn't tracked yet (#121): no need to report it.",
+              : "agent-bus reads Copilot's quota from GitHub billing when it's set up: no need to report it.",
           );
         }
         const budget = deps.budget;

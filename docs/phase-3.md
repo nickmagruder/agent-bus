@@ -847,6 +847,40 @@ script for Claude Code CLI sessions. Plan limits belong to the account, so
 any desktop session's report covers CLI sessions too. A CLI reader can be
 added if CLI-only use turns out to leave Claude Code unknown.
 
+**Copilot ([#121](https://github.com/nickmagruder/agent-bus/issues/121), 0.28.0, 2026-12-01).**
+Copilot now bills in GitHub AI credits ($0.01 each; Copilot Pro includes
+1,500 a month, reset on the 1st at 00:00 UTC). Sources weighed:
+
+- **`~/.copilot/session-store.db`:** Copilot CLI only (above). Ruled out.
+- **`copilot_internal/user`** (`quota_snapshots`): gives what's left, but
+  it's undocumented and needs Copilot's own OAuth token. Ruled out.
+- **GitHub's billing API, chosen.** `GET /users/{user}/settings/billing/ai_credit/usage`
+  reports the month's credits per model and SKU, every surface included.
+  On 2026-12-01 its November total (1,333.33 credits) matched the billing
+  page's AI usage view (Code Review model 1,219.59, Claude Sonnet 5.5
+  113.72): the PR reviews the local DB missed are in it. It reports usage
+  only, so the broker divides by the plan's allowance from config.
+  `premium_request/usage` answered empty for November: that's the legacy
+  annual-plan unit.
+
+Built (`src/broker/copilot-billing.ts`, `src/broker/budget-poller.ts`):
+
+- **Opt-in:** with `AGENT_BUS_COPILOT_BILLING_TOKEN` set (a fine-grained
+  PAT with only Account → Plan: read), the broker reads Copilot like
+  Codex: at start, every 30 minutes, and when a task for Copilot waits for
+  approval (`BudgetPoller`, shared with Codex now). Without it Copilot stays
+  unknown. `AGENT_BUS_COPILOT_CREDITS` sets the allowance (default 1,500).
+- **One window:** `monthly`, the sum of `grossQuantity` over items whose
+  product is Copilot, as a percent of the allowance (capped at 100), reset
+  at 00:00 UTC on the 1st. Source `github-billing`, stale after 2 hours.
+- **The request:** the token goes to `api.github.com` only. The broker
+  looks up the token's login once (`GET /user`, checked against GitHub's
+  login pattern before it goes in a path), then asks for the current UTC
+  month. Answers over 1 MB, over 500 items, malformed, or for another
+  month fail the read; only product names and quantities are kept. Errors
+  name the variable and a likely cause (401: expired; 403/404: missing the
+  Plan permission), never the token.
+
 ## Live check ([#63](https://github.com/nickmagruder/agent-bus/issues/63), 2026-11-25 to 2026-11-27)
 
 Run on the live broker (0.22.0) with Claude Code, Codex and the Copilot

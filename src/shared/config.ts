@@ -11,6 +11,9 @@ export const DEFAULT_PORT = 47823;
  * handling keeps a call alive past its own timeout (Codex 300 s, Copilot
  * 180 s), not for everyday use.
  */
+/** Copilot Pro's monthly AI credits, the `AGENT_BUS_COPILOT_CREDITS` default (#121). */
+export const COPILOT_PRO_CREDITS = 1500;
+
 export const HOLD_SECONDS_RANGE = { min: 30, max: 900 } as const;
 
 /**
@@ -80,6 +83,12 @@ const envSchema = z
     AGENT_BUS_DIGEST_REPOS: repoList,
     AGENT_BUS_GITHUB_TOKEN: z.string().min(1).optional(),
     AGENT_BUS_LEASE_REPOS: leaseRepoList,
+    AGENT_BUS_COPILOT_BILLING_TOKEN: z.string().min(1).optional(),
+    AGENT_BUS_COPILOT_CREDITS: z.coerce
+      .number()
+      .int()
+      .min(1, 'AGENT_BUS_COPILOT_CREDITS must be a whole number of AI credits above 0')
+      .default(COPILOT_PRO_CREDITS),
     AGENT_BUS_HOLD_SECONDS: z.coerce
       .number()
       .int()
@@ -108,6 +117,12 @@ export interface BrokerConfig {
   holdSeconds?: number | undefined;
   /** Project names whose repos are leased (#31); empty: no leases. */
   leaseRepos?: string[];
+  /**
+   * Copilot's quota from GitHub's billing API (#121): a token with the "Plan"
+   * permission and the plan's monthly AI credits. No token: Copilot's quota
+   * shows as unknown.
+   */
+  copilotBilling?: { token: string; credits: number } | undefined;
 }
 
 export function defaultDataDir(localAppData: string | undefined): string {
@@ -133,5 +148,8 @@ export function loadBrokerConfig(env: NodeJS.ProcessEnv = process.env): BrokerCo
     github: { repos: e.AGENT_BUS_DIGEST_REPOS, token: e.AGENT_BUS_GITHUB_TOKEN },
     holdSeconds: e.AGENT_BUS_HOLD_SECONDS,
     leaseRepos: e.AGENT_BUS_LEASE_REPOS,
+    copilotBilling: e.AGENT_BUS_COPILOT_BILLING_TOKEN
+      ? { token: e.AGENT_BUS_COPILOT_BILLING_TOKEN, credits: e.AGENT_BUS_COPILOT_CREDITS }
+      : undefined,
   };
 }
