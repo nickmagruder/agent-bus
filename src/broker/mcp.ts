@@ -33,6 +33,8 @@ export interface McpDeps {
   notifier: Notifier;
   /** Hold limit for ask_human / wait_for_reply (tests shorten it). */
   holdMs?: number | undefined;
+  /** Progress heartbeat interval during held calls (tests shorten it). */
+  heartbeatMs?: number | undefined;
   /** Held calls across all requests, so a cancel on its own request can end one. */
   heldCalls?: HeldCalls | undefined;
   /** Phase 3 task rules (#59); the HTTP server makes one when none is given. */
@@ -800,7 +802,7 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
     // Ends on the client closing the connection or cancelling the call.
     const held = heldCalls.hold(platform, extra.requestId);
     const signal = AbortSignal.any([extra.signal, held.signal]);
-    const stop = startHeartbeat(extra, 'Waiting for Nick in Slack');
+    const stop = startHeartbeat(extra, 'Waiting for Nick in Slack', deps.heartbeatMs);
     try {
       for (;;) {
         // A cancelled call takes nothing: the agent won't read the answer.

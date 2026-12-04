@@ -16,7 +16,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
 import { DEFAULT_PORT } from '../shared/config.ts';
-import { PLATFORMS, type Platform } from '../shared/platform.ts';
+import { PLATFORMS } from '../shared/platform.ts';
 
 export const USAGE = `usage: node src/cli/mcp-bridge.ts <${PLATFORMS.join('|')}>`;
 
@@ -57,7 +57,7 @@ function forwardFailure(
     id: message.id,
     error: {
       code: -32000,
-      message: `agent-bus bridge could not reach the broker: ${scrubToken(describeError(error), token)}`,
+      message: `agent-bus bridge: request to the broker failed: ${scrubToken(describeError(error), token)}`,
     },
   };
 }
@@ -100,8 +100,9 @@ function safeStderr(stderr: Writable, line: string): void {
 
 /** Runs the stdio-to-HTTP bridge until stdin closes or `signal` aborts. */
 export async function runMcpBridge(options: McpBridgeOptions): Promise<number> {
-  const platform = options.argv[0] as Platform;
-  if (options.argv.length !== 1 || !PLATFORMS.includes(platform)) {
+  const platform =
+    options.argv.length === 1 ? PLATFORMS.find((p) => p === options.argv[0]) : undefined;
+  if (!platform) {
     safeStderr(options.stderr, USAGE);
     return 2;
   }

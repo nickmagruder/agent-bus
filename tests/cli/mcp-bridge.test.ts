@@ -20,7 +20,14 @@ beforeAll(async () => {
       tokens: TOKENS,
       slack: { botToken: 'xoxb-test', appToken: 'xapp-test', userId: USER_ID },
     },
-    { log: silentLogger, slackApi: new FakeSlack(), connection: null, digest: null },
+    {
+      log: silentLogger,
+      slackApi: new FakeSlack(),
+      connection: null,
+      digest: null,
+      holdMs: 250,
+      heartbeatMs: 40,
+    },
   );
 });
 
@@ -105,9 +112,83 @@ describe('runMcpBridge', () => {
       /^antigravity\/agent-bus\/[0-9a-f]{4}$/,
     );
 
+    // Wait past setImmediate so any stray SSE-EOF failPending timer would fire before shutdown.
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const finalMessages = s.messages();
+    for (const id of [1, 2, 3]) {
+      expect(finalMessages.filter((m) => m.id === id)).toHaveLength(1);
+    }
+    expect(finalMessages.every((m) => !('error' in m))).toBe(true);
+    expect(s.err()).toBe('');
+
     s.stdin.end();
     expect(await run).toBe(0);
     expect(s.out() + s.err()).not.toContain(TOKENS.antigravity);
+  });
+
+  it('forwards notifications/progress heartbeats over SSE before the held tool result', async () => {
+    const s = createStreams();
+    const run = runMcpBridge({
+      argv: ['antigravity'],
+      env: {
+        AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity,
+        AGENT_BUS_PORT: String(broker.port),
+      },
+      stdin: s.stdin,
+      stdout: s.stdout,
+      stderr: s.stderr,
+    });
+
+    s.stdin.write(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'register',
+          arguments: { purpose: 'Progress test', project: 'agent-bus' },
+        },
+      }) + '\n',
+    );
+    await vi.waitFor(() => expect(s.messages().some((m) => m.id === 1)).toBe(true));
+    const registered = (
+      s.messages().find((m) => m.id === 1) as {
+        result: { structuredContent: { session: string; key: string } };
+      }
+    ).result.structuredContent;
+
+    s.stdin.write(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: {
+          name: 'wait_for_reply',
+          arguments: { session: registered.session, key: registered.key },
+          _meta: { progressToken: 'prog-1' },
+        },
+      }) + '\n',
+    );
+    await vi.waitFor(() => expect(s.messages().some((m) => m.id === 2)).toBe(true), {
+      timeout: 3000,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    const msgs = s.messages();
+    const progressIdx = msgs.findIndex(
+      (m) =>
+        m.method === 'notifications/progress' &&
+        (m.params as { progressToken?: unknown } | undefined)?.progressToken === 'prog-1',
+    );
+    const resultIdx = msgs.findIndex((m) => m.id === 2);
+    expect(progressIdx).toBeGreaterThanOrEqual(0);
+    expect(resultIdx).toBeGreaterThan(progressIdx);
+    expect(msgs.filter((m) => m.id === 2)).toHaveLength(1);
+    expect(msgs.every((m) => !('error' in m))).toBe(true);
+    expect(s.err()).toBe('');
+
+    s.stdin.end();
+    expect(await run).toBe(0);
   });
 
   it('returns a JSON-RPC -32000 error for requests, stays silent for notifications, and never leaks the token when the broker is unreachable', async () => {
