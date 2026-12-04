@@ -70,6 +70,8 @@ export interface BrokerDeps {
   now?: () => Date;
   /** ask_human / wait_for_reply hold limit (tests shorten it). */
   holdMs?: number;
+  /** Progress heartbeat interval during held calls (tests shorten it). */
+  heartbeatMs?: number;
   /** Reminder/expiry check interval. */
   tickMs?: number;
   log?: Logger;
@@ -270,6 +272,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
       leases,
       budget,
       holdMs,
+      heartbeatMs: deps.heartbeatMs,
       heldCalls,
       log,
       health: () => ({ slack: connection?.state ?? 'disabled' }),
