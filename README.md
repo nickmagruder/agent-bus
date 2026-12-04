@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.28.8 · [MIT license](LICENSE)
+**Version:** 0.28.9 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -466,6 +466,19 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.28.9 (2026-12-04)
+
+- **Phase 4: approval DMs**
+  ([#133](https://github.com/nickmagruder/agent-bus/issues/133), part 4a):
+  with `AGENT_BUS_REMOTE_APPROVALS` set, a held permission prompt that still
+  waits after the grace period is sent as a DM with Approve (approvable tier
+  only) and Deny buttons instead of the plain one. It counts toward the
+  session's caps (at the cap no DM goes out and the approval is cancelled)
+  but isn't throttled, since a session has one waiting approval at most.
+  When the approval closes, the DM is edited to say what happened and loses
+  its buttons. The buttons do nothing yet: handling the clicks is the next
+  PR.
 
 ### 0.28.8 (2026-12-04)
 

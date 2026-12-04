@@ -1,11 +1,18 @@
 import { randomBytes } from 'node:crypto';
 import type { ApprovalOutcome } from '../shared/hook-protocol.ts';
-import type { Platform } from '../shared/platform.ts';
+import { postStyle, type Platform } from '../shared/platform.ts';
 import { classifyApproval } from './approval-tier.ts';
 import { errorMessage, type Logger } from './log.ts';
 import type { MessageEditor } from './questions.ts';
-import { APPROVAL, type HookInput } from './service.ts';
-import type { ApprovalRecord, ApprovalState, SessionRecord, Store } from './store.ts';
+import { APPROVAL, urgentText, type HookInput } from './service.ts';
+import {
+  DM_TARGET,
+  type ApprovalRecord,
+  type ApprovalState,
+  type HeldPingRecord,
+  type SessionRecord,
+  type Store,
+} from './store.ts';
 
 /**
  * Phase 4 timing (A3, A10). An approval waits the 60 s grace (APPROVAL) plus
@@ -178,6 +185,51 @@ export class Approvals {
     return true;
   }
 
+  /**
+   * Posts the approval DM for a held prompt whose grace is over, in place of
+   * the plain one. Counts toward the session's caps like any urgent post
+   * (`allowed` is false once they're reached: the approval then closes
+   * `rate_limited` and no DM goes out), but isn't throttled: A8 bounds it to
+   * one waiting approval per session. Call inside the transaction that
+   * closes the held ping, and kick the post queue only after it commits.
+   */
+  post(
+    approval: ApprovalRecord,
+    ping: HeldPingRecord,
+    session: SessionRecord,
+    allowed: boolean,
+  ): 'sent' | 'rate_limited' {
+    if (!allowed) {
+      this.close(approval.id, 'cancelled', 'rate_limited');
+      return 'rate_limited';
+    }
+    const message = approvalMessage(session, approval, ping.text);
+    this.store.transaction(() => {
+      this.store.touchSession(session.id);
+      this.store.appendEvent({
+        kind: 'notify',
+        platform: session.platform,
+        sessionId: session.id,
+        data: {
+          urgency: 'urgent',
+          route: 'dm',
+          source: 'hook',
+          hook: 'permission',
+          approvalId: approval.id,
+        },
+      });
+      const post = this.store.enqueue({
+        target: DM_TARGET,
+        sessionId: session.id,
+        text: message.text,
+        blocks: message.blocks,
+        ...postStyle(session.platform, session.project),
+      });
+      this.store.setApprovalPost(approval.id, post.id);
+    });
+    return 'sent';
+  }
+
   /** Cancels a session's waiting approvals: it moved on (`reason` says how). */
   cancelForSession(sessionId: string, reason: string): void {
     const waiting = this.store.waitingApprovals(sessionId);
@@ -235,9 +287,113 @@ export class Approvals {
     }
   }
 
+  /**
+   * After a close commits (or rolls back): wakes the waiters, and once the
+   * approval is closed, forgets its last round and shows the outcome on its
+   * DM. Runs from a microtask, so it must not throw.
+   */
   private recheck(id: string): void {
-    for (const callback of [...(this.waiters.get(id) ?? [])]) callback();
-    // Once closed, whether a hook is listening no longer matters: drop the round's end time.
-    if (this.store.getApproval(id)?.state !== 'waiting') this.lastRoundEnd.delete(id);
+    try {
+      for (const callback of [...(this.waiters.get(id) ?? [])]) callback();
+      const approval = this.store.getApproval(id);
+      if (approval?.state === 'waiting') return;
+      // Whether a hook is listening no longer matters once it's closed.
+      this.lastRoundEnd.delete(id);
+      if (approval) this.refreshMessage(approval);
+    } catch (error) {
+      this.log?.('error', 'approval recheck failed', {
+        approvalId: id,
+        error: errorMessage(error),
+      });
+    }
   }
+
+  /** Shows the approval's state on its DM: rewrites it while queued, else edits it in Slack. */
+  private refreshMessage(approval: ApprovalRecord): void {
+    if (approval.postId === null) return;
+    const session = this.store.getSession(approval.sessionId);
+    const ping = this.store.heldPing(approval.heldPingId);
+    if (!session || !ping) return;
+    const message = approvalMessage(session, approval, ping.text);
+    if (this.store.updateQueuedPost(approval.postId, message.text, message.blocks)) return;
+    const post = this.store.getPost(approval.postId);
+    if (post?.state === 'sent' && post.slackChannelId && post.slackTs) {
+      this.slack.editor?.update(post.slackChannelId, post.slackTs, message.text, message.blocks);
+    }
+  }
+}
+
+const BUTTONS = {
+  approve: { action_id: 'agentbus_approval_approve', text: 'Approve', style: 'primary' },
+  deny: { action_id: 'agentbus_approval_deny', text: 'Deny', style: 'danger' },
+} as const;
+
+/** The approval DM's last line while it waits, by tier (A1). */
+const WAITING_LINE = {
+  approvable: 'Answer here or in the app.',
+  deny_only: 'Approve in the app; you can deny here.',
+} as const;
+
+/** What a closed approval's DM says happened. */
+function outcomeLine(approval: ApprovalRecord): string {
+  switch (approval.state) {
+    case 'approved':
+      return ':white_check_mark: Approved from Slack';
+    case 'denied':
+      return ':no_entry: Denied from Slack';
+    case 'expired':
+      return approval.reason === 'no_hook'
+        ? ':hourglass: The app stopped waiting: answer in the app'
+        : ':hourglass: Expired: answer in the app';
+    default:
+      return approval.reason === 'superseded'
+        ? ':arrows_counterclockwise: Replaced by a newer prompt'
+        : ':ballot_box_with_check: Answered in the app';
+  }
+}
+
+/**
+ * The approval DM (Phase 4): the held prompt's text with Approve (approvable
+ * tier only) and Deny buttons while it waits; once closed, the text and what
+ * happened, without buttons. `pingText` is the held DM's escaped mrkdwn,
+ * whose last line ("Answer in the app.") this replaces.
+ */
+export function approvalMessage(
+  session: SessionRecord,
+  approval: ApprovalRecord,
+  pingText: string,
+): { text: string; blocks: unknown[] } {
+  const lines = pingText.split('\n');
+  const body = lines.length > 1 ? lines.slice(0, -1).join('\n') : pingText;
+  if (approval.state === 'waiting') {
+    const text = urgentText(session, `${body}\n${WAITING_LINE[approval.tier]}`);
+    const choices =
+      approval.tier === 'approvable' ? (['approve', 'deny'] as const) : (['deny'] as const);
+    return {
+      text,
+      blocks: [
+        { type: 'section', text: { type: 'mrkdwn', text } },
+        {
+          type: 'actions',
+          block_id: approval.id,
+          elements: choices.map((choice) => ({
+            type: 'button',
+            action_id: BUTTONS[choice].action_id,
+            text: { type: 'plain_text', text: BUTTONS[choice].text, emoji: false },
+            style: BUTTONS[choice].style,
+            value: choice,
+          })),
+        },
+      ],
+    };
+  }
+  const text = urgentText(session, body);
+  const outcome = outcomeLine(approval);
+  return {
+    text: `${text}\n${outcome}`,
+    blocks: [
+      { type: 'section', text: { type: 'mrkdwn', text } },
+      { type: 'context', elements: [{ type: 'mrkdwn', text: outcome }] },
+    ],
+  };
 }

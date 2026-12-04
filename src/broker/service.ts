@@ -988,7 +988,22 @@ export class BusService {
         continue;
       }
       const action = this.store.transaction(() => {
-        const result = this.hookPing(session, 'permission', 'urgent', ping.text);
+        let approval = this.approvals ? this.store.approvalForPing(ping.id) : undefined;
+        // Past its deadline but not yet ticked (the tick lags up to 10 s, or
+        // the machine slept): expire it here, so no button goes out for an
+        // approval nobody can answer, and send the plain DM instead.
+        if (
+          this.approvals &&
+          approval?.state === 'waiting' &&
+          Date.parse(approval.deadlineAt) <= now.getTime()
+        ) {
+          this.approvals.close(approval.id, 'expired', 'deadline');
+          approval = undefined;
+        }
+        const result =
+          this.approvals && approval?.state === 'waiting'
+            ? this.approvals.post(approval, ping, session, this.approvalDmAllowed(session))
+            : this.hookPing(session, 'permission', 'urgent', ping.text);
         this.store.closeHeldPing(ping.id, result === 'sent' ? 'sent' : 'throttled');
         this.store.appendEvent({
           kind: 'ping.flushed',
@@ -998,7 +1013,11 @@ export class BusService {
         });
         return result;
       });
-      if (action === 'sent') sent++;
+      if (action === 'sent') {
+        sent++;
+        // After the commit, so a DM whose flush rolled back is never sent.
+        this.queue.kick();
+      }
     }
     return sent;
   }
@@ -1069,6 +1088,21 @@ export class BusService {
     });
     if (route !== 'digest') this.queue.kick();
     return route;
+  }
+
+  /**
+   * Whether an approval DM may go out under the session's caps: false
+   * exactly where an urgent notify would be refused (and audited the same
+   * way). Only a store failure throws.
+   */
+  approvalDmAllowed(session: SessionRecord): boolean {
+    try {
+      this.checkCaps(session, 'urgent', 'approval');
+      return true;
+    } catch (error) {
+      if (error instanceof BusError && error.code === 'rate_limited') return false;
+      throw error;
+    }
   }
 
   /** The per-session hourly caps; every post (and every question) counts. */
