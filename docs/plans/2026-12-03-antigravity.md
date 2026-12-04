@@ -339,7 +339,7 @@ Confirmed required by Task 0 (2026-12-04): `mcp_config.json` sends `${AGENT_BUS_
     - otherwise `''` (empty stdout confirmed clean on Windows `cmd /c` in Task 0; `{}` is not required).
 - Produces in `src/cli/hook.ts`: `timeoutFor('PreInvocation') === TIMEOUT_MS.SessionStart` (2000 ms).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
   In `tests/cli/hook-extract.test.ts`:
 
@@ -492,21 +492,21 @@ Confirmed required by Task 0 (2026-12-04): `mcp_config.json` sends `${AGENT_BUS_
   });
   ```
 
-- [ ] **Step 2: Run them to verify they fail**
+- [x] **Step 2: Run them to verify they fail**
 
   Run: `npx vitest run tests/cli/hook-extract.test.ts tests/cli/hook.test.ts`
   Expected: FAIL.
 
-- [ ] **Step 3: Implement extraction, timeout, `workspacePaths` fallback, and output rendering**
+- [x] **Step 3: Implement extraction, timeout, `workspacePaths` fallback, and output rendering**
 
   Update `extractHookRequest`, `summarizeToolInput`, and `renderHookOutput` in `src/cli/hook-extract.ts`, and `timeoutFor` / `cwd` resolution in `src/cli/hook.ts`.
 
-- [ ] **Step 4: Run them to verify they pass**
+- [x] **Step 4: Run them to verify they pass**
 
   Run: `npx vitest run tests/cli/hook-extract.test.ts tests/cli/hook.test.ts`
   Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
   ```bash
   git add src/cli/hook-extract.ts src/cli/hook.ts src/shared/hook-protocol.ts src/broker/http.ts tests/cli/hook-extract.test.ts tests/cli/hook.test.ts

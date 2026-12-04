@@ -7,6 +7,31 @@ import type { Platform } from '../shared/platform.ts';
 type Payload = Record<string, unknown>;
 
 /**
+ * Antigravity subagents fire lifecycle hooks with their own `conversationId`
+ * and their parent's `rootConversationId` (AG8). Drop those quietly so
+ * subagents don't register as sessions or consume the parent's inbox.
+ */
+export function isSubagentPayload(payload: unknown): boolean {
+  if (!isRecord(payload)) return false;
+  const conversationId = str(payload.conversationId);
+  const rootConversationId = str(payload.rootConversationId);
+  return (
+    conversationId !== undefined &&
+    rootConversationId !== undefined &&
+    conversationId !== rootConversationId
+  );
+}
+
+/**
+ * The working directory reported by a hook payload: `cwd`, or Antigravity's
+ * first non-empty entry in `workspacePaths`.
+ */
+export function payloadCwd(payload: unknown): string | undefined {
+  if (!isRecord(payload)) return undefined;
+  return str(payload.cwd) ?? firstString(payload.workspacePaths);
+}
+
+/**
  * Picks the fields the broker needs out of an app's hook payload. Prompts,
  * transcripts and full tool input never leave the machine's hook process
  * except as a short tool summary or message snippet.
@@ -15,28 +40,31 @@ export function extractHookRequest(
   payload: unknown,
   options: { event?: string | undefined; repo?: RepoInfo | undefined } = {},
 ): HookRequest | undefined {
-  if (!isRecord(payload)) return undefined;
-  const event = options.event ?? str(payload.hook_event_name);
-  const appSessionId = str(payload.session_id) ?? str(payload.sessionId);
+  if (!isRecord(payload) || isSubagentPayload(payload)) return undefined;
+  const event = options.event ?? str(payload.hook_event_name) ?? str(payload.hookEventName);
+  const appSessionId =
+    str(payload.session_id) ?? str(payload.sessionId) ?? str(payload.conversationId);
   if (!event || !appSessionId) return undefined;
 
-  const toolName = str(payload.tool_name);
+  const toolCall = isRecord(payload.toolCall) ? payload.toolCall : undefined;
+  const toolName = str(payload.tool_name) ?? str(toolCall?.name);
+  const toolInput = payload.tool_input ?? toolCall?.args;
   const request: HookRequest = {
     event: event.slice(0, 64),
     appSessionId: appSessionId.slice(0, HOOK_LIMITS.id),
     project: clip(options.repo?.project, HOOK_LIMITS.name),
     branch: clip(options.repo?.branch, HOOK_LIMITS.name),
-    cwd: clip(str(payload.cwd), HOOK_LIMITS.path),
+    cwd: clip(payloadCwd(payload), HOOK_LIMITS.path),
     repoRoot: clip(options.repo?.root, HOOK_LIMITS.path),
     source: clip(str(payload.source), 40),
     notificationType: clip(str(payload.notification_type), 60),
     message: clip(str(payload.message), HOOK_LIMITS.text),
     toolName: clip(toolName, HOOK_LIMITS.name),
-    toolSummary: clip(summarizeToolInput(payload.tool_input), HOOK_LIMITS.text),
-    toolAction: computerAction(toolName, payload.tool_input),
+    toolSummary: clip(summarizeToolInput(toolInput), HOOK_LIMITS.text),
+    toolAction: computerAction(toolName, toolInput),
     lastMessage: clip(str(payload.last_assistant_message), HOOK_LIMITS.text),
-    stopHookActive:
-      typeof payload.stop_hook_active === 'boolean' ? payload.stop_hook_active : undefined,
+    stopHookActive: extractStopHookActive(payload),
+    invocationNum: nonNegativeInt(payload.invocationNum),
   };
   return Object.fromEntries(
     Object.entries(request).filter(([, value]) => value !== undefined),
@@ -72,9 +100,25 @@ const MAX_ARGUMENTS = 3;
  */
 export function summarizeToolInput(input: unknown): string | undefined {
   if (!isRecord(input)) return undefined;
-  for (const key of ['command', 'file_path', 'path', 'url', 'pattern']) {
+  for (const key of [
+    'command',
+    'CommandLine',
+    'file_path',
+    'path',
+    'Path',
+    'Target',
+    'url',
+    'pattern',
+  ]) {
     const value = str(input[key]);
     if (value) return value;
+  }
+  const serverName = str(input.ServerName);
+  const mcpToolName = str(input.ToolName);
+  if (serverName && mcpToolName) {
+    const args = parseMcpArguments(input.Arguments);
+    const summary = args ? summarizeArguments(args) : undefined;
+    return summary ? `${serverName}/${mcpToolName}: ${summary}` : `${serverName}/${mcpToolName}`;
   }
   const questions = input.questions;
   if (Array.isArray(questions) && isRecord(questions[0])) {
@@ -82,6 +126,17 @@ export function summarizeToolInput(input: unknown): string | undefined {
     if (question) return question;
   }
   return str(input.description) ?? summarizeArguments(input);
+}
+
+function parseMcpArguments(raw: unknown): Payload | undefined {
+  if (isRecord(raw)) return raw;
+  if (typeof raw !== 'string' || raw.length === 0) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return isRecord(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function summarizeArguments(input: Payload): string | undefined {
@@ -101,18 +156,31 @@ function summarizeArguments(input: Payload): string | undefined {
 
 /**
  * What the hook prints for the app. SessionStart adds the agent's bus ID as
- * context, and so does UserPromptSubmit until the broker can tell the agent
- * has it. A Stop the broker `blocked` prints `decision: block` with my Slack
- * replies as the reason, so the agent keeps going. Everything else prints
- * nothing: permission prompts are never answered from here.
+ * context, and so does UserPromptSubmit (Claude Code / Codex) or PreInvocation
+ * (Antigravity) until the broker can tell the agent has it. A Stop the broker
+ * `blocked` prints `decision: block` (or `decision: continue` on Antigravity)
+ * with my Slack replies as the reason, so the agent keeps going. Everything
+ * else prints nothing: permission prompts are never answered from here.
  */
 export function renderHookOutput(
   platform: Platform,
   event: string,
   response: HookResponse | undefined,
 ): string {
-  // Claude Code and Codex share these shapes; other platforms (Copilot, and Antigravity until #144) print nothing.
-  if (!response || (platform !== 'claude' && platform !== 'codex')) return '';
+  if (!response) return '';
+  if (platform === 'antigravity') {
+    if ((event === 'SessionStart' || event === 'PreInvocation') && response.context) {
+      return JSON.stringify({
+        injectSteps: [{ systemMessage: { systemMessage: response.context } }],
+      });
+    }
+    if (event === 'Stop' && response.action === 'blocked' && response.reason) {
+      return JSON.stringify({ decision: 'continue', reason: response.reason });
+    }
+    return '';
+  }
+  // Claude Code and Codex share these shapes; Copilot prints nothing.
+  if (platform !== 'claude' && platform !== 'codex') return '';
   if ((event === 'SessionStart' || event === 'UserPromptSubmit') && response.context) {
     return JSON.stringify({
       hookSpecificOutput: { hookEventName: event, additionalContext: response.context },
@@ -185,6 +253,29 @@ function statKind(file: string): 'dir' | 'file' | undefined {
   } catch {
     return undefined;
   }
+}
+
+function extractStopHookActive(payload: Payload): boolean | undefined {
+  if (typeof payload.stop_hook_active === 'boolean') return payload.stop_hook_active;
+  const hasContinuation = typeof payload.continuationActive === 'boolean';
+  const executionNum = nonNegativeInt(payload.executionNum);
+  if (!hasContinuation && executionNum === undefined) return undefined;
+  // Antigravity keeps `continuationActive: false` on continued Stop hooks while
+  // incrementing `executionNum` (0 -> 1 -> ...), so treat either as active (AG6).
+  return payload.continuationActive === true || (executionNum !== undefined && executionNum > 0);
+}
+
+function nonNegativeInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+function firstString(value: unknown): string | undefined {
+  if (!Array.isArray(value)) return undefined;
+  for (const item of value) {
+    const text = str(item);
+    if (text) return text;
+  }
+  return undefined;
 }
 
 function isRecord(value: unknown): value is Payload {
