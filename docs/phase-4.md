@@ -1,11 +1,12 @@
 # Phase 4: Approve lower-risk prompts from Slack
 
-Status (2026-12-02): planned. Plan:
+Status (2026-12-03): building, one PR per plan task. Plan:
 [`plans/2026-12-02-phase-4-remote-approvals.md`](plans/2026-12-02-phase-4-remote-approvals.md).
 The plan was reviewed by a separate Claude session on 2026-12-02 (3
 blockers, 12 should-fix, 3 nits); all its findings are folded in below.
 Issues: build [#133](https://github.com/nickmagruder/agent-bus/issues/133)
-(plan Tasks 1–6), live check
+(plan Tasks 1–6, in small PRs: Task 1, the off-by-default flag and the
+`approvals` table, first), live check
 [#134](https://github.com/nickmagruder/agent-bus/issues/134) (Task 7).
 
 Until now a permission prompt only pings me (Phase 1, held 60 s since
