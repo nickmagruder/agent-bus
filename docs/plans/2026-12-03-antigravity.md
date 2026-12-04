@@ -28,7 +28,7 @@
 - **Unconfigured `AGENT_BUS_TOKEN_ANTIGRAVITY`:** Leaving `AGENT_BUS_TOKEN_ANTIGRAVITY` unset must never break existing broker startup, and `platformForBearer` must skip `undefined` and `''` entries without matching an empty token or breaking constant-time checks across configured platforms. Tests: Task 1 `shared.test.ts` and `guard.test.ts`.
 - **Same-token collision across platforms:** Setting `AGENT_BUS_TOKEN_ANTIGRAVITY` equal to another platform's token must be rejected at startup (`new Set(defined).size === defined.length`). Tests: Task 1 `shared.test.ts`.
 - **`PreInvocation` loop, `Stop` confirmation, and mid-turn key rotation:** `PreInvocation` fires before every model call (including after a `Stop` continuation and between tool calls in one turn); adding it to `TURN_EVENTS` would immediately `putBack` an open `Stop` offer and loop, and calling `issueKey` mid-turn when `SessionStart` was slow (`> contextConfirmMs`) would invalidate the active session key. Tests: Task 4 `hooks.test.ts` and `hook-delivery.test.ts`.
-- **`Stop` continuation loop:** Returning `decision: "continue"` when `continuationActive` is `true` without confirming/draining the inbox would loop forever; `offers.confirm(session)` must fire on `Stop` with `stopHookActive: true`. Tests: Task 4 `hook-delivery.test.ts`.
+- **`Stop` continuation loop:** Returning `decision: "continue"` when a continuation is already active (`continuationActive === true || executionNum > 0` — Task 0 showed `continuationActive` stays `false` in this build while `executionNum` increments `0 -> 1`) without confirming/draining the inbox would loop until Antigravity's 10-continuation cap; `offers.confirm(session)` must fire on `Stop` with `stopHookActive: true`. Tests: Task 3 `hook-extract.test.ts` and Task 4 `hook-delivery.test.ts`.
 - **`stdio` bridge leaks, EOF, or hung requests:** If Task 2 is needed, `src/cli/mcp-bridge.ts` must never echo `AGENT_BUS_TOKEN_ANTIGRAVITY` in stderr or JSON-RPC error messages, must return a JSON-RPC error response for failed requests with an `id`, and must close cleanly when stdin closes. Tests: Task 2 `mcp-bridge.test.ts`.
 
 ---
@@ -190,9 +190,9 @@ Verify Antigravity's live behavior against a temporary local spike script (kept 
 
 ---
 
-### Task 2: Stdio-to-HTTP MCP bridge CLI (AG3; skip if Task 0 confirms `${VAR}` expansion)
+### Task 2: Stdio-to-HTTP MCP bridge CLI (AG3; confirmed required by Task 0)
 
-Run only if Task 0 shows `mcp_config.json` sends `${AGENT_BUS_TOKEN_ANTIGRAVITY}` literally instead of expanding it.
+Confirmed required by Task 0 (2026-12-04): `mcp_config.json` sends `${AGENT_BUS_TOKEN_ANTIGRAVITY}`, `${OS}`, and `$OS` literally in `headers`.
 
 **Files:**
 
@@ -330,12 +330,12 @@ Run only if Task 0 shows `mcp_config.json` sends `${AGENT_BUS_TOKEN_ANTIGRAVITY}
 - Consumes: `HookRequest`, `HookResponse` from `src/shared/hook-protocol.ts`; `Platform` from `src/shared/platform.ts`.
 - Produces in `src/shared/hook-protocol.ts`: `hookRequestSchema.invocationNum: z.number().int().min(0).optional()`.
 - Produces in `src/cli/hook-extract.ts`:
-  - `extractHookRequest`: reads `hookEventName` fallback for `event`, `conversationId` fallback for `appSessionId`, `workspacePaths[0]` fallback for `cwd` when `payload.cwd` is empty, `continuationActive` fallback for `stopHookActive`, non-negative integer `invocationNum`, and `toolCall: { name, args }` fallback for `toolName` / `toolSummary`.
+  - `extractHookRequest`: reads `hookEventName` fallback for `event`, `conversationId` fallback for `appSessionId`, `workspacePaths[0]` fallback for `cwd` when `payload.cwd` is empty, `continuationActive === true || (typeof executionNum === 'number' && executionNum > 0)` fallback for `stopHookActive` (Task 0 showed `continuationActive` stays `false` after `decision: "continue"` while `executionNum` increments `0 -> 1`), non-negative integer `invocationNum`, and `toolCall: { name, args }` fallback for `toolName` / `toolSummary`.
   - `summarizeToolInput`: checks `['command', 'CommandLine', 'file_path', 'path', 'Path', 'Target', 'url', 'pattern']`; for `call_mcp_tool` (`ServerName`, `ToolName`, optional `Arguments`), formats `${ServerName}/${ToolName}` (plus `: ${summarizeArguments(parsedArgs)}` when `Arguments` is an object or JSON object string, running `HIDDEN_ARGUMENT` and `SESSION_KEY_IN_TEXT`).
   - `renderHookOutput('antigravity', event, response)`:
     - `(event === 'SessionStart' || event === 'PreInvocation') && response.context` → `JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: response.context } }] })`
     - `event === 'Stop' && response.action === 'blocked' && response.reason` → `JSON.stringify({ decision: 'continue', reason: response.reason })`
-    - otherwise `''` (or `'{}'` across `renderHookOutput` and `hook.ts` if Task 0 proved required).
+    - otherwise `''` (empty stdout confirmed clean on Windows `cmd /c` in Task 0; `{}` is not required).
 - Produces in `src/cli/hook.ts`: `timeoutFor('PreInvocation') === TIMEOUT_MS.SessionStart` (2000 ms).
 
 - [ ] **Step 1: Write the failing tests**
@@ -369,6 +369,24 @@ Run only if Task 0 shows `mcp_config.json` sends `${AGENT_BUS_TOKEN_ANTIGRAVITY}
         continuationActive: true,
       }),
     ).toEqual({ event: 'Stop', appSessionId: 'conv-1', stopHookActive: true });
+
+    expect(
+      extractHookRequest({
+        hookEventName: 'Stop',
+        conversationId: 'conv-1',
+        continuationActive: false,
+        executionNum: 1,
+      }),
+    ).toEqual({ event: 'Stop', appSessionId: 'conv-1', stopHookActive: true });
+
+    expect(
+      extractHookRequest({
+        hookEventName: 'Stop',
+        conversationId: 'conv-1',
+        continuationActive: false,
+        executionNum: 0,
+      }),
+    ).toEqual({ event: 'Stop', appSessionId: 'conv-1', stopHookActive: false });
 
     expect(
       extractHookRequest({
@@ -490,7 +508,7 @@ Run only if Task 0 shows `mcp_config.json` sends `${AGENT_BUS_TOKEN_ANTIGRAVITY}
   - `HookInput.invocationNum?: number | undefined`.
   - `STOP_BLOCK_PLATFORMS` (and `CONTEXT_PLATFORMS`) includes `'antigravity'`.
   - `TURN_EVENTS` stays `['Stop', 'UserPromptSubmit', 'SessionStart']` (**never** includes `'PreInvocation'`, so a `PreInvocation` after a `Stop` block cannot undo `stop.offered` before the next `Stop` confirms it).
-  - `hook` handles `'PreInvocation'`: when `input.invocationNum !== undefined && input.invocationNum > 0` (mid-turn tool loop after the model already acted — or after a prior `PreInvocation` in the same turn if Task 0 shows `invocationNum` doesn't reset per turn), skips `issueKey` and `atPrompt` so the active session key is never rotated mid-turn. When `invocationNum === 0` (runs before the model executes, recovering both `> 2000 ms` `SessionStart` timeouts and safely replacing `1000–2000 ms` slow `SessionStart` keys before the first model call), runs the `UserPromptSubmit` context/lease logic and returns `action: 'ignored'` once confirmed delivered and no lease notice is pending.
+  - `hook` handles `'PreInvocation'`: Task 0 confirmed `invocationNum` starts at `0` on each user turn, increments on tool loops and `Stop` continuations, and resets to `0` on Turn 2. When `input.invocationNum !== undefined && input.invocationNum > 0` (mid-turn tool loop or `Stop` continuation after the model already acted), skips `issueKey` and `atPrompt` so the active session key is never rotated mid-turn. When `invocationNum === 0` (runs before the model executes, recovering both `> 2000 ms` `SessionStart` timeouts and safely replacing `1000–2000 ms` slow `SessionStart` keys before the first model call), runs the `UserPromptSubmit` context/lease logic and returns `action: 'ignored'` once confirmed delivered and no lease notice is pending. Also update `claim_lease` MCP tool description in `src/broker/mcp.ts` once Antigravity's `SessionStart` hook is wired.
 
 - [ ] **Step 1: Write the failing tests**
 
