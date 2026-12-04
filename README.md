@@ -478,7 +478,22 @@ are made.
   but isn't throttled, since a session has one waiting approval at most.
   When the approval closes, the DM is edited to say what happened and loses
   its buttons. The buttons do nothing yet: handling the clicks is the next
-  PR. Version 0.28.8 is reserved for #152.
+  PR.
+
+### 0.28.8 (2026-12-04)
+
+- **Antigravity Phase 0 spike results**
+  ([#141](https://github.com/nickmagruder/agent-bus/issues/141), part of
+  [#138](https://github.com/nickmagruder/agent-bus/issues/138)): recorded live
+  Windows probe results in `docs/antigravity.md` and adjusted Tasks 2–4 in
+  `docs/plans/2026-12-03-antigravity.md` (`mcp_config.json` sends `${VAR}`
+  literally so the Task 2 stdio bridge is required; `content` only reaches the
+  model; `timeoutSeconds: 600` + progress heartbeats hold past 180 s; empty
+  stdout works on `cmd /c`; `PreInvocation` `invocationNum` resets to `0` on
+  Turn 2; `Stop` increments `executionNum` `0 -> 1` while `continuationActive`
+  stayed `false`, so Task 3 maps `stopHookActive` from
+  `continuationActive || executionNum > 0`; subagent hooks with
+  `conversationId !== rootConversationId` are ignored per AG8).
 
 ### 0.28.7 (2026-12-04)
 
