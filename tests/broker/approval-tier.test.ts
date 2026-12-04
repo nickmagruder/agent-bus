@@ -203,7 +203,7 @@ describe('isRepoEdit', () => {
     'C:\\repo\\aux\\a.ts',
     'C:\\repo\\CONOUT$',
   ])('refuses the device name in %s', (file) => {
-    expect(isRepoEdit(file, 'C:\repo', identity)).toBe(false);
+    expect(isRepoEdit(file, 'C:\\repo', identity)).toBe(false);
   });
 
   it('still allows names that only start like a device', () => {
@@ -211,6 +211,7 @@ describe('isRepoEdit', () => {
     expect(isRepoEdit('C:\\repo\\src\\nullable.ts', 'C:\\repo', identity)).toBe(true);
     expect(isRepoEdit('/repo/docs/memory-notes.md', '/repo', identity)).toBe(true);
     expect(isRepoEdit('/repo/src/scripts.ts', '/repo', identity)).toBe(true);
+    expect(isRepoEdit('/repo/src/broker/service.ts', '/repo', identity)).toBe(true);
   });
 
   it('refuses a UNC path', () => {
@@ -280,6 +281,12 @@ describe('isRepoEdit', () => {
     'build.CMD',
     '.idea/workspace.xml',
     '.devcontainer/devcontainer.json',
+    // Self-protection: approval classification, request guard, and hook CLI.
+    'src/broker/approval-tier.ts',
+    'src/broker/approvals.ts',
+    'src/shared/guard.ts',
+    'src/cli/hook.ts',
+    'src/cli/hook-extract.ts',
   ])('refuses the excluded file %s', (file) => {
     expect(isRepoEdit(`/repo/${file}`, '/repo', identity)).toBe(false);
     expect(isRepoEdit(`C:\\repo\\${file.replaceAll('/', '\\')}`, 'C:\\repo', identity)).toBe(false);

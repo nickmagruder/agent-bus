@@ -193,6 +193,17 @@ const EXCLUDED_NAME_PATTERNS = [
   /\.(?:ps1|psm1|sh|bash|cmd|bat)$/i,
 ];
 
+/**
+ * Repo-relative paths an approvable edit never writes: self-protection for the
+ * code that classifies approvals, decides HTTP auth, and runs or renders hooks.
+ */
+const EXCLUDED_RELATIVE_PATHS = [
+  /^src\/broker\/approval-tier\.ts$/i,
+  /^src\/broker\/approvals\.ts$/i,
+  /^src\/shared\/guard\.ts$/i,
+  /^src\/cli\/hook/i,
+];
+
 /** Windows device names, which no file can have (`NUL`, `COM1.txt` …). */
 const DEVICE_NAME = /^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$)(?:\.|$)/i;
 
@@ -255,7 +266,9 @@ function allowedInside(
   if (name === undefined) return false;
   if (segments.some((segment) => EXCLUDED_SEGMENTS.has(segment.toLowerCase()))) return false;
   if (EXCLUDED_NAMES.has(name.toLowerCase())) return false;
-  return !EXCLUDED_NAME_PATTERNS.some((pattern) => pattern.test(name));
+  if (EXCLUDED_NAME_PATTERNS.some((pattern) => pattern.test(name))) return false;
+  const posixRelative = segments.join('/');
+  return !EXCLUDED_RELATIVE_PATHS.some((pattern) => pattern.test(posixRelative));
 }
 
 /**
