@@ -186,8 +186,6 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     log,
   });
   service.useApprovals(approvals);
-  // No hook from before a restart is still listening, so none of its approvals can be answered.
-  approvals.expireWaitingAtStart();
   const questions = new Questions({
     store,
     queue,
@@ -276,6 +274,11 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
       log,
       health: () => ({ slack: connection?.state ?? 'disabled' }),
     });
+    // No hook from before a restart is still listening, so none of its
+    // approvals can be answered. Only once the port is ours: a second broker
+    // that fails with EADDRINUSE must not expire the running one's. This runs
+    // in the listen callback's continuation, before any request is read.
+    approvals.expireWaitingAtStart();
     await connection?.start();
   } catch (error) {
     await http?.close();
@@ -306,7 +309,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
   flushHeldPings();
   const heldPingTimer = setInterval(flushHeldPings, deps.heldPingTickMs ?? APPROVAL.tickMs);
   heldPingTimer.unref();
-  approvals.start();
+  approvals.start(deps.tickMs);
   // A digest slot missed while the broker was off is caught up now.
   const digest =
     deps.digest === null

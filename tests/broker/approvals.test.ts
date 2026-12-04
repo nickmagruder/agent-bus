@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { APPROVAL_WAIT, Approvals } from '../../src/broker/approvals.ts';
 import { silentLogger } from '../../src/broker/log.ts';
-import { startBroker, type Broker } from '../../src/broker/main.ts';
+import { PortInUseError, startBroker, type Broker } from '../../src/broker/main.ts';
 import { APPROVAL, type HookInput } from '../../src/broker/service.ts';
 import { Store } from '../../src/broker/store.ts';
 import { hashSessionKey, mintSessionKey } from '../../src/shared/session-key.ts';
@@ -28,14 +28,14 @@ describe('approvals through the broker', () => {
     await rm(dir, { recursive: true, force: true });
   });
 
-  async function start(remoteApprovals: Platform[] = ['claude']): Promise<Broker> {
+  async function start(remoteApprovals: Platform[] | null = ['claude'], port = 0): Promise<Broker> {
     const broker = await startBroker(
       {
-        port: 0,
+        port,
         dataDir: dir,
         tokens: TOKENS,
         slack: { botToken: 'xoxb-test', appToken: 'xapp-test', userId: USER_ID },
-        remoteApprovals,
+        ...(remoteApprovals ? { remoteApprovals } : {}),
       },
       {
         log: silentLogger,
@@ -232,6 +232,61 @@ describe('approvals through the broker', () => {
       state: 'expired',
       reason: 'deadline',
     });
+  });
+
+  it('opens no approval when remoteApprovals is unset', async () => {
+    const broker = await start(null);
+    const result = broker.service.hook('claude', permission());
+    expect(result.action).toBe('held');
+    expect(result).not.toHaveProperty('approvalId');
+    expect(approvalRows(broker)).toEqual([]);
+  });
+
+  it('a read-only prompt leaves a waiting approval waiting', async () => {
+    const broker = await start();
+    const { approvalId } = broker.service.hook('claude', permission());
+    const read = broker.service.hook(
+      'claude',
+      permission({ toolName: 'Read', toolSummary: '/repo/a.ts' }),
+    );
+    expect(read.action).toBe('read_only');
+    expect(broker.store.getApproval(approvalId ?? '')?.state).toBe('waiting');
+  });
+
+  it('a rejected MCP call cancels nothing', async () => {
+    const broker = await start();
+    const { approvalId, session } = broker.service.hook('claude', permission());
+    now += APPROVAL.graceMs + 1000;
+    expect(broker.service.flushHeldPings()).toBe(1);
+    broker.store.setSessionKeyHash(session, hashSessionKey(mintSessionKey()));
+    const notify = (platform: Platform, key: string) => () =>
+      broker.service.notify({ platform, session, key, text: 'hi', urgency: 'fyi' });
+    expect(notify('claude', mintSessionKey())).toThrow();
+    expect(notify('codex', mintSessionKey())).toThrow();
+    expect(broker.store.getApproval(approvalId ?? '')?.state).toBe('waiting');
+  });
+
+  it('a failure opening the approval rolls back the held prompt', async () => {
+    const broker = await start();
+    const first = broker.service.hook('claude', permission());
+    const heldBefore = broker.store.heldPings(first.session);
+    vi.spyOn(broker.approvals, 'open').mockImplementation(() => {
+      throw new Error('disk full');
+    });
+    expect(() => broker.service.hook('claude', permission({ toolSummary: 'npm test' }))).toThrow(
+      'disk full',
+    );
+    expect(broker.store.heldPings(first.session)).toEqual(heldBefore);
+    expect(approvalRows(broker)).toEqual([
+      expect.objectContaining({ id: first.approvalId, state: 'waiting' }),
+    ]);
+  });
+
+  it('a second broker on a taken port expires nothing', async () => {
+    const first = await start();
+    const { approvalId } = first.service.hook('claude', permission());
+    await expect(start(['claude'], first.port)).rejects.toBeInstanceOf(PortInUseError);
+    expect(first.store.getApproval(approvalId ?? '')?.state).toBe('waiting');
   });
 
   it('expires waiting approvals at start', async () => {

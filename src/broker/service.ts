@@ -953,12 +953,18 @@ export class BusService {
 
   /** Drops a session's held DMs: it has moved on (`reason` says how). */
   private cancelHeldPings(session: SessionRecord, reason: string): void {
-    // First, before the early return: an approval outlives its held DM once
-    // the DM is sent, and I may still answer in the app after that (A11).
-    this.approvals?.cancelForSession(session.id, reason);
     const held = this.store.heldPings(session.id);
-    if (held.length === 0) return;
+    // An approval outlives its held DM once the DM is sent, and I may still
+    // answer in the app after that (A11), so it's cancelled even with no
+    // held DM left. Both close together, or neither does. (Every hook event
+    // comes here; with no held DM, cancelForSession opens no transaction
+    // unless the session has a waiting approval.)
+    if (held.length === 0) {
+      this.approvals?.cancelForSession(session.id, reason);
+      return;
+    }
     this.store.transaction(() => {
+      this.approvals?.cancelForSession(session.id, reason);
       for (const ping of held) this.closeHeldPing(ping, 'cancelled', reason);
     });
   }
