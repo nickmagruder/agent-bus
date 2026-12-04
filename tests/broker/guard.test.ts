@@ -24,6 +24,19 @@ describe('platformForBearer', () => {
   ])('rejects %s', (_, header) => {
     expect(platformForBearer(header, TOKENS)).toBeUndefined();
   });
+  it('skips unconfigured and empty tokens in platformForBearer', () => {
+    const partial = { claude: TOKENS.claude, codex: TOKENS.codex, copilot: '' };
+    expect(platformForBearer(`Bearer ${TOKENS.claude}`, partial)).toBe('claude');
+    expect(platformForBearer(`Bearer ${TOKENS.antigravity}`, partial)).toBeUndefined();
+    expect(platformForBearer('Bearer ', partial)).toBeUndefined();
+    expect(platformForBearer(`Bearer ${'a'.repeat(48)}`, partial)).toBeUndefined();
+    expect(
+      checkRequest(
+        { host, origin: undefined, authorization: `Bearer ${TOKENS.antigravity}` },
+        { port, tokens: partial },
+      ),
+    ).toMatchObject({ ok: false, status: 401 });
+  });
 });
 
 describe('checkRequest', () => {

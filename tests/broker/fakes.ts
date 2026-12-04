@@ -5,6 +5,7 @@ export const TOKENS: Record<Platform, string> = {
   claude: 'c'.repeat(48),
   codex: 'x'.repeat(48),
   copilot: 'p'.repeat(48),
+  antigravity: 'g'.repeat(48),
 };
 
 export const USER_ID = 'U0123ABCD';

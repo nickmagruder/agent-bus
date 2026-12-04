@@ -64,6 +64,15 @@ describe('mcpCall', () => {
     }
   });
 
+  it('lists tools for antigravity with AGENT_BUS_TOKEN_ANTIGRAVITY', async () => {
+    const listed = await mcpCall({
+      argv: ['antigravity', '--list'],
+      env: { ...env(), AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity },
+    });
+    expect(listed.exitCode).toBe(0);
+    expect(listed.output).toContain('register:');
+  });
+
   it("returns a tool error with exit code 1 (another platform's session)", async () => {
     const registered = await mcpCall({
       argv: ['claude', 'register', JSON.stringify({ purpose: 'Mine' })],

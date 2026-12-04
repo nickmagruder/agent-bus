@@ -17,8 +17,8 @@ import { DEFAULT_PORT } from '../src/shared/config.ts';
 import { PLATFORMS, type Platform } from '../src/shared/platform.ts';
 
 export const USAGE =
-  "usage: node scripts/mcp-call.ts <claude|codex|copilot> <tool> ['<json arguments>']\n" +
-  '       node scripts/mcp-call.ts <claude|codex|copilot> --list';
+  "usage: node scripts/mcp-call.ts <claude|codex|copilot|antigravity> <tool> ['<json arguments>']\n" +
+  '       node scripts/mcp-call.ts <claude|codex|copilot|antigravity> --list';
 
 export interface McpCallOptions {
   argv: string[];

@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.28.4 · [MIT license](LICENSE)
+**Version:** 0.28.5 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -466,6 +466,17 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.28.5 (2026-12-04)
+
+- **Antigravity platform and optional bearer token**
+  ([#142](https://github.com/nickmagruder/agent-bus/issues/142), part of
+  [#138](https://github.com/nickmagruder/agent-bus/issues/138)): added
+  `'antigravity'` to `PLATFORMS` (`Antigravity · <project>`,
+  `:large_blue_circle:`) with an optional `AGENT_BUS_TOKEN_ANTIGRAVITY` token
+  in `loadBrokerConfig` and `guard.ts`, refused `antigravity` in
+  `AGENT_BUS_REMOTE_APPROVALS`, `classifyApproval` (`deny_only`), and
+  `report_usage`, and enabled `scripts/mcp-call.ts antigravity`.
 
 ### 0.28.4 (2026-12-03)
 

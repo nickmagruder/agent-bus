@@ -10,7 +10,7 @@ export interface GuardInput {
 
 export interface GuardOptions {
   port: number;
-  tokens: Record<Platform, string>;
+  tokens: Partial<Record<Platform, string>>;
 }
 
 export type GuardResult =
@@ -52,17 +52,19 @@ export function checkRequest(input: GuardInput, options: GuardOptions): GuardRes
   return { ok: true, platform };
 }
 
-/** Compares against every platform's token (no early exit) and returns the match. */
+/** Compares against every configured platform's token (no early exit) and returns the match. */
 export function platformForBearer(
   header: string | undefined,
-  tokens: Record<Platform, string>,
+  tokens: Partial<Record<Platform, string>>,
 ): Platform | undefined {
   const prefix = 'Bearer ';
   if (!header?.startsWith(prefix)) return undefined;
   const given = Buffer.from(header.slice(prefix.length));
   let match: Platform | undefined;
   for (const platform of PLATFORMS) {
-    if (tokenEquals(given, tokens[platform])) match = platform;
+    const expected = tokens[platform];
+    if (!expected) continue;
+    if (tokenEquals(given, expected)) match = platform;
   }
   return match;
 }
