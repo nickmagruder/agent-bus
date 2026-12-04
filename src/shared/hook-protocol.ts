@@ -38,6 +38,22 @@ export const hookRequestSchema = z.strictObject({
 
 export type HookRequest = z.infer<typeof hookRequestSchema>;
 
+/**
+ * What one `/approval` round answers (Phase 4): the approval's closed state,
+ * `unknown` for an ID the caller can't wait on, or `waiting` (this round
+ * ended; ask again).
+ */
+export const APPROVAL_OUTCOMES = [
+  'approved',
+  'denied',
+  'cancelled',
+  'expired',
+  'unknown',
+  'waiting',
+] as const;
+
+export type ApprovalOutcome = (typeof APPROVAL_OUTCOMES)[number];
+
 export interface HookResponse {
   session: string;
   action: string;

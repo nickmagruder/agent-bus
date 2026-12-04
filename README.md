@@ -467,6 +467,17 @@ are made.
 
 ## Changelog
 
+### 0.28.5 (2026-12-04)
+
+- **Phase 4: approvals core**
+  ([#133](https://github.com/nickmagruder/agent-bus/issues/133), part 3a):
+  `src/broker/approvals.ts` opens an approval beside a held permission
+  prompt on an enabled platform, closes it exactly once (superseded, the
+  session moving on, the deadline or a broker restart) and lets a hook wait
+  for the answer in 50 s rounds. A close wakes waiters only to re-read the
+  stored state, so a rolled-back close never hands out an answer. Nothing
+  constructs it yet; the broker wiring is the next PR.
+
 ### 0.28.4 (2026-12-03)
 
 - **Antigravity integration spec and plan**

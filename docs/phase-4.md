@@ -6,7 +6,7 @@ The plan was reviewed by a separate Claude session on 2026-12-02 (3
 blockers, 12 should-fix, 3 nits); all its findings are folded in below.
 Issues: build [#133](https://github.com/nickmagruder/agent-bus/issues/133)
 (plan Tasks 1–6, in small PRs: Task 1, the off-by-default flag and the
-`approvals` table, in #136; Task 2, the approval tiers, next), live check
+`approvals` table, in #136; Task 2, the approval tiers, in #137; Task 3, the approvals core, in two PRs: `approvals.ts`, then its wiring), live check
 [#134](https://github.com/nickmagruder/agent-bus/issues/134) (Task 7).
 
 Until now a permission prompt only pings me (Phase 1, held 60 s since
