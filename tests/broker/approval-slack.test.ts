@@ -362,6 +362,18 @@ describe('approval DMs in Slack', () => {
       expect(broker.store.getApproval(id)).toMatchObject({ state: 'expired', reason: 'deadline' });
     });
 
+    it('a second click is too late and keeps the first decision', async () => {
+      const { broker, id, wait } = await sent();
+      expect(broker.approvals.decideByButton(id, 'approve', USER_ID)).toBe('approved');
+      expect(await wait).toBe('approved');
+      expect(broker.approvals.decideByButton(id, 'deny', USER_ID)).toBe('closed');
+      expect(broker.approvals.decideByButton(id, 'approve', USER_ID)).toBe('closed');
+      expect(broker.store.getApproval(id)).toMatchObject({ state: 'approved', reason: 'button' });
+      const since = new Date(0);
+      expect(broker.store.countEvents({ kind: 'approval.approved', since })).toBe(1);
+      expect(broker.store.countEvents({ kind: 'approval.denied', since })).toBe(0);
+    });
+
     it('a click on an unknown approval', async () => {
       const broker = await start();
       expect(broker.approvals.decideByButton('ap-000000000000', 'deny', USER_ID)).toBe('unknown');
@@ -538,9 +550,16 @@ describe('approval buttons in Slack', () => {
       },
     } as unknown as App;
     const log = vi.fn();
-    registerApprovalActions(app, { decideByButton: decide } as Approvals, log);
+    const calls: string[] = [];
+    const approvals = {
+      decideByButton: (...args: Parameters<Approvals['decideByButton']>) => {
+        calls.push('decide');
+        return decide(...args);
+      },
+    } as Approvals;
+    registerApprovalActions(app, approvals, log);
     const click = async (action: unknown) => {
-      const calls: string[] = [];
+      calls.length = 0;
       const replies: unknown[] = [];
       await handler?.({
         ack: async () => {
@@ -562,7 +581,7 @@ describe('approval buttons in Slack', () => {
     const decide = vi.fn<Approvals['decideByButton']>(() => 'approved');
     const { click, log } = register(decide);
     const { calls, replies } = await click(button());
-    expect(calls).toEqual(['ack']);
+    expect(calls).toEqual(['ack', 'decide']);
     expect(replies).toEqual([]);
     expect(decide).toHaveBeenCalledWith('ap-0123456789ab', 'approve', USER_ID);
     expect(log).toHaveBeenCalledWith('info', 'approval approved by button', {
@@ -575,7 +594,7 @@ describe('approval buttons in Slack', () => {
     async (outcome) => {
       const { click } = register(() => outcome);
       const { calls, replies } = await click(button());
-      expect(calls).toEqual(['ack', 'respond']);
+      expect(calls).toEqual(['ack', 'decide', 'respond']);
       expect(replies).toEqual([
         { response_type: 'ephemeral', replace_original: false, text: APPROVAL_REPLIES[outcome] },
       ]);
@@ -583,8 +602,9 @@ describe('approval buttons in Slack', () => {
   );
 
   it('says nothing to another user', async () => {
-    const { click } = register(() => 'not_you');
+    const { click, log } = register(() => 'not_you');
     expect((await click(button())).replies).toEqual([]);
+    expect(log).not.toHaveBeenCalled();
   });
 
   it('ignores a payload that is not an approval click', async () => {
@@ -599,7 +619,7 @@ describe('approval buttons in Slack', () => {
       throw new Error('disk full');
     });
     const { calls, replies } = await click(button());
-    expect(calls).toEqual(['ack', 'respond']);
+    expect(calls).toEqual(['ack', 'decide', 'respond']);
     expect(JSON.stringify(replies)).toContain('nothing was decided');
     expect(log).toHaveBeenCalledWith('error', 'Slack approval button handling failed', {
       error: 'disk full',
