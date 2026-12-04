@@ -22,6 +22,7 @@ import { createSlackConnection, type SlackConnection } from './slack/connection.
 import { ChannelDirectory } from './slack/directory.ts';
 import {
   registerActions,
+  registerApprovalActions,
   registerFlagActions,
   registerInbound,
   registerLeaseActions,
@@ -255,6 +256,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     registerTaskActions(connection.app, taskSlack, log);
     registerFlagActions(connection.app, taskSlack, log);
     registerLeaseActions(connection.app, leases, log);
+    registerApprovalActions(connection.app, approvals, log);
   }
 
   let http: RunningHttpServer | undefined;
