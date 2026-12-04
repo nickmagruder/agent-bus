@@ -104,6 +104,7 @@ into tracked files.
 - `src/broker/shutdown.ts`: the broker's exit path: 0 stops the launcher, 1 restarts it; forced exit after 15 s
 - Held approval DMs (`held_pings`, `APPROVAL` in `src/broker/service.ts`): 60 s grace, cancelled when the session moves on; flushed by the broker every 10 s
 - `src/broker/approval-tier.ts`: Phase 4 approval tiers: which held permission prompts can be approved from Slack (in-repo edits, safe commands, own tools); the rest are deny-only
+- `src/broker/approvals.ts`: Phase 4 approvals: open one beside a held permission prompt, close it once, wait for the answer in rounds
 - `src/broker/held-calls.ts`: held `ask_human`/`wait_for_reply` calls, so a cancel (or broker stop) can end them
 - `src/broker/heartbeat.ts`: progress notifications for long tool calls
 - `src/shared/guard.ts`: Host/Origin/per-platform bearer checks
