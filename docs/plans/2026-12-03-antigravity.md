@@ -134,7 +134,32 @@ Verify Antigravity's live behavior against a temporary local spike script (kept 
   });
   ```
 
-  In `tests/broker/http.test.ts`, assert `report_usage` called with `TOKENS.antigravity` returns a `not_allowed` error stating Antigravity quota is not reported through agent-bus. In `tests/scripts/mcp-call.test.ts`, assert `mcpCall` accepts `'antigravity'` with `AGENT_BUS_TOKEN_ANTIGRAVITY`.
+  In `tests/broker/http.test.ts`, assert `report_usage` called with `TOKENS.antigravity` fails:
+
+  ```ts
+  it('refuses report_usage from Antigravity', async () => {
+    const res = await callMcp(TOKENS.antigravity, 'report_usage', {
+      session: agySession,
+      key: agyKey,
+      windows: [{ label: 'Weekly', percent_used: 10 }],
+    });
+    expect(res.isError).toBe(true);
+    expect(res.text).toContain("Antigravity's quota is not reported");
+  });
+  ```
+
+  In `tests/scripts/mcp-call.test.ts`, assert `mcpCall` accepts `'antigravity'`:
+
+  ```ts
+  it('lists tools for antigravity with AGENT_BUS_TOKEN_ANTIGRAVITY', async () => {
+    const listed = await mcpCall({
+      argv: ['antigravity', '--list'],
+      env: { ...env(), AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity },
+    });
+    expect(listed.exitCode).toBe(0);
+    expect(listed.output).toContain('register:');
+  });
+  ```
 
 - [ ] **Step 2: Run them to verify they fail**
 
@@ -185,17 +210,85 @@ Run only if Task 0 shows `mcp_config.json` sends `${AGENT_BUS_TOKEN_ANTIGRAVITY}
 
   ```ts
   it('forwards initialize and tools/list over stdio to the HTTP broker and exits on stdin EOF', async () => {
-    // Start startHttpServer on port 0, pipe initialize + notifications/initialized + tools/list,
-    // end stdin, assert register/notify_human appear in stdout JSON-RPC responses and exit code is 0.
+    const server = await startHttpServer({
+      port: 0,
+      tokens: TOKENS,
+      service,
+      store,
+      inbox,
+      questions,
+      notifier,
+      log: silentLogger,
+    });
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    let out = '';
+    stdout.on('data', (chunk: Buffer) => (out += chunk.toString('utf8')));
+    const run = runMcpBridge({
+      argv: ['antigravity'],
+      env: { AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity, AGENT_BUS_PORT: String(server.port) },
+      stdin,
+      stdout,
+      stderr,
+    });
+    stdin.write(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          clientInfo: { name: 'agy', version: '1.0' },
+        },
+      }) + '\n',
+    );
+    stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+    stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }) + '\n');
+    await vi.waitFor(() => expect(out).toContain('"notify_human"'));
+    stdin.end();
+    expect(await run).toBe(0);
+    await server.close();
   });
 
   it('returns a JSON-RPC error without leaking the token when the broker is unreachable', async () => {
-    // Point at a closed port, send tools/list with id: 2, assert JSON-RPC error on stdout,
-    // and assert stdout + stderr do not contain the token.
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    let out = '';
+    let err = '';
+    stdout.on('data', (c: Buffer) => (out += c.toString('utf8')));
+    stderr.on('data', (c: Buffer) => (err += c.toString('utf8')));
+    const run = runMcpBridge({
+      argv: ['antigravity'],
+      env: { AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity, AGENT_BUS_PORT: '1' },
+      stdin,
+      stdout,
+      stderr,
+    });
+    stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }) + '\n');
+    await vi.waitFor(() => expect(out).toContain('"id":2'));
+    const reply = JSON.parse(out.trim().split('\n')[0]!) as {
+      id: number;
+      error: { code: number; message: string };
+    };
+    expect(reply.id).toBe(2);
+    expect(reply.error.code).toBe(-32000);
+    expect(out + err).not.toContain(TOKENS.antigravity);
+    stdin.end();
+    await run;
   });
 
   it('returns exit code 2 without printing a token when AGENT_BUS_TOKEN_ANTIGRAVITY is missing', async () => {
-    // Call runMcpBridge({ argv: ['antigravity'], env: {}, stdin, stdout, stderr }) -> exit 2.
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    let err = '';
+    stderr.on('data', (c: Buffer) => (err += c.toString('utf8')));
+    const code = await runMcpBridge({ argv: ['antigravity'], env: {}, stdin, stdout, stderr });
+    expect(code).toBe(2);
+    expect(err).toContain('AGENT_BUS_TOKEN_ANTIGRAVITY');
   });
   ```
 
@@ -226,16 +319,18 @@ Run only if Task 0 shows `mcp_config.json` sends `${AGENT_BUS_TOKEN_ANTIGRAVITY}
 
 **Files:**
 
+- Modify: `src/shared/hook-protocol.ts` (`hookRequestSchema.invocationNum`)
 - Modify: `src/cli/hook-extract.ts` (`extractHookRequest`, `summarizeToolInput`, `renderHookOutput`)
 - Modify: `src/cli/hook.ts` (`timeoutFor`, `cwd` fallback to `workspacePaths[0]`, header/usage comment)
-- Modify: `src/shared/hook-protocol.ts`, `src/broker/http.ts` (comments naming `UserPromptSubmit` / `PreInvocation`)
+- Modify: `src/broker/http.ts` (comment naming `UserPromptSubmit` / `PreInvocation`)
 - Test: `tests/cli/hook-extract.test.ts`, `tests/cli/hook.test.ts`
 
 **Interfaces:**
 
 - Consumes: `HookRequest`, `HookResponse` from `src/shared/hook-protocol.ts`; `Platform` from `src/shared/platform.ts`.
+- Produces in `src/shared/hook-protocol.ts`: `hookRequestSchema.invocationNum: z.number().int().min(0).optional()`.
 - Produces in `src/cli/hook-extract.ts`:
-  - `extractHookRequest`: reads `hookEventName` fallback for `event`, `conversationId` fallback for `appSessionId`, `workspacePaths[0]` fallback for `cwd` when `payload.cwd` is empty, `continuationActive` fallback for `stopHookActive`, and `toolCall: { name, args }` fallback for `toolName` / `toolSummary`.
+  - `extractHookRequest`: reads `hookEventName` fallback for `event`, `conversationId` fallback for `appSessionId`, `workspacePaths[0]` fallback for `cwd` when `payload.cwd` is empty, `continuationActive` fallback for `stopHookActive`, non-negative integer `invocationNum`, and `toolCall: { name, args }` fallback for `toolName` / `toolSummary`.
   - `summarizeToolInput`: checks `['command', 'CommandLine', 'file_path', 'path', 'Path', 'Target', 'url', 'pattern']`; for `call_mcp_tool` (`ServerName`, `ToolName`, optional `Arguments`), formats `${ServerName}/${ToolName}` (plus `: ${summarizeArguments(parsedArgs)}` when `Arguments` is an object or JSON object string, running `HIDDEN_ARGUMENT` and `SESSION_KEY_IN_TEXT`).
   - `renderHookOutput('antigravity', event, response)`:
     - `(event === 'SessionStart' || event === 'PreInvocation') && response.context` → `JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: response.context } }] })`
@@ -258,6 +353,14 @@ Run only if Task 0 shows `mcp_config.json` sends `${AGENT_BUS_TOKEN_ANTIGRAVITY}
         transcriptPath: 'C:/secret/transcript.jsonl',
       }),
     ).toEqual({ event: 'SessionStart', appSessionId: 'conv-1', cwd: 'C:/repo' });
+
+    expect(
+      extractHookRequest({
+        hookEventName: 'PreInvocation',
+        conversationId: 'conv-1',
+        invocationNum: 2,
+      }),
+    ).toEqual({ event: 'PreInvocation', appSessionId: 'conv-1', invocationNum: 2 });
 
     expect(
       extractHookRequest({
@@ -326,7 +429,29 @@ Run only if Task 0 shows `mcp_config.json` sends `${AGENT_BUS_TOKEN_ANTIGRAVITY}
   });
   ```
 
-  In `tests/cli/hook.test.ts`, assert `timeoutFor('PreInvocation') === timeoutFor('UserPromptSubmit')` and verify `runHook` picks `workspacePaths[0]` when `cwd` is absent.
+  In `tests/cli/hook.test.ts`:
+
+  ```ts
+  it('gives PreInvocation the short startup timeout and reads workspacePaths[0]', async () => {
+    expect(timeoutFor('PreInvocation')).toBe(timeoutFor('UserPromptSubmit'));
+    const result = await runHook({
+      argv: ['antigravity'],
+      stdin: JSON.stringify({
+        hookEventName: 'SessionStart',
+        conversationId: 'conv-ws',
+        workspacePaths: [repoRoot],
+      }),
+      env: { AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity, AGENT_BUS_PORT: String(broker.port) },
+      cwd: path.dirname(repoRoot),
+    });
+    const out = JSON.parse(result.stdout) as {
+      injectSteps: { systemMessage: { systemMessage: string } }[];
+    };
+    expect(out.injectSteps[0]?.systemMessage.systemMessage).toMatch(
+      /antigravity\/agent-bus\/[0-9a-f]{4}/,
+    );
+  });
+  ```
 
 - [ ] **Step 2: Run them to verify they fail**
 
@@ -355,34 +480,105 @@ Run only if Task 0 shows `mcp_config.json` sends `${AGENT_BUS_TOKEN_ANTIGRAVITY}
 
 **Files:**
 
-- Modify: `src/broker/service.ts` (`STOP_BLOCK_PLATFORMS`, `CONTEXT_PLATFORMS`, `hook` `PreInvocation` branch, `contextDelivered` / mid-turn key-rotation guard)
+- Modify: `src/broker/service.ts` (`HookInput.invocationNum`, `STOP_BLOCK_PLATFORMS`, `CONTEXT_PLATFORMS`, `hook` `PreInvocation` branch, `contextDelivered` / mid-turn key-rotation guard)
 - Test: `tests/broker/hooks.test.ts`, `tests/broker/hook-delivery.test.ts`, `tests/cli/hook.test.ts`
 
 **Interfaces:**
 
-- Consumes: Task 1 `'antigravity'` platform; Task 3 `extractHookRequest` / `renderHookOutput`.
+- Consumes: Task 1 `'antigravity'` platform; Task 3 `hookRequestSchema.invocationNum`, `extractHookRequest`, `renderHookOutput`.
 - Produces in `src/broker/service.ts`:
+  - `HookInput.invocationNum?: number | undefined`.
   - `STOP_BLOCK_PLATFORMS` (and `CONTEXT_PLATFORMS`) includes `'antigravity'`.
   - `TURN_EVENTS` stays `['Stop', 'UserPromptSubmit', 'SessionStart']` (**never** includes `'PreInvocation'`, so a `PreInvocation` after a `Stop` block cannot undo `stop.offered` before the next `Stop` confirms it).
-  - `hook` handles `'PreInvocation'`: checks `contextDelivered(session)` and `leases?.atPrompt(session)`. To prevent rotating an already-issued key mid-turn when `SessionStart` was slow (`> contextConfirmMs`), if `session` already has a `key_hash` issued since the last `SessionStart` (and Task 0 shows `PreInvocation` is a mid-turn tool loop rather than a new user prompt, or a `SessionStart` event occurred recently within the same turn), `PreInvocation` does not re-issue the key; it returns `action: 'ignored'` and `context: undefined` once delivered and no lease notice is pending.
+  - `hook` handles `'PreInvocation'`: when `input.invocationNum !== undefined && input.invocationNum > 0` (mid-turn tool loop after the model already acted — or after a prior `PreInvocation` in the same turn if Task 0 shows `invocationNum` doesn't reset per turn), skips `issueKey` and `atPrompt` so the active session key is never rotated mid-turn. When `invocationNum === 0` (runs before the model executes, recovering both `> 2000 ms` `SessionStart` timeouts and safely replacing `1000–2000 ms` slow `SessionStart` keys before the first model call), runs the `UserPromptSubmit` context/lease logic and returns `action: 'ignored'` once confirmed delivered and no lease notice is pending.
 
 - [ ] **Step 1: Write the failing tests**
 
   In `tests/broker/hooks.test.ts`:
 
   ```ts
-  it('antigravity SessionStart issues bus ID/key and slow SessionStart does not rotate key on immediate PreInvocation', () => {
-    // SessionStart -> action: 'context', returns antigravity/<project>/<id> and abk_...
-    // Simulate slow delivery (> contextConfirmMs) then immediate PreInvocation in the same turn ->
-    // does not overwrite key_hash if SessionStart just issued one, or stays ignored once delivered.
+  it('antigravity SessionStart issues bus ID/key and slow SessionStart recovers at invocation 0 without rotating mid-turn', () => {
+    const start = service.hook('antigravity', {
+      event: 'SessionStart',
+      appSessionId: 'agy-1',
+      project: 'agent-bus',
+    });
+    expect(start.action).toBe('context');
+    expect(start.context).toMatch(/antigravity\/agent-bus\/[0-9a-f]{4}/);
+    const key1 = /abk_[A-Za-z0-9_-]+/.exec(start.context ?? '')?.[0];
+    expect(key1).toBeDefined();
+
+    // Simulate slow SessionStart (> contextConfirmMs) followed by mid-turn tool loop (invocationNum: 1):
+    service.markContextDelivered('antigravity', start.session, 'SessionStart', 1500);
+    const midTurn = service.hook('antigravity', {
+      event: 'PreInvocation',
+      appSessionId: 'agy-1',
+      invocationNum: 1,
+    });
+    expect(midTurn.action).toBe('ignored');
+    expect(midTurn.context).toBeUndefined();
+    expect(() =>
+      service.requireKeyedSession('antigravity', start.session, key1, 'check_inbox'),
+    ).not.toThrow();
+
+    // Fast delivery suppresses invocationNum: 0 too:
+    service.markContextDelivered('antigravity', start.session, 'SessionStart', 50);
+    expect(
+      service.hook('antigravity', {
+        event: 'PreInvocation',
+        appSessionId: 'agy-1',
+        invocationNum: 0,
+      }),
+    ).toEqual({
+      session: start.session,
+      action: 'ignored',
+    });
   });
 
   it('antigravity PreInvocation delivers bus ID when SessionStart missed the broker, then stays quiet', () => {
-    // First event PreInvocation -> action: 'context'; after fast delivery, second PreInvocation -> action: 'ignored'.
+    const first = service.hook('antigravity', {
+      event: 'PreInvocation',
+      appSessionId: 'agy-miss',
+      project: 'agent-bus',
+      invocationNum: 0,
+    });
+    expect(first.action).toBe('context');
+    expect(first.context).toMatch(/abk_[A-Za-z0-9_-]+/);
+    service.markContextDelivered('antigravity', first.session, 'PreInvocation', 50);
+    expect(
+      service.hook('antigravity', {
+        event: 'PreInvocation',
+        appSessionId: 'agy-miss',
+        invocationNum: 0,
+      }),
+    ).toEqual({
+      session: first.session,
+      action: 'ignored',
+    });
   });
 
   it('antigravity PreInvocation delivers a broken-lease notice once', () => {
-    // Break a held lease, call PreInvocation twice -> first has broken notice, second is 'ignored'.
+    const { session } = service.hook('antigravity', {
+      event: 'SessionStart',
+      appSessionId: 'agy-lease',
+      project: 'leased-repo',
+    });
+    service.markContextDelivered('antigravity', session, 'SessionStart', 50);
+    leases.breakLease('leased-repo', 'U_OWNER');
+    const noticed = service.hook('antigravity', {
+      event: 'PreInvocation',
+      appSessionId: 'agy-lease',
+      invocationNum: 0,
+    });
+    expect(noticed.action).toBe('context');
+    expect(noticed.context).toContain('broke your lease');
+    expect(
+      service.hook('antigravity', {
+        event: 'PreInvocation',
+        appSessionId: 'agy-lease',
+        invocationNum: 0,
+      }).action,
+    ).toBe('ignored');
   });
   ```
 
@@ -390,13 +586,91 @@ Run only if Task 0 shows `mcp_config.json` sends `${AGENT_BUS_TOKEN_ANTIGRAVITY}
 
   ```ts
   it('antigravity Stop blocks with unread replies, survives PreInvocation, and confirms on continuationActive', () => {
-    // Queue Slack reply, call Stop -> action: 'blocked'.
-    // Call PreInvocation (simulating the resumed model invocation) -> stop.offered stays open!
-    // Call Stop with stopHookActive: true -> confirms delivery (✅ reaction) and returns 'sent'/'throttled' without looping.
+    const { session } = service.hook('antigravity', {
+      event: 'SessionStart',
+      appSessionId: 'agy-stop',
+      project: 'agent-bus',
+    });
+    inbox.recordHumanReply(session, 'please add a test');
+    const stop1 = service.hook(
+      'antigravity',
+      { event: 'Stop', appSessionId: 'agy-stop', stopHookActive: false },
+      delivery.check,
+      delivery,
+    );
+    expect(stop1.action).toBe('blocked');
+    expect(stop1.reason).toContain('please add a test');
+    delivery.settle(true);
+
+    // PreInvocation inside the continued turn must not putBack the open Stop offer:
+    expect(
+      service.hook(
+        'antigravity',
+        { event: 'PreInvocation', appSessionId: 'agy-stop', invocationNum: 0 },
+        delivery.check,
+        delivery,
+      ).action,
+    ).toBe('ignored');
+
+    // Second Stop with continuationActive: true confirms delivery and does not re-block:
+    const stop2 = service.hook(
+      'antigravity',
+      { event: 'Stop', appSessionId: 'agy-stop', stopHookActive: true },
+      delivery.check,
+      delivery,
+    );
+    expect(stop2.action).not.toBe('blocked');
+    expect(slack.reactions.some((r) => r.name === 'white_check_mark')).toBe(true);
   });
   ```
 
-  In `tests/cli/hook.test.ts`, add an end-to-end `runHook` test for `antigravity` `SessionStart` (`injectSteps`) and `Stop` (`decision: "continue"`).
+  In `tests/cli/hook.test.ts`:
+
+  ```ts
+  it('formats antigravity Stop continue output over /hook', async () => {
+    const agyEnv = {
+      AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity,
+      AGENT_BUS_PORT: String(broker.port),
+    };
+    const start = await runHook({
+      argv: ['antigravity'],
+      stdin: JSON.stringify({
+        hookEventName: 'SessionStart',
+        conversationId: 'agy-cli-1',
+        cwd: repoRoot,
+      }),
+      env: agyEnv,
+      cwd: repoRoot,
+    });
+    const parsedStart = JSON.parse(start.stdout) as {
+      injectSteps: { systemMessage: { systemMessage: string } }[];
+    };
+    const session = /antigravity\/agent-bus\/[0-9a-f]{4}/.exec(
+      parsedStart.injectSteps[0]!.systemMessage.systemMessage,
+    )![0];
+    broker.inbox.deliverFromSlack({
+      channel: 'C_AGENTS',
+      threadTs: '1',
+      user: USER_ID,
+      text: 'check this',
+      sessionId: session,
+    });
+    const stop = await runHook({
+      argv: ['antigravity'],
+      stdin: JSON.stringify({
+        hookEventName: 'Stop',
+        conversationId: 'agy-cli-1',
+        continuationActive: false,
+      }),
+      env: agyEnv,
+      cwd: repoRoot,
+    });
+    expect(JSON.parse(stop.stdout)).toMatchObject({
+      decision: 'continue',
+      reason: expect.stringContaining('check this'),
+    });
+  });
+  ```
 
 - [ ] **Step 2: Run them to verify they fail**
 
@@ -434,7 +708,7 @@ Run only if Task 0 shows `mcp_config.json` sends `${AGENT_BUS_TOKEN_ANTIGRAVITY}
 
 - [ ] **Step 1: Update `README.md`, `docs/design.md`, `AGENTS.md`, and version (`package.json`, `package-lock.json`, `src/broker/mcp.ts`)**
 
-  Document `AGENT_BUS_TOKEN_ANTIGRAVITY`, `~/.gemini/config/mcp_config.json` (eager tool settings + `timeoutSeconds: 600` + bridge command or header per Task 0), and `~/.gemini/config/hooks.json` (`SessionStart`, `PreInvocation`, `Stop`). Bump `package.json`, `package-lock.json`, and `SERVER_INFO.version` in `src/broker/mcp.ts` together so `tests/broker/http.test.ts` passes.
+  Document `AGENT_BUS_TOKEN_ANTIGRAVITY`, `~/.gemini/config/mcp_config.json` (eager tool settings + `timeoutSeconds: 600` + bridge command or header per Task 0), and `~/.gemini/config/hooks.json` (`SessionStart`, `PreInvocation`, `Stop`). Bump `package.json`, `package-lock.json`, and `SERVER_INFO.version` in `src/broker/mcp.ts` to the feature's MINOR version (`0.29.0` or next minor) with a `README.md` changelog entry.
 
 - [ ] **Step 2: Run the full check and change guards**
 

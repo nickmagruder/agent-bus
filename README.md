@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.28.3 · [MIT license](LICENSE)
+**Version:** 0.28.4 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -466,6 +466,14 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.28.4 (2026-12-03)
+
+- **Antigravity integration spec and plan**
+  ([#138](https://github.com/nickmagruder/agent-bus/issues/138)): added
+  `docs/antigravity.md` and `docs/plans/2026-12-03-antigravity.md` covering
+  decisions AG1–AG7, the Phase 0 live spike checklist, and Tasks 0–5 for
+  integrating Google Antigravity (`antigravity`).
 
 ### 0.28.3 (2026-12-03)
 
