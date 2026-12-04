@@ -247,6 +247,53 @@ describe('runHook against the broker', () => {
     expect(called).toBe(false);
   });
 
+  it('skips calling the broker on Antigravity PreInvocation when invocationNum > 0', async () => {
+    let called = false;
+    const midTurn = await runHook({
+      argv: ['antigravity'],
+      stdin: JSON.stringify({
+        hookEventName: 'PreInvocation',
+        conversationId: 'conv-pre',
+        rootConversationId: 'conv-pre',
+        invocationNum: 1,
+      }),
+      env: { AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity, AGENT_BUS_PORT: String(broker.port) },
+      cwd: repoRoot,
+      fetch: (async () => {
+        called = true;
+        return new Response('{}');
+      }) as typeof fetch,
+    });
+    expect(midTurn).toEqual({ stdout: '' });
+    expect(called).toBe(false);
+
+    // invocationNum === 0 still reaches the broker so Task 4 can recover missed SessionStart context.
+    let firstCall = false;
+    const firstTurn = await runHook({
+      argv: ['antigravity'],
+      stdin: JSON.stringify({
+        hookEventName: 'PreInvocation',
+        conversationId: 'conv-pre',
+        rootConversationId: 'conv-pre',
+        invocationNum: 0,
+      }),
+      env: { AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity, AGENT_BUS_PORT: String(broker.port) },
+      cwd: repoRoot,
+      fetch: (async () => {
+        firstCall = true;
+        return new Response(
+          JSON.stringify({ session: 'antigravity/agent-bus/1234', action: 'ignored' }),
+          {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          },
+        );
+      }) as typeof fetch,
+    });
+    expect(firstTurn).toEqual({ stdout: '' });
+    expect(firstCall).toBe(true);
+  });
+
   it('UserPromptSubmit hands over the bus ID when SessionStart missed, then stays quiet', async () => {
     const prompt = (sessionId: string) =>
       runHook({

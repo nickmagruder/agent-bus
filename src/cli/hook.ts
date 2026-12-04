@@ -74,10 +74,19 @@ export async function runHook(options: HookRunOptions): Promise<HookRunResult> {
   } catch {
     return { stdout: '', note: 'hook payload is not JSON' };
   }
+  // Check before findRepo and extractHookRequest so subagent hooks avoid the
+  // repo walk and stay silent (no stderr note); extractHookRequest also guards
+  // callers outside runHook (AG8).
   if (isSubagentPayload(payload)) return { stdout: '' };
   const cwd = payloadCwd(payload) ?? options.cwd;
   const request = extractHookRequest(payload, { event: values.event, repo: findRepo(cwd) });
   if (!request) return { stdout: '', note: 'hook payload has no event or session ID' };
+  // Mid-turn PreInvocation calls (invocationNum > 0) never deliver context or
+  // touch leases (AG5); skip the broker round-trip to avoid per-step latency
+  // and audit noise during tool loops.
+  if (request.event === 'PreInvocation' && (request.invocationNum ?? 0) > 0) {
+    return { stdout: '' };
+  }
 
   const port = Number(options.env.AGENT_BUS_PORT ?? DEFAULT_PORT);
   const timeout = timeoutFor(request.event);

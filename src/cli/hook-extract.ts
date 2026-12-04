@@ -84,8 +84,10 @@ export function computerAction(toolName: string | undefined, input: unknown): st
 }
 
 /**
- * Arguments never shown in a summary: likely secrets, or bulky bodies. A
- * bare `key` (or `*_key`) is agent-bus's own session key (#107).
+ * Arguments never shown in a summary: likely secrets, bulky bodies, or raw
+ * `arguments` blobs (such as Antigravity `call_mcp_tool`'s JSON `Arguments`
+ * string if `ServerName`/`ToolName` is missing). A bare `key` (or `*_key`) is
+ * agent-bus's own session key (#107).
  */
 const HIDDEN_ARGUMENT =
   /token|secret|password|passwd|api[_-]?key|(?:^|[_-])keys?(?:$|[_-])|auth|cookie|credential|content|body|(?:^|[_-])arguments(?:$|[_-])/i;

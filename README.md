@@ -478,8 +478,11 @@ are made.
   `continuationActive` / `executionNum`, `toolCall`, and scrubbed
   `call_mcp_tool` summaries), drop subagent hooks quietly when
   `conversationId !== rootConversationId` (AG8), give `PreInvocation` the
-  2 s startup timeout, and render Antigravity `injectSteps` context and
-  `Stop` `decision: "continue"` JSON.
+  2 s startup timeout (skipping broker calls for mid-turn `invocationNum > 0`),
+  and render Antigravity `injectSteps` context and `Stop`
+  `decision: "continue"` JSON. Keep Antigravity's `hooks.json` unwired until
+  broker-side routing lands in
+  [#145](https://github.com/nickmagruder/agent-bus/issues/145).
 
 ### 0.28.10 (2026-12-04)
 
