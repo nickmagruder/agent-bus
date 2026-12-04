@@ -113,10 +113,28 @@ describe('extractHookRequest', () => {
       extractHookRequest({
         hookEventName: 'SessionStart',
         conversationId: 'conv-1',
-        cwd: '',
+        cwd: 'C:/direct',
         workspacePaths: ['C:/repo-from-ws'],
       }),
+    ).toEqual({ event: 'SessionStart', appSessionId: 'conv-1', cwd: 'C:/direct' });
+
+    expect(
+      extractHookRequest({
+        hookEventName: 'SessionStart',
+        conversationId: 'conv-1',
+        cwd: '',
+        workspacePaths: ['', 'C:/repo-from-ws'],
+      }),
     ).toEqual({ event: 'SessionStart', appSessionId: 'conv-1', cwd: 'C:/repo-from-ws' });
+
+    expect(
+      extractHookRequest({
+        hookEventName: 'SessionStart',
+        conversationId: 'conv-1',
+        rootConversationId: '',
+        workspacePaths: [],
+      }),
+    ).toEqual({ event: 'SessionStart', appSessionId: 'conv-1' });
 
     expect(
       extractHookRequest({
@@ -184,6 +202,31 @@ describe('extractHookRequest', () => {
         executionNum: 2,
       }),
     ).toEqual({ event: 'Stop', appSessionId: 'conv-1', stopHookActive: true });
+
+    expect(
+      extractHookRequest({
+        hookEventName: 'Stop',
+        conversationId: 'conv-1',
+        continuationActive: false,
+      }),
+    ).toEqual({ event: 'Stop', appSessionId: 'conv-1', stopHookActive: false });
+
+    expect(
+      extractHookRequest({
+        hookEventName: 'Stop',
+        conversationId: 'conv-1',
+        stop_hook_active: false,
+        continuationActive: true,
+      }),
+    ).toEqual({ event: 'Stop', appSessionId: 'conv-1', stopHookActive: false });
+
+    expect(
+      extractHookRequest({
+        hookEventName: 'Stop',
+        conversationId: 'conv-1',
+        executionNum: -1,
+      }),
+    ).toEqual({ event: 'Stop', appSessionId: 'conv-1' });
 
     expect(
       extractHookRequest({
@@ -303,6 +346,41 @@ describe('extractHookRequest', () => {
     ).toMatchObject({
       toolName: 'call_mcp_tool',
       toolSummary: 'agent-bus/notify_human',
+    });
+
+    expect(
+      extractHookRequest({
+        hookEventName: 'PreToolUse',
+        conversationId: 'conv-1',
+        toolCall: {
+          name: 'call_mcp_tool',
+          args: {
+            ServerName: ' agent-bus \n ',
+            ToolName: ' notify_human ',
+          },
+        },
+      }),
+    ).toMatchObject({
+      toolName: 'call_mcp_tool',
+      toolSummary: 'agent-bus/notify_human',
+    });
+
+    // Missing ServerName/ToolName must not fall through and leak a raw JSON Arguments string.
+    expect(
+      extractHookRequest({
+        hookEventName: 'PreToolUse',
+        conversationId: 'conv-1',
+        toolCall: {
+          name: 'call_mcp_tool',
+          args: {
+            ServerName: 'agent-bus',
+            Arguments: '{"token":"secret","text":"hi"}',
+          },
+        },
+      }),
+    ).toMatchObject({
+      toolName: 'call_mcp_tool',
+      toolSummary: 'ServerName: agent-bus',
     });
   });
 

@@ -88,7 +88,7 @@ export function computerAction(toolName: string | undefined, input: unknown): st
  * bare `key` (or `*_key`) is agent-bus's own session key (#107).
  */
 const HIDDEN_ARGUMENT =
-  /token|secret|password|passwd|api[_-]?key|(?:^|[_-])keys?(?:$|[_-])|auth|cookie|credential|content|body/i;
+  /token|secret|password|passwd|api[_-]?key|(?:^|[_-])keys?(?:$|[_-])|auth|cookie|credential|content|body|(?:^|[_-])arguments(?:$|[_-])/i;
 
 const ARGUMENT_CHARS = 80;
 const MAX_ARGUMENTS = 3;
@@ -113,8 +113,8 @@ export function summarizeToolInput(input: unknown): string | undefined {
     const value = str(input[key]);
     if (value) return value;
   }
-  const serverName = str(input.ServerName);
-  const mcpToolName = str(input.ToolName);
+  const serverName = cleanOneLine(input.ServerName);
+  const mcpToolName = cleanOneLine(input.ToolName);
   if (serverName && mcpToolName) {
     const args = parseMcpArguments(input.Arguments);
     const summary = args ? summarizeArguments(args) : undefined;
@@ -126,6 +126,14 @@ export function summarizeToolInput(input: unknown): string | undefined {
     if (question) return question;
   }
   return str(input.description) ?? summarizeArguments(input);
+}
+
+function cleanOneLine(value: unknown): string | undefined {
+  const raw = str(value);
+  if (!raw) return undefined;
+  const text = raw.replace(/\s+/g, ' ').trim();
+  if (!text || SESSION_KEY_IN_TEXT.test(text)) return undefined;
+  return text;
 }
 
 function parseMcpArguments(raw: unknown): Payload | undefined {
