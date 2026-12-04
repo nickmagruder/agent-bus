@@ -1,7 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
-import { PLATFORMS, type Platform } from './platform.ts';
+import { type Platform } from './platform.ts';
 import { NO_PROJECT, PROJECT_PATTERN } from './session-id.ts';
 
 export const DEFAULT_PORT = 47823;
@@ -64,8 +64,8 @@ const REMOTE_APPROVAL_PLATFORMS = ['claude', 'codex'] as const satisfies readonl
 
 /**
  * `AGENT_BUS_REMOTE_APPROVALS` (Phase 4): comma-separated platforms whose
- * permission prompts wait for my answer in Slack. Unset: none. Copilot has no
- * hook that can return a decision, so it is rejected (A4).
+ * permission prompts wait for my answer in Slack. Unset: none. Copilot and
+ * Antigravity have no hook that can return a decision, so they are rejected (A4, AG4).
  */
 const remoteApprovalList = z
   .string()
@@ -81,7 +81,7 @@ const remoteApprovalList = z
       platforms.every((platform) =>
         (REMOTE_APPROVAL_PLATFORMS as readonly string[]).includes(platform),
       ),
-    `AGENT_BUS_REMOTE_APPROVALS must be a comma-separated list of ${REMOTE_APPROVAL_PLATFORMS.join(', ')} (copilot is not supported)`,
+    `AGENT_BUS_REMOTE_APPROVALS must be a comma-separated list of ${REMOTE_APPROVAL_PLATFORMS.join(', ')} (copilot and antigravity are not supported)`,
   )
   .transform((platforms) => [...new Set(platforms)] as Platform[]);
 
@@ -104,6 +104,7 @@ const envSchema = z
     AGENT_BUS_TOKEN_CLAUDE: platformToken('AGENT_BUS_TOKEN_CLAUDE'),
     AGENT_BUS_TOKEN_CODEX: platformToken('AGENT_BUS_TOKEN_CODEX'),
     AGENT_BUS_TOKEN_COPILOT: platformToken('AGENT_BUS_TOKEN_COPILOT'),
+    AGENT_BUS_TOKEN_ANTIGRAVITY: platformToken('AGENT_BUS_TOKEN_ANTIGRAVITY').optional(),
     AGENT_BUS_PORT: z.coerce.number().int().min(0).max(65535).default(DEFAULT_PORT),
     AGENT_BUS_DATA_DIR: z.string().min(1).optional(),
     AGENT_BUS_DIGEST_REPOS: repoList,
@@ -133,9 +134,15 @@ const envSchema = z
     LOCALAPPDATA: z.string().optional(),
   })
   .refine(
-    (env) =>
-      new Set([env.AGENT_BUS_TOKEN_CLAUDE, env.AGENT_BUS_TOKEN_CODEX, env.AGENT_BUS_TOKEN_COPILOT])
-        .size === PLATFORMS.length,
+    (env) => {
+      const defined = [
+        env.AGENT_BUS_TOKEN_CLAUDE,
+        env.AGENT_BUS_TOKEN_CODEX,
+        env.AGENT_BUS_TOKEN_COPILOT,
+        env.AGENT_BUS_TOKEN_ANTIGRAVITY,
+      ].filter((token): token is string => token !== undefined);
+      return new Set(defined).size === defined.length;
+    },
     // Identity comes from the token, so two platforms sharing one would be indistinguishable.
     'Each AGENT_BUS_TOKEN_<PLATFORM> must be different',
   );
@@ -143,8 +150,8 @@ const envSchema = z
 export interface BrokerConfig {
   port: number;
   dataDir: string;
-  /** Bearer token per platform; the token a caller presents decides its platform. */
-  tokens: Record<Platform, string>;
+  /** Bearer token per configured platform; the token a caller presents decides its platform. */
+  tokens: Partial<Record<Platform, string>>;
   slack: { botToken: string; appToken: string; userId: string };
   /** Repos whose merged PRs the daily digest lists; a read-only token for private ones. */
   github?: { repos: string[]; token?: string | undefined };
@@ -180,6 +187,9 @@ export function loadBrokerConfig(env: NodeJS.ProcessEnv = process.env): BrokerCo
       claude: e.AGENT_BUS_TOKEN_CLAUDE,
       codex: e.AGENT_BUS_TOKEN_CODEX,
       copilot: e.AGENT_BUS_TOKEN_COPILOT,
+      ...(e.AGENT_BUS_TOKEN_ANTIGRAVITY !== undefined
+        ? { antigravity: e.AGENT_BUS_TOKEN_ANTIGRAVITY }
+        : {}),
     },
     slack: { botToken: e.SLACK_BOT_TOKEN, appToken: e.SLACK_APP_TOKEN, userId: e.SLACK_USER_ID },
     github: { repos: e.AGENT_BUS_DIGEST_REPOS, token: e.AGENT_BUS_GITHUB_TOKEN },

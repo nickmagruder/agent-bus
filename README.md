@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.28.4 · [MIT license](LICENSE)
+**Version:** 0.28.5 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -467,7 +467,7 @@ are made.
 
 ## Changelog
 
-### 0.28.5 (2026-12-04)
+### 0.28.6 (2026-12-04)
 
 - **Phase 4: approvals core**
   ([#133](https://github.com/nickmagruder/agent-bus/issues/133), part 3a):
@@ -477,6 +477,17 @@ are made.
   for the answer in 50 s rounds. A close wakes waiters only to re-read the
   stored state, so a rolled-back close never hands out an answer. Nothing
   constructs it yet; the broker wiring is the next PR.
+
+### 0.28.5 (2026-12-04)
+
+- **Antigravity platform and optional bearer token**
+  ([#142](https://github.com/nickmagruder/agent-bus/issues/142), part of
+  [#138](https://github.com/nickmagruder/agent-bus/issues/138)): added
+  `'antigravity'` to `PLATFORMS` (`Antigravity · <project>`,
+  `:large_blue_circle:`) with an optional `AGENT_BUS_TOKEN_ANTIGRAVITY` token
+  in `loadBrokerConfig` and `guard.ts`, refused `antigravity` in
+  `AGENT_BUS_REMOTE_APPROVALS`, `classifyApproval` (`deny_only`), and
+  `report_usage`, and enabled `scripts/mcp-call.ts antigravity`.
 
 ### 0.28.4 (2026-12-03)
 

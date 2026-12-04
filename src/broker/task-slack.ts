@@ -1,5 +1,4 @@
-import type { Platform } from '../shared/platform.ts';
-import { postStyle } from '../shared/platform.ts';
+import { PLATFORM_STYLE, postStyle, type Platform } from '../shared/platform.ts';
 import { escapeSlackText } from '../shared/slack-text.ts';
 import type { TaskState } from '../shared/task-states.ts';
 import { headroomLine, shortTime, type Headroom } from './budget.ts';
@@ -70,12 +69,6 @@ export interface TaskBudget {
   /** A fresh reading where the broker can make one; true when it got one. */
   refresh(platform: Platform): Promise<boolean>;
 }
-
-const PLATFORM_NAMES: Record<Platform, string> = {
-  claude: 'Claude Code',
-  codex: 'Codex',
-  copilot: 'Copilot',
-};
 
 export class TaskSlack implements TaskEvents {
   private readonly store: Store;
@@ -473,7 +466,7 @@ export class TaskSlack implements TaskEvents {
    */
   private noSessionHint(task: TaskRecord): string | undefined {
     const since = new Date(this.now().getTime() - AGENT_CARDS.seenWithinMs);
-    const app = PLATFORM_NAMES[task.targetPlatform];
+    const app = PLATFORM_STYLE[task.targetPlatform].label;
     const start =
       `Start ${app} in \`${task.targetProject}\` and ask it to call \`list_tasks\` ` +
       'with its session key.';
