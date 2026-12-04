@@ -30,6 +30,14 @@ describe('platformForBearer', () => {
     expect(platformForBearer(`Bearer ${TOKENS.antigravity}`, partial)).toBeUndefined();
     expect(platformForBearer('Bearer ', partial)).toBeUndefined();
     expect(platformForBearer(`Bearer ${'a'.repeat(48)}`, partial)).toBeUndefined();
+    // Continues past skipped/empty earlier entries to match later configured platforms.
+    expect(
+      platformForBearer(`Bearer ${TOKENS.antigravity}`, {
+        copilot: '',
+        antigravity: TOKENS.antigravity,
+      }),
+    ).toBe('antigravity');
+    expect(platformForBearer(`Bearer ${TOKENS.claude}`, {})).toBeUndefined();
     expect(
       checkRequest(
         { host, origin: undefined, authorization: `Bearer ${TOKENS.antigravity}` },

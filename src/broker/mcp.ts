@@ -686,7 +686,7 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
         'editing it; your activity keeps it, so there is no need to call again. Leases only warn: ' +
         "if another session holds it, you're told who and since when, Nick is told, and you " +
         "shouldn't edit there. Claude " +
-        'Code, Codex and Antigravity sessions claim at startup; Copilot claims with this. If Nick broke your lease, ' +
+        'Code and Codex sessions claim at startup; Copilot and Antigravity claim with this. If Nick broke your lease, ' +
         "this tells you so once and doesn't re-take it: check with him before claiming again. " +
         'Needs your session key.',
       inputSchema: {
