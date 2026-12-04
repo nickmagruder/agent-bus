@@ -148,7 +148,10 @@ export class Approvals {
     });
   }
 
-  /** Whether a hook is waiting on this approval: a round is open, or one ended under `liveMs` ago. */
+  /**
+   * Whether a hook is waiting on this approval: a round is open, or one ended
+   * under `liveMs` ago. False once the approval is closed and its waiters woken.
+   */
   isListening(id: string): boolean {
     if ((this.waiters.get(id)?.size ?? 0) > 0) return true;
     const ended = this.lastRoundEnd.get(id);
@@ -186,15 +189,26 @@ export class Approvals {
 
   /** Expires waiting approvals past their deadline. */
   tick(): void {
-    for (const approval of this.store.overdueApprovals(this.clock())) {
-      this.close(approval.id, 'expired', 'deadline');
-    }
+    this.expireEach(this.store.overdueApprovals(this.clock()), 'deadline');
   }
 
   /** At start: no hook from before the restart is still listening, so none can be answered. */
   expireWaitingAtStart(): void {
-    for (const approval of this.store.waitingApprovals()) {
-      this.close(approval.id, 'expired', 'broker_restart');
+    this.expireEach(this.store.waitingApprovals(), 'broker_restart');
+  }
+
+  /** Expires each approval on its own, so one that fails to close leaves the rest unaffected. */
+  private expireEach(approvals: readonly ApprovalRecord[], reason: string): void {
+    for (const approval of approvals) {
+      try {
+        this.close(approval.id, 'expired', reason);
+      } catch (error) {
+        this.log?.('error', 'approval expiry failed', {
+          approvalId: approval.id,
+          reason,
+          error: errorMessage(error),
+        });
+      }
     }
   }
 
@@ -223,5 +237,7 @@ export class Approvals {
 
   private recheck(id: string): void {
     for (const callback of [...(this.waiters.get(id) ?? [])]) callback();
+    // Once closed, whether a hook is listening no longer matters: drop the round's end time.
+    if (this.store.getApproval(id)?.state !== 'waiting') this.lastRoundEnd.delete(id);
   }
 }
