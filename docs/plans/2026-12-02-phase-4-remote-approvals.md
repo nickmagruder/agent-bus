@@ -120,7 +120,7 @@ git commit -m "Add the remote approvals flag and approvals table"
 
 The lists are exactly those in the spec's "Approvable (A1)" section.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 `isSafeCommand` (use `it.each`):
 
@@ -151,12 +151,12 @@ In `tests/cli/hook-extract.test.ts`:
 - `sends the worktree folder as the root`: a `.git` file pointing into `<main>/.git/worktrees/x` → `repoRoot` is the worktree folder, `project` still the main repo's name.
 - `no repo, no repoRoot`: `cwd` outside any repo → no `repoRoot` key.
 
-- [ ] **Step 2: Run them to verify they fail**
+- [x] **Step 2: Run them to verify they fail**
 
 Run: `npx vitest run tests/broker/approval-tier.test.ts tests/cli/hook-extract.test.ts`
 Expected: FAIL (module not found; `repoRoot` missing).
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `isSafeCommand`: trim; reject if empty, longer than `SHOWN_CHARS`, or not matching `/^[\x20-\x7E\t]+$/`; reject if matching ``/[;|&$()<>`{}'"]/``; split on runs of spaces and tabs; reject any word starting with `//`, `\\`, `--ext`, `--out` or `--exec`; find a `SAFE_COMMANDS` entry whose `words` equal the first words, with extra words only when `moreWords`.
 
@@ -166,12 +166,12 @@ Expected: FAIL (module not found; `repoRoot` missing).
 
 `findRepo`: return `root` as `dir` in both branches.
 
-- [ ] **Step 4: Run them to verify they pass**
+- [x] **Step 4: Run them to verify they pass**
 
 Run: `npx vitest run tests/broker/approval-tier.test.ts tests/cli`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/broker/approval-tier.ts src/shared/hook-protocol.ts src/broker/service.ts src/cli/hook-extract.ts tests/broker/approval-tier.test.ts tests/cli/hook-extract.test.ts

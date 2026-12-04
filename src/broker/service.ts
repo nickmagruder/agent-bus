@@ -3,6 +3,7 @@ import { postStyle, type Platform } from '../shared/platform.ts';
 import { newSessionId, NO_PROJECT, projectSlug } from '../shared/session-id.ts';
 import { hashSessionKey, mintSessionKey, sessionKeyMatches } from '../shared/session-key.ts';
 import { escapeSlackText, toSlackMrkdwn } from '../shared/slack-text.ts';
+import { SHOWN_CHARS } from './approval-tier.ts';
 import type { Headroom } from './budget.ts';
 import { FALLBACK_CHANNEL } from './slack/directory.ts';
 import {
@@ -105,7 +106,8 @@ const READ_ONLY_PAIR_MS = 10_000;
 const PROMPT_EVENTS: ReadonlySet<string> = new Set(['PermissionRequest', 'Notification']);
 
 const HOUR_MS = 60 * 60_000;
-const SNIPPET_CHARS = 300;
+/** What a DM shows of a summary; the approval tiers use the same limit. */
+const SNIPPET_CHARS = SHOWN_CHARS;
 
 export type BusErrorCode =
   | 'unknown_session'
@@ -196,6 +198,8 @@ export interface HookInput {
   project?: string | undefined;
   branch?: string | undefined;
   cwd?: string | undefined;
+  /** The folder holding `.git`; edits are approvable only inside it (Phase 4). */
+  repoRoot?: string | undefined;
   source?: string | undefined;
   notificationType?: string | undefined;
   message?: string | undefined;

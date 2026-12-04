@@ -6,7 +6,7 @@ The plan was reviewed by a separate Claude session on 2026-12-02 (3
 blockers, 12 should-fix, 3 nits); all its findings are folded in below.
 Issues: build [#133](https://github.com/nickmagruder/agent-bus/issues/133)
 (plan Tasks 1–6, in small PRs: Task 1, the off-by-default flag and the
-`approvals` table, first), live check
+`approvals` table, in #136; Task 2, the approval tiers, next), live check
 [#134](https://github.com/nickmagruder/agent-bus/issues/134) (Task 7).
 
 Until now a permission prompt only pings me (Phase 1, held 60 s since
@@ -51,24 +51,42 @@ the app; I can still deny them from Slack.
 
 - **File edits** (Claude Code `Edit`, `MultiEdit`, `Write`; Codex's edit
   tool once the live check shows its summary is the one file it writes):
-  - the hook sends the repo root (`findRepo`); no repo means `deny_only`;
+  - the hook sends the repo root (`findRepo`); no repo, or a root at a
+    filesystem root or at or above the home folder, means `deny_only`;
   - the path is absolute, resolves inside the repo root with no `..`
     escape, and still does after resolving links and junctions on disk;
   - Windows forms are refused outright: a `:` after the drive prefix
     (streams), a segment ending in `.` or a space, a segment with `~` and a
-    digit (8.3 short names), a path starting with `\\` or `//`;
+    digit (8.3 short names), Windows device names (`CON`, `PRN`, `AUX`,
+    `NUL`, `COM*`, `LPT*`, `CONIN$`, `CONOUT$`, with or without an extension),
+    a path starting with `\\` or `//`;
   - no segment (case-insensitive) is `.git`, `.github`, `.claude`,
-    `.codex`, `.husky`, `.vscode` or `node_modules`;
-  - the file name (case-insensitive) isn't `.env*`, `.npmrc`, `*.pem`,
-    `*.key`, `package.json`, `package-lock.json`, `npm-shrinkwrap.json`,
-    `yarn.lock`, `pnpm-lock.yaml`, `*.config.*`, `tsconfig*.json`,
-    `.mcp.json`, `CLAUDE.md`, `AGENTS.md`, `.gitattributes`.
+    `.codex`, `.agents`, `.cursor`, `.gemini`, `.husky`, `.vscode`, `.idea`,
+    `.devcontainer`, `memory`, `scripts`, or `node_modules`;
+  - the file name (case-insensitive) isn't `.env*`, `*.pem`, `*.key`,
+    `package.json`, `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`,
+    `pnpm-lock.yaml`, `knip.json`, `lefthook.yml`, `.pre-commit-config.yaml`,
+    `*.config.*`, `*.workspace.*`, `tsconfig*.json`, `.*rc` / `.*rc.*`
+    (`.npmrc`, `.nvmrc`, `.prettierrc.*`, `.eslintrc.*`, `.lintstagedrc.*`),
+    `.markdownlint*`, `.mcp.json`, `CLAUDE*.md` / `AGENTS*.md` (including
+    `CLAUDE.local.md` and `AGENTS.override.md`), `.gitattributes`,
+    `.gitmodules`, or shell/batch scripts (`*.ps1`, `*.psm1`, `*.sh`,
+    `*.bash`, `*.cmd`, `*.bat`);
+  - self-protection (case-insensitive): not `src/broker/approval-tier.ts`,
+    `src/broker/approvals.ts`, `src/shared/guard.ts`, or `src/cli/hook*`.
 - **Shell** (Claude Code `Bash`, `PowerShell`; Codex's shell tool once the
-  live check shows its summary is the whole command): the command is
-  unclipped, at most 300 chars, only printable ASCII and tabs, contains none
-  of ``; | & $ ( ) < > ` { } ' "``, has no word starting with `//`, `\\`,
-  `--ext`, `--out` or `--exec`, and its words start with one of these
-  (extra words allowed only where marked `…`):
+  live check shows its summary is the whole command): the command (with only
+  leading/trailing spaces and tabs trimmed) is unclipped, at most 300 chars,
+  only printable ASCII and tabs, contains none of
+  ``; | & $ ( ) < > ` { } ' " \ * ? [ ] @ ! #``, its words start with one
+  of these (extra words allowed only where marked `…`), and no extra word
+  contains `:` (providers like `env:`, drives, `HEAD:path`;
+  `npm run test:coverage` keeps its colon), reaches outside the working
+  folder (leading `/`, `~`, `..`, or `=` followed by `/`, `~`, or `..`;
+  `HEAD~1` and `a..b` are fine), is `-h` or `-w`, starts with `--ext`,
+  `--out` or `--exec`, or is a prefix (`> 2` chars) of `--output`,
+  `--ext-diff`, `--exec`, `--no-index`, `--help`, `--web` or
+  `--show-signature` (with or without `=`; `--oneline` and `--` are fine):
   - `git status …`, `git diff …`, `git log …`, `git show …`,
     `git branch --show-current`
   - `npm test`, `npm run check`, `npm run lint`, `npm run typecheck`,
@@ -85,8 +103,9 @@ the app; I can still deny them from Slack.
 **Accepted risk:** an approvable source or test edit followed by an
 approvable `npm test` runs that code, and the DM shows the edit's path, not
 its content. That is the ordinary edit-and-test loop; the exclusions above
-keep config, build, hook and agent-instruction files out of it, so two taps
-can't change what future sessions load or how the toolchain runs.
+keep config, build, hook, agent-instruction, and approval/guard files out
+of it, so two taps can't change what future sessions load, how the
+toolchain runs, or how approvals are decided.
 
 Changing these lists is a security change: it needs tests for each entry
 added (CONTRIBUTING).

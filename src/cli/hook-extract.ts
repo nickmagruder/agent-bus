@@ -27,6 +27,7 @@ export function extractHookRequest(
     project: clip(options.repo?.project, HOOK_LIMITS.name),
     branch: clip(options.repo?.branch, HOOK_LIMITS.name),
     cwd: clip(str(payload.cwd), HOOK_LIMITS.path),
+    repoRoot: clip(options.repo?.root, HOOK_LIMITS.path),
     source: clip(str(payload.source), 40),
     notificationType: clip(str(payload.notification_type), 60),
     message: clip(str(payload.message), HOOK_LIMITS.text),
@@ -126,6 +127,8 @@ export function renderHookOutput(
 export interface RepoInfo {
   project: string;
   branch: string | undefined;
+  /** The folder holding `.git`: in a linked worktree, the worktree's own folder. */
+  root: string;
 }
 
 /**
@@ -138,15 +141,15 @@ export function findRepo(cwd: string): RepoInfo | undefined {
     const dotGit = path.join(dir, '.git');
     const kind = statKind(dotGit);
     if (kind === 'dir') {
-      return { project: path.basename(dir), branch: readBranch(dotGit) };
+      return { project: path.basename(dir), branch: readBranch(dotGit), root: dir };
     }
     if (kind === 'file') {
       const gitDir = readGitDirPointer(dotGit, dir);
-      if (!gitDir) return { project: path.basename(dir), branch: undefined };
+      if (!gitDir) return { project: path.basename(dir), branch: undefined, root: dir };
       const worktrees = `${path.sep}.git${path.sep}worktrees${path.sep}`;
       const at = gitDir.indexOf(worktrees);
       const project = at >= 0 ? path.basename(gitDir.slice(0, at)) : path.basename(dir);
-      return { project, branch: readBranch(gitDir) };
+      return { project, branch: readBranch(gitDir), root: dir };
     }
     const parent = path.dirname(dir);
     if (parent === dir) return undefined;
