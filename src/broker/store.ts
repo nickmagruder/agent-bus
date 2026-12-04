@@ -276,6 +276,31 @@ export const MIGRATIONS: readonly string[] = [
     PRIMARY KEY (platform, window)
   );
   `,
+  // v13: Phase 4 approvals waiting for a Slack answer. One per held approval
+  // DM; a hook polls it until I click, the session moves on or the deadline
+  // passes. Closed once (compare-and-swap on 'waiting'); reason says why.
+  // At most one per held ping (UNIQUE, which also indexes the lookup), and a
+  // row is closed exactly when it has a closed_at and a reason.
+  `
+  CREATE TABLE approvals (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions (id),
+    platform TEXT NOT NULL,
+    held_ping_id INTEGER NOT NULL UNIQUE REFERENCES held_pings (id),
+    tier TEXT NOT NULL CHECK (tier IN ('approvable', 'deny_only')),
+    state TEXT NOT NULL DEFAULT 'waiting'
+      CHECK (state IN ('waiting', 'approved', 'denied', 'cancelled', 'expired')),
+    reason TEXT,
+    post_id INTEGER REFERENCES outbox (id),
+    created_at TEXT NOT NULL,
+    deadline_at TEXT NOT NULL,
+    closed_at TEXT,
+    CHECK ((state = 'waiting') = (closed_at IS NULL)),
+    CHECK ((state = 'waiting') = (reason IS NULL))
+  );
+  CREATE INDEX approvals_by_session ON approvals (session_id, state);
+  CREATE INDEX approvals_due ON approvals (state, deadline_at);
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
@@ -316,6 +341,28 @@ export interface HeldPingRecord {
   createdAt: string;
   dueAt: string;
   state: HeldPingState;
+}
+
+/** Whether a permission prompt can be approved from Slack, or only denied (Phase 4, A1). */
+export type ApprovalTier = 'approvable' | 'deny_only';
+
+export type ApprovalState = 'waiting' | 'approved' | 'denied' | 'cancelled' | 'expired';
+
+/** A held permission prompt waiting for my answer in Slack (Phase 4). */
+export interface ApprovalRecord {
+  id: string;
+  sessionId: string;
+  platform: Platform;
+  heldPingId: number;
+  tier: ApprovalTier;
+  state: ApprovalState;
+  /** Why it closed (`button`, `stop`, `deadline`…); null while waiting. */
+  reason: string | null;
+  /** The outbox row of its DM, once the grace period ended. */
+  postId: number | null;
+  createdAt: string;
+  deadlineAt: string;
+  closedAt: string | null;
 }
 
 /** An fyi notification waiting for the daily digest. */
@@ -967,6 +1014,86 @@ export class Store {
     return Number(result.changes) === 1;
   }
 
+  // Approvals (Phase 4: permission prompts answered from Slack)
+
+  createApproval(a: {
+    id: string;
+    sessionId: string;
+    platform: Platform;
+    heldPingId: number;
+    tier: ApprovalTier;
+    deadlineAt: Date;
+  }): ApprovalRecord {
+    this.db
+      .prepare(
+        `INSERT INTO approvals
+           (id, session_id, platform, held_ping_id, tier, created_at, deadline_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        a.id,
+        a.sessionId,
+        a.platform,
+        a.heldPingId,
+        a.tier,
+        this.timestamp(),
+        a.deadlineAt.toISOString(),
+      );
+    return found(this.getApproval(a.id), 'new approval');
+  }
+
+  getApproval(id: string): ApprovalRecord | undefined {
+    const row = this.db.prepare('SELECT * FROM approvals WHERE id = ?').get(id) as Row | undefined;
+    return row ? toApproval(row) : undefined;
+  }
+
+  approvalForPing(heldPingId: number): ApprovalRecord | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM approvals WHERE held_ping_id = ?')
+      .get(heldPingId) as Row | undefined;
+    return row ? toApproval(row) : undefined;
+  }
+
+  /** Approvals still waiting, oldest first: one session's, or all when omitted. */
+  waitingApprovals(sessionId?: string): ApprovalRecord[] {
+    const rows = (
+      sessionId === undefined
+        ? this.db
+            .prepare("SELECT * FROM approvals WHERE state = 'waiting' ORDER BY created_at, id")
+            .all()
+        : this.db
+            .prepare(
+              "SELECT * FROM approvals WHERE session_id = ? AND state = 'waiting' ORDER BY created_at, id",
+            )
+            .all(sessionId)
+    ) as Row[];
+    return rows.map(toApproval);
+  }
+
+  /** Waiting approvals past their deadline, oldest first. */
+  overdueApprovals(now: Date): ApprovalRecord[] {
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM approvals WHERE state = 'waiting' AND deadline_at <= ? ORDER BY deadline_at, id",
+      )
+      .all(now.toISOString()) as Row[];
+    return rows.map(toApproval);
+  }
+
+  /** Closes an approval once (compare-and-swap on `waiting`); false if already closed. */
+  closeApproval(id: string, state: Exclude<ApprovalState, 'waiting'>, reason: string): boolean {
+    const result = this.db
+      .prepare(
+        "UPDATE approvals SET state = ?, reason = ?, closed_at = ? WHERE id = ? AND state = 'waiting'",
+      )
+      .run(state, reason, this.timestamp(), id);
+    return Number(result.changes) === 1;
+  }
+
+  setApprovalPost(id: string, postId: number): void {
+    this.db.prepare('UPDATE approvals SET post_id = ? WHERE id = ?').run(postId, id);
+  }
+
   // Daily digest
 
   addDigestItem(sessionId: string, text: string): void {
@@ -1293,6 +1420,22 @@ function toHeldPing(row: Row): HeldPingRecord {
     createdAt: String(row.created_at),
     dueAt: String(row.due_at),
     state: String(row.state) as HeldPingState,
+  };
+}
+
+function toApproval(row: Row): ApprovalRecord {
+  return {
+    id: String(row.id),
+    sessionId: String(row.session_id),
+    platform: row.platform as Platform,
+    heldPingId: Number(row.held_ping_id),
+    tier: String(row.tier) as ApprovalTier,
+    state: String(row.state) as ApprovalState,
+    reason: row.reason === null ? null : String(row.reason),
+    postId: row.post_id === null ? null : Number(row.post_id),
+    createdAt: String(row.created_at),
+    deadlineAt: String(row.deadline_at),
+    closedAt: row.closed_at === null ? null : String(row.closed_at),
   };
 }
 

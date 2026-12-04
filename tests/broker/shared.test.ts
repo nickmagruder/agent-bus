@@ -103,6 +103,47 @@ describe('loadBrokerConfig', () => {
     expect(() => loadBrokerConfig({ ...validEnv, [name]: value })).toThrow(name);
   });
 
+  it('remote approvals default to none', () => {
+    expect(loadBrokerConfig(validEnv).remoteApprovals).toEqual([]);
+  });
+
+  it('parses AGENT_BUS_REMOTE_APPROVALS', () => {
+    expect(
+      loadBrokerConfig({ ...validEnv, AGENT_BUS_REMOTE_APPROVALS: ' claude, codex ' })
+        .remoteApprovals,
+    ).toEqual(['claude', 'codex']);
+    expect(
+      loadBrokerConfig({ ...validEnv, AGENT_BUS_REMOTE_APPROVALS: '' }).remoteApprovals,
+    ).toEqual([]);
+    // Empty entries (stray commas) are skipped; a repeated name counts once.
+    expect(
+      loadBrokerConfig({ ...validEnv, AGENT_BUS_REMOTE_APPROVALS: 'claude,,codex,claude,' })
+        .remoteApprovals,
+    ).toEqual(['claude', 'codex']);
+  });
+
+  it('never echoes a rejected AGENT_BUS_REMOTE_APPROVALS value', () => {
+    const value = 'claude,copilot-xyz-7f3a';
+    expect(() => loadBrokerConfig({ ...validEnv, AGENT_BUS_REMOTE_APPROVALS: value })).toThrow(
+      'AGENT_BUS_REMOTE_APPROVALS',
+    );
+    try {
+      loadBrokerConfig({ ...validEnv, AGENT_BUS_REMOTE_APPROVALS: value });
+      expect.unreachable();
+    } catch (error) {
+      expect(String(error)).not.toContain('copilot-xyz-7f3a');
+    }
+  });
+
+  it.each(['copilot', 'claud', 'claude,copilot', 'Claude'])(
+    'rejects copilot and unknown platforms (%s)',
+    (value) => {
+      expect(() => loadBrokerConfig({ ...validEnv, AGENT_BUS_REMOTE_APPROVALS: value })).toThrow(
+        'AGENT_BUS_REMOTE_APPROVALS',
+      );
+    },
+  );
+
   it('names a missing variable', () => {
     const env: Record<string, string> = { ...validEnv };
     delete env.AGENT_BUS_TOKEN_COPILOT;

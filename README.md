@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.28.1 · [MIT license](LICENSE)
+**Version:** 0.28.2 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -466,6 +466,17 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.28.2 (2026-12-03)
+
+- **Phase 4 groundwork: remote approvals flag and table**
+  ([#133](https://github.com/nickmagruder/agent-bus/issues/133), part 1):
+  the Phase 4 spec (`docs/phase-4.md`) and plan
+  (`docs/plans/2026-12-02-phase-4-remote-approvals.md`).
+  `AGENT_BUS_REMOTE_APPROVALS` (a comma list of `claude`, `codex`; off by
+  default, `copilot` refused at startup) and a new `approvals` table
+  (schema v13) that later PRs fill. Nothing reads them yet, so nothing
+  changes when a prompt is held. The broker also takes a test clock.
 
 ### 0.28.1 (2026-12-02)
 

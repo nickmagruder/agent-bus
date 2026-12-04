@@ -22,6 +22,18 @@ The skill and its executors are vendored in `.github/skills/` from
   work's PR.
 - **Spec.** The plan header's **Spec** line links the design doc
   (`docs/design.md` or a phase doc) or, failing that, the GitHub issue.
+- **No spec yet:** when the only spec is a roadmap line or an issue with no
+  design, write the phase or design doc first (open decisions asked as
+  questions), then plan from it.
+- **Review before executing:** a plan with more than one task, or one that
+  touches security, approval, concurrency or data-migration code, gets a
+  review from a separate session (never the author; for now a Claude
+  session) after the skill's self-review and before any task starts. It
+  reads the spec, the plan and the code the plan touches, read-only, and
+  ranks its findings by severity, each checked against the code. Fold each
+  finding into the spec and plan or record why it's rejected, note the
+  review (date and blocker count) in the phase doc, then ask for the
+  execution method.
 - **Status** lives in the issue. The steps' `- [ ]` boxes are the executor's
   working list.
 - **Commit messages** are a plain imperative summary of 72 characters or
