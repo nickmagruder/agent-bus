@@ -1,11 +1,12 @@
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   classifyApproval,
   isRepoEdit,
   isSafeCommand,
+  isTooWideRoot,
   SHOWN_CHARS,
 } from '../../src/broker/approval-tier.ts';
 import type { HookInput } from '../../src/broker/service.ts';
@@ -40,6 +41,12 @@ describe('isSafeCommand', () => {
     'pwd',
     '  git status  ',
     'git\tstatus',
+    'git diff HEAD~1..HEAD',
+    'git diff main...HEAD',
+    'git log HEAD^ -3',
+    'git log --stat --name-only',
+    'git log -p -- src/a.ts',
+    'npm run test:coverage',
   ])('allows %j', (command) => {
     expect(isSafeCommand(command)).toBe(true);
   });
@@ -90,6 +97,48 @@ describe('isSafeCommand', () => {
     '',
     '   ',
     `git log ${'a'.repeat(SHOWN_CHARS)}`,
+    // bash drops a backslash: these run as --output, --ext-diff.
+    'git log \\--output=x',
+    'git log --o\\utput=x',
+    'git diff \\--ext-diff',
+    'ls src\\a',
+    // A glob can expand to a file named like an option.
+    'git diff *',
+    'git log -- *.ts',
+    'ls ?',
+    'ls [a]',
+    // PowerShell splatting, comments, history.
+    'git log @',
+    'git status #x',
+    'git log !1',
+    // Providers, drives and revision paths.
+    'ls env:',
+    'ls Env:/',
+    'ls HKLM:',
+    'ls C:/Windows',
+    'git show HEAD:src/a.ts',
+    // Reading outside the repo.
+    'git diff --no-index a b',
+    'git diff --no-i a b',
+    'git diff /etc/passwd /etc/hosts',
+    'git diff ../x ../y',
+    'ls ..',
+    'ls src/../..',
+    'ls ~',
+    'ls ~/x',
+    'git log --output=~/x',
+    'git log --format=/x',
+    // Other programs: help viewer, browser, gpg.
+    'git log --help',
+    'git log --he',
+    'git log -h',
+    'gh pr view 1 --web',
+    'gh pr view 1 --we',
+    'gh pr view 1 -w',
+    'git log --show-signature',
+    // Only spaces and tabs are trimmed.
+    'git status\u00a0',
+    '\u00a0git status',
   ])('refuses %j', (command) => {
     expect(isSafeCommand(command)).toBe(false);
   });
@@ -146,6 +195,24 @@ describe('isRepoEdit', () => {
     expect(isRepoEdit(file, 'C:\\repo', identity)).toBe(false);
   });
 
+  it.each([
+    'C:\\repo\\NUL',
+    'C:\\repo\\src\\con.ts',
+    'C:\\repo\\COM1',
+    'C:\\repo\\lpt1.txt',
+    'C:\\repo\\aux\\a.ts',
+    'C:\\repo\\CONOUT$',
+  ])('refuses the device name in %s', (file) => {
+    expect(isRepoEdit(file, 'C:\repo', identity)).toBe(false);
+  });
+
+  it('still allows names that only start like a device', () => {
+    expect(isRepoEdit('C:\\repo\\src\\console.ts', 'C:\\repo', identity)).toBe(true);
+    expect(isRepoEdit('C:\\repo\\src\\nullable.ts', 'C:\\repo', identity)).toBe(true);
+    expect(isRepoEdit('/repo/docs/memory-notes.md', '/repo', identity)).toBe(true);
+    expect(isRepoEdit('/repo/src/scripts.ts', '/repo', identity)).toBe(true);
+  });
+
   it('refuses a UNC path', () => {
     expect(isRepoEdit('\\\\host\\share\\repo\\a.ts', '\\\\host\\share\\repo', identity)).toBe(
       false,
@@ -186,6 +253,33 @@ describe('isRepoEdit', () => {
     'claude.md',
     'docs/AGENTS.md',
     '.gitattributes',
+    // Loaded by agents in later sessions.
+    'memory/MEMORY.md',
+    'memory/local/x.md',
+    'CLAUDE.local.md',
+    'AGENTS.override.md',
+    '.agents/skills/x/SKILL.md',
+    '.cursor/rules/a.mdc',
+    '.gemini/settings.json',
+    // Run or loaded by the approvable test and check commands.
+    'scripts/change-guards.ts',
+    'tools/scripts/x.ts',
+    '.prettierrc',
+    '.prettierrc.cjs',
+    '.eslintrc.json',
+    '.lintstagedrc.mjs',
+    '.markdownlint-cli2.cjs',
+    '.nvmrc',
+    'vitest.workspace.ts',
+    'knip.json',
+    'lefthook.yml',
+    '.pre-commit-config.yaml',
+    '.gitmodules',
+    'tools/setup.ps1',
+    'run.sh',
+    'build.CMD',
+    '.idea/workspace.xml',
+    '.devcontainer/devcontainer.json',
   ])('refuses the excluded file %s', (file) => {
     expect(isRepoEdit(`/repo/${file}`, '/repo', identity)).toBe(false);
     expect(isRepoEdit(`C:\\repo\\${file.replaceAll('/', '\\')}`, 'C:\\repo', identity)).toBe(false);
@@ -217,6 +311,32 @@ describe('isRepoEdit', () => {
     it('refuses a file reached through a link out of the repo', () => {
       expect(isRepoEdit(path.join(repo, 'link', 'a.ts'), repo)).toBe(false);
     });
+  });
+});
+
+describe('isTooWideRoot', () => {
+  it.each([
+    ['C:\\', 'C:\\Users\\me'],
+    ['C:/', 'C:\\Users\\me'],
+    ['C:\\Users', 'C:\\Users\\me'],
+    ['c:\\users\\ME', 'C:\\Users\\me'],
+    ['C:\\Users\\me', 'C:\\Users\\me'],
+    ['/', '/home/me'],
+    ['/home', '/home/me'],
+    ['/home/me', '/home/me'],
+    ['/home/me/', '/home/me'],
+  ])('refuses %s with home %s', (root, home) => {
+    expect(isTooWideRoot(root, home)).toBe(true);
+  });
+
+  it.each([
+    ['C:\\Users\\me\\repo', 'C:\\Users\\me'],
+    ['D:\\code\\repo', 'C:\\Users\\me'],
+    ['/home/me/repo', '/home/me'],
+    ['/srv/repo', '/home/me'],
+    ['/home/meX', '/home/me'],
+  ])('allows %s with home %s', (root, home) => {
+    expect(isTooWideRoot(root, home)).toBe(false);
   });
 });
 
@@ -335,6 +455,17 @@ describe('classifyApproval', () => {
     expect(classify('codex', { toolName: 'mcp__agent_bus__send_message' })).toBe('deny_only');
     expect(classify('claude', { toolName: 'mcp__agent-bus__claim_lease' })).toBe('deny_only');
     expect(classify('codex', { toolName: 'mcp__agent_bus__release_lease' })).toBe('deny_only');
+  });
+
+  it('refuses an edit when the repo root is the home folder', () => {
+    const home = homedir();
+    expect(
+      classify('claude', {
+        toolName: 'Write',
+        toolSummary: path.join(home, 'notes.txt'),
+        repoRoot: home,
+      }),
+    ).toBe('deny_only');
   });
 
   it('refuses other tools and a missing tool name', () => {

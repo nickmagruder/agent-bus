@@ -1,4 +1,5 @@
 import { realpathSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { HOOK_LIMITS } from '../shared/hook-protocol.ts';
 import type { Platform } from '../shared/platform.ts';
@@ -73,68 +74,127 @@ export const OWN_APPROVABLE_TOOLS: Record<Platform, ReadonlySet<string>> = {
   copilot: new Set(),
 };
 
-/** Characters that chain, redirect, substitute, expand or quote in bash or PowerShell. */
-const SHELL_SYNTAX = /[;|&$()<>`{}'"]/;
-
-/** Options that write files or run programs (git's `--output`, `--ext-diff`, `--exec…`). */
-const RISKY_WORD_PREFIXES = ['//', '\\\\', '--ext', '--out', '--exec'];
+/**
+ * Characters that chain, redirect, substitute, expand, glob, escape or quote
+ * in bash or PowerShell. A backslash is an escape in bash (`\--output` runs
+ * as `--output`), a glob can expand to a file named like an option, and `@`
+ * splats a variable in PowerShell, so none of them is allowed anywhere.
+ */
+const SHELL_SYNTAX = /[;|&$()<>`{}'"\\*?[\]@!#]/;
 
 /**
- * git accepts any unambiguous prefix of a long option, so `--ou=x` can mean
- * `--output=x`: refuse a word whose option name is a prefix of these too.
+ * Words that reach outside the working folder: absolute and UNC paths, the
+ * home folder (bash expands `~` at a word's start or after `=`), and parent
+ * folders. `HEAD~1` and ranges like `a..b` are fine.
  */
-const RISKY_LONG_OPTIONS = ['--output', '--ext-diff', '--exec'];
+const OUTSIDE_PATH = /^(?:\/|~|-+[^=]*=[/~])|(?:^|[=/])\.\.(?:\/|$)/;
+
+/** Options that write files or run programs (git's `--output`, `--ext-diff`, `--exec…`). */
+const RISKY_WORD_PREFIXES = ['--ext', '--out', '--exec'];
+
+/**
+ * Long options that write files, run another program (pager, gpg, browser,
+ * help viewer) or read outside the repo. git accepts any unambiguous prefix
+ * of a long option, so `--ou=x` can mean `--output=x`: a word whose option
+ * name is a prefix of one of these is refused too.
+ */
+const RISKY_LONG_OPTIONS = [
+  '--output',
+  '--ext-diff',
+  '--exec',
+  '--no-index',
+  '--help',
+  '--web',
+  '--show-signature',
+];
+
+/** Short options that open a help viewer or a browser (`-h`, gh's `-w`). */
+const RISKY_SHORT_OPTIONS = new Set(['-h', '-w']);
 
 export function isSafeCommand(command: string): boolean {
-  const trimmed = command.trim();
+  // Only spaces and tabs, the separators the shells split on: String.trim
+  // would also drop a no-break space the shell keeps.
+  const trimmed = command.replace(/^[ \t]+|[ \t]+$/g, '');
   if (trimmed.length === 0 || trimmed.length > SHOWN_CHARS) return false;
   if (!/^[\x20-\x7E\t]+$/.test(trimmed) || SHELL_SYNTAX.test(trimmed)) return false;
   const words = trimmed.split(/[ \t]+/);
-  if (words.some(isRiskyWord)) return false;
-  return SAFE_COMMANDS.some(
-    (entry) =>
-      entry.words.every((word, i) => words[i] === word) &&
-      (entry.moreWords || words.length === entry.words.length),
+  const entry = SAFE_COMMANDS.find(
+    (candidate) =>
+      candidate.words.every((word, i) => words[i] === word) &&
+      (candidate.moreWords || words.length === candidate.words.length),
   );
+  if (!entry) return false;
+  // Only the extra words are free text; `npm run test:coverage` keeps its colon.
+  return !words.slice(entry.words.length).some(isRiskyWord);
 }
 
 function isRiskyWord(word: string): boolean {
+  // A colon names a drive, a stream or a PowerShell provider (`env:`, `HKLM:`),
+  // and in git a revision's file (`HEAD:path`).
+  if (word.includes(':') || OUTSIDE_PATH.test(word)) return true;
+  if (RISKY_SHORT_OPTIONS.has(word)) return true;
   if (RISKY_WORD_PREFIXES.some((prefix) => word.startsWith(prefix))) return true;
   const name = word.split('=', 1)[0] ?? word;
   return name.length > 2 && RISKY_LONG_OPTIONS.some((option) => option.startsWith(name));
 }
 
-/** Folders an approvable edit never touches (case-insensitive). */
+/**
+ * Folders an approvable edit never touches (case-insensitive): git and CI,
+ * every agent's config and memory, hooks, scripts the test and check
+ * commands run, and dependencies.
+ */
 const EXCLUDED_SEGMENTS = new Set([
   '.git',
   '.github',
   '.claude',
   '.codex',
+  '.agents',
+  '.cursor',
+  '.gemini',
   '.husky',
   '.vscode',
+  '.idea',
+  '.devcontainer',
+  'memory',
+  'scripts',
   'node_modules',
 ]);
 
-/** File names an approvable edit never writes: secrets, toolchain config, agent instructions. */
+/**
+ * File names an approvable edit never writes: secrets, package and toolchain
+ * config (which the approvable `npm test` and `npm run check` load and run),
+ * and agent instructions.
+ */
 const EXCLUDED_NAMES = new Set([
-  '.npmrc',
   'package.json',
   'package-lock.json',
   'npm-shrinkwrap.json',
   'yarn.lock',
   'pnpm-lock.yaml',
+  'knip.json',
+  'lefthook.yml',
+  '.pre-commit-config.yaml',
   '.mcp.json',
-  'claude.md',
-  'agents.md',
   '.gitattributes',
+  '.gitmodules',
 ]);
 const EXCLUDED_NAME_PATTERNS = [
   /^\.env/i,
   /\.pem$/i,
   /\.key$/i,
-  /\.config\./i,
+  // vitest.config.ts, eslint.config.js, vitest.workspace.ts …
+  /\.(?:config|workspace)\./i,
   /^tsconfig.*\.json$/i,
+  // .npmrc, .nvmrc, .prettierrc.cjs, .eslintrc.json, .lintstagedrc …
+  /^\.[^.]+rc(?:\.|$)/i,
+  /^\.markdownlint/i,
+  // CLAUDE.md, CLAUDE.local.md, AGENTS.md, AGENTS.override.md …
+  /^(?:claude|agents)(?:\.[^.]+)*\.md$/i,
+  /\.(?:ps1|psm1|sh|bash|cmd|bat)$/i,
 ];
+
+/** Windows device names, which no file can have (`NUL`, `COM1.txt` …). */
+const DEVICE_NAME = /^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$)(?:\.|$)/i;
 
 const WINDOWS_DRIVE = /^[A-Za-z]:[\\/]/;
 
@@ -166,7 +226,7 @@ export function isRepoEdit(
   return !hasTrickyForm(realFile) && allowedInside(mod, win, realFile, realRoot);
 }
 
-/** Streams (`:` after the drive), UNC, trailing dot or space, 8.3 short names. */
+/** Streams (`:` after the drive), UNC, trailing dot or space, 8.3 short names, device names. */
 function hasTrickyForm(p: string): boolean {
   if (p.startsWith('\\\\') || p.startsWith('//')) return true;
   if (p.replace(/^[A-Za-z]:/, '').includes(':')) return true;
@@ -174,7 +234,9 @@ function hasTrickyForm(p: string): boolean {
     .split(/[\\/]/)
     .some(
       (segment) =>
-        (segment !== '.' && segment !== '..' && /[. ]$/.test(segment)) || /~\d/.test(segment),
+        (segment !== '.' && segment !== '..' && /[. ]$/.test(segment)) ||
+        /~\d/.test(segment) ||
+        DEVICE_NAME.test(segment),
     );
 }
 
@@ -218,6 +280,22 @@ function resolveExisting(p: string): string {
   }
 }
 
+/**
+ * Whether a repo root is too wide to bound an edit: a filesystem root, the
+ * home folder or a folder above it (a dotfiles repo in the home folder would
+ * otherwise make shell profiles and SSH config "inside the repo").
+ */
+export function isTooWideRoot(root: string, home: string = os.homedir()): boolean {
+  const win = WINDOWS_DRIVE.test(root);
+  const mod = win ? path.win32 : path.posix;
+  if (win ? !WINDOWS_DRIVE.test(home) : !mod.isAbsolute(home)) return false;
+  const fold = (p: string): string => mod.resolve(win ? p.toLowerCase() : p);
+  const resolvedRoot = fold(root);
+  if (mod.dirname(resolvedRoot) === resolvedRoot) return true;
+  const fromRoot = mod.relative(resolvedRoot, fold(home));
+  return !fromRoot.startsWith('..') && !mod.isAbsolute(fromRoot);
+}
+
 /** A clipped summary (the hook or the DM cut it) can't be approved: the rest is unseen. */
 function isClipped(text: string, max: number): boolean {
   return text.length >= max - 1 || text.endsWith('…') || text.length > SHOWN_CHARS;
@@ -240,7 +318,7 @@ export function classifyApproval(platform: Platform, input: HookInput): Approval
   }
   if (EDIT_TOOLS[platform].has(tool)) {
     const root = input.repoRoot;
-    if (!root || isClipped(root, HOOK_LIMITS.path)) return 'deny_only';
+    if (!root || isClipped(root, HOOK_LIMITS.path) || isTooWideRoot(root)) return 'deny_only';
     return isRepoEdit(summary, root) ? 'approvable' : 'deny_only';
   }
   return 'deny_only';
