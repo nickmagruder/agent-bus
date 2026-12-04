@@ -4,6 +4,7 @@ import { newSessionId, NO_PROJECT, projectSlug } from '../shared/session-id.ts';
 import { hashSessionKey, mintSessionKey, sessionKeyMatches } from '../shared/session-key.ts';
 import { escapeSlackText, toSlackMrkdwn } from '../shared/slack-text.ts';
 import { SHOWN_CHARS } from './approval-tier.ts';
+import type { Approvals } from './approvals.ts';
 import type { Headroom } from './budget.ts';
 import { FALLBACK_CHANNEL } from './slack/directory.ts';
 import {
@@ -375,6 +376,8 @@ export interface HookResult {
   context?: string;
   /** Why the agent must keep going (Stop, action `blocked`): my replies, labelled as mine. */
   reason?: string;
+  /** A PermissionRequest that opened an approval (Phase 4): the hook waits on it. */
+  approvalId?: string;
 }
 
 /**
@@ -448,6 +451,13 @@ export class BusService {
   /** Turns on repo leases at SessionStart and the broken-lease notice on a prompt (#31). */
   useLeases(leases: LeaseHooks): void {
     this.leases = leases;
+  }
+
+  private approvals: Approvals | undefined;
+
+  /** Turns on remote approvals for held permission prompts (Phase 4). */
+  useApprovals(approvals: Approvals): void {
+    this.approvals = approvals;
   }
 
   private budget: { headroom(platform: Platform): Headroom } | undefined;
@@ -664,6 +674,7 @@ export class BusService {
     let action: HookAction = 'ignored';
     let context: string | undefined;
     let reason: string | undefined;
+    let approvalId: string | undefined;
 
     // Anything but the prompt itself means the session moved on: a prompt it
     // was waiting on has been answered in the app, so its held DM is dropped.
@@ -688,11 +699,11 @@ export class BusService {
         break;
       }
       case 'PermissionRequest':
-        action = this.holdPermission(session, input);
+        ({ action, approvalId } = this.holdPermission(session, input));
         break;
       case 'Notification':
         if (input.notificationType === 'permission_prompt') {
-          action = this.holdPermission(session, input);
+          ({ action } = this.holdPermission(session, input));
         }
         break;
       case 'Stop':
@@ -725,6 +736,7 @@ export class BusService {
       action,
       ...(context ? { context } : {}),
       ...(reason ? { reason } : {}),
+      ...(approvalId ? { approvalId } : {}),
     };
   }
 
@@ -889,20 +901,25 @@ export class BusService {
    * sends both a PermissionRequest and a permission_prompt Notification for
    * one prompt, so a Notification joins a DM already held; a new
    * PermissionRequest means the earlier prompt was answered and replaces it.
+   * With remote approvals on, a PermissionRequest also opens an approval
+   * beside the held DM (Phase 4); a Notification never does.
    */
-  private holdPermission(session: SessionRecord, input: HookInput): HookAction {
+  private holdPermission(
+    session: SessionRecord,
+    input: HookInput,
+  ): { action: HookAction; approvalId?: string | undefined } {
     const ownTool = isOwnToolPrompt(input);
     // A read-only prompt leaves any held DM alone: parallel subagents share a
     // session, so it may be for a write prompt that still waits.
-    if (!ownTool && isReadOnlyToolPrompt(input)) return 'read_only';
+    if (!ownTool && isReadOnlyToolPrompt(input)) return { action: 'read_only' };
     const held = this.store.heldPings(session.id).filter((ping) => ping.kind === 'permission');
     if (input.event === 'Notification') {
-      if (held.length > 0) return 'held';
+      if (held.length > 0) return { action: 'held' };
       // Claude's notification for the read-only prompt just handled may name
       // the tool by its display name; it's the same prompt.
-      if (this.justSkippedReadOnly(session)) return 'read_only';
+      if (this.justSkippedReadOnly(session)) return { action: 'read_only' };
     }
-    this.store.transaction(() => {
+    const approvalId = this.store.transaction(() => {
       for (const ping of held) this.closeHeldPing(ping, 'cancelled', 'superseded');
       const ping = this.store.holdPing({
         sessionId: session.id,
@@ -916,8 +933,11 @@ export class BusService {
         sessionId: session.id,
         data: { pingId: ping.id, kind: ping.kind, event: input.event, ownTool },
       });
+      return input.event === 'PermissionRequest'
+        ? this.approvals?.open(session, input, ping.id)?.id
+        : undefined;
     });
-    return 'held';
+    return { action: 'held', approvalId };
   }
 
   /**
@@ -934,8 +954,17 @@ export class BusService {
   /** Drops a session's held DMs: it has moved on (`reason` says how). */
   private cancelHeldPings(session: SessionRecord, reason: string): void {
     const held = this.store.heldPings(session.id);
-    if (held.length === 0) return;
+    // An approval outlives its held DM once the DM is sent, and I may still
+    // answer in the app after that (A11), so it's cancelled even with no
+    // held DM left. Both close together, or neither does. (Every hook event
+    // comes here; with no held DM, cancelForSession opens no transaction
+    // unless the session has a waiting approval.)
+    if (held.length === 0) {
+      this.approvals?.cancelForSession(session.id, reason);
+      return;
+    }
     this.store.transaction(() => {
+      this.approvals?.cancelForSession(session.id, reason);
       for (const ping of held) this.closeHeldPing(ping, 'cancelled', reason);
     });
   }
