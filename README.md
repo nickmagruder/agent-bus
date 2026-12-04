@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.28.2 · [MIT license](LICENSE)
+**Version:** 0.28.3 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -466,6 +466,20 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.28.3 (2026-12-03)
+
+- **Phase 4: approval tiers**
+  ([#133](https://github.com/nickmagruder/agent-bus/issues/133), part 2):
+  `src/broker/approval-tier.ts` decides which held permission prompts could
+  be approved from Slack (the spec's "Approvable (A1)" lists): Claude Code
+  edits inside the repo root, except config, lock, hook, secret and
+  agent-instruction files and Windows path tricks; a short list of
+  read-only and test commands with no shell syntax or file-writing git
+  options; and agent-bus's own read and ask tools. Everything else, any
+  clipped summary, and all of Copilot is deny-only. The hook now also sends
+  the repo root (a linked worktree's own folder). Nothing uses the tiers
+  yet.
 
 ### 0.28.2 (2026-12-03)
 

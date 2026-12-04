@@ -6,7 +6,7 @@ The plan was reviewed by a separate Claude session on 2026-12-02 (3
 blockers, 12 should-fix, 3 nits); all its findings are folded in below.
 Issues: build [#133](https://github.com/nickmagruder/agent-bus/issues/133)
 (plan Tasks 1–6, in small PRs: Task 1, the off-by-default flag and the
-`approvals` table, first), live check
+`approvals` table, in #136; Task 2, the approval tiers, next), live check
 [#134](https://github.com/nickmagruder/agent-bus/issues/134) (Task 7).
 
 Until now a permission prompt only pings me (Phase 1, held 60 s since
@@ -67,7 +67,9 @@ the app; I can still deny them from Slack.
   live check shows its summary is the whole command): the command is
   unclipped, at most 300 chars, only printable ASCII and tabs, contains none
   of ``; | & $ ( ) < > ` { } ' "``, has no word starting with `//`, `\\`,
-  `--ext`, `--out` or `--exec`, and its words start with one of these
+  `--ext`, `--out` or `--exec`, nor any shortened `--output`, `--ext-diff`
+  or `--exec` that git would accept (`--o`, `--ou`, `--e`, `--ex`, with or
+  without `=`; `--oneline` and `--` are fine), and its words start with one of these
   (extra words allowed only where marked `…`):
   - `git status …`, `git diff …`, `git log …`, `git show …`,
     `git branch --show-current`
