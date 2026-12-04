@@ -95,6 +95,7 @@ into tracked files.
 - `src/broker/http.ts`: `127.0.0.1` HTTP server (`/mcp`, `/hook`, `/health`) behind the guard
 - `src/cli/hook.ts`: hook command for Claude Code and Codex (always exits 0)
 - `src/cli/hook-extract.ts`: picks fields from hook payloads, finds repo/branch, renders app output
+- `src/cli/mcp-bridge.ts`: local stdio-to-HTTP MCP bridge reading `AGENT_BUS_TOKEN_<PLATFORM>` from `process.env` (for Antigravity, AG3 / #143)
 - `src/broker/stop-hook.ts`: Stop-hook delivery of my replies and fixed task notices (take, then confirm or put back)
 - `src/broker/task-inbox.ts`: task offers, messages and notices for agents (pool offers once each; take and put back; #60), and my task-thread replies to both sides (#61)
 - `src/shared/hook-protocol.ts`: `/hook` request schema and size limits

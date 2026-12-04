@@ -205,7 +205,7 @@ Confirmed required by Task 0 (2026-12-04): `mcp_config.json` sends `${AGENT_BUS_
 - Consumes: `DEFAULT_PORT` from `src/shared/config.ts`, `PLATFORMS` from `src/shared/platform.ts`, `@modelcontextprotocol/sdk/server/stdio.js` (`StdioServerTransport`), `@modelcontextprotocol/sdk/client/streamableHttp.js` (`StreamableHTTPClientTransport`).
 - Produces: `runMcpBridge(options: { argv: string[]; env: NodeJS.ProcessEnv; stdin: Readable; stdout: Writable; stderr: Writable }): Promise<number>` (reads `AGENT_BUS_TOKEN_<PLATFORM>`, forwards JSON-RPC messages between `StdioServerTransport` and `StreamableHTTPClientTransport`, closes both transports on `stdin` `end`/`close`, sends a JSON-RPC `-32000` error response on `stdout` when `StreamableHTTPClientTransport.send()` rejects for a request with an `id`, and scrubs the token from every error message).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
   In `tests/cli/mcp-bridge.test.ts`:
 
@@ -293,21 +293,21 @@ Confirmed required by Task 0 (2026-12-04): `mcp_config.json` sends `${AGENT_BUS_
   });
   ```
 
-- [ ] **Step 2: Run them to verify they fail**
+- [x] **Step 2: Run them to verify they fail**
 
   Run: `npx vitest run tests/cli/mcp-bridge.test.ts`
   Expected: FAIL (module not found).
 
-- [ ] **Step 3: Implement `src/cli/mcp-bridge.ts`**
+- [x] **Step 3: Implement `src/cli/mcp-bridge.ts`**
 
   Wire `StdioServerTransport(stdin, stdout)` and `StreamableHTTPClientTransport`, attach `stdin.once('end', close)` and `stdin.once('close', close)` (SDK `StdioServerTransport` does not listen for stdin EOF), send JSON-RPC `-32000` error responses on failed requests with an `id`, and scrub `token` from stderr/error text before writing.
 
-- [ ] **Step 4: Run them to verify they pass**
+- [x] **Step 4: Run them to verify they pass**
 
   Run: `npx vitest run tests/cli/mcp-bridge.test.ts`
   Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
   ```bash
   git add src/cli/mcp-bridge.ts tests/cli/mcp-bridge.test.ts

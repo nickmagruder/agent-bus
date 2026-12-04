@@ -478,8 +478,18 @@ are made.
   says to answer in the app. A click after it closed, or past its deadline,
   is too late. A decision shows as the DM's edit; anything else gets a
   reply only I can see. The hook can't wait for the answer yet (Task 5),
-  so with no hook listening every click expires for now. Version 0.28.10
-  is reserved for #154.
+  so with no hook listening every click expires for now.
+
+### 0.28.10 (2026-12-04)
+
+- **Stdio-to-HTTP MCP bridge for Antigravity**
+  ([#143](https://github.com/nickmagruder/agent-bus/issues/143), part of
+  [#138](https://github.com/nickmagruder/agent-bus/issues/138)): added
+  `src/cli/mcp-bridge.ts`, reading `AGENT_BUS_TOKEN_<PLATFORM>` and
+  `AGENT_BUS_PORT` from the environment to bridge stdio MCP clients to
+  `http://127.0.0.1:<port>/mcp` with clean stdin EOF shutdown, JSON-RPC
+  `-32000` request errors on failure, and token scrubbing across stdout and
+  stderr.
 
 ### 0.28.9 (2026-12-04)
 
