@@ -53,7 +53,11 @@ into tracked files.
   and, if present, `memory/local/MEMORY.md` at the start of a session
   (`CLAUDE.md` imports both). This repo is public: a memory is tracked only
   if every line is fine for anyone to read; IDs, local paths, Nick's setup
-  and permissions go in `memory/local/` (gitignored).
+  and permissions go in `memory/local/` (gitignored). Never use a tool's
+  own memory store: don't save to or rely on Codex memories, Copilot
+  Memory, Claude Code's auto-memory folder or any other in-app memory or
+  sidecar. When a tool offers to remember something, write it to
+  `memory/` instead.
 - **Tests and checks:** never weaken a test or suppress a lint or type
   error to get past a check. `npm run guards` (CI) fails on `.only`/`.skip`,
   `eslint-disable`, `@ts-ignore`-style comments and net-removed assertions
