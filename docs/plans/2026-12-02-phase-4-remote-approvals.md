@@ -255,6 +255,8 @@ git commit -m "Track approvals for held permission prompts"
 
 ### Task 4: Approval DMs and buttons in Slack
 
+Built in two PRs: the DM, its caps and its edits first (4a), then the clicks (4b: `decideByButton`, `APPROVAL_REPLIES`, `toApprovalClick`, `registerApprovalActions`). As built, `approvalMessage` also takes the session (for the DM's header) and `post` takes the approval record; the click handler checks `deadlineAt` itself, since the tick can lag by up to 10 s (review of #150).
+
 **Files:**
 
 - Modify: `src/broker/approvals.ts` (message, post, button decision, DM edits)

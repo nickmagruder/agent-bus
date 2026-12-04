@@ -988,7 +988,11 @@ export class BusService {
         continue;
       }
       const action = this.store.transaction(() => {
-        const result = this.hookPing(session, 'permission', 'urgent', ping.text);
+        const approval = this.approvals ? this.store.approvalForPing(ping.id) : undefined;
+        const result =
+          this.approvals && approval?.state === 'waiting'
+            ? this.approvals.post(approval, ping, session, this.approvalDmAllowed(session))
+            : this.hookPing(session, 'permission', 'urgent', ping.text);
         this.store.closeHeldPing(ping.id, result === 'sent' ? 'sent' : 'throttled');
         this.store.appendEvent({
           kind: 'ping.flushed',
@@ -1069,6 +1073,21 @@ export class BusService {
     });
     if (route !== 'digest') this.queue.kick();
     return route;
+  }
+
+  /**
+   * Whether an approval DM may go out under the session's caps: false
+   * exactly where an urgent notify would be refused (and audited the same
+   * way). Only a store failure throws.
+   */
+  approvalDmAllowed(session: SessionRecord): boolean {
+    try {
+      this.checkCaps(session, 'urgent', 'approval');
+      return true;
+    } catch (error) {
+      if (error instanceof BusError && error.code === 'rate_limited') return false;
+      throw error;
+    }
   }
 
   /** The per-session hourly caps; every post (and every question) counts. */
