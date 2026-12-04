@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.28.10 · [MIT license](LICENSE)
+**Version:** 0.28.11 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -466,6 +466,19 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.28.11 (2026-12-04)
+
+- **Phase 4: Approve and Deny from Slack**
+  ([#133](https://github.com/nickmagruder/agent-bus/issues/133), part 4b):
+  the approval DM's buttons now decide. Only my clicks count; anyone
+  else's is audited and changes nothing. Approve works on the approvable
+  tier only, and a click decides only while a hook is still waiting to
+  hand the answer to the app: otherwise the approval expires and the reply
+  says to answer in the app. A click after it closed, or past its deadline,
+  is too late. A decision shows as the DM's edit; anything else gets a
+  reply only I can see. The hook can't wait for the answer yet (Task 5),
+  so with no hook listening every click expires for now.
 
 ### 0.28.10 (2026-12-04)
 

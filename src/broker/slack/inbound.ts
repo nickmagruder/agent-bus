@@ -1,4 +1,5 @@
 import type { App } from '@slack/bolt';
+import { APPROVAL_ACTION, APPROVAL_REPLIES, type Approvals } from '../approvals.ts';
 import type { InboundMessage, Inbox } from '../inbox.ts';
 import { BREAK_REPLIES, LEASE_ACTION, type Leases } from '../leases.ts';
 import { errorMessage, type Logger } from '../log.ts';
@@ -229,6 +230,54 @@ export function registerLeaseActions(app: App, leases: Leases, log: Logger): voi
         response_type: 'ephemeral',
         replace_original: false,
         text: 'Something went wrong; the lease is unchanged. Try again, or see the broker log.',
+      }).catch(() => undefined);
+    }
+  });
+}
+
+export interface ApprovalClick {
+  approvalId: string;
+  choice: 'approve' | 'deny';
+  userId: string;
+}
+
+/** Reads an approval DM's Approve or Deny click from a `block_actions` payload (Phase 4). */
+export function toApprovalClick(body: unknown, action: unknown): ApprovalClick | undefined {
+  if (typeof action !== 'object' || action === null) return undefined;
+  const a = action as Record<string, unknown>;
+  const match = APPROVAL_ACTION.exec(str(a.action_id) ?? '');
+  const approvalId = str(a.block_id);
+  const user = (body as { user?: { id?: unknown } } | null)?.user?.id;
+  if (a.type !== 'button' || !match || !approvalId || typeof user !== 'string') return undefined;
+  return { approvalId, choice: match[1] === 'approve' ? 'approve' : 'deny', userId: user };
+}
+
+/**
+ * Handles Approve and Deny on approval DMs (Phase 4). The approval comes
+ * from the block ID and the choice from the action ID; only Nick's clicks
+ * count. Acks first, then decides; a decision shows as the DM's edit, and
+ * anything else gets an ephemeral reply.
+ */
+export function registerApprovalActions(app: App, approvals: Approvals, log: Logger): void {
+  app.action(APPROVAL_ACTION, async ({ ack, body, action, respond }) => {
+    await ack();
+    const click = toApprovalClick(body, action);
+    if (!click) return;
+    try {
+      const outcome = approvals.decideByButton(click.approvalId, click.choice, click.userId);
+      const reply = APPROVAL_REPLIES[outcome];
+      if (reply)
+        await respond({ response_type: 'ephemeral', replace_original: false, text: reply });
+      // Only a decision is logged: a stranger's click (not_you) is audited, never
+      // logged, since its block ID is the clicker's own text.
+      else if (outcome === 'approved' || outcome === 'denied')
+        log('info', `approval ${outcome} by button`, { approval: click.approvalId });
+    } catch (error) {
+      log('error', 'Slack approval button handling failed', { error: errorMessage(error) });
+      await respond({
+        response_type: 'ephemeral',
+        replace_original: false,
+        text: 'Something went wrong; nothing was decided. Answer in the app, or see the broker log.',
       }).catch(() => undefined);
     }
   });

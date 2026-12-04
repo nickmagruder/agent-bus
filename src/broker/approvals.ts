@@ -31,6 +31,20 @@ export function newApprovalId(): string {
   return `ap-${randomBytes(6).toString('hex')}`;
 }
 
+/** The approval DM's buttons; the block ID is the approval ID. */
+export const APPROVAL_ACTION = /^agentbus_approval_(approve|deny)$/;
+
+export type ApprovalClickOutcome =
+  'approved' | 'denied' | 'not_you' | 'closed' | 'not_approvable' | 'no_hook' | 'unknown';
+
+/** The ephemeral reply to a click that didn't decide; a decision shows on the DM instead. */
+export const APPROVAL_REPLIES: Partial<Record<ApprovalClickOutcome, string>> = {
+  closed: 'Too late: this prompt was already answered or expired.',
+  not_approvable: 'This one can only be approved in the app.',
+  no_hook: 'The app stopped waiting: answer in the app.',
+  unknown: 'This approval no longer exists.',
+};
+
 /**
  * Approvals for held permission prompts: opened beside the held DM, closed
  * once (my click, the session moving on, the deadline or a restart), and
@@ -153,6 +167,42 @@ export class Approvals {
       callbacks.add(recheck);
       this.rounds.add(finish);
     });
+  }
+
+  /**
+   * My Approve or Deny click on an approval DM (A4, A5, A10). Checks, in
+   * order: only my clicks count (others are audited, and learn nothing about
+   * the approval); it must exist and still be waiting; past its deadline it
+   * expires now rather than wait for the tick; Approve needs the approvable
+   * tier; and a hook must still be listening, or the answer could never
+   * reach the app, so it expires as `no_hook`. Only then does it decide.
+   */
+  decideByButton(id: string, choice: 'approve' | 'deny', userId: string): ApprovalClickOutcome {
+    if (userId !== this.slack.humanUserId) {
+      const approval = this.store.getApproval(id);
+      this.store.appendEvent({
+        kind: 'approval.refused',
+        platform: approval?.platform ?? null,
+        sessionId: approval?.sessionId ?? null,
+        // Both come from the clicker's payload: audit cut strings, never text.
+        data: { reason: 'not_human', user: userId.slice(0, 40), approvalId: id.slice(0, 20) },
+      });
+      return 'not_you';
+    }
+    const approval = this.store.getApproval(id);
+    if (!approval) return 'unknown';
+    if (approval.state !== 'waiting') return 'closed';
+    if (Date.parse(approval.deadlineAt) <= this.clock().getTime()) {
+      this.close(id, 'expired', 'deadline');
+      return 'closed';
+    }
+    if (choice === 'approve' && approval.tier !== 'approvable') return 'not_approvable';
+    if (!this.isListening(id)) {
+      this.close(id, 'expired', 'no_hook');
+      return 'no_hook';
+    }
+    const state = choice === 'approve' ? 'approved' : 'denied';
+    return this.close(id, state, 'button') ? state : 'closed';
   }
 
   /**

@@ -88,7 +88,7 @@ into tracked files.
 - `src/broker/service.ts`: register/notify/hook rules, routing, ownership checks, caps and throttles
 - `src/broker/mcp.ts`: MCP tools (`register`, `notify_human`, `check_inbox`, `ask_human`, `wait_for_reply`, `list_agents`, `report_usage`, `create_task`, `list_tasks`, `claim_task`, `update_task`, `send_message`, `claim_lease`, `release_lease`)
 - `src/broker/inbox.ts`: my Slack replies → session inboxes, or both sides of a task when in its thread (sender gating, routing, reactions, DM hint)
-- `src/broker/slack/inbound.ts`: Bolt `message` listener feeding the inbox; question and task (Approve/Cancel) button handlers
+- `src/broker/slack/inbound.ts`: Bolt `message` listener feeding the inbox; question, task (Approve/Cancel) and approval (Approve/Deny) button handlers
 - `src/broker/digest.ts`: daily digest in `#agents` (questions, tasks, merged PRs, `fyi` items, sessions seen; catch-up at start)
 - `src/broker/github.ts`: read-only GitHub client for the digest's merged PRs
 - `src/broker/questions.ts`: `ask_human` questions after they're asked (answers, reminder, expiry, outcomes, waiting)
