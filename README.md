@@ -467,6 +467,18 @@ are made.
 
 ## Changelog
 
+### 0.28.7 (2026-12-04)
+
+- **Phase 4: approvals wired into the broker**
+  ([#133](https://github.com/nickmagruder/agent-bus/issues/133), part 3b):
+  with `AGENT_BUS_REMOTE_APPROVALS` set, a held `PermissionRequest` on an
+  enabled platform now opens an approval in the same transaction as its
+  held ping. The session's next hook event or agent-bus call, its end, or a
+  newer prompt cancels it; the broker expires overdue ones every 10 s and
+  every waiting one at start. Nothing answers them yet: the Slack buttons
+  and the hook's wait are Tasks 4 and 5. Off by default, so nothing changes
+  unless the flag is set.
+
 ### 0.28.6 (2026-12-04)
 
 - **Phase 4: approvals core**

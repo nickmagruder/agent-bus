@@ -209,7 +209,7 @@ git commit -m "Classify permission prompts into approval tiers"
 
 Wakes: `close` never resolves waiters directly. It schedules `queueMicrotask(() => recheck(id))`, and a woken waiter re-reads `getApproval(id)`; if still `waiting` (the transaction rolled back), it keeps waiting. So a rollback can't leave a waiter with an outcome the database doesn't have.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Use `startBroker` as in `tests/broker/held-pings.test.ts`, with `remoteApprovals: ['claude']` and `deps.now` reading a mutable test time; reach the core through `broker.approvals`.
 
@@ -232,21 +232,21 @@ Use `startBroker` as in `tests/broker/held-pings.test.ts`, with `remoteApprovals
 - `a rolled-back close wakes no one with an outcome`: inside `store.transaction`, `close(id, 'approved', 'x')` then throw → open `wait` keeps waiting; stored state `waiting`.
 - `close runs once`: two `close` calls → second returns `false`; one `approval.approved` event in the audit log.
 
-- [ ] **Step 2: Run them to verify they fail**
+- [x] **Step 2: Run them to verify they fail**
 
 Run: `npx vitest run tests/broker/approvals.test.ts`
 Expected: FAIL (module not found).
 
-- [ ] **Step 3: Implement `Approvals` in `src/broker/approvals.ts` and wire it**
+- [x] **Step 3: Implement `Approvals` in `src/broker/approvals.ts` and wire it**
 
 Waiters: `Map<string, Set<() => void>>` of recheck callbacks plus `Map<string, number>` of last round end times for `isListening`. `holdPermission` calls `approvals?.open(session, input, ping.id)` inside its transaction, for a new held ping from a `PermissionRequest` only, and returns the ID through `HookResult`. `cancelHeldPings` calls `approvals?.cancelForSession(session.id, reason)` as its first line, before the early return for no held pings (A11). `main.ts` builds `Approvals` with `enabled: new Set(config.remoteApprovals ?? [])`, the post queue, `config.slack.userId` and the Slack editor `Questions` uses; calls `expireWaitingAtStart()` before the HTTP server starts, `start()` with the other ticks, `stop()` in shutdown.
 
-- [ ] **Step 4: Run the new tests and the existing hook tests**
+- [x] **Step 4: Run the new tests and the existing hook tests**
 
 Run: `npx vitest run tests/broker/approvals.test.ts tests/broker/held-pings.test.ts tests/broker/hooks.test.ts`
 Expected: PASS (existing tests unchanged).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/shared/hook-protocol.ts src/broker/approvals.ts src/broker/service.ts src/broker/main.ts tests/broker/approvals.test.ts

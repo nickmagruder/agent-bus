@@ -11,6 +11,7 @@ import { createCodexLimitsReader, type CodexLimitsReader } from './codex-limits.
 import { createCopilotBillingReader } from './copilot-billing.ts';
 import { Digest } from './digest.ts';
 import { createGitHubApi, type GitHubApi } from './github.ts';
+import { Approvals } from './approvals.ts';
 import { HeldCalls } from './held-calls.ts';
 import { Inbox } from './inbox.ts';
 import { Leases } from './leases.ts';
@@ -60,6 +61,7 @@ export interface Broker {
   questions: Questions;
   notifier: Notifier;
   heldCalls: HeldCalls;
+  approvals: Approvals;
   stop: () => Promise<void>;
 }
 
@@ -173,6 +175,19 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
       });
     },
   };
+  // Phase 4: held permission prompts answered from Slack, for enabled platforms.
+  const approvals = new Approvals({
+    store,
+    clock: service.clock,
+    enabled: new Set(config.remoteApprovals ?? []),
+    queue,
+    humanUserId: config.slack.userId,
+    editor,
+    log,
+  });
+  service.useApprovals(approvals);
+  // No hook from before a restart is still listening, so none of its approvals can be answered.
+  approvals.expireWaitingAtStart();
   const questions = new Questions({
     store,
     queue,
@@ -291,6 +306,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
   flushHeldPings();
   const heldPingTimer = setInterval(flushHeldPings, deps.heldPingTickMs ?? APPROVAL.tickMs);
   heldPingTimer.unref();
+  approvals.start();
   // A digest slot missed while the broker was off is caught up now.
   const digest =
     deps.digest === null
@@ -335,7 +351,9 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     questions,
     notifier,
     heldCalls,
+    approvals,
     async stop() {
+      approvals.stop();
       questions.stop();
       taskSlack.stop();
       clearInterval(heldPingTimer);
