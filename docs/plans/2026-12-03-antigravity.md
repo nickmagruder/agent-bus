@@ -4,11 +4,11 @@
 
 **Goal:** Add Google Antigravity (`antigravity`: App, CLI, and IDE) as a supported platform in `agent-bus` with MCP connectivity, `SessionStart`/`PreInvocation`/`Stop` hooks, and documentation.
 
-**Architecture:** Start with a live Phase 0 spike to verify Antigravity's `mcp_config.json` variable expansion, `structuredContent` handling, timeouts, and exact `hooks.json` stdin/stdout behavior on Windows. Then add `'antigravity'` to `PLATFORMS` with an optional `AGENT_BUS_TOKEN_ANTIGRAVITY` env var, add a `stdio`-to-HTTP MCP bridge (`src/cli/mcp-bridge.ts`) if `${VAR}` expansion is unsupported, adapt `hook-extract.ts`/`service.ts` for Antigravity's camelCase payloads (`conversationId`, `continuationActive`, `PreInvocation`, `injectSteps`, `decision: "continue"`), and update the docs.
+**Architecture:** Start with a live Phase 0 spike to verify Antigravity's `mcp_config.json` variable expansion, `structuredContent` handling, timeouts, and exact `hooks.json` stdin/stdout behavior on Windows. Then add `'antigravity'` to `PLATFORMS` with an optional `AGENT_BUS_TOKEN_ANTIGRAVITY` env var, add a `stdio`-to-HTTP MCP bridge (`src/cli/mcp-bridge.ts`, confirmed required by Task 0 because `${VAR}` is not expanded in `headers`), adapt `hook-extract.ts`/`service.ts` for Antigravity's camelCase payloads (`conversationId`, `rootConversationId` subagent filter, `continuationActive` / `executionNum`, `PreInvocation`, `injectSteps`, `decision: "continue"`), and update the docs.
 
 **Tech Stack:** Node 24 with type stripping, TypeScript, `@modelcontextprotocol/sdk`, zod, Vitest.
 
-**Spec:** [`docs/antigravity.md`](../antigravity.md) (decisions AG1 to AG7), within [`docs/design.md`](../design.md).
+**Spec:** [`docs/antigravity.md`](../antigravity.md) (decisions AG1 to AG8), within [`docs/design.md`](../design.md).
 
 **Issue:** [#138](https://github.com/nickmagruder/agent-bus/issues/138).
 
@@ -16,8 +16,8 @@
 
 - Only erasable TypeScript; relative imports end in `.ts`; `src/shared/` never imports `src/broker/`.
 - Bind `127.0.0.1` only; `checkRequest` still verifies `Host`, `Origin`, and constant-time per-platform bearer token; never weaken `guard.ts`.
-- Tokens live in user environment variables (`AGENT_BUS_TOKEN_ANTIGRAVITY`), never in repo files or `mcp_config.json` (unless the user explicitly waives this after Task 0).
-- Hooks must never fail the agent: catch everything, exit 0, and on any problem print nothing (or `{}` across all early-return/error paths in `hook.ts` if Task 0 shows Antigravity requires valid JSON).
+- Tokens live in user environment variables (`AGENT_BUS_TOKEN_ANTIGRAVITY`), never in repo files or `mcp_config.json`.
+- Hooks must never fail the agent: catch everything, exit 0, and on any problem print nothing (empty stdout confirmed clean on Windows `cmd /c` in Task 0).
 - Antigravity stays out of `REMOTE_APPROVAL_PLATFORMS` (Phase 4 `AGENT_BUS_REMOTE_APPROVALS`) and returns `'deny_only'` from `classifyApproval`.
 - Every change to `guard.ts`, `config.ts`, or hook/approval paths has tests for every branch; no `.skip`, `.only`, or lint suppressions.
 - Public repo: no tokens, Slack IDs, or personal paths in tracked files.
@@ -28,8 +28,9 @@
 - **Unconfigured `AGENT_BUS_TOKEN_ANTIGRAVITY`:** Leaving `AGENT_BUS_TOKEN_ANTIGRAVITY` unset must never break existing broker startup, and `platformForBearer` must skip `undefined` and `''` entries without matching an empty token or breaking constant-time checks across configured platforms. Tests: Task 1 `shared.test.ts` and `guard.test.ts`.
 - **Same-token collision across platforms:** Setting `AGENT_BUS_TOKEN_ANTIGRAVITY` equal to another platform's token must be rejected at startup (`new Set(defined).size === defined.length`). Tests: Task 1 `shared.test.ts`.
 - **`PreInvocation` loop, `Stop` confirmation, and mid-turn key rotation:** `PreInvocation` fires before every model call (including after a `Stop` continuation and between tool calls in one turn); adding it to `TURN_EVENTS` would immediately `putBack` an open `Stop` offer and loop, and calling `issueKey` mid-turn when `SessionStart` was slow (`> contextConfirmMs`) would invalidate the active session key. Tests: Task 4 `hooks.test.ts` and `hook-delivery.test.ts`.
-- **`Stop` continuation loop:** Returning `decision: "continue"` when a continuation is already active (`continuationActive === true || executionNum > 0` — Task 0 showed `continuationActive` stays `false` in this build while `executionNum` increments `0 -> 1`) without confirming/draining the inbox would loop until Antigravity's 10-continuation cap; `offers.confirm(session)` must fire on `Stop` with `stopHookActive: true`. Tests: Task 3 `hook-extract.test.ts` and Task 4 `hook-delivery.test.ts`.
-- **`stdio` bridge leaks, EOF, or hung requests:** If Task 2 is needed, `src/cli/mcp-bridge.ts` must never echo `AGENT_BUS_TOKEN_ANTIGRAVITY` in stderr or JSON-RPC error messages, must return a JSON-RPC error response for failed requests with an `id`, and must close cleanly when stdin closes. Tests: Task 2 `mcp-bridge.test.ts`.
+- **`Stop` continuation loop:** Returning `decision: "continue"` when a continuation is already active (`continuationActive === true || executionNum > 0` — Task 0 showed `continuationActive` stays `false` in this build while `executionNum` increments `0 -> 1`) without confirming/draining the inbox looped until `executionNum: 10` (observed live in Task 0; hooks docs name `MAX_FORCED_INVOCATIONS`); `offers.confirm(session)` must fire on `Stop` with `stopHookActive: true`. Tests: Task 3 `hook-extract.test.ts` and Task 4 `hook-delivery.test.ts`.
+- **Subagent hook isolation (AG8):** Antigravity subagents fire lifecycle hooks with `conversationId !== rootConversationId`. Failing to drop subagent hooks would create phantom sessions, contend repo leases, or steal/confirm parent `Stop` offers. Tests: Task 3 `hook-extract.test.ts`.
+- **`stdio` bridge leaks, EOF, or hung requests:** `src/cli/mcp-bridge.ts` (Task 2, required after Task 0) must never echo `AGENT_BUS_TOKEN_ANTIGRAVITY` in stderr or JSON-RPC error messages, must return a JSON-RPC error response for failed requests with an `id`, and must close cleanly when stdin closes. Tests: Task 2 `mcp-bridge.test.ts`.
 
 ---
 
@@ -41,23 +42,23 @@ Verify Antigravity's live behavior against a temporary local spike script (kept 
 
 - Modify: `docs/antigravity.md` ("Task 0 spike checklist" table)
 
-- [ ] **Step 1: Test MCP config and `${VAR}` expansion**
+- [x] **Step 1: Test MCP config and `${VAR}` expansion**
 
   In user-local `~/.gemini/config/mcp_config.json`, point a temporary `agent-bus-spike` entry at a local HTTP echo server on `127.0.0.1:47823/mcp` with `"headers": { "Authorization": "Bearer ${AGENT_BUS_TOKEN_ANTIGRAVITY}" }` and `"timeoutSeconds": 600`. Start a fresh Antigravity session and check whether the incoming `Authorization` header carries the expanded token or the literal `${AGENT_BUS_TOKEN_ANTIGRAVITY}` string.
 
-- [ ] **Step 2: Test `structuredContent`, eager/lazy naming, and tool timeouts**
+- [x] **Step 2: Test `structuredContent`, eager/lazy naming, and tool timeouts**
 
   Return `{ content: [{ type: 'text', text: 'TEXT_ONLY' }], structuredContent: { marker: 'STRUCTURED_ONLY' } }` from a spike tool and ask the model what it sees. Also test a 200 s hold tool with `notifications/progress` every 60 s and record whether Antigravity completes it without timing out at 180 s.
 
-- [ ] **Step 3: Test `SessionStart`, `PreInvocation`, and `Stop` hooks on Windows**
+- [x] **Step 3: Test `SessionStart`, `PreInvocation`, and `Stop` hooks on Windows**
 
   Register a temporary hook logger in user-local `~/.gemini/config/hooks.json` running via `node` under `cmd /c`. Capture exact stdin payloads across Turn 1 (including multi-tool steps in one turn) and Turn 2: record `cwd` vs `workspacePaths`, whether `invocationNum` resets per user turn or increments across the session, whether empty stdout vs `{}` works on no-op calls, whether `injectSteps` context injection works cleanly on `SessionStart` and `PreInvocation`, and whether `{"decision":"continue","reason":"..."}` on `Stop` triggers `continuationActive: true` on the next `Stop`.
 
-- [ ] **Step 4: Record results in `docs/antigravity.md` and adjust Tasks 2–4 if needed**
+- [x] **Step 4: Record results in `docs/antigravity.md` and adjust Tasks 2–4 if needed**
 
   Fill in every row of the "Task 0 spike checklist" table in `docs/antigravity.md`. Mark Task 2 as skipped only if `${AGENT_BUS_TOKEN_ANTIGRAVITY}` expanded cleanly in Step 1. If Antigravity requires `{}` on no-op stdout, note that `hook.ts` early-return/error paths must emit `'{}'` for `antigravity` too.
 
-- [ ] **Step 5: Commit the spike record**
+- [x] **Step 5: Commit the spike record**
 
   ```bash
   git add docs/antigravity.md
@@ -315,7 +316,7 @@ Confirmed required by Task 0 (2026-12-04): `mcp_config.json` sends `${AGENT_BUS_
 
 ---
 
-### Task 3: Antigravity hook extraction and output rendering (AG5, AG6)
+### Task 3: Antigravity hook extraction and output rendering (AG5, AG6, AG8)
 
 **Files:**
 
@@ -330,7 +331,7 @@ Confirmed required by Task 0 (2026-12-04): `mcp_config.json` sends `${AGENT_BUS_
 - Consumes: `HookRequest`, `HookResponse` from `src/shared/hook-protocol.ts`; `Platform` from `src/shared/platform.ts`.
 - Produces in `src/shared/hook-protocol.ts`: `hookRequestSchema.invocationNum: z.number().int().min(0).optional()`.
 - Produces in `src/cli/hook-extract.ts`:
-  - `extractHookRequest`: reads `hookEventName` fallback for `event`, `conversationId` fallback for `appSessionId`, `workspacePaths[0]` fallback for `cwd` when `payload.cwd` is empty, `continuationActive === true || (typeof executionNum === 'number' && executionNum > 0)` fallback for `stopHookActive` (Task 0 showed `continuationActive` stays `false` after `decision: "continue"` while `executionNum` increments `0 -> 1`), non-negative integer `invocationNum`, and `toolCall: { name, args }` fallback for `toolName` / `toolSummary`.
+  - `extractHookRequest`: drops subagent hooks by returning `undefined` when both `conversationId` and `rootConversationId` are non-empty strings and differ (AG8); reads `hookEventName` fallback for `event`, `conversationId` fallback for `appSessionId`, `workspacePaths[0]` fallback for `cwd` when `payload.cwd` is empty, `continuationActive === true || (typeof executionNum === 'number' && executionNum > 0)` fallback for `stopHookActive` (Task 0 showed `continuationActive` stays `false` after `decision: "continue"` while `executionNum` increments `0 -> 1`), non-negative integer `invocationNum`, and `toolCall: { name, args }` fallback for `toolName` / `toolSummary`.
   - `summarizeToolInput`: checks `['command', 'CommandLine', 'file_path', 'path', 'Path', 'Target', 'url', 'pattern']`; for `call_mcp_tool` (`ServerName`, `ToolName`, optional `Arguments`), formats `${ServerName}/${ToolName}` (plus `: ${summarizeArguments(parsedArgs)}` when `Arguments` is an object or JSON object string, running `HIDDEN_ARGUMENT` and `SESSION_KEY_IN_TEXT`).
   - `renderHookOutput('antigravity', event, response)`:
     - `(event === 'SessionStart' || event === 'PreInvocation') && response.context` → `JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: response.context } }] })`
@@ -383,10 +384,30 @@ Confirmed required by Task 0 (2026-12-04): `mcp_config.json` sends `${AGENT_BUS_
       extractHookRequest({
         hookEventName: 'Stop',
         conversationId: 'conv-1',
+        rootConversationId: 'conv-1',
         continuationActive: false,
         executionNum: 0,
       }),
     ).toEqual({ event: 'Stop', appSessionId: 'conv-1', stopHookActive: false });
+
+    // Subagent hooks (conversationId !== rootConversationId) are dropped (AG8):
+    expect(
+      extractHookRequest({
+        hookEventName: 'Stop',
+        conversationId: 'sub-1',
+        rootConversationId: 'conv-1',
+        continuationActive: false,
+        executionNum: 0,
+      }),
+    ).toBeUndefined();
+    expect(
+      extractHookRequest({
+        hookEventName: 'SessionStart',
+        conversationId: 'sub-1',
+        rootConversationId: 'conv-1',
+        cwd: 'C:/repo',
+      }),
+    ).toBeUndefined();
 
     expect(
       extractHookRequest({
