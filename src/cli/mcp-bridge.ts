@@ -31,7 +31,8 @@ export interface McpBridgeOptions {
 }
 
 function scrubToken(text: string, token: string): string {
-  return token ? text.replaceAll(token, '<token>') : text;
+  const withoutExact = token ? text.replaceAll(token, '<token>') : text;
+  return withoutExact.replace(/\bBearer\s+\S+/gi, 'Bearer <token>');
 }
 
 function describeError(error: unknown, seen = new Set<unknown>()): string {
@@ -69,6 +70,26 @@ function parsePort(raw: string | undefined): number | undefined {
   return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : undefined;
 }
 
+function requestIdFromBody(body: unknown): string | number | undefined {
+  if (typeof body !== 'string') return undefined;
+  try {
+    const parsed: unknown = JSON.parse(body);
+    if (
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      !Array.isArray(parsed) &&
+      'method' in parsed &&
+      'id' in parsed
+    ) {
+      const id = (parsed as { id?: unknown }).id;
+      if (typeof id === 'string' || typeof id === 'number') return id;
+    }
+  } catch {
+    // Non-JSON or batch body; no single request ID to track.
+  }
+  return undefined;
+}
+
 function safeStderr(stderr: Writable, line: string): void {
   try {
     if (!stderr.destroyed && !stderr.writableEnded) stderr.write(`${line}\n`);
@@ -91,6 +112,10 @@ export async function runMcpBridge(options: McpBridgeOptions): Promise<number> {
     safeStderr(options.stderr, `${tokenName} is not set`);
     return 2;
   }
+  if (!/^[\x21-\x7e]+$/.test(token)) {
+    safeStderr(options.stderr, `${tokenName} must be one word of printable ASCII`);
+    return 2;
+  }
 
   const port = parsePort(options.env.AGENT_BUS_PORT);
   if (port === undefined) {
@@ -102,18 +127,88 @@ export async function runMcpBridge(options: McpBridgeOptions): Promise<number> {
     safeStderr(options.stderr, `agent-bus mcp-bridge: ${scrubToken(text, token)}`);
   };
 
-  const url = new URL(`http://127.0.0.1:${port}/mcp`);
-  const upstream = new StreamableHTTPClientTransport(url, {
-    requestInit: { headers: { authorization: `Bearer ${token}` } },
-    ...(options.fetch ? { fetch: options.fetch } : {}),
-  });
-  const downstream = new StdioServerTransport(options.stdin, options.stdout);
-
   let closing = false;
+  const pending = new Map<string | number, JSONRPCMessage>();
+  const pendingTimers = new Set<NodeJS.Immediate>();
   let resolveDone: ((code: number) => void) | undefined;
   const done = new Promise<number>((resolve) => {
     resolveDone = resolve;
   });
+
+  const baseFetch: FetchLike = options.fetch ?? fetch;
+  const downstream = new StdioServerTransport(options.stdin, options.stdout);
+
+  const sendDownstream = (message: JSONRPCMessage): void => {
+    if (closing || options.stdout.destroyed || options.stdout.writableEnded) return;
+    void downstream.send(message).catch((sendErr: unknown) => {
+      if (!closing) writeErr(`write failed: ${describeError(sendErr)}`);
+    });
+  };
+
+  const failPending = (id: string | number, error: unknown): void => {
+    const request = pending.get(id);
+    if (!request || closing) return;
+    pending.delete(id);
+    writeErr(`forward failed: ${describeError(error)}`);
+    const reply = forwardFailure(request, error, token);
+    if (reply) sendDownstream(reply);
+  };
+
+  // StreamableHTTPClientTransport resolves send() as soon as SSE headers arrive
+  // and reads the body in the background; observe the SSE stream so a mid-call
+  // disconnect or premature EOF still returns JSON-RPC -32000 instead of hanging.
+  const observingFetch: FetchLike = async (input, init) => {
+    const response = await baseFetch(input, init);
+    const contentType = response.headers.get('content-type') ?? '';
+    const requestId =
+      init?.method?.toUpperCase() === 'POST' ? requestIdFromBody(init.body) : undefined;
+    if (
+      requestId === undefined ||
+      !response.ok ||
+      !contentType.toLowerCase().includes('text/event-stream') ||
+      !response.body
+    ) {
+      return response;
+    }
+    const reader = response.body.getReader();
+    const observedBody = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          const { done: finished, value } = await reader.read();
+          if (finished) {
+            controller.close();
+            // Let TextDecoderStream / EventSourceParserStream flush any final event first.
+            const timer = setImmediate(() => {
+              pendingTimers.delete(timer);
+              failPending(requestId, new Error('SSE stream closed before response'));
+            });
+            pendingTimers.add(timer);
+            return;
+          }
+          controller.enqueue(value);
+        } catch (error) {
+          controller.error(error);
+          failPending(requestId, error);
+        }
+      },
+      cancel(reason) {
+        return reader.cancel(reason);
+      },
+    });
+    return new Response(observedBody, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+  };
+
+  const url = new URL(`http://127.0.0.1:${port}/mcp`);
+  const upstream = new StreamableHTTPClientTransport(url, {
+    requestInit: { headers: { authorization: `Bearer ${token}` } },
+    fetch: observingFetch,
+  });
+
+  const ignoreStderrError = (): void => undefined;
 
   const onStop = (): void => {
     void shutdown(0);
@@ -122,8 +217,14 @@ export async function runMcpBridge(options: McpBridgeOptions): Promise<number> {
   const shutdown = async (code: number): Promise<void> => {
     if (closing) return;
     closing = true;
+    for (const timer of pendingTimers) clearImmediate(timer);
+    pendingTimers.clear();
+    pending.clear();
     options.stdin.off('end', onStop);
     options.stdin.off('close', onStop);
+    options.stdout.off('error', onStop);
+    options.stdout.off('close', onStop);
+    options.stderr.off('error', ignoreStderrError);
     options.signal?.removeEventListener('abort', onStop);
     await Promise.allSettled([downstream.close(), upstream.close()]);
     resolveDone?.(code);
@@ -131,23 +232,24 @@ export async function runMcpBridge(options: McpBridgeOptions): Promise<number> {
 
   downstream.onmessage = (message) => {
     if (closing) return;
+    const isRequest = 'id' in message && 'method' in message;
+    if (isRequest) pending.set(message.id, message);
     upstream.send(message).catch((error: unknown) => {
       if (closing) return;
-      writeErr(`forward failed: ${describeError(error)}`);
-      const reply = forwardFailure(message, error, token);
-      if (reply && !closing) {
-        void downstream.send(reply).catch((sendErr: unknown) => {
-          if (!closing) writeErr(`write failed: ${describeError(sendErr)}`);
-        });
+      if (isRequest) {
+        failPending(message.id, error);
+      } else {
+        writeErr(`forward failed: ${describeError(error)}`);
       }
     });
   };
 
   upstream.onmessage = (message) => {
     if (closing) return;
-    void downstream.send(message).catch((sendErr: unknown) => {
-      if (!closing) writeErr(`write failed: ${describeError(sendErr)}`);
-    });
+    if ('id' in message && !('method' in message) && message.id !== undefined) {
+      pending.delete(message.id);
+    }
+    sendDownstream(message);
   };
 
   upstream.onerror = (error) => {
@@ -158,10 +260,13 @@ export async function runMcpBridge(options: McpBridgeOptions): Promise<number> {
     if (!closing) writeErr(`stdio error: ${describeError(error)}`);
   };
 
-  // StdioServerTransport does not close on stdin EOF, so listen explicitly.
+  // StdioServerTransport does not close on stdin EOF or handle stdout EPIPE.
   downstream.onclose = onStop;
   options.stdin.once('end', onStop);
   options.stdin.once('close', onStop);
+  options.stdout.once('error', onStop);
+  options.stdout.once('close', onStop);
+  options.stderr.on('error', ignoreStderrError);
   options.signal?.addEventListener('abort', onStop, { once: true });
 
   try {
@@ -173,7 +278,13 @@ export async function runMcpBridge(options: McpBridgeOptions): Promise<number> {
     return done;
   }
 
-  if (options.stdin.readableEnded || options.stdin.destroyed || options.signal?.aborted) {
+  if (
+    options.stdin.readableEnded ||
+    options.stdin.destroyed ||
+    options.stdout.destroyed ||
+    options.stdout.writableEnded ||
+    options.signal?.aborted
+  ) {
     await shutdown(0);
   }
   return done;

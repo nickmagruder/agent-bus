@@ -249,4 +249,142 @@ describe('runMcpBridge', () => {
     controller.abort();
     expect(await run2).toBe(0);
   });
+
+  it('returns a scrubbed JSON-RPC -32000 error on mid-stream SSE disconnect or premature EOF', async () => {
+    // Case 1: SSE stream errors after headers (e.g. broker crash mid-hold)
+    const s1 = createStreams();
+    const errorSseFetch: typeof fetch = () =>
+      Promise.resolve(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              setTimeout(
+                () => controller.error(new Error(`dropped with ${TOKENS.antigravity}`)),
+                10,
+              );
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'text/event-stream' } },
+        ),
+      );
+    const run1 = runMcpBridge({
+      argv: ['antigravity'],
+      env: {
+        AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity,
+        AGENT_BUS_PORT: String(broker.port),
+      },
+      stdin: s1.stdin,
+      stdout: s1.stdout,
+      stderr: s1.stderr,
+      fetch: errorSseFetch,
+    });
+    s1.stdin.write(
+      JSON.stringify({ jsonrpc: '2.0', id: 21, method: 'tools/list', params: {} }) + '\n',
+    );
+    await vi.waitFor(() => expect(s1.messages().some((m) => m.id === 21)).toBe(true));
+    expect(s1.messages()[0]).toMatchObject({
+      jsonrpc: '2.0',
+      id: 21,
+      error: { code: -32000, message: expect.stringContaining('<token>') as string },
+    });
+    expect(s1.out() + s1.err()).not.toContain(TOKENS.antigravity);
+    s1.stdin.end();
+    expect(await run1).toBe(0);
+
+    // Case 2: SSE stream closes cleanly without delivering a JSON-RPC response
+    const s2 = createStreams();
+    const emptySseFetch: typeof fetch = () =>
+      Promise.resolve(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.close();
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'text/event-stream' } },
+        ),
+      );
+    const run2 = runMcpBridge({
+      argv: ['antigravity'],
+      env: {
+        AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity,
+        AGENT_BUS_PORT: String(broker.port),
+      },
+      stdin: s2.stdin,
+      stdout: s2.stdout,
+      stderr: s2.stderr,
+      fetch: emptySseFetch,
+    });
+    s2.stdin.write(
+      JSON.stringify({ jsonrpc: '2.0', id: 22, method: 'tools/list', params: {} }) + '\n',
+    );
+    await vi.waitFor(() => expect(s2.messages().some((m) => m.id === 22)).toBe(true));
+    expect(s2.messages()[0]).toMatchObject({
+      jsonrpc: '2.0',
+      id: 22,
+      error: { code: -32000, message: expect.stringContaining('SSE stream closed') as string },
+    });
+    s2.stdin.end();
+    expect(await run2).toBe(0);
+  });
+
+  it('shuts down cleanly on stdout/stderr stream errors (EPIPE) without crashing', async () => {
+    const s = createStreams();
+    const run = runMcpBridge({
+      argv: ['antigravity'],
+      env: {
+        AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity,
+        AGENT_BUS_PORT: String(broker.port),
+      },
+      stdin: s.stdin,
+      stdout: s.stdout,
+      stderr: s.stderr,
+    });
+    // Emit errors on stderr and stdout as Node does on a broken pipe.
+    s.stderr.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+    s.stdout.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+    expect(await run).toBe(0);
+  });
+
+  it.each(['   ', 'bad\ntoken', 'bad token', 'bad\u00e9token'])(
+    'rejects non-printable-ASCII token %j with exit code 2 without echoing it',
+    async (badToken) => {
+      const s = createStreams();
+      const code = await runMcpBridge({
+        argv: ['antigravity'],
+        env: { AGENT_BUS_TOKEN_ANTIGRAVITY: badToken },
+        stdin: s.stdin,
+        stdout: s.stdout,
+        stderr: s.stderr,
+      });
+      expect(code).toBe(2);
+      expect(s.out()).toBe('');
+      expect(s.err()).toContain('AGENT_BUS_TOKEN_ANTIGRAVITY');
+      expect(s.err()).not.toContain(badToken);
+    },
+  );
+
+  it('returns a scrubbed -32000 error when the broker rejects the token with 401', async () => {
+    const wrong = 'w'.repeat(48);
+    const s = createStreams();
+    const run = runMcpBridge({
+      argv: ['antigravity'],
+      env: { AGENT_BUS_TOKEN_ANTIGRAVITY: wrong, AGENT_BUS_PORT: String(broker.port) },
+      stdin: s.stdin,
+      stdout: s.stdout,
+      stderr: s.stderr,
+    });
+    s.stdin.write(
+      JSON.stringify({ jsonrpc: '2.0', id: 31, method: 'tools/list', params: {} }) + '\n',
+    );
+    await vi.waitFor(() => expect(s.messages().some((m) => m.id === 31)).toBe(true));
+    expect(s.messages()[0]).toMatchObject({
+      jsonrpc: '2.0',
+      id: 31,
+      error: { code: -32000 },
+    });
+    expect(s.out() + s.err()).not.toContain(wrong);
+    s.stdin.end();
+    expect(await run).toBe(0);
+  });
 });
