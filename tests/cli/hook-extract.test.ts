@@ -168,10 +168,12 @@ describe('renderHookOutput', () => {
     });
   });
 
-  it('prints nothing for UserPromptSubmit without context, or on Copilot', () => {
+  it('prints nothing for UserPromptSubmit without context, or on Copilot and Antigravity', () => {
     const quiet = { session: 'claude/x/abcd', action: 'ignored' };
     expect(renderHookOutput('claude', 'UserPromptSubmit', quiet)).toBe('');
     expect(renderHookOutput('copilot', 'UserPromptSubmit', response)).toBe('');
+    expect(renderHookOutput('antigravity', 'SessionStart', response)).toBe('');
+    expect(renderHookOutput('antigravity', 'UserPromptSubmit', response)).toBe('');
   });
 
   it.each([
@@ -195,6 +197,7 @@ describe('renderHookOutput', () => {
 
   it.each([
     ['copilot', 'Stop', { action: 'blocked', reason: 'r' }],
+    ['antigravity', 'Stop', { action: 'blocked', reason: 'r' }],
     ['claude', 'Stop', { action: 'blocked' }],
     ['claude', 'Stop', { action: 'sent', reason: 'r' }],
     ['claude', 'PermissionRequest', { action: 'blocked', reason: 'r' }],

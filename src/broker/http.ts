@@ -20,7 +20,7 @@ export interface HttpOptions extends Omit<McpDeps, 'tasks' | 'taskInbox'> {
   /** Task items for agents; made from `store` when not given. */
   taskInbox?: TaskInbox | undefined;
   port: number;
-  tokens: Record<Platform, string>;
+  tokens: Partial<Record<Platform, string>>;
   service: BusService;
   store: Store;
   log: Logger;

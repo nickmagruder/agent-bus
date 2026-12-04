@@ -1,6 +1,6 @@
 /**
  * agent-bus broker: the single Slack connection plus a local MCP endpoint
- * for Claude Code, Codex and Copilot sessions. Run with `npm run broker`.
+ * for Claude Code, Codex, Copilot and Antigravity sessions. Run with `npm run broker`.
  */
 import path from 'node:path';
 import { defaultDataDir, loadBrokerConfig, type BrokerConfig } from '../shared/config.ts';
@@ -191,7 +191,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     budget: {
       headroom: (platform) => budget.headroom(platform),
       refresh: (platform) =>
-        platform === 'claude'
+        platform === 'claude' || platform === 'antigravity'
           ? Promise.resolve(false)
           : (pollers[platform]?.refresh() ?? Promise.resolve(false)),
     },

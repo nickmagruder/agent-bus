@@ -21,6 +21,7 @@ export const EDIT_TOOLS: Record<Platform, ReadonlySet<string>> = {
   claude: new Set(['Edit', 'MultiEdit', 'Write']),
   codex: new Set(),
   copilot: new Set(),
+  antigravity: new Set(),
 };
 
 /** Shell tools whose summary is the whole command. Codex: after the live check. */
@@ -28,6 +29,7 @@ export const SHELL_TOOLS: Record<Platform, ReadonlySet<string>> = {
   claude: new Set(['Bash', 'PowerShell']),
   codex: new Set(),
   copilot: new Set(),
+  antigravity: new Set(),
 };
 
 /** Commands I can approve: these first words, and more words only where `moreWords`. */
@@ -72,6 +74,7 @@ export const OWN_APPROVABLE_TOOLS: Record<Platform, ReadonlySet<string>> = {
   claude: new Set(OWN_APPROVABLE_NAMES.map((name) => `mcp__agent-bus__${name}`)),
   codex: new Set(OWN_APPROVABLE_NAMES.map((name) => `mcp__agent_bus__${name}`)),
   copilot: new Set(),
+  antigravity: new Set(),
 };
 
 /**
@@ -320,7 +323,7 @@ function isClipped(text: string, max: number): boolean {
  * clipped is `deny_only`.
  */
 export function classifyApproval(platform: Platform, input: HookInput): ApprovalTier {
-  if (platform === 'copilot') return 'deny_only';
+  if (platform === 'copilot' || platform === 'antigravity') return 'deny_only';
   const tool = input.toolName;
   if (!tool) return 'deny_only';
   if (OWN_APPROVABLE_TOOLS[platform].has(tool)) return 'approvable';

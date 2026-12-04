@@ -111,8 +111,8 @@ export function renderHookOutput(
   event: string,
   response: HookResponse | undefined,
 ): string {
-  // Copilot desktop hooks don't run (Phase 0); Claude Code and Codex share these shapes.
-  if (!response || platform === 'copilot') return '';
+  // Claude Code and Codex share these shapes; other platforms (Copilot, and Antigravity until #144) print nothing.
+  if (!response || (platform !== 'claude' && platform !== 'codex')) return '';
   if ((event === 'SessionStart' || event === 'UserPromptSubmit') && response.context) {
     return JSON.stringify({
       hookSpecificOutput: { hookEventName: event, additionalContext: response.context },
