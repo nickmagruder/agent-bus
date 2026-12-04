@@ -301,10 +301,10 @@ function resolveExisting(p: string): string {
 export function isTooWideRoot(root: string, home: string = os.homedir()): boolean {
   const win = WINDOWS_DRIVE.test(root);
   const mod = win ? path.win32 : path.posix;
-  if (win ? !WINDOWS_DRIVE.test(home) : !mod.isAbsolute(home)) return false;
   const fold = (p: string): string => mod.resolve(win ? p.toLowerCase() : p);
   const resolvedRoot = fold(root);
   if (mod.dirname(resolvedRoot) === resolvedRoot) return true;
+  if (win ? !WINDOWS_DRIVE.test(home) : !mod.isAbsolute(home)) return false;
   const fromRoot = mod.relative(resolvedRoot, fold(home));
   return !fromRoot.startsWith('..') && !mod.isAbsolute(fromRoot);
 }

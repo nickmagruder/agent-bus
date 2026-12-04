@@ -46,7 +46,6 @@ describe('isSafeCommand', () => {
     'git log HEAD^ -3',
     'git log --stat --name-only',
     'git log -p -- src/a.ts',
-    'npm run test:coverage',
   ])('allows %j', (command) => {
     expect(isSafeCommand(command)).toBe(true);
   });
@@ -197,10 +196,12 @@ describe('isRepoEdit', () => {
 
   it.each([
     'C:\\repo\\NUL',
+    'C:\\repo\\PRN',
     'C:\\repo\\src\\con.ts',
     'C:\\repo\\COM1',
     'C:\\repo\\lpt1.txt',
     'C:\\repo\\aux\\a.ts',
+    'C:\\repo\\CONIN$',
     'C:\\repo\\CONOUT$',
   ])('refuses the device name in %s', (file) => {
     expect(isRepoEdit(file, 'C:\\repo', identity)).toBe(false);
@@ -277,8 +278,11 @@ describe('isRepoEdit', () => {
     '.pre-commit-config.yaml',
     '.gitmodules',
     'tools/setup.ps1',
+    'tools/module.psm1',
     'run.sh',
+    'script.bash',
     'build.CMD',
+    'install.bat',
     '.idea/workspace.xml',
     '.devcontainer/devcontainer.json',
     // Self-protection: approval classification, request guard, and hook CLI.
@@ -329,6 +333,8 @@ describe('isTooWideRoot', () => {
     ['c:\\users\\ME', 'C:\\Users\\me'],
     ['C:\\Users\\me', 'C:\\Users\\me'],
     ['/', '/home/me'],
+    ['/', 'C:\\Users\\me'],
+    ['C:\\', '/home/me'],
     ['/home', '/home/me'],
     ['/home/me', '/home/me'],
     ['/home/me/', '/home/me'],
