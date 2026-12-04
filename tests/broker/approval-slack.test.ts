@@ -2,9 +2,16 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Approvals, approvalMessage } from '../../src/broker/approvals.ts';
+import type { App } from '@slack/bolt';
+import {
+  APPROVAL_REPLIES,
+  APPROVAL_WAIT,
+  Approvals,
+  approvalMessage,
+} from '../../src/broker/approvals.ts';
 import { silentLogger } from '../../src/broker/log.ts';
 import { startBroker, type Broker } from '../../src/broker/main.ts';
+import { registerApprovalActions, toApprovalClick } from '../../src/broker/slack/inbound.ts';
 import { APPROVAL, LIMITS, type HookInput } from '../../src/broker/service.ts';
 import { Store, type ApprovalRecord, type SessionRecord } from '../../src/broker/store.ts';
 import type { Platform } from '../../src/shared/platform.ts';
@@ -243,6 +250,123 @@ describe('approval DMs in Slack', () => {
     await settle(broker);
     expect(slack.updates.at(-1)?.text).toContain('Expired: answer in the app');
   });
+
+  describe('clicks', () => {
+    /** An approval whose DM went out, with a hook listening unless `listening` is false. */
+    async function sent(fields: Partial<HookInput> = {}, listening = true) {
+      const broker = await start();
+      const { approvalId, session } = broker.service.hook('claude', permission(fields));
+      await flush(broker);
+      const id = approvalId ?? '';
+      const controller = new AbortController();
+      const wait = listening ? broker.approvals.wait(id, 'claude', controller.signal) : undefined;
+      return { broker, id, session, wait, controller };
+    }
+
+    const refusals = (broker: Broker) =>
+      (
+        broker.store.db
+          .prepare("SELECT data FROM events WHERE kind = 'approval.refused'")
+          .all() as { data: string }[]
+      ).map((row) => JSON.parse(row.data) as Record<string, unknown>);
+
+    it('approve decides while a hook listens, and edits the DM', async () => {
+      const { broker, id, wait } = await sent();
+      expect(broker.approvals.decideByButton(id, 'approve', USER_ID)).toBe('approved');
+      expect(await wait).toBe('approved');
+      expect(broker.store.getApproval(id)).toMatchObject({ state: 'approved', reason: 'button' });
+      await settle(broker);
+      const edit = slack.updates.at(-1);
+      expect(edit?.ts).toBe(dms()[0]?.ts);
+      expect(edit?.text).toContain('Approved from Slack');
+      expect(actionIds(edit?.blocks)).toEqual([]);
+    });
+
+    it('deny decides, on either tier', async () => {
+      const approvable = await sent();
+      expect(approvable.broker.approvals.decideByButton(approvable.id, 'deny', USER_ID)).toBe(
+        'denied',
+      );
+      expect(await approvable.wait).toBe('denied');
+      await settle(approvable.broker);
+      expect(slack.updates.at(-1)?.text).toContain('Denied from Slack');
+
+      const denyOnly = await sent({ appSessionId: 'app-2', toolSummary: 'git push' });
+      expect(denyOnly.broker.approvals.decideByButton(denyOnly.id, 'deny', USER_ID)).toBe('denied');
+      expect(await denyOnly.wait).toBe('denied');
+    });
+
+    it('refuses approve on deny_only, leaving it waiting', async () => {
+      const { broker, id } = await sent({ toolSummary: 'git push' });
+      expect(broker.approvals.decideByButton(id, 'approve', USER_ID)).toBe('not_approvable');
+      expect(broker.store.getApproval(id)?.state).toBe('waiting');
+    });
+
+    it('a click with no hook listening closes it as expired', async () => {
+      const { broker, id, wait, controller } = await sent();
+      controller.abort();
+      expect(await wait).toBe('waiting');
+      now += APPROVAL_WAIT.liveMs + 1000;
+      expect(broker.approvals.decideByButton(id, 'approve', USER_ID)).toBe('no_hook');
+      expect(broker.store.getApproval(id)).toMatchObject({ state: 'expired', reason: 'no_hook' });
+      await settle(broker);
+      expect(slack.updates.at(-1)?.text).toContain('The app stopped waiting');
+      expect(broker.store.countEvents({ kind: 'approval.approved', since: new Date(0) })).toBe(0);
+    });
+
+    it('a click just after a round ended still decides', async () => {
+      const { broker, id, wait, controller } = await sent();
+      controller.abort();
+      await wait;
+      now += APPROVAL_WAIT.liveMs - 1000;
+      expect(broker.approvals.decideByButton(id, 'deny', USER_ID)).toBe('denied');
+    });
+
+    it('ignores clicks from another user, auditing them without text', async () => {
+      const { broker, id, session } = await sent();
+      expect(broker.approvals.decideByButton(id, 'approve', 'U999OTHER')).toBe('not_you');
+      expect(broker.store.getApproval(id)?.state).toBe('waiting');
+      expect(refusals(broker)).toEqual([
+        { reason: 'not_human', user: 'U999OTHER', approvalId: id },
+      ]);
+      const row = broker.store.db
+        .prepare("SELECT session_id FROM events WHERE kind = 'approval.refused'")
+        .get() as { session_id: string };
+      expect(row.session_id).toBe(session);
+    });
+
+    it('another user learns nothing about an ID, and long IDs are cut in the audit', async () => {
+      const broker = await start();
+      const long = `ap-${'f'.repeat(200)}`;
+      expect(broker.approvals.decideByButton(long, 'approve', `U${'9'.repeat(100)}`)).toBe(
+        'not_you',
+      );
+      const [refusal] = refusals(broker);
+      expect(String(refusal?.approvalId)).toHaveLength(20);
+      expect(String(refusal?.user)).toHaveLength(40);
+    });
+
+    it('a click on a closed approval is too late', async () => {
+      const { broker, id } = await sent();
+      broker.service.hook('claude', { event: 'Stop', appSessionId: 'app-1' });
+      await settle(broker);
+      expect(slack.updates.at(-1)?.text).toContain('Answered in the app');
+      expect(broker.approvals.decideByButton(id, 'approve', USER_ID)).toBe('closed');
+      expect(broker.store.getApproval(id)).toMatchObject({ state: 'cancelled', reason: 'Stop' });
+    });
+
+    it('a click past the deadline, before the tick, expires it instead', async () => {
+      const { broker, id } = await sent();
+      now = T0 + APPROVAL.graceMs + APPROVAL_WAIT.afterGraceMs;
+      expect(broker.approvals.decideByButton(id, 'approve', USER_ID)).toBe('closed');
+      expect(broker.store.getApproval(id)).toMatchObject({ state: 'expired', reason: 'deadline' });
+    });
+
+    it('a click on an unknown approval', async () => {
+      const broker = await start();
+      expect(broker.approvals.decideByButton('ap-000000000000', 'deny', USER_ID)).toBe('unknown');
+    });
+  });
 });
 
 describe('approvalMessage', () => {
@@ -370,5 +494,115 @@ describe('approval DM edits without the queue running', () => {
       'agentbus_approval_deny',
     ]);
     expect(edits).toEqual([]);
+  });
+});
+
+describe('approval buttons in Slack', () => {
+  const body = { user: { id: USER_ID } };
+  const button = (fields: Record<string, unknown> = {}) => ({
+    type: 'button',
+    action_id: 'agentbus_approval_approve',
+    block_id: 'ap-0123456789ab',
+    ...fields,
+  });
+
+  it('toApprovalClick parses only approval buttons', () => {
+    expect(toApprovalClick(body, button())).toEqual({
+      approvalId: 'ap-0123456789ab',
+      choice: 'approve',
+      userId: USER_ID,
+    });
+    expect(toApprovalClick(body, button({ action_id: 'agentbus_approval_deny' }))?.choice).toBe(
+      'deny',
+    );
+    expect(toApprovalClick(body, button({ action_id: 'agentbus_answer_1' }))).toBeUndefined();
+    expect(toApprovalClick(body, button({ action_id: 'agentbus_approval_maybe' }))).toBeUndefined();
+    expect(toApprovalClick(body, button({ block_id: undefined }))).toBeUndefined();
+    expect(toApprovalClick(body, button({ type: 'static_select' }))).toBeUndefined();
+    expect(toApprovalClick({}, button())).toBeUndefined();
+    expect(toApprovalClick(body, null)).toBeUndefined();
+  });
+
+  type Handler = (args: {
+    ack: () => Promise<void>;
+    body: unknown;
+    action: unknown;
+    respond: (message: unknown) => Promise<void>;
+  }) => Promise<void>;
+
+  function register(decide: Approvals['decideByButton']) {
+    let handler: Handler | undefined;
+    const app = {
+      action: (_pattern: unknown, registered: Handler) => {
+        handler = registered;
+      },
+    } as unknown as App;
+    const log = vi.fn();
+    registerApprovalActions(app, { decideByButton: decide } as Approvals, log);
+    const click = async (action: unknown) => {
+      const calls: string[] = [];
+      const replies: unknown[] = [];
+      await handler?.({
+        ack: async () => {
+          calls.push('ack');
+        },
+        body,
+        action,
+        respond: async (message) => {
+          calls.push('respond');
+          replies.push(message);
+        },
+      });
+      return { calls, replies };
+    };
+    return { click, log };
+  }
+
+  it('acks, then decides; a decision gets no reply', async () => {
+    const decide = vi.fn<Approvals['decideByButton']>(() => 'approved');
+    const { click, log } = register(decide);
+    const { calls, replies } = await click(button());
+    expect(calls).toEqual(['ack']);
+    expect(replies).toEqual([]);
+    expect(decide).toHaveBeenCalledWith('ap-0123456789ab', 'approve', USER_ID);
+    expect(log).toHaveBeenCalledWith('info', 'approval approved by button', {
+      approval: 'ap-0123456789ab',
+    });
+  });
+
+  it.each(['closed', 'not_approvable', 'no_hook', 'unknown'] as const)(
+    'answers %s with an ephemeral reply',
+    async (outcome) => {
+      const { click } = register(() => outcome);
+      const { calls, replies } = await click(button());
+      expect(calls).toEqual(['ack', 'respond']);
+      expect(replies).toEqual([
+        { response_type: 'ephemeral', replace_original: false, text: APPROVAL_REPLIES[outcome] },
+      ]);
+    },
+  );
+
+  it('says nothing to another user', async () => {
+    const { click } = register(() => 'not_you');
+    expect((await click(button())).replies).toEqual([]);
+  });
+
+  it('ignores a payload that is not an approval click', async () => {
+    const decide = vi.fn<Approvals['decideByButton']>();
+    const { click } = register(decide);
+    expect((await click(button({ action_id: 'agentbus_answer_0' }))).calls).toEqual(['ack']);
+    expect(decide).not.toHaveBeenCalled();
+  });
+
+  it('a failure is logged and answered, never thrown', async () => {
+    const { click, log } = register(() => {
+      throw new Error('disk full');
+    });
+    const { calls, replies } = await click(button());
+    expect(calls).toEqual(['ack', 'respond']);
+    expect(JSON.stringify(replies)).toContain('nothing was decided');
+    expect(log).toHaveBeenCalledWith('error', 'Slack approval button handling failed', {
+      error: 'disk full',
+    });
   });
 });

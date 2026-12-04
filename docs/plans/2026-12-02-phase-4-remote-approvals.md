@@ -255,7 +255,7 @@ git commit -m "Track approvals for held permission prompts"
 
 ### Task 4: Approval DMs and buttons in Slack
 
-Built in two PRs: the DM, its caps and its edits first (4a), then the clicks (4b: `decideByButton`, `APPROVAL_REPLIES`, `toApprovalClick`, `registerApprovalActions`). As built, `approvalMessage` also takes the session (for the DM's header) and `post` takes the approval record; the click handler checks `deadlineAt` itself, since the tick can lag by up to 10 s (review of #150).
+Built in two PRs: the DM, its caps and its edits first (4a), then the clicks (4b: `decideByButton`, `APPROVAL_REPLIES`, `toApprovalClick`, `registerApprovalActions`). As built, `approvalMessage` also takes the session (for the DM's header) and `post` takes the approval record; the click handler checks `deadlineAt` itself, since the tick can lag by up to 10 s (review of #150). `decideByButton` refuses another user's click before looking the approval up (as the task buttons do), so a stranger learns nothing about an ID; the plan's order otherwise stands. Done in #153 and the clicks PR.
 
 **Files:**
 
@@ -279,7 +279,7 @@ Built in two PRs: the DM, its caps and its edits first (4a), then the clicks (4b
   - `toApprovalClick(body: unknown, action: unknown): { approvalId: string; choice: 'approve' | 'deny'; userId: string } | undefined`
   - `registerApprovalActions(app: App, approvals: Approvals, log: Logger): void`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Same broker setup as Task 3. "With a hook listening" means a `broker.approvals.wait(id, 'claude', signal)` is open.
 
@@ -297,21 +297,21 @@ Same broker setup as Task 3. "With a hook listening" means a `broker.approvals.w
 - `edits the DM on expiry`: `tick()` past the deadline → edit "Expired: answer in the app".
 - `toApprovalClick parses only approval buttons`: valid payload → parsed; `action_id` `agentbus_answer_1`, missing block ID, non-button → `undefined`.
 
-- [ ] **Step 2: Run them to verify they fail**
+- [x] **Step 2: Run them to verify they fail**
 
 Run: `npx vitest run tests/broker/approval-slack.test.ts`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `flushHeldPings` checks `store.approvalForPing(ping.id)`; when one is `waiting`, it calls `approvals.post(ping, session, this.approvalDmAllowed(session))` instead of `hookPing`, inside the same transaction that closes the held ping. The handler acks first, answers with an ephemeral reply from `APPROVAL_REPLIES` when there is one, and logs errors like `registerLeaseActions`.
 
-- [ ] **Step 4: Run them to verify they pass**
+- [x] **Step 4: Run them to verify they pass**
 
 Run: `npx vitest run tests/broker/approval-slack.test.ts tests/broker/approvals.test.ts tests/broker/held-pings.test.ts`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/broker/approvals.ts src/broker/service.ts src/broker/slack/inbound.ts src/broker/main.ts tests/broker/approval-slack.test.ts
