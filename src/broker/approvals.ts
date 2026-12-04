@@ -191,7 +191,7 @@ export class Approvals {
    * (`allowed` is false once they're reached: the approval then closes
    * `rate_limited` and no DM goes out), but isn't throttled: A8 bounds it to
    * one waiting approval per session. Call inside the transaction that
-   * closes the held ping.
+   * closes the held ping, and kick the post queue only after it commits.
    */
   post(
     approval: ApprovalRecord,
@@ -227,7 +227,6 @@ export class Approvals {
       });
       this.store.setApprovalPost(approval.id, post.id);
     });
-    this.slack.queue.kick();
     return 'sent';
   }
 

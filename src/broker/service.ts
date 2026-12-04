@@ -988,7 +988,18 @@ export class BusService {
         continue;
       }
       const action = this.store.transaction(() => {
-        const approval = this.approvals ? this.store.approvalForPing(ping.id) : undefined;
+        let approval = this.approvals ? this.store.approvalForPing(ping.id) : undefined;
+        // Past its deadline but not yet ticked (the tick lags up to 10 s, or
+        // the machine slept): expire it here, so no button goes out for an
+        // approval nobody can answer, and send the plain DM instead.
+        if (
+          this.approvals &&
+          approval?.state === 'waiting' &&
+          Date.parse(approval.deadlineAt) <= now.getTime()
+        ) {
+          this.approvals.close(approval.id, 'expired', 'deadline');
+          approval = undefined;
+        }
         const result =
           this.approvals && approval?.state === 'waiting'
             ? this.approvals.post(approval, ping, session, this.approvalDmAllowed(session))
@@ -1002,7 +1013,11 @@ export class BusService {
         });
         return result;
       });
-      if (action === 'sent') sent++;
+      if (action === 'sent') {
+        sent++;
+        // After the commit, so a DM whose flush rolled back is never sent.
+        this.queue.kick();
+      }
     }
     return sent;
   }

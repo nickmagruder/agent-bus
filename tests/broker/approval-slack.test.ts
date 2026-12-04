@@ -1,12 +1,12 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { approvalMessage } from '../../src/broker/approvals.ts';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Approvals, approvalMessage } from '../../src/broker/approvals.ts';
 import { silentLogger } from '../../src/broker/log.ts';
 import { startBroker, type Broker } from '../../src/broker/main.ts';
 import { APPROVAL, LIMITS, type HookInput } from '../../src/broker/service.ts';
-import type { ApprovalRecord, SessionRecord } from '../../src/broker/store.ts';
+import { Store, type ApprovalRecord, type SessionRecord } from '../../src/broker/store.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { FakeSlack, TOKENS, USER_ID } from './fakes.ts';
 
@@ -143,22 +143,73 @@ describe('approval DMs in Slack', () => {
     expect(actionIds(edit?.blocks)).toEqual([]);
   });
 
-  it('an approval DM stops at the cap: no DM, the approval cancelled', async () => {
+  it.each([
+    ['the urgent cap', LIMITS.urgentPerSession, 'urgent'],
+    ['the overall cap', LIMITS.notifyPerSession, 'fyi'],
+  ] as const)(
+    'an approval DM stops at %s: no DM, the approval cancelled, audited',
+    async (_cap, count, urgency) => {
+      const broker = await start();
+      const { approvalId, session } = broker.service.hook('claude', permission());
+      for (let i = 0; i < count; i++) {
+        broker.store.appendEvent({
+          kind: 'notify',
+          platform: 'claude',
+          sessionId: session,
+          data: { urgency, route: 'digest' },
+        });
+      }
+      const waiting = broker.approvals.wait(
+        approvalId ?? '',
+        'claude',
+        new AbortController().signal,
+      );
+      expect(await flush(broker)).toBe(0);
+      expect(dms()).toEqual([]);
+      const approval = broker.store.getApproval(approvalId ?? '');
+      expect(approval).toMatchObject({ state: 'cancelled', reason: 'rate_limited', postId: null });
+      expect(await waiting).toBe('cancelled');
+      expect(broker.store.heldPing(approval?.heldPingId ?? -1)?.state).toBe('throttled');
+      const denied = broker.store.db
+        .prepare("SELECT data FROM events WHERE kind = 'denied' AND session_id = ?")
+        .all(session) as { data: string }[];
+      expect(denied.map((row) => JSON.parse(row.data) as unknown)).toEqual([
+        { action: 'approval', reason: 'rate_limited' },
+      ]);
+    },
+  );
+
+  it('an approval past its deadline but not yet ticked expires and posts the plain DM', async () => {
     const broker = await start();
-    const { approvalId, session } = broker.service.hook('claude', permission());
-    for (let i = 0; i < LIMITS.urgentPerSession; i++) {
-      broker.store.appendEvent({
-        kind: 'notify',
-        platform: 'claude',
-        sessionId: session,
-        data: { urgency: 'urgent', route: 'dm' },
-      });
-    }
-    expect(await flush(broker)).toBe(0);
+    const { approvalId } = broker.service.hook('claude', permission());
+    // Past the 11 min deadline, still under APPROVAL.staleMs.
+    now = T0 + APPROVAL.graceMs + 10 * 60_000 + 1000;
+    expect(now - T0).toBeLessThan(APPROVAL.staleMs);
+    broker.service.flushHeldPings();
+    await settle(broker);
+    expect(broker.store.getApproval(approvalId ?? '')).toMatchObject({
+      state: 'expired',
+      reason: 'deadline',
+      postId: null,
+    });
+    const [dm] = dms();
+    expect(dm?.text).toContain('Answer in the app.');
+    expect(actionIds(dm?.blocks)).toEqual([]);
+  });
+
+  it('a flush that rolls back sends no DM', async () => {
+    const broker = await start();
+    const { approvalId } = broker.service.hook('claude', permission());
+    now += APPROVAL.graceMs + 1000;
+    vi.spyOn(broker.store, 'closeHeldPing').mockImplementation(() => {
+      throw new Error('disk full');
+    });
+    expect(() => broker.service.flushHeldPings()).toThrow('disk full');
+    await settle(broker);
     expect(dms()).toEqual([]);
     expect(broker.store.getApproval(approvalId ?? '')).toMatchObject({
-      state: 'cancelled',
-      reason: 'rate_limited',
+      state: 'waiting',
+      postId: null,
     });
   });
 
@@ -234,5 +285,90 @@ describe('approvalMessage', () => {
     expect(approvalMessage(session, approval({ tier: 'deny_only' }), pingText).text).toMatch(
       /Approve in the app; you can deny here\.$/,
     );
+  });
+});
+
+describe('approval DM edits without the queue running', () => {
+  const sessionId = 'claude/x/0001';
+  let store: Store;
+  let approvals: Approvals;
+  let edits: unknown[];
+  let approvalId: string;
+  let postId: number;
+
+  beforeEach(() => {
+    store = new Store(':memory:', { now: () => new Date(T0) });
+    store.insertSession({
+      id: sessionId,
+      platform: 'claude',
+      project: 'x',
+      branch: null,
+      purpose: null,
+      channel: 'proj-x',
+    });
+    const ping = store.holdPing({
+      sessionId,
+      kind: 'permission',
+      text: ':lock: Run `git status`?\nAnswer in the app.',
+      dueAt: new Date(T0 + 60_000),
+    });
+    edits = [];
+    approvals = new Approvals({
+      store,
+      clock: () => new Date(T0),
+      enabled: new Set<Platform>(['claude']),
+      // Never sends: the DM stays queued.
+      queue: { kick: () => undefined },
+      humanUserId: USER_ID,
+      editor: { update: (...args) => edits.push(args) },
+    });
+    const session = store.getSession(sessionId);
+    if (!session) throw new Error('no session');
+    const approval = approvals.open(
+      session,
+      {
+        event: 'PermissionRequest',
+        appSessionId: 'a',
+        toolName: 'Bash',
+        toolSummary: 'git status',
+      },
+      ping.id,
+    );
+    if (!approval) throw new Error('no approval');
+    expect(approvals.post(approval, ping, session, true)).toBe('sent');
+    approvalId = approval.id;
+    postId = store.getApproval(approvalId)?.postId ?? -1;
+  });
+
+  afterEach(() => {
+    approvals.stop();
+    store.close();
+  });
+
+  it('a close rewrites the DM while it is still queued', async () => {
+    approvals.close(approvalId, 'denied', 'button');
+    await Promise.resolve();
+    const post = store.getPost(postId);
+    expect(post?.state).toBe('queued');
+    expect(post?.text).toContain('Denied from Slack');
+    expect(actionIds(post?.blocks)).toEqual([]);
+    expect(edits).toEqual([]);
+  });
+
+  it('a rolled-back close leaves the DM as it was', async () => {
+    const before = store.getPost(postId);
+    expect(() =>
+      store.transaction(() => {
+        approvals.close(approvalId, 'approved', 'button');
+        throw new Error('roll back');
+      }),
+    ).toThrow('roll back');
+    await Promise.resolve();
+    expect(store.getPost(postId)).toEqual(before);
+    expect(actionIds(before?.blocks)).toEqual([
+      'agentbus_approval_approve',
+      'agentbus_approval_deny',
+    ]);
+    expect(edits).toEqual([]);
   });
 });
