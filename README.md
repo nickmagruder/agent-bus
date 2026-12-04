@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.28.8 · [MIT license](LICENSE)
+**Version:** 0.28.9 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -466,6 +466,17 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.28.9 (2026-12-04)
+
+- **Stdio-to-HTTP MCP bridge for Antigravity**
+  ([#143](https://github.com/nickmagruder/agent-bus/issues/143), part of
+  [#138](https://github.com/nickmagruder/agent-bus/issues/138)): added
+  `src/cli/mcp-bridge.ts`, reading `AGENT_BUS_TOKEN_<PLATFORM>` and
+  `AGENT_BUS_PORT` from the environment to bridge stdio MCP clients to
+  `http://127.0.0.1:<port>/mcp` with clean stdin EOF shutdown, JSON-RPC
+  `-32000` request errors on failure, and token scrubbing across stdout and
+  stderr.
 
 ### 0.28.8 (2026-12-04)
 
