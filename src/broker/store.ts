@@ -279,12 +279,14 @@ export const MIGRATIONS: readonly string[] = [
   // v13: Phase 4 approvals waiting for a Slack answer. One per held approval
   // DM; a hook polls it until I click, the session moves on or the deadline
   // passes. Closed once (compare-and-swap on 'waiting'); reason says why.
+  // At most one per held ping (UNIQUE, which also indexes the lookup), and a
+  // row is closed exactly when it has a closed_at and a reason.
   `
   CREATE TABLE approvals (
     id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL REFERENCES sessions (id),
     platform TEXT NOT NULL,
-    held_ping_id INTEGER NOT NULL REFERENCES held_pings (id),
+    held_ping_id INTEGER NOT NULL UNIQUE REFERENCES held_pings (id),
     tier TEXT NOT NULL CHECK (tier IN ('approvable', 'deny_only')),
     state TEXT NOT NULL DEFAULT 'waiting'
       CHECK (state IN ('waiting', 'approved', 'denied', 'cancelled', 'expired')),
@@ -292,7 +294,9 @@ export const MIGRATIONS: readonly string[] = [
     post_id INTEGER REFERENCES outbox (id),
     created_at TEXT NOT NULL,
     deadline_at TEXT NOT NULL,
-    closed_at TEXT
+    closed_at TEXT,
+    CHECK ((state = 'waiting') = (closed_at IS NULL)),
+    CHECK ((state = 'waiting') = (reason IS NULL))
   );
   CREATE INDEX approvals_by_session ON approvals (session_id, state);
   CREATE INDEX approvals_due ON approvals (state, deadline_at);

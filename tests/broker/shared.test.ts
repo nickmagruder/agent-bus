@@ -115,6 +115,24 @@ describe('loadBrokerConfig', () => {
     expect(
       loadBrokerConfig({ ...validEnv, AGENT_BUS_REMOTE_APPROVALS: '' }).remoteApprovals,
     ).toEqual([]);
+    // Empty entries (stray commas) are skipped; a repeated name counts once.
+    expect(
+      loadBrokerConfig({ ...validEnv, AGENT_BUS_REMOTE_APPROVALS: 'claude,,codex,claude,' })
+        .remoteApprovals,
+    ).toEqual(['claude', 'codex']);
+  });
+
+  it('never echoes a rejected AGENT_BUS_REMOTE_APPROVALS value', () => {
+    const value = 'claude,copilot-xyz-7f3a';
+    expect(() => loadBrokerConfig({ ...validEnv, AGENT_BUS_REMOTE_APPROVALS: value })).toThrow(
+      'AGENT_BUS_REMOTE_APPROVALS',
+    );
+    try {
+      loadBrokerConfig({ ...validEnv, AGENT_BUS_REMOTE_APPROVALS: value });
+      expect.unreachable();
+    } catch (error) {
+      expect(String(error)).not.toContain('copilot-xyz-7f3a');
+    }
   });
 
   it.each(['copilot', 'claud', 'claude,copilot', 'Claude'])(

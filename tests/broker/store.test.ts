@@ -406,6 +406,66 @@ describe('approvals (Phase 4)', () => {
     expect(() => insert('deny_only', 'waiting')).not.toThrow();
   });
 
+  it('allows one approval per held ping', () => {
+    const store = approvalStore(() => new Date('2026-12-02T10:00:00Z'));
+    const first = newApproval(store, 'ap-1', new Date('2026-12-02T10:11:00Z'));
+    expect(() =>
+      store.createApproval({
+        id: 'ap-2',
+        sessionId: SESSION,
+        platform: 'claude',
+        heldPingId: first.heldPingId,
+        tier: 'approvable',
+        deadlineAt: new Date('2026-12-02T10:11:00Z'),
+      }),
+    ).toThrow(/UNIQUE/);
+    expect(store.approvalForPing(first.heldPingId)?.id).toBe('ap-1');
+    expect(store.getApproval('ap-2')).toBeUndefined();
+  });
+
+  it('ties closed_at and reason to the state', () => {
+    const store = approvalStore(() => new Date('2026-12-02T10:00:00Z'));
+    newApproval(store, 'ap-1', new Date('2026-12-02T10:11:00Z'));
+    const set = (sql: string) => () => store.db.prepare(sql).run();
+    expect(set("UPDATE approvals SET closed_at = '2026-12-02T10:01:00.000Z'")).toThrow(/CHECK/);
+    expect(set("UPDATE approvals SET reason = 'button'")).toThrow(/CHECK/);
+    expect(set("UPDATE approvals SET state = 'approved'")).toThrow(/CHECK/);
+    expect(set("UPDATE approvals SET state = 'approved', reason = 'button'")).toThrow(/CHECK/);
+    store.closeApproval('ap-1', 'approved', 'button');
+    expect(set("UPDATE approvals SET state = 'waiting'")).toThrow(/CHECK/);
+    expect(set('UPDATE approvals SET reason = NULL')).toThrow(/CHECK/);
+    expect(store.getApproval('ap-1')).toMatchObject({ state: 'approved', reason: 'button' });
+  });
+
+  it('refuses an approval for a session that does not exist', () => {
+    const store = approvalStore(() => new Date('2026-12-02T10:00:00Z'));
+    const ping = store.holdPing({
+      sessionId: SESSION,
+      kind: 'permission',
+      text: 'x',
+      dueAt: new Date('2026-12-02T10:01:00Z'),
+    });
+    expect(() =>
+      store.createApproval({
+        id: 'ap-x',
+        sessionId: 'claude/x/none',
+        platform: 'claude',
+        heldPingId: ping.id,
+        tier: 'approvable',
+        deadlineAt: new Date('2026-12-02T10:11:00Z'),
+      }),
+    ).toThrow(/FOREIGN KEY/);
+  });
+
+  it('refuses a DM post that does not exist', () => {
+    const store = approvalStore(() => new Date('2026-12-02T10:00:00Z'));
+    newApproval(store, 'ap-1', new Date('2026-12-02T10:11:00Z'));
+    expect(() => {
+      store.setApprovalPost('ap-1', 999);
+    }).toThrow(/FOREIGN KEY/);
+    expect(store.getApproval('ap-1')?.postId).toBeNull();
+  });
+
   it('refuses an approval for a held ping that does not exist', () => {
     const store = approvalStore(() => new Date('2026-12-02T10:00:00Z'));
     expect(() =>
