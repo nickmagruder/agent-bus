@@ -1,7 +1,8 @@
 # agent-bus
 
-> Local broker that connects Claude Code, Codex and GitHub Copilot sessions to
-> Slack (to reach me when human input is needed) and to each other.
+> Local broker that connects Claude Code, Codex, GitHub Copilot and Google
+> Antigravity sessions to Slack (to reach me when human input is needed) and to
+> each other.
 
 ## Shared standards (clankers)
 
@@ -97,7 +98,7 @@ into tracked files.
 - `src/broker/github.ts`: read-only GitHub client for the digest's merged PRs
 - `src/broker/questions.ts`: `ask_human` questions after they're asked (answers, reminder, expiry, outcomes, waiting)
 - `src/broker/http.ts`: `127.0.0.1` HTTP server (`/mcp`, `/hook`, `/approval`, `/health`) behind the guard
-- `src/cli/hook.ts`: hook command for Claude Code and Codex (always exits 0); a held `PermissionRequest` waits on `/approval` for my Slack answer
+- `src/cli/hook.ts`: hook command for Claude Code, Codex and Antigravity (always exits 0); a held `PermissionRequest` (Claude Code / Codex) waits on `/approval` for my Slack answer
 - `src/cli/hook-extract.ts`: picks fields from hook payloads, finds repo/branch, renders app output
 - `src/cli/mcp-bridge.ts`: local stdio-to-HTTP MCP bridge reading `AGENT_BUS_TOKEN_<PLATFORM>` from `process.env` (for Antigravity, AG3 / #143)
 - `src/broker/stop-hook.ts`: Stop-hook delivery of my replies and fixed task notices (take, then confirm or put back)
@@ -148,4 +149,4 @@ into tracked files.
 - `docs/phase-2.md`: Phase 2 plan (answering from Slack), decisions and checklist
 - `docs/phase-3.md`: Phase 3 plan (cross-platform tasks and handoffs), open decisions and work breakdown
 - `docs/phase-4.md`: Phase 4 spec (remote approvals from Slack): decisions, the approvable allowlist, build notes, live check
-- `docs/antigravity.md`: Google Antigravity integration spec, decisions (AG1–AG7), spike and live-check checklists (#138)
+- `docs/antigravity.md`: Google Antigravity integration spec, decisions (AG1–AG8), spike and live-check checklists (#138)

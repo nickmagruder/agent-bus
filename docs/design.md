@@ -1,11 +1,13 @@
 # agent-bus design
 
-Status (2026-12-04): Phases 0 to 3 complete (Phase 2 checked live on all
-three apps, #25; Phase 3's tasks, Slack approval and repo leases checked live
-across Claude Code, Codex and Copilot, #63). Phase 4 is built, off by
-default, and waits on its live check ([spec](phase-4.md), #133, #134). Each phase's plan,
-decisions and live results live in its own doc: [Phase 0](spikes/phase-0.md),
-[Phase 1](phase-1.md), [Phase 2](phase-2.md), [Phase 3](phase-3.md), [Phase 4](phase-4.md).
+Status (2026-12-04): Phases 0 to 3 complete (Phase 2 checked live on Claude
+Code, Codex and Copilot, #25; Phase 3's tasks, Slack approval and repo leases
+checked live across all three, #63). Google Antigravity support is complete
+and checked live ([spec](antigravity.md), #138, #146). Phase 4 is built, off
+by default, and waits on its live check ([spec](phase-4.md), #133, #134).
+Each phase's plan, decisions and live results live in its own doc:
+[Phase 0](spikes/phase-0.md), [Phase 1](phase-1.md), [Phase 2](phase-2.md),
+[Phase 3](phase-3.md), [Phase 4](phase-4.md), and [Antigravity](antigravity.md).
 
 This document is the overall design: goals, what the platforms allow, the
 architecture, safety rules and the phase roadmap. It started as a plan in my
@@ -13,7 +15,7 @@ private config repo and moved here when the repo went public.
 
 ## Goals
 
-Connect three coding-agent platforms to one Slack workspace so that:
+Connect four coding-agent platforms to one Slack workspace so that:
 
 1. **Agents can ask me for input.** A blocked session (a permission prompt, a
    question, a finished task waiting for review) pings me in Slack.
@@ -23,27 +25,29 @@ Connect three coding-agent platforms to one Slack workspace so that:
    work to a Codex session or ask a Copilot session something, and I can watch
    it all in Slack.
 
-Platforms, all used through their **desktop apps** today:
+Platforms:
 
-| Platform       | Surface now                  | Later                 |
-| -------------- | ---------------------------- | --------------------- |
-| Claude Code    | Claude desktop app, Code tab | CLI / headless agents |
-| OpenAI Codex   | Codex desktop app            | Codex CLI             |
-| GitHub Copilot | GitHub Copilot desktop app   | Copilot CLI           |
+| Platform           | Surface now                   | Later                 |
+| ------------------ | ----------------------------- | --------------------- |
+| Claude Code        | Claude desktop app, Code tab  | CLI / headless agents |
+| OpenAI Codex       | Codex desktop app             | Codex CLI             |
+| GitHub Copilot     | GitHub Copilot desktop app    | Copilot CLI           |
+| Google Antigravity | Antigravity 2.0 App, CLI, IDE | Same shared config    |
 
 ## What each platform can do
 
 The design is limited by the weakest platform. Verified in the
-[Phase 0 spikes](spikes/phase-0.md):
+[Phase 0 spikes](spikes/phase-0.md) and the
+[Antigravity spike](antigravity.md):
 
-| Capability                                | Claude Code (desktop)                                               | Codex (desktop)                                                                | Copilot (desktop)                                |
-| ----------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------ |
-| **MCP servers**                           | Yes (user or project config)                                        | Yes, from user config only (`~/.codex/config.toml`)                            | Yes (Customize › MCP)                            |
-| **MCP tool-call timeout**                 | 300 s; progress notifications keep a call alive                     | 300 s                                                                          | 180 s                                            |
-| **Lifecycle hooks**                       | Yes: `SessionStart`, `PermissionRequest`, `Notification`, `Stop`, … | Yes: `SessionStart`, `PermissionRequest`, `Stop`, … (trusted once in Settings) | Not in the desktop app                           |
-| **Push a message into a running session** | Channels exist for the CLI only, not the desktop app                | Not documented                                                                 | Not documented                                   |
-| **Native agent-to-agent**                 | Cross-session messaging, agent teams (Claude only)                  | Parallel cloud tasks (no messaging)                                            | Agent HQ runs several vendors on one GitHub task |
-| **Shared instructions file**              | `CLAUDE.md` (imports `AGENTS.md`)                                   | `AGENTS.md`                                                                    | `AGENTS.md` / Copilot instructions               |
+| Capability                                | Claude Code (desktop)                                               | Codex (desktop)                                                                | Copilot (desktop)                                | Google Antigravity (App / CLI / IDE)                                                                    |
+| ----------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| **MCP servers**                           | Yes (user or project config)                                        | Yes, from user config only (`~/.codex/config.toml`)                            | Yes (Customize › MCP)                            | Yes (`~/.gemini/config/mcp_config.json`; `stdio` bridge needed because `${VAR}` isn't expanded in HTTP) |
+| **MCP tool-call timeout**                 | 300 s; progress notifications keep a call alive                     | 300 s                                                                          | 180 s                                            | 180 s default; `timeoutSeconds: 600` + progress notifications hold cleanly past 180 s                   |
+| **Lifecycle hooks**                       | Yes: `SessionStart`, `PermissionRequest`, `Notification`, `Stop`, … | Yes: `SessionStart`, `PermissionRequest`, `Stop`, … (trusted once in Settings) | Not in the desktop app                           | Yes: `SessionStart`, `PreInvocation`, `Stop`, … (no `PermissionRequest` or `SessionEnd`)                |
+| **Push a message into a running session** | Channels exist for the CLI only, not the desktop app                | Not documented                                                                 | Not documented                                   | Not documented                                                                                          |
+| **Native agent-to-agent**                 | Cross-session messaging, agent teams (Claude only)                  | Parallel cloud tasks (no messaging)                                            | Agent HQ runs several vendors on one GitHub task | Subagents (`invoke_subagent`) and `/swarm` within Antigravity                                           |
+| **Shared instructions file**              | `CLAUDE.md` (imports `AGENTS.md`)                                   | `AGENTS.md`                                                                    | `AGENTS.md` / Copilot instructions               | `AGENTS.md` / `~/.gemini/config/` rules                                                                 |
 
 **Consequences:**
 
@@ -52,14 +56,15 @@ The design is limited by the weakest platform. Verified in the
 - **Inbound (Slack → agent) can't be pushed into any desktop app today.** Three
   substitutes, in order of preference:
   1. **Blocking tool call:** `ask_human` / `wait_for_reply` hold until I answer
-     (or return `pending` before the app's tool timeout). Works on all three.
+     (or return `pending` before the app's tool timeout). Works on all four.
   2. **Stop-hook inbox check:** when a session is about to stop, its `Stop`
      hook asks the broker for unread messages and, if there are any, hands
-     them to the agent as the reason to keep going (Claude Code, Codex;
-     Phase 2).
+     them to the agent as the reason to keep going (Claude Code, Codex and
+     Antigravity).
   3. **Inbox polling:** the agent calls `check_inbox` at natural checkpoints.
      Works everywhere, least reliable.
-- **Remote approvals** would use the `PermissionRequest` hook: post
+- **Remote approvals** use the `PermissionRequest` hook (Claude Code and Codex
+  only; Copilot and Antigravity have no `PermissionRequest` hook): post
   Approve/Deny, wait a few minutes, return allow/deny, else fall back to the
   in-app prompt. That's Phase 4 (built; off unless `AGENT_BUS_REMOTE_APPROVALS`
   is set); otherwise hooks only notify.
@@ -71,20 +76,20 @@ The design is limited by the weakest platform. Verified in the
 
 ```text
  Slack                                         this PC
-┌──────────────────────┐  Socket Mode  ┌───────────────────────────────┐
-│ #agents  #proj-*     │◄─────────────►│ agent-bus broker (1 process)  │
-│ DM: me ↔ bot         │  (outbound    │  - the only Slack connection  │
-└──────────────────────┘   WebSocket,  │  - MCP server on              │
-                           no public   │    http://127.0.0.1:47823/mcp │
-                           URL)        │  - hook endpoint /hook        │
-                                       │  - sessions, inboxes,         │
-                                       │    questions, audit (SQLite)  │
-                                       └──▲──────────▲──────────▲──────┘
-                              MCP + hooks │ MCP+hooks│      MCP │
-                                ┌─────────┴─┐ ┌──────┴────┐ ┌───┴─────────┐
-                                │Claude Code│ │  Codex    │ │  Copilot    │
-                                │ desktop   │ │  desktop  │ │  desktop    │
-                                └───────────┘ └───────────┘ └─────────────┘
+┌──────────────────────┐  Socket Mode  ┌─────────────────────────────────────────┐
+│ #agents  #proj-*     │◄─────────────►│ agent-bus broker (1 process)            │
+│ DM: me ↔ bot         │  (outbound    │  - the only Slack connection            │
+└──────────────────────┘   WebSocket,  │  - MCP server on                        │
+                           no public   │    http://127.0.0.1:47823/mcp           │
+                           URL)        │  - hook endpoints /hook, /approval      │
+                                       │  - sessions, inboxes,                   │
+                                       │    questions, audit (SQLite)            │
+                                       └──▲──────────▲──────────▲──────────▲─────┘
+                              MCP + hooks │ MCP+hooks│      MCP │stdio+hook│
+                                ┌─────────┴─┐ ┌──────┴────┐ ┌───┴─────┐ ┌──┴──────────┐
+                                │Claude Code│ │  Codex    │ │ Copilot │ │ Antigravity │
+                                │ desktop   │ │  desktop  │ │ desktop │ │App/CLI/IDE  │
+                                └───────────┘ └───────────┘ └─────────┘ └─────────────┘
 ```
 
 Key choices:
@@ -93,14 +98,16 @@ Key choices:
   connections per app and sends each event to _any_ of them, so per-session
   connections would misroute replies.
 - **The broker is a local HTTP MCP server** (stateless streamable HTTP on
-  `127.0.0.1`). All three apps support HTTP MCP, so each points at one URL: no
-  per-platform shim, no per-session process.
+  `127.0.0.1`). Claude Code, Codex and Copilot point directly at one URL;
+  Antigravity connects through the thin `stdio`-to-HTTP bridge
+  `src/cli/mcp-bridge.ts` because its `mcp_config.json` does not expand
+  `${VAR}` in HTTP headers (AG3).
 - **Hooks call a tiny CLI** (`src/cli/hook.ts <platform>`) that forwards a
   few fields of the hook payload to the broker and always exits 0, so a
   stopped broker never blocks an agent.
 - **Session identity** is `platform/project/xxxx` (for example
-  `codex/esri-exporter/3f2a`). The `SessionStart` hook mints it on Claude Code
-  and Codex; Copilot's agent calls `register`.
+  `codex/esri-exporter/3f2a`). The `SessionStart` hook mints it on Claude Code,
+  Codex and Antigravity; Copilot's agent calls `register`.
 - **SQLite with idempotent writes** (`node:sqlite`), not a workflow engine:
   waits last minutes to hours on one PC, but pending questions, the post queue
   and reminders must survive a restart.
@@ -139,10 +146,10 @@ Enforced in the broker, not left to agent instructions:
   its own token and the broker stamps the sender; an agent can't claim to be
   me or another platform's agent. Within one platform, sessions are told
   apart by a per-session key, required by Phase 3 tools first (#65, #66).
-- **Trust labels travel in the structured result.** Codex and VS Code
-  Copilot show the model only `structuredContent` when it's present, so who
-  a message is from (`from`, `trust`) lives there, not only in the text
-  (#64).
+- **Trust labels travel in both text and the structured result.** Codex and
+  VS Code Copilot show the model only `structuredContent` when it's present
+  (#64), whereas Antigravity shows only `content` text (AG3/spike), so who a
+  message is from (`from`, `trust`) lives in both.
 - **Sender gating:** only my Slack user ID can answer, send to a session or
   press buttons. Everything else is dropped and audited (without its text).
 - **Hooks don't decide, except on my answer.** Since Phase 4, with remote
@@ -182,7 +189,7 @@ Enforced in the broker, not left to agent instructions:
 
 | Topic                | Decision                                                                                                                                               |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Primary surface      | Desktop apps for all three platforms; CLI agents later (Phase 5)                                                                                       |
+| Primary surface      | Desktop apps for Claude Code, Codex and Copilot (CLI later in Phase 5), plus Antigravity App/CLI/IDE sharing one config                                |
 | Build vs adopt       | Build from scratch. Existing buses (Marcus, agmsg, Coral, Agent Room) were references only                                                             |
 | Approvals from Slack | Tiered: buttons only for lower-risk actions; pushes, deletes and outward-facing actions are approvable only in the app; unanswered approvals fall back |
 | Agent-to-agent scope | Fire-and-forget structured handoffs first; agents blocking on each other only if missed                                                                |
@@ -196,6 +203,10 @@ Enforced in the broker, not left to agent instructions:
 - **Copilot desktop has no hooks**, so no automatic pings for it; it still
   works through the MCP tools its agent calls. Its session IDs aren't stable
   across restarts, so Phase 3 gives it tasks only as a project pool.
+- **Antigravity has no `PermissionRequest` or `SessionEnd` hooks**, so it stays
+  out of Phase 4 remote approvals (`notify_human` / `ask_human` handle
+  blocked prompts) and repo leases lapse after 2 hours idle or on
+  `release_lease`.
 - **Blocking tools vs timeouts:** `ask_human` returns `pending` well before
   each app's tool timeout.
 - **Prompt injection across agents:** guardrails in prompts alone leave most
