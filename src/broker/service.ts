@@ -210,6 +210,8 @@ export interface HookInput {
   toolAction?: string | undefined;
   lastMessage?: string | undefined;
   stopHookActive?: boolean | undefined;
+  /** Antigravity PreInvocation turn step counter (0 on first call of a user turn). */
+  invocationNum?: number | undefined;
 }
 
 export type HookAction =
@@ -372,7 +374,7 @@ export function isReadOnlyToolPrompt(input: HookInput): boolean {
 export interface HookResult {
   session: string;
   action: HookAction;
-  /** Text for the app to add to the model's context (SessionStart, UserPromptSubmit). */
+  /** Text for the app to add to the model's context (SessionStart, UserPromptSubmit, PreInvocation). */
   context?: string;
   /** Why the agent must keep going (Stop, action `blocked`): my replies, labelled as mine. */
   reason?: string;
@@ -401,11 +403,15 @@ export interface StopOffers {
   putBack(session: SessionRecord, reason: string): void;
 }
 
-/** Hook events that end or begin a turn (see lastStopBlocked). */
+/**
+ * Hook events that end or begin a turn (see lastStopBlocked). Never includes
+ * `PreInvocation`: a `PreInvocation` inside a continued turn must not undo an
+ * open `Stop` offer before the next `Stop` confirms it (AG6).
+ */
 const TURN_EVENTS = ['Stop', 'UserPromptSubmit', 'SessionStart'] as const;
 
-/** Platforms whose Stop hooks run and honour `decision: block` (Phase 0). */
-const STOP_BLOCK_PLATFORMS: ReadonlySet<Platform> = new Set(['claude', 'codex']);
+/** Platforms whose Stop hooks run and honour `decision: block` / `continue` (Phase 0, AG6). */
+const STOP_BLOCK_PLATFORMS: ReadonlySet<Platform> = new Set(['claude', 'codex', 'antigravity']);
 
 /** Platforms whose hooks run and print added context (Copilot's desktop hooks don't run). */
 const CONTEXT_PLATFORMS: ReadonlySet<Platform> = STOP_BLOCK_PLATFORMS;
@@ -688,7 +694,13 @@ export class BusService {
           this.leases?.atSessionStart(session),
         );
         break;
-      case 'UserPromptSubmit': {
+      case 'UserPromptSubmit':
+      case 'PreInvocation': {
+        // Antigravity fires PreInvocation before every model call in a turn;
+        // only invocation 0 runs before the model acts, so any other or missing
+        // invocationNum fails closed to avoid rotating an active key mid-turn
+        // or consuming lease notices mid-turn (AG5).
+        if (input.event === 'PreInvocation' && input.invocationNum !== 0) break;
         // The sign-in race: SessionStart ran before the broker was up, so the
         // agent never got its bus ID. Hand it over on the first prompt instead.
         const id = this.contextDelivered(session)
@@ -778,8 +790,8 @@ export class BusService {
 
   /**
    * Records that a hook response carrying the bus ID was written to the hook
-   * (Claude Code and Codex print it as added context). Called by the HTTP
-   * layer on the response's 'finish', with how long the request took.
+   * (Claude Code, Codex and Antigravity print it as added context). Called by
+   * the HTTP layer on the response's 'finish', with how long the request took.
    * Written isn't read: the hook may already have timed out. So only a fast
    * response counts as delivered; a slow one counts towards the re-send cap.
    */

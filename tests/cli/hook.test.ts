@@ -247,24 +247,29 @@ describe('runHook against the broker', () => {
     expect(called).toBe(false);
   });
 
-  it('skips calling the broker on Antigravity PreInvocation when invocationNum > 0', async () => {
+  it('skips calling the broker on Antigravity PreInvocation when invocationNum !== 0', async () => {
     let called = false;
-    const midTurn = await runHook({
-      argv: ['antigravity'],
-      stdin: JSON.stringify({
-        hookEventName: 'PreInvocation',
-        conversationId: 'conv-pre',
-        rootConversationId: 'conv-pre',
-        invocationNum: 1,
-      }),
-      env: { AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity, AGENT_BUS_PORT: String(broker.port) },
-      cwd: repoRoot,
-      fetch: (async () => {
-        called = true;
-        return new Response('{}');
-      }) as typeof fetch,
-    });
-    expect(midTurn).toEqual({ stdout: '' });
+    for (const extra of [{ invocationNum: 1 }, {}]) {
+      const skipped = await runHook({
+        argv: ['antigravity'],
+        stdin: JSON.stringify({
+          hookEventName: 'PreInvocation',
+          conversationId: 'conv-pre',
+          rootConversationId: 'conv-pre',
+          ...extra,
+        }),
+        env: {
+          AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity,
+          AGENT_BUS_PORT: String(broker.port),
+        },
+        cwd: repoRoot,
+        fetch: (async () => {
+          called = true;
+          return new Response('{}');
+        }) as typeof fetch,
+      });
+      expect(skipped).toEqual({ stdout: '' });
+    }
     expect(called).toBe(false);
 
     // invocationNum === 0 still reaches the broker so Task 4 can recover missed SessionStart context.
@@ -292,6 +297,79 @@ describe('runHook against the broker', () => {
     });
     expect(firstTurn).toEqual({ stdout: '' });
     expect(firstCall).toBe(true);
+  });
+
+  it('Antigravity Stop hands my Slack reply via decision: continue once, then confirms on continued Stop (AG6)', async () => {
+    const agyEnv = {
+      AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity,
+      AGENT_BUS_PORT: String(broker.port),
+    };
+    const start = await runHook({
+      argv: ['antigravity'],
+      stdin: JSON.stringify({
+        hookEventName: 'SessionStart',
+        conversationId: 'agy-cli-1',
+        rootConversationId: 'agy-cli-1',
+        workspacePaths: [repoRoot],
+      }),
+      env: agyEnv,
+      cwd: repoRoot,
+    });
+    const parsedStart = JSON.parse(start.stdout) as {
+      injectSteps: { systemMessage: { systemMessage: string } }[];
+    };
+    const busId =
+      /antigravity\/agent-bus\/[0-9a-f]{4}/.exec(
+        parsedStart.injectSteps[0]?.systemMessage.systemMessage ?? '',
+      )?.[0] ?? '';
+    expect(busId).toMatch(/^antigravity\/agent-bus\/[0-9a-f]{4}$/);
+    const replyTs = '1700000150.000002';
+    broker.store.setThread(busId, 'C_AGY_STOP', '1700000150.000001');
+    broker.inbox.receive({
+      channel: 'C_AGY_STOP',
+      channelType: 'channel',
+      ts: replyTs,
+      threadTs: '1700000150.000001',
+      user: USER_ID,
+      text: 'check this',
+      hasFiles: false,
+    });
+
+    const stop1 = await runHook({
+      argv: ['antigravity'],
+      stdin: JSON.stringify({
+        hookEventName: 'Stop',
+        conversationId: 'agy-cli-1',
+        rootConversationId: 'agy-cli-1',
+        continuationActive: false,
+        executionNum: 0,
+      }),
+      env: agyEnv,
+      cwd: repoRoot,
+    });
+    expect(JSON.parse(stop1.stdout)).toMatchObject({
+      decision: 'continue',
+      reason: expect.stringContaining('check this') as unknown,
+    });
+    expect(broker.store.countUndelivered(busId)).toBe(0);
+    const confirmed = { channel: 'C_AGY_STOP', ts: replyTs, name: 'white_check_mark' };
+    expect(slack.reactions).not.toContainEqual(confirmed);
+
+    // Continued Stop (Antigravity keeps continuationActive: false and bumps executionNum: 1):
+    const stop2 = await runHook({
+      argv: ['antigravity'],
+      stdin: JSON.stringify({
+        hookEventName: 'Stop',
+        conversationId: 'agy-cli-1',
+        rootConversationId: 'agy-cli-1',
+        continuationActive: false,
+        executionNum: 1,
+      }),
+      env: agyEnv,
+      cwd: repoRoot,
+    });
+    expect(stop2).toEqual({ stdout: '' });
+    await expect.poll(() => slack.reactions).toContainEqual(confirmed);
   });
 
   it('UserPromptSubmit hands over the bus ID when SessionStart missed, then stays quiet', async () => {

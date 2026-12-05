@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.28.13 · [MIT license](LICENSE)
+**Version:** 0.28.14 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -468,6 +468,18 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.28.14 (2026-12-04)
+
+- **Antigravity broker hook routing and Stop delivery**
+  ([#145](https://github.com/nickmagruder/agent-bus/issues/145), part of
+  [#138](https://github.com/nickmagruder/agent-bus/issues/138)): Antigravity
+  sessions now receive their bus ID and key at startup (or on the first model
+  call of a turn when startup was missed or slow, without rotating keys
+  mid-turn), get one-shot broken-lease notices on the first model call of a
+  turn, and receive my Slack replies when they stop (capped per hour like
+  Claude Code and Codex). Updated `claim_lease`'s tool description to note
+  that Antigravity claims at startup.
 
 ### 0.28.13 (2026-12-04)
 

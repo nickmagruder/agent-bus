@@ -531,7 +531,7 @@ Confirmed required by Task 0 (2026-12-04): `mcp_config.json` sends `${AGENT_BUS_
   - `TURN_EVENTS` stays `['Stop', 'UserPromptSubmit', 'SessionStart']` (**never** includes `'PreInvocation'`, so a `PreInvocation` after a `Stop` block cannot undo `stop.offered` before the next `Stop` confirms it).
   - `hook` handles `'PreInvocation'`: Task 0 confirmed `invocationNum` starts at `0` on each user turn, increments on tool loops and `Stop` continuations, and resets to `0` on Turn 2. When `input.invocationNum !== undefined && input.invocationNum > 0` (mid-turn tool loop or `Stop` continuation after the model already acted), skips `issueKey` and `atPrompt` so the active session key is never rotated mid-turn. When `invocationNum === 0` (runs before the model executes, recovering both `> 2000 ms` `SessionStart` timeouts and safely replacing `1000–2000 ms` slow `SessionStart` keys before the first model call), runs the `UserPromptSubmit` context/lease logic and returns `action: 'ignored'` once confirmed delivered and no lease notice is pending. Also update `claim_lease` MCP tool description in `src/broker/mcp.ts` once Antigravity's `SessionStart` hook is wired.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
   In `tests/broker/hooks.test.ts`:
 
@@ -711,21 +711,21 @@ Confirmed required by Task 0 (2026-12-04): `mcp_config.json` sends `${AGENT_BUS_
   });
   ```
 
-- [ ] **Step 2: Run them to verify they fail**
+- [x] **Step 2: Run them to verify they fail**
 
   Run: `npx vitest run tests/broker/hooks.test.ts tests/broker/hook-delivery.test.ts tests/cli/hook.test.ts`
   Expected: FAIL (`STOP_BLOCK_PLATFORMS` / `PreInvocation` unhandled).
 
-- [ ] **Step 3: Implement broker routing in `src/broker/service.ts`**
+- [x] **Step 3: Implement broker routing in `src/broker/service.ts`**
 
   Add `'antigravity'` to `STOP_BLOCK_PLATFORMS`, handle `'PreInvocation'` in `hook()` without adding it to `TURN_EVENTS`, and guard against mid-turn key rotation using the Task 0 spike findings on `PreInvocation`.
 
-- [ ] **Step 4: Run them to verify they pass**
+- [x] **Step 4: Run them to verify they pass**
 
   Run: `npx vitest run tests/broker/hooks.test.ts tests/broker/hook-delivery.test.ts tests/cli/hook.test.ts`
   Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
   ```bash
   git add src/broker/service.ts tests/broker/hooks.test.ts tests/broker/hook-delivery.test.ts tests/cli/hook.test.ts

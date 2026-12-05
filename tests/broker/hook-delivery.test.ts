@@ -94,6 +94,7 @@ function postHook(
   event: string,
   appSessionId: string,
   extra: Record<string, unknown> = {},
+  token = TOKENS.claude,
 ): Promise<string | undefined> {
   return new Promise((resolve) => {
     const req = request(
@@ -104,7 +105,7 @@ function postHook(
         method: 'POST',
         headers: {
           host: `127.0.0.1:${http.port}`,
-          authorization: `Bearer ${TOKENS.claude}`,
+          authorization: `Bearer ${token}`,
           'content-type': 'application/json',
         },
       },
@@ -241,6 +242,25 @@ describe('/hook bus-ID delivery', () => {
     // One fast delivery is enough (two deliveries is below the slow cap of 3).
     expect(contextOf(await postHook('UserPromptSubmit', 'app-9'))).toBeUndefined();
   });
+
+  it('antigravity records SessionStart delivery and recovers on PreInvocation (invocationNum 0) when cut', async () => {
+    const hook = service.hook.bind(service);
+    service.hook = (platform, input, check, offers) => {
+      const result = hook(platform, input, check, offers);
+      lastResponse?.destroy();
+      return result;
+    };
+    expect(await postHook('SessionStart', 'agy-9', {}, TOKENS.antigravity)).toBeUndefined();
+    service.hook = hook;
+    expect(recorded()).toEqual({ n: 0 });
+    expect(
+      contextOf(await postHook('PreInvocation', 'agy-9', { invocationNum: 0 }, TOKENS.antigravity)),
+    ).toMatch(/^agent-bus: /);
+    await expect.poll(recorded).toEqual({ n: 1 });
+    expect(
+      contextOf(await postHook('PreInvocation', 'agy-9', { invocationNum: 0 }, TOKENS.antigravity)),
+    ).toBeUndefined();
+  });
 });
 
 const delivered = { channel: CHANNEL, ts: REPLY_TS, name: REACTION.delivered };
@@ -318,5 +338,97 @@ describe('/hook Stop delivery', () => {
     await postStop();
     await expect.poll(() => check).toBeUndefined();
     expect(store.countUndelivered(session)).toBe(1);
+  });
+
+  it('antigravity Stop blocks with unread replies, survives PreInvocation, and confirms on stopHookActive (AG6)', async () => {
+    const startBody = JSON.parse(
+      (await postHook('SessionStart', 'agy-stop', { project: 'agent-bus' }, TOKENS.antigravity)) ??
+        '{}',
+    ) as { session: string };
+    const session = startBody.session;
+    await expect
+      .poll(() =>
+        store.db
+          .prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'hook.context_delivered'")
+          .get(),
+      )
+      .toEqual({ n: 1 });
+
+    store.setThread(session, CHANNEL, ROOT_TS);
+    inbox.receive({
+      channel: CHANNEL,
+      channelType: 'channel',
+      ts: REPLY_TS,
+      threadTs: ROOT_TS,
+      user: USER_ID,
+      text: 'please add a test',
+      hasFiles: false,
+    });
+
+    const stop1 = JSON.parse(
+      (await postHook('Stop', 'agy-stop', { stopHookActive: false }, TOKENS.antigravity)) ?? '{}',
+    ) as { action: string; reason?: string };
+    expect(stop1.action).toBe('blocked');
+    expect(stop1.reason).toContain('please add a test');
+    expect(store.countUndelivered(session)).toBe(0);
+    expect(reactions).not.toContainEqual(delivered);
+
+    // PreInvocation inside the continued turn (both invocationNum 1 and 0) must not putBack the open Stop offer:
+    for (const invocationNum of [1, 0]) {
+      const pre = JSON.parse(
+        (await postHook('PreInvocation', 'agy-stop', { invocationNum }, TOKENS.antigravity)) ??
+          '{}',
+      ) as { action: string };
+      expect(pre.action).toBe('ignored');
+      expect(store.countUndelivered(session)).toBe(0);
+      expect(reactions).not.toContainEqual(delivered);
+    }
+
+    // Second Stop with stopHookActive: true confirms delivery (✅), does not re-block,
+    // and still sees lastStopBlocked(session) through PreInvocation so it pings ('sent'):
+    const stop2 = JSON.parse(
+      (await postHook('Stop', 'agy-stop', { stopHookActive: true }, TOKENS.antigravity)) ?? '{}',
+    ) as { action: string };
+    expect(stop2.action).toBe('sent');
+    expect(reactions).toContainEqual(delivered);
+  });
+
+  it('antigravity unconfirmed Stop puts replies back and re-offers on next Stop without stopHookActive (AG6)', async () => {
+    const startBody = JSON.parse(
+      (await postHook(
+        'SessionStart',
+        'agy-rollback',
+        { project: 'agent-bus' },
+        TOKENS.antigravity,
+      )) ?? '{}',
+    ) as { session: string };
+    const session = startBody.session;
+    store.setThread(session, CHANNEL, ROOT_TS);
+    inbox.receive({
+      channel: CHANNEL,
+      channelType: 'channel',
+      ts: REPLY_TS,
+      threadTs: ROOT_TS,
+      user: USER_ID,
+      text: 'retry this',
+      hasFiles: false,
+    });
+
+    const first = JSON.parse(
+      (await postHook('Stop', 'agy-rollback', { stopHookActive: false }, TOKENS.antigravity)) ??
+        '{}',
+    ) as { action: string; reason?: string };
+    expect(first.action).toBe('blocked');
+    expect(first.reason).toContain('retry this');
+    expect(store.countUndelivered(session)).toBe(0);
+
+    // Next Stop arrives without stopHookActive (the earlier continue never reached the agent):
+    const retried = JSON.parse(
+      (await postHook('Stop', 'agy-rollback', { stopHookActive: false }, TOKENS.antigravity)) ??
+        '{}',
+    ) as { action: string; reason?: string };
+    expect(retried.action).toBe('blocked');
+    expect(retried.reason).toContain('retry this');
+    expect(reactions).not.toContainEqual(delivered);
   });
 });

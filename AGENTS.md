@@ -41,8 +41,9 @@ into tracked files.
   for my Deny; anything else prints nothing (A6). The other exception
   to "hooks only notify": `Stop` may block to hand the agent my Slack
   replies and the fixed broker task notices (never agent text, D3), capped
-  per session per hour (`LIMITS.stopBlocksPerSession`), on Claude Code and
-  Codex only. Any change to a blocking path needs tests for every path.
+  per session per hour (`LIMITS.stopBlocksPerSession`), on Claude Code,
+  Codex and Antigravity. Any change to a blocking path needs tests for every
+  path.
 - Hook payloads hold prompts and tool input: send only the fields in
   `src/shared/hook-protocol.ts`, never the whole payload.
 - **Git, PRs and AI review:** clankers `standards/git.md`. agent-bus facts:
