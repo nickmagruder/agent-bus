@@ -1,7 +1,7 @@
 /**
- * Hook command for Claude Code and Codex (Copilot desktop hooks don't run yet).
+ * Hook command for Claude Code, Codex and Antigravity (Copilot desktop hooks don't run yet).
  *
- *   node <repo>/src/cli/hook.ts claude|codex|copilot [--event NAME]
+ *   node <repo>/src/cli/hook.ts claude|codex|copilot|antigravity [--event NAME]
  *
  * Reads the app's hook payload from stdin, forwards the useful fields to the
  * local broker (`POST /hook`) with this platform's token, and prints the
@@ -20,21 +20,25 @@ import { PLATFORMS, type Platform } from '../shared/platform.ts';
 import {
   extractHookRequest,
   findRepo,
+  isSubagentPayload,
+  payloadCwd,
   renderHookOutput,
   renderPermissionDecision,
 } from './hook-extract.ts';
 
 /**
- * SessionStart delays the session's first turn and UserPromptSubmit every
- * prompt, so they get the shortest wait.
+ * SessionStart delays the session's first turn and UserPromptSubmit /
+ * PreInvocation every prompt or model call, so they get the shortest wait.
  * Stop isn't latency-sensitive and may carry my Slack replies: give a busy
  * broker longer before the agent stops without them.
  */
 const TIMEOUT_MS = { SessionStart: 2000, Stop: 15_000, default: 3000 } as const;
 
 export function timeoutFor(event: string): number {
-  // Both delay the agent: SessionStart its first turn, UserPromptSubmit every prompt.
-  if (event === 'SessionStart' || event === 'UserPromptSubmit') return TIMEOUT_MS.SessionStart;
+  // All three delay the agent: SessionStart its first turn, UserPromptSubmit / PreInvocation each turn/call.
+  if (event === 'SessionStart' || event === 'UserPromptSubmit' || event === 'PreInvocation') {
+    return TIMEOUT_MS.SessionStart;
+  }
   // The app gives SessionEnd hooks a short budget (Claude Code 1.5 s, Codex 1 s by default).
   if (event === 'SessionEnd') return TIMEOUT_MS.SessionStart;
   if (event === 'Stop') return TIMEOUT_MS.Stop;
@@ -86,10 +90,19 @@ export async function runHook(options: HookRunOptions): Promise<HookRunResult> {
   } catch {
     return { stdout: '', note: 'hook payload is not JSON' };
   }
-  const payloadCwd = (payload as { cwd?: unknown } | null)?.cwd;
-  const cwd = typeof payloadCwd === 'string' ? payloadCwd : options.cwd;
+  // Check before findRepo and extractHookRequest so subagent hooks avoid the
+  // repo walk and stay silent (no stderr note); extractHookRequest also guards
+  // callers outside runHook (AG8).
+  if (isSubagentPayload(payload)) return { stdout: '' };
+  const cwd = payloadCwd(payload) ?? options.cwd;
   const request = extractHookRequest(payload, { event: values.event, repo: findRepo(cwd) });
   if (!request) return { stdout: '', note: 'hook payload has no event or session ID' };
+  // Mid-turn PreInvocation calls (invocationNum > 0) never deliver context or
+  // touch leases (AG5); skip the broker round-trip to avoid per-step latency
+  // and audit noise during tool loops.
+  if (request.event === 'PreInvocation' && (request.invocationNum ?? 0) > 0) {
+    return { stdout: '' };
+  }
 
   const port = Number(options.env.AGENT_BUS_PORT ?? DEFAULT_PORT);
   const timeout = timeoutFor(request.event);

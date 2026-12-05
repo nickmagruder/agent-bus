@@ -99,6 +99,292 @@ describe('extractHookRequest', () => {
     expect(request?.lastMessage?.endsWith('…')).toBe(true);
   });
 
+  it('extracts Antigravity SessionStart, PreInvocation, Stop, and toolCall payloads', () => {
+    expect(
+      extractHookRequest({
+        hookEventName: 'SessionStart',
+        conversationId: 'conv-1',
+        workspacePaths: ['C:/repo'],
+        lastUserInput: 'secret prompt',
+        transcriptPath: 'C:/secret/transcript.jsonl',
+      }),
+    ).toEqual({ event: 'SessionStart', appSessionId: 'conv-1', cwd: 'C:/repo' });
+
+    expect(
+      extractHookRequest({
+        hookEventName: 'SessionStart',
+        conversationId: 'conv-1',
+        cwd: 'C:/direct',
+        workspacePaths: ['C:/repo-from-ws'],
+      }),
+    ).toEqual({ event: 'SessionStart', appSessionId: 'conv-1', cwd: 'C:/direct' });
+
+    expect(
+      extractHookRequest({
+        hookEventName: 'SessionStart',
+        conversationId: 'conv-1',
+        cwd: '',
+        workspacePaths: ['', 'C:/repo-from-ws'],
+      }),
+    ).toEqual({ event: 'SessionStart', appSessionId: 'conv-1', cwd: 'C:/repo-from-ws' });
+
+    expect(
+      extractHookRequest({
+        hookEventName: 'SessionStart',
+        conversationId: 'conv-1',
+        rootConversationId: '',
+        workspacePaths: [],
+      }),
+    ).toEqual({ event: 'SessionStart', appSessionId: 'conv-1' });
+
+    expect(
+      extractHookRequest({
+        hookEventName: 'PreInvocation',
+        conversationId: 'conv-1',
+        invocationNum: 0,
+      }),
+    ).toEqual({ event: 'PreInvocation', appSessionId: 'conv-1', invocationNum: 0 });
+
+    expect(
+      extractHookRequest({
+        hookEventName: 'PreInvocation',
+        conversationId: 'conv-1',
+        invocationNum: 2,
+      }),
+    ).toEqual({ event: 'PreInvocation', appSessionId: 'conv-1', invocationNum: 2 });
+
+    expect(
+      extractHookRequest({
+        hookEventName: 'PreInvocation',
+        conversationId: 'conv-1',
+        invocationNum: -1,
+      }),
+    ).toEqual({ event: 'PreInvocation', appSessionId: 'conv-1' });
+
+    expect(
+      extractHookRequest({
+        hookEventName: 'PreInvocation',
+        conversationId: 'conv-1',
+        invocationNum: 1.5,
+      }),
+    ).toEqual({ event: 'PreInvocation', appSessionId: 'conv-1' });
+
+    expect(
+      extractHookRequest({
+        hookEventName: 'Stop',
+        conversationId: 'conv-1',
+        continuationActive: true,
+      }),
+    ).toEqual({ event: 'Stop', appSessionId: 'conv-1', stopHookActive: true });
+
+    expect(
+      extractHookRequest({
+        hookEventName: 'Stop',
+        conversationId: 'conv-1',
+        continuationActive: false,
+        executionNum: 1,
+      }),
+    ).toEqual({ event: 'Stop', appSessionId: 'conv-1', stopHookActive: true });
+
+    expect(
+      extractHookRequest({
+        hookEventName: 'Stop',
+        conversationId: 'conv-1',
+        rootConversationId: 'conv-1',
+        continuationActive: false,
+        executionNum: 0,
+      }),
+    ).toEqual({ event: 'Stop', appSessionId: 'conv-1', stopHookActive: false });
+
+    expect(
+      extractHookRequest({
+        hookEventName: 'Stop',
+        conversationId: 'conv-1',
+        executionNum: 2,
+      }),
+    ).toEqual({ event: 'Stop', appSessionId: 'conv-1', stopHookActive: true });
+
+    expect(
+      extractHookRequest({
+        hookEventName: 'Stop',
+        conversationId: 'conv-1',
+        continuationActive: false,
+      }),
+    ).toEqual({ event: 'Stop', appSessionId: 'conv-1', stopHookActive: false });
+
+    expect(
+      extractHookRequest({
+        hookEventName: 'Stop',
+        conversationId: 'conv-1',
+        stop_hook_active: false,
+        continuationActive: true,
+      }),
+    ).toEqual({ event: 'Stop', appSessionId: 'conv-1', stopHookActive: false });
+
+    expect(
+      extractHookRequest({
+        hookEventName: 'Stop',
+        conversationId: 'conv-1',
+        executionNum: -1,
+      }),
+    ).toEqual({ event: 'Stop', appSessionId: 'conv-1' });
+
+    expect(
+      extractHookRequest({
+        hookEventName: 'Stop',
+        conversationId: 'conv-1',
+        executionNum: 0,
+      }),
+    ).toEqual({ event: 'Stop', appSessionId: 'conv-1', stopHookActive: false });
+
+    // Subagent hooks (conversationId !== rootConversationId) are dropped (AG8):
+    expect(
+      extractHookRequest({
+        hookEventName: 'Stop',
+        conversationId: 'sub-1',
+        rootConversationId: 'conv-1',
+        continuationActive: false,
+        executionNum: 0,
+      }),
+    ).toBeUndefined();
+    expect(
+      extractHookRequest({
+        hookEventName: 'SessionStart',
+        conversationId: 'sub-1',
+        rootConversationId: 'conv-1',
+        cwd: 'C:/repo',
+      }),
+    ).toBeUndefined();
+
+    expect(
+      extractHookRequest({
+        hookEventName: 'PostToolUse',
+        conversationId: 'conv-1',
+        toolCall: { name: 'edit_file', args: { Target: 'src/a.ts', Replacement: 'b' } },
+      }),
+    ).toMatchObject({ toolName: 'edit_file', toolSummary: 'src/a.ts' });
+
+    expect(
+      extractHookRequest({
+        hookEventName: 'PostToolUse',
+        conversationId: 'conv-1',
+        toolCall: {
+          name: 'edit_file',
+          args: { Path: 'src/real.ts', Target: 'const a = 1;', Replacement: 'const a = 2;' },
+        },
+      }),
+    ).toMatchObject({ toolName: 'edit_file', toolSummary: 'src/real.ts' });
+
+    expect(
+      extractHookRequest({
+        hookEventName: 'PostToolUse',
+        conversationId: 'conv-1',
+        toolCall: { name: 'read_file', args: { Path: 'src/a.ts' } },
+      }),
+    ).toMatchObject({ toolName: 'read_file', toolSummary: 'src/a.ts' });
+
+    expect(
+      extractHookRequest({
+        hookEventName: 'PreToolUse',
+        conversationId: 'conv-1',
+        toolCall: { name: 'run_command', args: { CommandLine: 'npm test' } },
+      }),
+    ).toMatchObject({ toolName: 'run_command', toolSummary: 'npm test' });
+
+    expect(
+      extractHookRequest({
+        hookEventName: 'PreToolUse',
+        conversationId: 'conv-1',
+        toolCall: {
+          name: 'call_mcp_tool',
+          args: {
+            ServerName: 'agent-bus',
+            ToolName: 'notify_human',
+            Arguments: { key: 'abk_secret', text: 'hello' },
+          },
+        },
+      }),
+    ).toMatchObject({
+      toolName: 'call_mcp_tool',
+      toolSummary: 'agent-bus/notify_human: text: hello',
+    });
+
+    expect(
+      extractHookRequest({
+        hookEventName: 'PreToolUse',
+        conversationId: 'conv-1',
+        toolCall: {
+          name: 'call_mcp_tool',
+          args: {
+            ServerName: 'agent-bus',
+            ToolName: 'create_task',
+            Arguments: JSON.stringify({
+              token: 'x',
+              note: 'abk_EXAMPLEKEY0123456789',
+              title: 'hi',
+            }),
+          },
+        },
+      }),
+    ).toMatchObject({
+      toolName: 'call_mcp_tool',
+      toolSummary: 'agent-bus/create_task: title: hi',
+    });
+
+    expect(
+      extractHookRequest({
+        hookEventName: 'PreToolUse',
+        conversationId: 'conv-1',
+        toolCall: {
+          name: 'call_mcp_tool',
+          args: {
+            ServerName: 'agent-bus',
+            ToolName: 'notify_human',
+            Arguments: '{not-json abk_secret',
+          },
+        },
+      }),
+    ).toMatchObject({
+      toolName: 'call_mcp_tool',
+      toolSummary: 'agent-bus/notify_human',
+    });
+
+    expect(
+      extractHookRequest({
+        hookEventName: 'PreToolUse',
+        conversationId: 'conv-1',
+        toolCall: {
+          name: 'call_mcp_tool',
+          args: {
+            ServerName: ' agent-bus \n ',
+            ToolName: ' notify_human ',
+          },
+        },
+      }),
+    ).toMatchObject({
+      toolName: 'call_mcp_tool',
+      toolSummary: 'agent-bus/notify_human',
+    });
+
+    // Missing ServerName/ToolName must not fall through and leak a raw JSON Arguments string.
+    expect(
+      extractHookRequest({
+        hookEventName: 'PreToolUse',
+        conversationId: 'conv-1',
+        toolCall: {
+          name: 'call_mcp_tool',
+          args: {
+            ServerName: 'agent-bus',
+            Arguments: '{"token":"secret","text":"hi"}',
+          },
+        },
+      }),
+    ).toMatchObject({
+      toolName: 'call_mcp_tool',
+      toolSummary: 'ServerName: agent-bus',
+    });
+  });
+
   it.each([null, 'text', [], {}, { session_id: 's' }, { hook_event_name: 'Stop' }])(
     'returns undefined for %j',
     (payload) => {
@@ -169,12 +455,41 @@ describe('renderHookOutput', () => {
     });
   });
 
-  it('prints nothing for UserPromptSubmit without context, or on Copilot and Antigravity', () => {
+  it('prints nothing for UserPromptSubmit without context, or on Copilot', () => {
     const quiet = { session: 'claude/x/abcd', action: 'ignored' };
     expect(renderHookOutput('claude', 'UserPromptSubmit', quiet)).toBe('');
     expect(renderHookOutput('copilot', 'UserPromptSubmit', response)).toBe('');
-    expect(renderHookOutput('antigravity', 'SessionStart', response)).toBe('');
     expect(renderHookOutput('antigravity', 'UserPromptSubmit', response)).toBe('');
+  });
+
+  it('renders Antigravity injectSteps and Stop continue JSON', () => {
+    expect(
+      renderHookOutput('antigravity', 'SessionStart', {
+        session: 'antigravity/repo/1',
+        action: 'context',
+        context: 'hi',
+      }),
+    ).toBe(JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: 'hi' } }] }));
+    expect(
+      renderHookOutput('antigravity', 'PreInvocation', {
+        session: 'antigravity/repo/1',
+        action: 'context',
+        context: 'hi',
+      }),
+    ).toBe(JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: 'hi' } }] }));
+    expect(
+      renderHookOutput('antigravity', 'PreInvocation', {
+        session: 'antigravity/repo/1',
+        action: 'ignored',
+      }),
+    ).toBe('');
+    expect(
+      renderHookOutput('antigravity', 'Stop', {
+        session: 'antigravity/repo/1',
+        action: 'blocked',
+        reason: 'Nick replied',
+      }),
+    ).toBe(JSON.stringify({ decision: 'continue', reason: 'Nick replied' }));
   });
 
   it.each([
@@ -182,6 +497,11 @@ describe('renderHookOutput', () => {
     ['codex', 'PermissionRequest'],
     ['claude', 'Stop'],
     ['codex', 'Stop'],
+    ['antigravity', 'Stop'],
+    ['antigravity', 'PermissionRequest'],
+    ['antigravity', 'PreToolUse'],
+    ['antigravity', 'PostToolUse'],
+    ['antigravity', 'SessionEnd'],
     ['claude', 'Notification'],
     ['copilot', 'SessionStart'],
   ] as const)('prints nothing for %s %s, so the app decides', (platform, event) => {
@@ -198,7 +518,9 @@ describe('renderHookOutput', () => {
 
   it.each([
     ['copilot', 'Stop', { action: 'blocked', reason: 'r' }],
-    ['antigravity', 'Stop', { action: 'blocked', reason: 'r' }],
+    ['antigravity', 'Stop', { action: 'blocked' }],
+    ['antigravity', 'Stop', { action: 'sent', reason: 'r' }],
+    ['antigravity', 'PermissionRequest', { action: 'blocked', reason: 'r' }],
     ['claude', 'Stop', { action: 'blocked' }],
     ['claude', 'Stop', { action: 'sent', reason: 'r' }],
     ['claude', 'PermissionRequest', { action: 'blocked', reason: 'r' }],

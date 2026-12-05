@@ -34,6 +34,8 @@ export const hookRequestSchema = z.strictObject({
     .optional(),
   lastMessage: text(HOOK_LIMITS.text),
   stopHookActive: z.boolean().optional(),
+  /** Antigravity PreInvocation turn step counter (0 on first call of a user turn). */
+  invocationNum: z.number().int().min(0).optional(),
 });
 
 export type HookRequest = z.infer<typeof hookRequestSchema>;
@@ -73,9 +75,9 @@ export interface ApprovalResponse {
 export interface HookResponse {
   session: string;
   action: string;
-  /** SessionStart, and UserPromptSubmit until delivered: the bus ID as added context. */
+  /** SessionStart, and UserPromptSubmit / PreInvocation until delivered: the bus ID as added context. */
   context?: string;
-  /** Stop with action `blocked`: my Slack replies, for `{"decision":"block","reason":…}`. */
+  /** Stop with action `blocked`: my Slack replies, for `{"decision":"block"|"continue","reason":…}`. */
   reason?: string;
   /** PermissionRequest held with remote approvals on: the approval to wait on at `/approval`. */
   approvalId?: string;

@@ -197,13 +197,101 @@ describe('runHook against the broker', () => {
     expect(result).toEqual({ stdout: '', note: 'broker answered 500' });
   });
 
-  it('gives Stop the longest wait, SessionStart and UserPromptSubmit the shortest', () => {
+  it('gives Stop the longest wait, SessionStart, UserPromptSubmit and PreInvocation the shortest', () => {
     expect(timeoutFor('Stop')).toBe(15_000);
     expect(timeoutFor('SessionStart')).toBe(2000);
     expect(timeoutFor('UserPromptSubmit')).toBe(2000);
+    expect(timeoutFor('PreInvocation')).toBe(timeoutFor('UserPromptSubmit'));
     // Inside the apps' short SessionEnd budget (#100).
     expect(timeoutFor('SessionEnd')).toBe(2000);
     expect(timeoutFor('PermissionRequest')).toBe(3000);
+  });
+
+  it('reads Antigravity workspacePaths[0] and prints injectSteps on SessionStart', async () => {
+    const result = await runHook({
+      argv: ['antigravity'],
+      stdin: JSON.stringify({
+        hookEventName: 'SessionStart',
+        conversationId: 'conv-ws',
+        workspacePaths: [repoRoot],
+      }),
+      env: { AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity, AGENT_BUS_PORT: String(broker.port) },
+      cwd: path.dirname(repoRoot),
+    });
+    const out = JSON.parse(result.stdout) as {
+      injectSteps: { systemMessage: { systemMessage: string } }[];
+    };
+    expect(out.injectSteps[0]?.systemMessage.systemMessage).toMatch(
+      /antigravity\/agent-bus\/[0-9a-f]{4}/,
+    );
+  });
+
+  it('drops Antigravity subagent hooks silently without calling the broker (AG8)', async () => {
+    let called = false;
+    const result = await runHook({
+      argv: ['antigravity'],
+      stdin: JSON.stringify({
+        hookEventName: 'SessionStart',
+        conversationId: 'sub-1',
+        rootConversationId: 'conv-1',
+        workspacePaths: [repoRoot],
+      }),
+      env: { AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity, AGENT_BUS_PORT: String(broker.port) },
+      cwd: repoRoot,
+      fetch: (async () => {
+        called = true;
+        return new Response('{}');
+      }) as typeof fetch,
+    });
+    expect(result).toEqual({ stdout: '' });
+    expect(called).toBe(false);
+  });
+
+  it('skips calling the broker on Antigravity PreInvocation when invocationNum > 0', async () => {
+    let called = false;
+    const midTurn = await runHook({
+      argv: ['antigravity'],
+      stdin: JSON.stringify({
+        hookEventName: 'PreInvocation',
+        conversationId: 'conv-pre',
+        rootConversationId: 'conv-pre',
+        invocationNum: 1,
+      }),
+      env: { AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity, AGENT_BUS_PORT: String(broker.port) },
+      cwd: repoRoot,
+      fetch: (async () => {
+        called = true;
+        return new Response('{}');
+      }) as typeof fetch,
+    });
+    expect(midTurn).toEqual({ stdout: '' });
+    expect(called).toBe(false);
+
+    // invocationNum === 0 still reaches the broker so Task 4 can recover missed SessionStart context.
+    let firstCall = false;
+    const firstTurn = await runHook({
+      argv: ['antigravity'],
+      stdin: JSON.stringify({
+        hookEventName: 'PreInvocation',
+        conversationId: 'conv-pre',
+        rootConversationId: 'conv-pre',
+        invocationNum: 0,
+      }),
+      env: { AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity, AGENT_BUS_PORT: String(broker.port) },
+      cwd: repoRoot,
+      fetch: (async () => {
+        firstCall = true;
+        return new Response(
+          JSON.stringify({ session: 'antigravity/agent-bus/1234', action: 'ignored' }),
+          {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          },
+        );
+      }) as typeof fetch,
+    });
+    expect(firstTurn).toEqual({ stdout: '' });
+    expect(firstCall).toBe(true);
   });
 
   it('UserPromptSubmit hands over the bus ID when SessionStart missed, then stays quiet', async () => {
@@ -446,12 +534,30 @@ describe('POST /hook', () => {
       'a malformed toolAction',
       { event: 'PermissionRequest', appSessionId: 'a', toolAction: 'Shot!' },
     ],
+    ['negative invocationNum', { event: 'PreInvocation', appSessionId: 'a', invocationNum: -1 }],
+    [
+      'non-integer invocationNum',
+      { event: 'PreInvocation', appSessionId: 'a', invocationNum: 1.5 },
+    ],
+    ['string invocationNum', { event: 'PreInvocation', appSessionId: 'a', invocationNum: '0' }],
   ])('rejects %s with 400', async (_, body) => {
     expect(await post(JSON.stringify(body))).toBe(400);
   });
 
   it('accepts a valid request', async () => {
     expect(await post(JSON.stringify({ event: 'UserPromptSubmit', appSessionId: 'a' }))).toBe(200);
+    expect(
+      await post(
+        JSON.stringify({ event: 'PreInvocation', appSessionId: 'a', invocationNum: 0 }),
+        TOKENS.antigravity,
+      ),
+    ).toBe(200);
+    expect(
+      await post(
+        JSON.stringify({ event: 'PreInvocation', appSessionId: 'a', invocationNum: 2 }),
+        TOKENS.antigravity,
+      ),
+    ).toBe(200);
   });
 });
 

@@ -176,7 +176,7 @@ async function handle(
       'close',
       afterResponse('delivery', () => delivery.settle(written)),
     );
-    // The bus ID: UserPromptSubmit re-sends it until the broker can tell the
+    // The bus ID: UserPromptSubmit / PreInvocation re-sends it until the broker can tell the
     // agent has it (see BusService.markContextDelivered).
     if (result.context) {
       const { session } = result;

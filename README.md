@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.28.12 · [MIT license](LICENSE)
+**Version:** 0.28.13 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -469,7 +469,7 @@ are made.
 
 ## Changelog
 
-### 0.28.12 (2026-12-04)
+### 0.28.13 (2026-12-04)
 
 - **Phase 4: the permission hook waits for my Slack answer**
   ([#133](https://github.com/nickmagruder/agent-bus/issues/133), Task 5):
@@ -481,6 +481,23 @@ are made.
   hook can only wait on its own session's approval. Clicks now decide
   instead of expiring. The app's hook timeout needs to be 720 s; the setup
   docs for that come with 0.29.0 (Task 6).
+
+### 0.28.12 (2026-12-04)
+
+- **Antigravity hook extraction and rendering**
+  ([#144](https://github.com/nickmagruder/agent-bus/issues/144), part of
+  [#138](https://github.com/nickmagruder/agent-bus/issues/138)): extended
+  `src/shared/hook-protocol.ts`, `src/cli/hook-extract.ts` and
+  `src/cli/hook.ts` to extract Antigravity camelCase hook payloads
+  (`hookEventName`, `conversationId`, `workspacePaths`, `invocationNum`,
+  `continuationActive` / `executionNum`, `toolCall`, and scrubbed
+  `call_mcp_tool` summaries), drop subagent hooks quietly when
+  `conversationId !== rootConversationId` (AG8), give `PreInvocation` the
+  2 s startup timeout (skipping broker calls for mid-turn `invocationNum > 0`),
+  and render Antigravity `injectSteps` context and `Stop`
+  `decision: "continue"` JSON. Keep Antigravity's `hooks.json` unwired until
+  broker-side routing lands in
+  [#145](https://github.com/nickmagruder/agent-bus/issues/145).
 
 ### 0.28.11 (2026-12-04)
 
