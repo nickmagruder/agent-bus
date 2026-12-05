@@ -329,11 +329,51 @@ describe('/hook Stop delivery', () => {
       expect(reactions).not.toContainEqual(delivered);
     }
 
-    // Second Stop with stopHookActive: true confirms delivery (✅) and does not re-block:
+    // Second Stop with stopHookActive: true confirms delivery (✅), does not re-block,
+    // and still sees lastStopBlocked(session) through PreInvocation so it pings ('sent'):
     const stop2 = JSON.parse(
       (await postHook('Stop', 'agy-stop', { stopHookActive: true }, TOKENS.antigravity)) ?? '{}',
     ) as { action: string };
-    expect(stop2.action).not.toBe('blocked');
+    expect(stop2.action).toBe('sent');
     expect(reactions).toContainEqual(delivered);
+  });
+
+  it('antigravity unconfirmed Stop puts replies back and re-offers on next Stop without stopHookActive (AG6)', async () => {
+    const startBody = JSON.parse(
+      (await postHook(
+        'SessionStart',
+        'agy-rollback',
+        { project: 'agent-bus' },
+        TOKENS.antigravity,
+      )) ?? '{}',
+    ) as { session: string };
+    const session = startBody.session;
+    store.setThread(session, CHANNEL, ROOT_TS);
+    inbox.receive({
+      channel: CHANNEL,
+      channelType: 'channel',
+      ts: REPLY_TS,
+      threadTs: ROOT_TS,
+      user: USER_ID,
+      text: 'retry this',
+      hasFiles: false,
+    });
+
+    const first = JSON.parse(
+      (await postHook('Stop', 'agy-rollback', { stopHookActive: false }, TOKENS.antigravity)) ??
+        '{}',
+    ) as { action: string; reason?: string };
+    expect(first.action).toBe('blocked');
+    expect(first.reason).toContain('retry this');
+    expect(store.countUndelivered(session)).toBe(0);
+
+    // Next Stop arrives without stopHookActive (the earlier continue never reached the agent):
+    const retried = JSON.parse(
+      (await postHook('Stop', 'agy-rollback', { stopHookActive: false }, TOKENS.antigravity)) ??
+        '{}',
+    ) as { action: string; reason?: string };
+    expect(retried.action).toBe('blocked');
+    expect(retried.reason).toContain('retry this');
+    expect(reactions).not.toContainEqual(delivered);
   });
 });

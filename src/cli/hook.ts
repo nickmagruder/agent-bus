@@ -81,10 +81,10 @@ export async function runHook(options: HookRunOptions): Promise<HookRunResult> {
   const cwd = payloadCwd(payload) ?? options.cwd;
   const request = extractHookRequest(payload, { event: values.event, repo: findRepo(cwd) });
   if (!request) return { stdout: '', note: 'hook payload has no event or session ID' };
-  // Mid-turn PreInvocation calls (invocationNum > 0) never deliver context or
-  // touch leases (AG5); skip the broker round-trip to avoid per-step latency
+  // Only PreInvocation with invocationNum === 0 can deliver context or lease
+  // notices (AG5); skip mid-turn or unnumbered calls to avoid per-step latency
   // and audit noise during tool loops.
-  if (request.event === 'PreInvocation' && (request.invocationNum ?? 0) > 0) {
+  if (request.event === 'PreInvocation' && request.invocationNum !== 0) {
     return { stdout: '' };
   }
 

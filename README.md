@@ -476,8 +476,8 @@ are made.
   `src/broker/service.ts`, added `HookInput.invocationNum`, and handled
   `PreInvocation` in `BusService.hook()` (recovering missed/slow
   `SessionStart` context and delivering one-shot broken-lease notices at
-  `invocationNum: 0` while skipping key rotation and lease notices for
-  mid-turn `invocationNum > 0`, and keeping `PreInvocation` out of
+  `invocationNum: 0` while skipping key rotation and lease notices unless
+  `invocationNum === 0`, and keeping `PreInvocation` out of
   `TURN_EVENTS` so continued turns never put back open `Stop` offers before
   confirmation). Updated `claim_lease`'s tool description in
   `src/broker/mcp.ts`.

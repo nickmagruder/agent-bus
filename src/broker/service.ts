@@ -697,16 +697,10 @@ export class BusService {
       case 'UserPromptSubmit':
       case 'PreInvocation': {
         // Antigravity fires PreInvocation before every model call in a turn;
-        // only invocation 0 runs before the model acts, so later invocations
-        // skip key issuance and lease notices to avoid rotating an active key
-        // mid-turn (AG5).
-        if (
-          input.event === 'PreInvocation' &&
-          input.invocationNum !== undefined &&
-          input.invocationNum > 0
-        ) {
-          break;
-        }
+        // only invocation 0 runs before the model acts, so any other or missing
+        // invocationNum fails closed to avoid rotating an active key mid-turn
+        // or consuming lease notices mid-turn (AG5).
+        if (input.event === 'PreInvocation' && input.invocationNum !== 0) break;
         // The sign-in race: SessionStart ran before the broker was up, so the
         // agent never got its bus ID. Hand it over on the first prompt instead.
         const id = this.contextDelivered(session)

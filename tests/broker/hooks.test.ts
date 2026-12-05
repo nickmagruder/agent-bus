@@ -756,10 +756,20 @@ describe('Stop offers: confirmed or put back by the next turn event (#41)', () =
     [{ event: 'SessionStart' }, ['putBack:SessionStart']],
     [{ event: 'PermissionRequest', toolName: 'Bash' }, []],
     [{ event: 'Notification', notificationType: 'permission_prompt' }, []],
+    [{ event: 'PreInvocation', invocationNum: 0 }, []],
   ] as const)('%j → %j', (input, expected) => {
     const { offers, calls } = fakeOffers();
     hook(input, 'claude', undefined, offers);
     expect(calls).toEqual(expected);
+  });
+
+  it('settles Antigravity Stop offers on Stop and never on PreInvocation (AG6)', () => {
+    const { offers, calls } = fakeOffers();
+    hook({ event: 'PreInvocation', invocationNum: 0 }, 'antigravity', undefined, offers);
+    hook({ event: 'PreInvocation', invocationNum: 1 }, 'antigravity', undefined, offers);
+    hook({ event: 'Stop', stopHookActive: false }, 'antigravity', undefined, offers);
+    hook({ event: 'Stop', stopHookActive: true }, 'antigravity', undefined, offers);
+    expect(calls).toEqual(['putBack:Stop', 'confirm']);
   });
 
   it('settles the old offer before a Stop offers again', () => {
@@ -941,14 +951,17 @@ describe('Antigravity PreInvocation (AG5)', () => {
     const key1 = /abk_[A-Za-z0-9_-]+/.exec(start.context ?? '')?.[0];
     expect(key1).toBeDefined();
 
-    // Simulate slow SessionStart (> contextConfirmMs) followed by mid-turn tool loop (invocationNum: 1):
+    // Simulate slow SessionStart (> contextConfirmMs) followed by mid-turn tool loop (invocationNum: 1)
+    // and an omitted invocationNum (both fail closed so the active key is never rotated):
     service.markContextDelivered('antigravity', start.session, 'SessionStart', 1500);
-    const midTurn = service.hook('antigravity', {
-      event: 'PreInvocation',
-      appSessionId: 'agy-1',
-      invocationNum: 1,
-    });
-    expect(midTurn).toEqual({ session: start.session, action: 'ignored' });
+    for (const invocationNum of [1, undefined]) {
+      const skipped = service.hook('antigravity', {
+        event: 'PreInvocation',
+        appSessionId: 'agy-1',
+        ...(invocationNum !== undefined ? { invocationNum } : {}),
+      });
+      expect(skipped).toEqual({ session: start.session, action: 'ignored' });
+    }
     // Active key was not rotated mid-turn; using it proves delivery so invocationNum: 0 also stays quiet:
     expect(() =>
       service.requireKeyedSession('antigravity', start.session, key1, 'check_inbox'),
@@ -961,12 +974,15 @@ describe('Antigravity PreInvocation (AG5)', () => {
       }),
     ).toEqual({ session: start.session, action: 'ignored' });
 
-    // Without an MCP call, a slow SessionStart (> contextConfirmMs) recovers at invocationNum: 0:
+    // Without an MCP call, a slow SessionStart (> contextConfirmMs) recovers at invocationNum: 0
+    // with a fresh key that replaces the unconfirmed one:
     const slow = service.hook('antigravity', {
       event: 'SessionStart',
       appSessionId: 'agy-slow',
       project: 'agent-bus',
     });
+    const slowKey1 = /abk_[A-Za-z0-9_-]+/.exec(slow.context ?? '')?.[0];
+    expect(slowKey1).toBeDefined();
     service.markContextDelivered('antigravity', slow.session, 'SessionStart', 1500);
     const recovered = service.hook('antigravity', {
       event: 'PreInvocation',
@@ -975,6 +991,15 @@ describe('Antigravity PreInvocation (AG5)', () => {
     });
     expect(recovered.action).toBe('context');
     expect(recovered.context).toMatch(/antigravity\/agent-bus\/[0-9a-f]{4}/);
+    const slowKey2 = /abk_[A-Za-z0-9_-]+/.exec(recovered.context ?? '')?.[0];
+    expect(slowKey2).toBeDefined();
+    expect(slowKey2).not.toBe(slowKey1);
+    expect(() =>
+      service.requireKeyedSession('antigravity', slow.session, slowKey1, 'check_inbox'),
+    ).toThrow(BusError);
+    expect(() =>
+      service.requireKeyedSession('antigravity', slow.session, slowKey2, 'check_inbox'),
+    ).not.toThrow();
 
     // Fast delivery suppresses subsequent invocationNum: 0 calls:
     service.markContextDelivered('antigravity', slow.session, 'PreInvocation', 50);
@@ -1026,14 +1051,16 @@ describe('Antigravity PreInvocation (AG5)', () => {
     service.markContextDelivered('antigravity', session, 'SessionStart', 50);
     expect(leases.breakByButton(`leased-repo|${session}`, USER_ID)).toBe('broken');
 
-    // Mid-turn PreInvocation must not consume the broken-lease notice:
-    expect(
-      service.hook('antigravity', {
-        event: 'PreInvocation',
-        appSessionId: 'agy-lease',
-        invocationNum: 1,
-      }),
-    ).toEqual({ session, action: 'ignored' });
+    // Mid-turn or unnumbered PreInvocation must not consume the broken-lease notice:
+    for (const invocationNum of [1, undefined]) {
+      expect(
+        service.hook('antigravity', {
+          event: 'PreInvocation',
+          appSessionId: 'agy-lease',
+          ...(invocationNum !== undefined ? { invocationNum } : {}),
+        }),
+      ).toEqual({ session, action: 'ignored' });
+    }
 
     const noticed = service.hook('antigravity', {
       event: 'PreInvocation',
