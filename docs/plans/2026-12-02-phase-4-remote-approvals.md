@@ -392,25 +392,27 @@ git commit -m "Let the PermissionRequest hook wait for a Slack answer"
 
 ### Task 6: Docs, version and full check
 
+As built, the rule lines moved to Task 5 (#159), and `docs/phase-4.md` gained a "Build notes" section. Done in the docs PR.
+
 **Files:**
 
 - Modify: `README.md`: Hooks table `PermissionRequest` row; Security model; setup: `AGENT_BUS_REMOTE_APPROVALS`, and `"timeout": 720` on `PermissionRequest` in the Claude and Codex config samples, with a line that the flag does nothing useful without that timeout (the app kills the hook first); changelog entry `0.29.0`
 - Modify: `package.json`, `package-lock.json` (version `0.29.0`)
 - Modify: `docs/design.md` (status line, Phase 4 row → "In progress", "Hooks don't decide" rule → Phase 4's rule with A6), `docs/phase-4.md` (build notes section), `AGENTS.md` (key files: `approval-tier.ts`, `approvals.ts`, `docs/phase-4.md`; Working rules "Hooks never return allow/deny" → the Phase 4 exception), `CONTRIBUTING.md` if it lists the hook rules, `SECURITY.md` scope if it names approvals
 
-- [ ] **Step 1: Update the docs and version as listed**
+- [x] **Step 1: Update the docs and version as listed**
 
-- [ ] **Step 2: Run the full check**
+- [x] **Step 2: Run the full check**
 
 Run: `npm run check`
 Expected: exits 0 (typecheck, lint, knip, markdownlint, Prettier, tests).
 
-- [ ] **Step 3: Run the change guards**
+- [x] **Step 3: Run the change guards**
 
 Run: `npm run guards`
 Expected: exits 0.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add README.md package.json package-lock.json docs AGENTS.md CONTRIBUTING.md SECURITY.md

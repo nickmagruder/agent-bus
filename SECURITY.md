@@ -27,6 +27,9 @@ Only the latest commit on `main` gets fixes.
 - Hook payload data leaving the machine beyond the fields in
   `src/shared/hook-protocol.ts`
 - A hook failing or blocking the agent, or returning an allow/deny decision
+  other than my own Slack answer to its own approval (Phase 4,
+  `src/broker/approvals.ts`, `src/broker/approval-tier.ts`), or Approve
+  offered for a prompt outside the approvable tier
 - Agent text in Slack triggering mentions or disguising links
   (`src/shared/slack-text.ts`)
 - Secrets written to logs, the database or the repo

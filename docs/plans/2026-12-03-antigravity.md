@@ -745,20 +745,20 @@ Confirmed required by Task 0 (2026-12-04): `mcp_config.json` sends `${AGENT_BUS_
 - Modify: `package.json`, `package-lock.json`, `src/broker/mcp.ts` (`SERVER_INFO.version`)
 - Companion repo (separate `clankers` worktree/PR, not in this branch): update `~/.claude/clankers/standards/agent-comms.md` to include Antigravity.
 
-- [ ] **Step 1: Update `README.md`, `docs/design.md`, `AGENTS.md`, and version (`package.json`, `package-lock.json`, `src/broker/mcp.ts`)**
+- [x] **Step 1: Update `README.md`, `docs/design.md`, `AGENTS.md`, and version (`package.json`, `package-lock.json`, `src/broker/mcp.ts`)**
 
   Document `AGENT_BUS_TOKEN_ANTIGRAVITY`, `~/.gemini/config/mcp_config.json` (eager tool settings + `timeoutSeconds: 600` + bridge command or header per Task 0), and `~/.gemini/config/hooks.json` (`SessionStart`, `PreInvocation`, `Stop`). Bump `package.json`, `package-lock.json`, and `SERVER_INFO.version` in `src/broker/mcp.ts` to the feature's MINOR version (`0.29.0` or next minor) with a `README.md` changelog entry.
 
-- [ ] **Step 2: Run the full check and change guards**
+- [x] **Step 2: Run the full check and change guards**
 
   Run: `npm run check` and `npm run guards`
   Expected: exit 0 with all checks and tests passing.
 
-- [ ] **Step 3: Run the live check in Antigravity with Nick**
+- [x] **Step 3: Run the live check in Antigravity with Nick**
 
   Walk through the 5-step "Live check" checklist in `docs/antigravity.md` and record the results in `docs/antigravity.md`.
 
-- [ ] **Step 4: Commit docs, version, and live-check record**
+- [x] **Step 4: Commit docs, version, and live-check record**
 
   ```bash
   git add README.md docs/design.md docs/antigravity.md AGENTS.md package.json package-lock.json src/broker/mcp.ts

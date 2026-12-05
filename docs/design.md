@@ -2,9 +2,10 @@
 
 Status (2026-12-04): Phases 0 to 3 complete (Phase 2 checked live on Claude
 Code, Codex and Copilot, #25; Phase 3's tasks, Slack approval and repo leases
-checked live across all three, #63). Google Antigravity support is built
-([spec](antigravity.md), #138). Phase 4 is in progress
-([spec](phase-4.md), #133, #134). Each phase's plan,
+checked live across all three, #63). Google Antigravity support is complete
+and checked live ([spec](antigravity.md), #138, #146). Phase 4 is built, off
+by default, and waits on its live check ([spec](phase-4.md), #133, #134). Each
+phase's plan,
 decisions and live results live in its own doc: [Phase 0](spikes/phase-0.md),
 [Phase 1](phase-1.md), [Phase 2](phase-2.md), [Phase 3](phase-3.md), [Phase 4](phase-4.md),
 and [Antigravity](antigravity.md).
@@ -66,7 +67,8 @@ The design is limited by the weakest platform. Verified in the
 - **Remote approvals** use the `PermissionRequest` hook (Claude Code and Codex
   only; Copilot and Antigravity have no `PermissionRequest` hook): post
   Approve/Deny, wait a few minutes, return allow/deny, else fall back to the
-  in-app prompt. That's Phase 4.
+  in-app prompt. That's Phase 4 (built; off unless `AGENT_BUS_REMOTE_APPROVALS`
+  is set); otherwise hooks only notify.
 - **Use native features where they exist.** Claude ↔ Claude coordination
   stays on Claude Code's own features; the bus is for **cross-platform**
   traffic and for **me**.
@@ -175,14 +177,14 @@ Enforced in the broker, not left to agent instructions:
 
 ## Phases
 
-| Phase | Scope                                                                                                                         | Status  |
-| ----- | ----------------------------------------------------------------------------------------------------------------------------- | ------- |
-| 0     | Spikes: MCP, hooks and timeouts on each desktop app                                                                           | Done    |
-| 1     | Outbound pings: broker, `register`, `notify_human`, hook pings, start at login; verified on all three apps                    | Done    |
-| 2     | I answer from Slack: inbox, `ask_human` with buttons, reminders and expiry, Stop-hook inbox check, digest                     | Done    |
-| 3     | Cross-platform tasks and handoffs: agent cards, task board, provenance (no signing, D4), per-session key, hop and rate limits | Done    |
-| 4     | Remote approvals for lower-risk actions via `PermissionRequest`; risky actions stay app-only                                  | Planned |
-| 5     | CLI agents: Claude Code channels for true push, Codex/Copilot equivalents, optional A2A, OpenTelemetry                        | Later   |
+| Phase | Scope                                                                                                                         | Status      |
+| ----- | ----------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| 0     | Spikes: MCP, hooks and timeouts on each desktop app                                                                           | Done        |
+| 1     | Outbound pings: broker, `register`, `notify_human`, hook pings, start at login; verified on all three apps                    | Done        |
+| 2     | I answer from Slack: inbox, `ask_human` with buttons, reminders and expiry, Stop-hook inbox check, digest                     | Done        |
+| 3     | Cross-platform tasks and handoffs: agent cards, task board, provenance (no signing, D4), per-session key, hop and rate limits | Done        |
+| 4     | Remote approvals for lower-risk actions via `PermissionRequest`; risky actions stay app-only                                  | In progress |
+| 5     | CLI agents: Claude Code channels for true push, Codex/Copilot equivalents, optional A2A, OpenTelemetry                        | Later       |
 
 ## Decisions
 
