@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.30.0 · [MIT license](LICENSE)
+**Version:** 0.29.1 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -424,7 +424,8 @@ the local `stdio`-to-HTTP bridge (`src/cli/mcp-bridge.ts`, which reads
 `AGENT_BUS_TOKEN_ANTIGRAVITY` from `process.env`) in
 `~/.gemini/config/mcp_config.json`, with `timeoutSeconds: 600` (so held
 `ask_human` / `wait_for_reply` calls can run past the 180 s default with
-progress heartbeats) and eager loading for agent-bus's tools:
+progress heartbeats) and eager loading for agent-bus's tools (omitting
+Claude-only `report_usage`):
 
 ```json
 {
@@ -581,18 +582,17 @@ are made.
 
 ## Changelog
 
-### 0.30.0 (2026-12-04)
+### 0.29.1 (2026-12-04)
 
-- **Google Antigravity support**
-  ([#138](https://github.com/nickmagruder/agent-bus/issues/138),
-  [#146](https://github.com/nickmagruder/agent-bus/issues/146)): added full
-  support for Google Antigravity (App 2.0, CLI `agy` and IDE) alongside Claude
-  Code, Codex and Copilot, with optional `AGENT_BUS_TOKEN_ANTIGRAVITY`, the
-  local `stdio`-to-HTTP MCP bridge (`src/cli/mcp-bridge.ts`), `SessionStart` /
-  `PreInvocation` / `Stop` hooks (including subagent filtering and
-  `decision: "continue"` Slack reply delivery), setup documentation in
-  `README.md` and `docs/design.md`, and live verification recorded in
-  `docs/antigravity.md`.
+- **Google Antigravity setup docs and live check**
+  ([#146](https://github.com/nickmagruder/agent-bus/issues/146), closes
+  [#138](https://github.com/nickmagruder/agent-bus/issues/138)): documented
+  Antigravity setup (`AGENT_BUS_TOKEN_ANTIGRAVITY`,
+  `~/.gemini/config/mcp_config.json` via `src/cli/mcp-bridge.ts`, and
+  `~/.gemini/config/hooks.json`) in `README.md`, updated `docs/design.md` and
+  `AGENTS.md` for all four platforms, and recorded the live-check results in
+  `docs/antigravity.md` (the Antigravity implementation shipped across
+  `0.28.5`, `0.28.8`, `0.28.10`, `0.28.12`, and `0.28.14`).
 
 ### 0.29.0 (2026-12-04)
 
