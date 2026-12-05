@@ -320,6 +320,8 @@ git commit -m "Post approval DMs with Approve and Deny buttons"
 
 ### Task 5: `/approval` endpoint and the hook CLI
 
+As built, `/approval` also takes the hook's `appSessionId`, and `Approvals.waitForHook` answers `unknown` unless the approval belongs to that app session, so one session can't keep another's approval listening with the platform's shared token (review of #150). The endpoint tests live in `tests/broker/approval-http.test.ts` (with an end-to-end run of the hook CLI against the broker) rather than `http.test.ts`, whose broker has remote approvals off; the no-approvals case is in `tests/broker/hook-delivery.test.ts`. The rule lines in `AGENTS.md`, `CONTRIBUTING.md`, `docs/design.md`, the README security model and the reviewers' instructions moved here from Task 6, since this PR is where hooks start deciding. Done in the wait PR.
+
 **Files:**
 
 - Modify: `src/shared/hook-protocol.ts`
@@ -339,7 +341,7 @@ git commit -m "Post approval DMs with Approve and Deny buttons"
   - In `hook.ts`: `APPROVAL_CLI = { deadlineMs: 690_000, roundTimeoutMs: 60_000 } as const`
   - `renderPermissionDecision(platform: Platform, outcome: ApprovalOutcome | undefined): string` in `hook-extract.ts`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 `tests/broker/http.test.ts`:
 
@@ -367,21 +369,21 @@ git commit -m "Post approval DMs with Approve and Deny buttons"
 - `cli prints nothing on a non-200 or malformed /approval`: 500, and `{"outcome":"maybe"}` → `''`, no further rounds.
 - `each round has its own timeout`: every `/approval` call's `signal` comes from `AbortSignal.timeout(APPROVAL_CLI.roundTimeoutMs)` (spy on `AbortSignal.timeout`).
 
-- [ ] **Step 2: Run them to verify they fail**
+- [x] **Step 2: Run them to verify they fail**
 
 Run: `npx vitest run tests/broker/http.test.ts tests/cli`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `http.ts`: accept `/approval` beside `/mcp` and `/hook` (POST only, same guard and body reader), validate, call `approvals.wait(id, verdict.platform, controller.signal)` with the controller aborted on `res` `close` when `!res.writableFinished` (as the `/hook` delivery settle does; never `req` `close`, which can fire once the body is read), answer JSON. `hook.ts`: only for `request.event === 'PermissionRequest'` and a string `approvalId`; loop while `waiting` and under `deadlineMs` from the first `/approval` call; any outcome not in `APPROVAL_OUTCOMES`, a non-200 or a thrown fetch ends the loop with `undefined`.
 
-- [ ] **Step 4: Run them to verify they pass**
+- [x] **Step 4: Run them to verify they pass**
 
 Run: `npx vitest run tests/broker/http.test.ts tests/cli`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/shared/hook-protocol.ts src/broker/http.ts src/broker/main.ts src/cli/hook.ts src/cli/hook-extract.ts tests/broker/http.test.ts tests/cli

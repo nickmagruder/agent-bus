@@ -276,6 +276,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
       holdMs,
       heartbeatMs: deps.heartbeatMs,
       heldCalls,
+      approvals,
       log,
       health: () => ({ slack: connection?.state ?? 'disabled' }),
     });

@@ -10,9 +10,19 @@
  */
 import { parseArgs } from 'node:util';
 import { DEFAULT_PORT } from '../shared/config.ts';
-import type { HookResponse } from '../shared/hook-protocol.ts';
+import {
+  APPROVAL_OUTCOMES,
+  type ApprovalOutcome,
+  type ApprovalRequest,
+  type HookResponse,
+} from '../shared/hook-protocol.ts';
 import { PLATFORMS, type Platform } from '../shared/platform.ts';
-import { extractHookRequest, findRepo, renderHookOutput } from './hook-extract.ts';
+import {
+  extractHookRequest,
+  findRepo,
+  renderHookOutput,
+  renderPermissionDecision,
+} from './hook-extract.ts';
 
 /**
  * SessionStart delays the session's first turn and UserPromptSubmit every
@@ -31,12 +41,22 @@ export function timeoutFor(event: string): number {
   return TIMEOUT_MS.default;
 }
 
+/**
+ * A held PermissionRequest's wait for my Slack answer (Phase 4, A3): the
+ * broker answers each `/approval` round within 50 s; a round that hangs gives
+ * up after `roundTimeoutMs`, and no round starts once `deadlineMs` have passed
+ * since the first. The app's hook `timeout` (720 s) must outlast both.
+ */
+export const APPROVAL_CLI = { deadlineMs: 690_000, roundTimeoutMs: 60_000 } as const;
+
 export interface HookRunOptions {
   argv: string[];
   stdin: string;
   env: NodeJS.ProcessEnv;
   cwd: string;
   fetch?: typeof fetch;
+  /** Clock for the approval deadline (tests); `Date.now` by default. */
+  now?: () => number;
 }
 
 export interface HookRunResult {
@@ -84,7 +104,56 @@ export async function runHook(options: HookRunOptions): Promise<HookRunResult> {
     return { stdout: '', note: `broker answered ${response.status}` };
   }
   const result = (await response.json()) as HookResponse;
+  if (request.event === 'PermissionRequest' && typeof result.approvalId === 'string') {
+    const answer = await waitForApproval(
+      { approvalId: result.approvalId, appSessionId: request.appSessionId },
+      { url: `http://127.0.0.1:${port}/approval`, token, doFetch, now: options.now ?? Date.now },
+    );
+    return {
+      stdout: renderPermissionDecision(platform, answer.outcome),
+      ...(answer.note && { note: answer.note }),
+    };
+  }
   return { stdout: renderHookOutput(platform, request.event, result) };
+}
+
+/**
+ * Asks `/approval` in rounds until the approval closes or the deadline
+ * passes. Any failure (connection, status, an answer it can't read) ends the
+ * wait with no outcome: the app then shows its own prompt (A6).
+ */
+async function waitForApproval(
+  body: ApprovalRequest,
+  options: { url: string; token: string; doFetch: typeof fetch; now: () => number },
+): Promise<{ outcome?: ApprovalOutcome; note?: string }> {
+  const started = options.now();
+  while (options.now() - started < APPROVAL_CLI.deadlineMs) {
+    let response: Response;
+    try {
+      response = await options.doFetch(options.url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${options.token}` },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(APPROVAL_CLI.roundTimeoutMs),
+      });
+    } catch (error) {
+      return { note: `approval wait failed: ${error instanceof Error ? error.message : 'error'}` };
+    }
+    if (!response.ok) return { note: `broker answered ${response.status} to /approval` };
+    const outcome = await readOutcome(response);
+    if (!outcome) return { note: 'broker sent an unreadable approval answer' };
+    if (outcome !== 'waiting') return { outcome };
+  }
+  return { note: 'no Slack answer before the deadline' };
+}
+
+async function readOutcome(response: Response): Promise<ApprovalOutcome | undefined> {
+  try {
+    const { outcome } = (await response.json()) as { outcome?: unknown };
+    return APPROVAL_OUTCOMES.find((known) => known === outcome);
+  } catch {
+    return undefined;
+  }
 }
 
 async function readStdin(): Promise<string> {

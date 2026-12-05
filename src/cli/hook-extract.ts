@@ -1,7 +1,12 @@
 import { SESSION_KEY_IN_TEXT } from '../shared/session-key.ts';
 import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { HOOK_LIMITS, type HookRequest, type HookResponse } from '../shared/hook-protocol.ts';
+import {
+  HOOK_LIMITS,
+  type ApprovalOutcome,
+  type HookRequest,
+  type HookResponse,
+} from '../shared/hook-protocol.ts';
 import type { Platform } from '../shared/platform.ts';
 
 type Payload = Record<string, unknown>;
@@ -122,6 +127,26 @@ export function renderHookOutput(
     return JSON.stringify({ decision: 'block', reason: response.reason });
   }
   return '';
+}
+
+/**
+ * A PermissionRequest hook's answer from Slack (Phase 4, A6): allow only for
+ * `approved`, deny for `denied`, and nothing otherwise, so the app shows its
+ * own prompt. Never `updatedInput` or `updatedPermissions` (A5).
+ */
+export function renderPermissionDecision(
+  platform: Platform,
+  outcome: ApprovalOutcome | undefined,
+): string {
+  if (platform !== 'claude' && platform !== 'codex') return '';
+  const decision =
+    outcome === 'approved'
+      ? { behavior: 'allow' }
+      : outcome === 'denied'
+        ? { behavior: 'deny', message: 'Denied from Slack.' }
+        : undefined;
+  if (!decision) return '';
+  return JSON.stringify({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision } });
 }
 
 export interface RepoInfo {

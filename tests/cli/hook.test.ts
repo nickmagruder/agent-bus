@@ -3,10 +3,10 @@ import { request } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { silentLogger } from '../../src/broker/log.ts';
 import { startBroker, type Broker } from '../../src/broker/main.ts';
-import { runHook, timeoutFor } from '../../src/cli/hook.ts';
+import { APPROVAL_CLI, runHook, timeoutFor } from '../../src/cli/hook.ts';
 import { FakeSlack, TOKENS, USER_ID } from '../broker/fakes.ts';
 
 const repoRoot = path.resolve(import.meta.dirname, '..', '..');
@@ -254,6 +254,161 @@ describe('runHook against the broker', () => {
       fetch: (async () => new Response('nope', { status: 500 })) as typeof fetch,
     });
     expect(result).toEqual({ stdout: '', note: 'broker answered 500' });
+  });
+});
+
+describe('runHook waiting for a Slack answer', () => {
+  const APPROVAL_ID = 'ap-0123456789ab';
+  const ALLOW =
+    '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}';
+
+  interface Call {
+    url: string;
+    body: unknown;
+    authorization: string | undefined;
+    signal: AbortSignal | undefined;
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /**
+   * A fake broker: `/hook` answers `hook`, each `/approval` the next of
+   * `rounds` (a Response, or an Error to throw), and every call moves the
+   * clock on by `stepMs`.
+   */
+  function fake(
+    rounds: (Response | Error)[],
+    options: { hook?: Record<string, unknown>; stepMs?: number } = {},
+  ) {
+    const calls: Call[] = [];
+    let clock = 0;
+    const doFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const headers = init?.headers as Record<string, string> | undefined;
+      calls.push({
+        url: String(input),
+        body: JSON.parse(String(init?.body)) as unknown,
+        authorization: headers?.authorization,
+        signal: init?.signal ?? undefined,
+      });
+      clock += options.stepMs ?? 1000;
+      if (String(input).endsWith('/hook')) {
+        return Response.json(
+          options.hook ?? { session: 'claude/x/0001', action: 'held', approvalId: APPROVAL_ID },
+        );
+      }
+      const next = rounds.shift() ?? Response.json({ outcome: 'waiting' });
+      if (next instanceof Error) throw next;
+      return next;
+    }) as typeof fetch;
+    return { calls, doFetch, now: () => clock };
+  }
+
+  const outcome = (value: string) => Response.json({ outcome: value });
+
+  async function permission(doFetch: typeof fetch, now: () => number, event = 'PermissionRequest') {
+    return runHook({
+      argv: ['claude'],
+      stdin: payload({ hook_event_name: event, tool_name: 'Bash', tool_input: { command: 'ls' } }),
+      env: { AGENT_BUS_TOKEN_CLAUDE: TOKENS.claude, AGENT_BUS_PORT: '4999' },
+      cwd: repoRoot,
+      fetch: doFetch,
+      now,
+    });
+  }
+
+  it('waits on /approval after a held PermissionRequest and prints allow', async () => {
+    const { calls, doFetch, now } = fake([
+      outcome('waiting'),
+      outcome('waiting'),
+      outcome('approved'),
+    ]);
+    expect(await permission(doFetch, now)).toEqual({ stdout: ALLOW });
+    expect(calls.map((call) => call.url)).toEqual([
+      'http://127.0.0.1:4999/hook',
+      'http://127.0.0.1:4999/approval',
+      'http://127.0.0.1:4999/approval',
+      'http://127.0.0.1:4999/approval',
+    ]);
+    for (const call of calls.slice(1)) {
+      expect(call.body).toEqual({ approvalId: APPROVAL_ID, appSessionId: 'app-1' });
+      expect(call.authorization).toBe(`Bearer ${TOKENS.claude}`);
+    }
+  });
+
+  it('prints deny with a message for denied', async () => {
+    const { doFetch, now } = fake([outcome('denied')]);
+    const { stdout } = await permission(doFetch, now);
+    expect(JSON.parse(stdout)).toEqual({
+      hookSpecificOutput: {
+        hookEventName: 'PermissionRequest',
+        decision: { behavior: 'deny', message: 'Denied from Slack.' },
+      },
+    });
+  });
+
+  it.each(['cancelled', 'expired', 'unknown'])('prints nothing for %s', async (value) => {
+    const { calls, doFetch, now } = fake([outcome(value)]);
+    expect(await permission(doFetch, now)).toEqual({ stdout: '' });
+    expect(calls).toHaveLength(2);
+  });
+
+  it('stops asking at the deadline', async () => {
+    const stepMs = 60_000;
+    const { calls, doFetch, now } = fake([], { stepMs });
+    const result = await permission(doFetch, now);
+    expect(result.stdout).toBe('');
+    expect(result.note).toBe('no Slack answer before the deadline');
+    // Rounds start at 0, 60 s, …, 660 s after the first: none at 690 s or later.
+    expect(calls).toHaveLength(1 + Math.ceil(APPROVAL_CLI.deadlineMs / stepMs));
+  });
+
+  it('does not wait without an approvalId', async () => {
+    const { calls, doFetch, now } = fake([], {
+      hook: { session: 'claude/x/0001', action: 'held' },
+    });
+    expect(await permission(doFetch, now)).toEqual({ stdout: '' });
+    expect(calls).toHaveLength(1);
+  });
+
+  it('does not wait for other events, even given an approvalId', async () => {
+    const { calls, doFetch, now } = fake([outcome('approved')], {
+      hook: { session: 'claude/x/0001', action: 'sent', approvalId: APPROVAL_ID },
+    });
+    expect(await permission(doFetch, now, 'Stop')).toEqual({ stdout: '' });
+    expect(calls).toHaveLength(1);
+  });
+
+  it('prints nothing when /approval cannot be reached', async () => {
+    const { calls, doFetch, now } = fake([new Error('connect ECONNREFUSED')]);
+    const result = await permission(doFetch, now);
+    expect(result.stdout).toBe('');
+    expect(result.note).toContain('ECONNREFUSED');
+    expect(calls).toHaveLength(2);
+  });
+
+  it.each([
+    ['a 500', new Response('boom', { status: 500 })],
+    ['an unknown outcome', Response.json({ outcome: 'maybe' })],
+    ['a body that is not JSON', new Response('{nope')],
+  ])('prints nothing and stops on %s', async (_, response) => {
+    const { calls, doFetch, now } = fake([response, outcome('approved')]);
+    const result = await permission(doFetch, now);
+    expect(result.stdout).toBe('');
+    expect(result.note).toBeDefined();
+    expect(calls).toHaveLength(2);
+  });
+
+  it('gives each round its own timeout', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    const { calls, doFetch, now } = fake([outcome('waiting'), outcome('approved')]);
+    await permission(doFetch, now);
+    const roundTimeouts = timeout.mock.calls.filter(([ms]) => ms === APPROVAL_CLI.roundTimeoutMs);
+    expect(roundTimeouts).toHaveLength(2);
+    const signals = new Set(calls.slice(1).map((call) => call.signal));
+    expect(signals.size).toBe(2);
+    expect([...signals]).toEqual(timeout.mock.results.slice(1).map((result) => result.value));
   });
 });
 

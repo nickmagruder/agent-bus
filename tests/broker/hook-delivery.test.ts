@@ -113,6 +113,18 @@ function postHook(
   });
 }
 
+describe('/approval without approvals', () => {
+  it('answers unknown when the server was given none', async () => {
+    const response = await fetch(`http://127.0.0.1:${http.port}/approval`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${TOKENS.claude}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ approvalId: 'ap-0123456789ab', appSessionId: 'app-1' }),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ outcome: 'unknown' });
+  });
+});
+
 describe('/hook bus-ID delivery', () => {
   const contextOf = (body: string | undefined) =>
     (JSON.parse(body ?? '{}') as { context?: string }).context;
