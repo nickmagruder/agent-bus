@@ -190,7 +190,7 @@ Enforced in the broker, not left to agent instructions:
 
 | Topic                | Decision                                                                                                                                               |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Primary surface      | Desktop apps for all three platforms; CLI agents later (Phase 5)                                                                                       |
+| Primary surface      | Desktop apps for Claude Code, Codex and Copilot (CLI later in Phase 5), plus Antigravity App/CLI/IDE sharing one config                                |
 | Build vs adopt       | Build from scratch. Existing buses (Marcus, agmsg, Coral, Agent Room) were references only                                                             |
 | Approvals from Slack | Tiered: buttons only for lower-risk actions; pushes, deletes and outward-facing actions are approvable only in the app; unanswered approvals fall back |
 | Agent-to-agent scope | Fire-and-forget structured handoffs first; agents blocking on each other only if missed                                                                |

@@ -212,9 +212,10 @@ broker enforces its rules itself rather than trusting agent instructions:
   the broker's tokens in its environment, killed after its answer or 20 s)
   and keeps only the rate-limit window fields of its answer.
 - **Who wrote it travels with it.** Every message and question outcome
-  carries `from` and `trust` in the structured result, not only in the text,
-  because Codex and VS Code Copilot show the model only the structured part.
-  Only what I type in Slack is `trust: verified-human`.
+  carries `from` and `trust` in both text and the structured result, because
+  Codex and VS Code Copilot show the model only the structured part while
+  Antigravity shows only the text part. Only what I type in Slack is
+  `trust: verified-human`.
 - **Escaped output.** Agent text, and PR titles from GitHub, can't trigger
   `@channel` or disguise links.
 - **Optional outbound calls besides Slack, both to `api.github.com`.** With
@@ -284,7 +285,8 @@ User environment variables, never files:
 | `AGENT_BUS_HOLD_SECONDS`          | Optional, 30-900; how long `ask_human`/`wait_for_reply` hold a call (default 150). Live checks only: above a client's timeout a reply can be lost                      |
 | `AGENT_BUS_REMOTE_APPROVALS`      | Optional; comma-separated `claude`, `codex`: platforms whose permission prompts can be answered from Slack. Unset: none. Needs the 720 s hook timeout (step 5)         |
 
-The hook CLI reads `AGENT_BUS_TOKEN_<PLATFORM>` and `AGENT_BUS_PORT` too.
+The hook CLI and MCP bridge read `AGENT_BUS_TOKEN_<PLATFORM>` and
+`AGENT_BUS_PORT` too.
 
 Generate the platform tokens without displaying them (Windows PowerShell 5.1
 and PowerShell 7):
