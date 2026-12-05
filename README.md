@@ -471,16 +471,13 @@ are made.
 
 - **Antigravity broker hook routing and Stop delivery**
   ([#145](https://github.com/nickmagruder/agent-bus/issues/145), part of
-  [#138](https://github.com/nickmagruder/agent-bus/issues/138)): added
-  `'antigravity'` to `STOP_BLOCK_PLATFORMS` and `CONTEXT_PLATFORMS` in
-  `src/broker/service.ts`, added `HookInput.invocationNum`, and handled
-  `PreInvocation` in `BusService.hook()` (recovering missed/slow
-  `SessionStart` context and delivering one-shot broken-lease notices at
-  `invocationNum: 0` while skipping key rotation and lease notices unless
-  `invocationNum === 0`, and keeping `PreInvocation` out of
-  `TURN_EVENTS` so continued turns never put back open `Stop` offers before
-  confirmation). Updated `claim_lease`'s tool description in
-  `src/broker/mcp.ts`.
+  [#138](https://github.com/nickmagruder/agent-bus/issues/138)): Antigravity
+  sessions now receive their bus ID and key at startup (or on the first model
+  call of a turn when startup was missed or slow, without rotating keys
+  mid-turn), get one-shot broken-lease notices on the first model call of a
+  turn, and receive my Slack replies when they stop (capped per hour like
+  Claude Code and Codex). Updated `claim_lease`'s tool description to note
+  that Antigravity claims at startup.
 
 ### 0.28.12 (2026-12-04)
 
