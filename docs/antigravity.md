@@ -1,7 +1,7 @@
 # Integrating Antigravity into agent-bus
 
-Status (2026-12-04): Phase 0 spike complete ([#141](https://github.com/nickmagruder/agent-bus/issues/141));
-Task 1 merged ([#142](https://github.com/nickmagruder/agent-bus/issues/142)); Tasks 2–5 ready to build. Plan:
+Status (2026-12-04): Tasks 0–4 merged ([#141](https://github.com/nickmagruder/agent-bus/issues/141)–[#145](https://github.com/nickmagruder/agent-bus/issues/145));
+Task 5 ([#146](https://github.com/nickmagruder/agent-bus/issues/146)) docs updated and ready for the live check below. Plan:
 [`plans/2026-12-03-antigravity.md`](plans/2026-12-03-antigravity.md).
 Issue: [#138](https://github.com/nickmagruder/agent-bus/issues/138).
 The spec and plan were reviewed by a separate Antigravity session on
