@@ -1,12 +1,12 @@
 # Phase 4: Approve lower-risk prompts from Slack
 
-Status (2026-12-03): building, one PR per plan task. Plan:
+Status (2026-12-04): built, off by default; the live check is next. Plan:
 [`plans/2026-12-02-phase-4-remote-approvals.md`](plans/2026-12-02-phase-4-remote-approvals.md).
 The plan was reviewed by a separate Claude session on 2026-12-02 (3
 blockers, 12 should-fix, 3 nits); all its findings are folded in below.
 Issues: build [#133](https://github.com/nickmagruder/agent-bus/issues/133)
 (plan Tasks 1–6, in small PRs: Task 1, the off-by-default flag and the
-`approvals` table, in #136; Task 2, the approval tiers, in #137; Task 3, the approvals core, in #150 and #151; Task 4, the Slack buttons, in #153 and #157; Task 5, the hook's `/approval` wait, in the wait PR; Task 6, the setup docs and 0.29.0, next), live check
+`approvals` table, in #136; Task 2, the approval tiers, in #137; Task 3, the approvals core, in #150 and #151; Task 4, the Slack buttons, in #153 and #157; Task 5, the hook's `/approval` wait, in #159; Task 6, the setup docs and 0.29.0, in the docs PR), live check
 [#134](https://github.com/nickmagruder/agent-bus/issues/134) (Task 7).
 
 Until now a permission prompt only pings me (Phase 1, held 60 s since
@@ -115,7 +115,7 @@ added (CONTRIBUTING).
 1. The hook CLI sends `PermissionRequest` to `/hook` as today, plus the repo
    root. With the platform enabled and the prompt held (not read-only), the
    broker also creates an approval and answers `{action: 'held', approvalId}`.
-2. The CLI then calls `POST /approval {approvalId}` in rounds: each round
+2. The CLI then calls `POST /approval {approvalId, appSessionId}` in rounds: each round
    answers within 50 s with `waiting` or a final outcome, and the CLI asks
    again until 690 s have passed.
 3. When the grace ends the held DM is sent with buttons: Approve (tier
@@ -128,6 +128,33 @@ added (CONTRIBUTING).
 6. Any later hook event from the session or agent-bus call from it cancels
    the approval (A11) and edits the DM. At broker start, approvals still
    `waiting` are expired.
+
+## Build notes
+
+Built in eight PRs (#136, #137, #150, #151, #153, #157, #159 and the docs
+PR), each with an AI review. Where the build
+differs from the plan:
+
+- **Own session only.** `/approval` also takes the hook's app session ID,
+  and `Approvals.waitForHook` answers `unknown` for any other session's
+  approval, so one session can't keep another's approval listening with the
+  platform's shared token (review of #150).
+- **A hook that already hung up** gets no round: `/approval` checks the
+  connection after reading the body, since a close before then is never
+  seen (review of #159).
+- **Clicks:** another user's click is refused before the approval is looked
+  up, so a stranger learns nothing about an ID; past its deadline a click
+  expires the approval at once rather than waiting for the 10 s tick; only
+  a decision is logged (reviews of #150 and #157).
+- **DM posts and edits** go out only after the transaction that records
+  them commits, and a DM rewritten while its first post was in flight is
+  tracked in #155.
+- **The CLI waits only on Claude Code and Codex**, the apps that can take a
+  decision from the hook; Copilot and Antigravity are refused in
+  `AGENT_BUS_REMOTE_APPROVALS` at startup.
+- **Rule docs** (`AGENTS.md`, `CONTRIBUTING.md`, `design.md`, the README
+  security model, reviewers' instructions) changed with #159, where hooks
+  started deciding, rather than with the setup docs.
 
 ## Live check
 

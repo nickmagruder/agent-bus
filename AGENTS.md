@@ -147,5 +147,5 @@ into tracked files.
 - `docs/phase-1.md`: Phase 1 plan, decisions and checklist
 - `docs/phase-2.md`: Phase 2 plan (answering from Slack), decisions and checklist
 - `docs/phase-3.md`: Phase 3 plan (cross-platform tasks and handoffs), open decisions and work breakdown
-- `docs/phase-4.md`: Phase 4 spec (remote approvals from Slack): decisions, the approvable allowlist, live check
+- `docs/phase-4.md`: Phase 4 spec (remote approvals from Slack): decisions, the approvable allowlist, build notes, live check
 - `docs/antigravity.md`: Google Antigravity integration spec, decisions (AG1–AG7), spike and live-check checklists (#138)

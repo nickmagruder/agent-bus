@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.28.14 · [MIT license](LICENSE)
+**Version:** 0.29.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -68,7 +68,7 @@ and decisions) is in [docs/design.md](docs/design.md).
 | 1     | Outbound pings, hook pings, start at login; verified on Claude Code, Codex and Copilot | [Done](docs/phase-1.md)        |
 | 2     | Answering from Slack: inbox, `ask_human` with buttons, reminders and expiry            | [Done](docs/phase-2.md)        |
 | 3     | Cross-platform task handoffs between agents                                            | [Done](docs/phase-3.md)        |
-| 4     | Approving lower-risk actions from Slack                                                | Planned                        |
+| 4     | Approving lower-risk actions from Slack                                                | [In progress](docs/phase-4.md) |
 | 5     | CLI agents, true push, optional A2A endpoint                                           | Later                          |
 
 ## Features
@@ -108,6 +108,28 @@ creator, and the session working on it (or its named target, once
 approved). It reaches them labelled as mine, and gets ✅ once both have read
 it.
 
+### Remote approvals
+
+With `AGENT_BUS_REMOTE_APPROVALS` set (step 3) and the 720 s
+`PermissionRequest` timeout (step 5), a permission prompt I haven't answered
+in the app within 60 s reaches me as a DM with buttons:
+
+- **Approve** shows only for lower-risk prompts: file edits inside the
+  session's repo (not config, hooks, scripts, secrets or agent rules), a
+  short allowlist of shell commands (`git status`, `git diff`, `npm test`,
+  `npm run check`, `gh pr view` and the like; no chaining or redirection),
+  and agent-bus's own tools that only read, report or ask me. On Codex only
+  those agent-bus tools for now, until the live check confirms how its shell
+  and edit tools describe a call. The app runs the tool as if I'd allowed it
+  once.
+- **Deny** shows on every prompt; the agent is told "Denied from Slack."
+- If I answer in the app instead, or the session moves on, the DM is edited
+  to say so and its buttons go. After 10 minutes, or if the broker restarts,
+  it expires and the app's prompt stays.
+
+Off by default. Approvals are still being checked live
+([#134](https://github.com/nickmagruder/agent-bus/issues/134)).
+
 ### Hooks (Claude Code, Codex)
 
 `src/cli/hook.ts` is the hook command. It reads the app's hook payload, sends
@@ -117,14 +139,14 @@ input stay local; only a one-line tool summary (command, file or question,
 else up to three short arguments, never ones named like secrets or bodies)
 and a short message snippet are sent.
 
-| Event               | What happens                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `SessionStart`      | Maps the app session to a bus session and adds its ID (`claude/agent-bus/3f2a`) to the agent's context. Nothing is posted.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `UserPromptSubmit`  | Re-adds the bus ID on each prompt until the broker can tell the agent has it: the agent used it in an MCP call, or a response carrying it went out within 1 s, or 3 slower ones did. This covers the sign-in race (`SessionStart` ran before the broker was up). The prompt itself is never sent. Checked live on both apps ([#82](https://github.com/nickmagruder/agent-bus/issues/82)): the agent reads the ID and later prompts stay quiet. If the broker was down when the app started, the app's agent-bus MCP tools also need a reconnect, which only Claude Code offers (Codex: start a new session).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `PermissionRequest` | Urgent DM with the tool and command, held for 60 s first: if I answer the prompt in the app in that time (any later hook event from the session, or an agent-bus call from it), no DM is sent. At most one per session per 2 minutes. The hook prints nothing: the app's own prompt decides. Prompts for agent-bus's own tools (`mcp__agent-bus__*`, Codex `mcp__agent_bus__*`) are held the same way, even read-only ones, since the session can't reach me until they're answered; approving one makes the agent-bus call, which cancels the DM. A denied prompt, or a call the broker refuses (a stale key), cancels it only at the session's next hook event, so a DM can still follow. No DM for other tools that only read: Claude Code's `Read`, `Glob`, `Grep`, `LS`, `WebFetch`, `WebSearch` and similar; MCP tools whose name starts with `get`, `list`, `read`, `search`, `find`, `fetch`, `describe` or `view` and has no write word in it (so `find_and_replace` still DMs); the browser tab listing; and browser screenshots and zooms, judged by the call's own `action` argument. Shell commands always DM. |
-| `Notification`      | Claude `permission_prompt` only: same DM, sharing the 2-minute throttle with `PermissionRequest`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `Stop`              | When I've replied in Slack: blocks the stop and hands the agent my replies (up to 5, at most 6 blocks per session per hour). Otherwise "Turn finished; waiting for you" with a snippet in the session's thread; at most one per 10 minutes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `SessionEnd`        | Releases the session's repo leases at once instead of letting them lapse after 2 hours idle, and drops any held approval DM. Nothing is posted or printed; an app session the broker never saw is ignored. Claude Code sends it on exit, `/clear`, `/resume` and logout, and when a desktop-app session is archived (checked live, [#112](https://github.com/nickmagruder/agent-bus/issues/112)). Codex documents it for a conversation that closes, is archived or sits idle 30 minutes, but the Codex desktop app sent none on `/exit`, archive or quit, so there leases lapse as before. Optional: without it, leases lapse as before.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| Event               | What happens                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SessionStart`      | Maps the app session to a bus session and adds its ID (`claude/agent-bus/3f2a`) to the agent's context. Nothing is posted.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `UserPromptSubmit`  | Re-adds the bus ID on each prompt until the broker can tell the agent has it: the agent used it in an MCP call, or a response carrying it went out within 1 s, or 3 slower ones did. This covers the sign-in race (`SessionStart` ran before the broker was up). The prompt itself is never sent. Checked live on both apps ([#82](https://github.com/nickmagruder/agent-bus/issues/82)): the agent reads the ID and later prompts stay quiet. If the broker was down when the app started, the app's agent-bus MCP tools also need a reconnect, which only Claude Code offers (Codex: start a new session).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `PermissionRequest` | Urgent DM with the tool and command, held for 60 s first: if I answer the prompt in the app in that time (any later hook event from the session, or an agent-bus call from it), no DM is sent. At most one per session per 2 minutes. With remote approvals on for the platform (`AGENT_BUS_REMOTE_APPROVALS`, Claude Code and Codex), the DM has Approve and Deny buttons and the hook waits up to 690 s for my click: Approve prints allow, Deny prints deny, anything else prints nothing (see [Remote approvals](#remote-approvals)). Otherwise the hook prints nothing: the app's own prompt decides. Prompts for agent-bus's own tools (`mcp__agent-bus__*`, Codex `mcp__agent_bus__*`) are held the same way, even read-only ones, since the session can't reach me until they're answered; approving one makes the agent-bus call, which cancels the DM. A denied prompt, or a call the broker refuses (a stale key), cancels it only at the session's next hook event, so a DM can still follow. No DM for other tools that only read: Claude Code's `Read`, `Glob`, `Grep`, `LS`, `WebFetch`, `WebSearch` and similar; MCP tools whose name starts with `get`, `list`, `read`, `search`, `find`, `fetch`, `describe` or `view` and has no write word in it (so `find_and_replace` still DMs); the browser tab listing; and browser screenshots and zooms, judged by the call's own `action` argument. Shell commands always DM. |
+| `Notification`      | Claude `permission_prompt` only: same DM, sharing the 2-minute throttle with `PermissionRequest`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `Stop`              | When I've replied in Slack: blocks the stop and hands the agent my replies (up to 5, at most 6 blocks per session per hour). Otherwise "Turn finished; waiting for you" with a snippet in the session's thread; at most one per 10 minutes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `SessionEnd`        | Releases the session's repo leases at once instead of letting them lapse after 2 hours idle, and drops any held approval DM. Nothing is posted or printed; an app session the broker never saw is ignored. Claude Code sends it on exit, `/clear`, `/resume` and logout, and when a desktop-app session is archived (checked live, [#112](https://github.com/nickmagruder/agent-bus/issues/112)). Codex documents it for a conversation that closes, is archived or sits idle 30 minutes, but the Codex desktop app sent none on `/exit`, archive or quit, so there leases lapse as before. Optional: without it, leases lapse as before.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 A session's thread root is posted on its first thread post, so short sessions
 that never post stay out of Slack. Copilot's desktop app has no hooks, so it
@@ -167,6 +189,16 @@ broker enforces its rules itself rather than trusting agent instructions:
   as mine) so it keeps going, at most 6 times per session per hour. It may
   also hand over agent-bus's own fixed task notices ("approved",
   "completed", …), never another agent's text.
+- **Remote approvals are narrow.** Off unless `AGENT_BUS_REMOTE_APPROVALS`
+  names the platform (Claude Code and Codex only). Approve works only for
+  lower-risk prompts: edits to ordinary files inside the session's repo,
+  a short allowlist of shell commands that read or run the project's
+  checks, and agent-bus's own tools that only read, report or ask me;
+  everything else can only be denied from Slack. A click counts only
+  from my Slack user ID, only while the hook that asked is still waiting,
+  and only for that hook's own session. Answering in the app, a timeout or a
+  broker restart always falls back to the app's prompt. See
+  [Remote approvals](#remote-approvals) and [docs/phase-4.md](docs/phase-4.md).
 - **Minimal data leaves the machine.** Hooks send only the fields in
   [`src/shared/hook-protocol.ts`](src/shared/hook-protocol.ts), with size
   limits.
@@ -245,6 +277,7 @@ User environment variables, never files:
 | `AGENT_BUS_COPILOT_CREDITS`       | Optional; your Copilot plan's monthly AI credits (default `1500`, Copilot Pro; Pro+ `7000`)                                                                            |
 | `AGENT_BUS_LEASE_REPOS`           | Optional; comma-separated project names (as sessions report them: lowercase letters, digits, hyphens, up to 40 characters, not `misc`) leased to one session at a time |
 | `AGENT_BUS_HOLD_SECONDS`          | Optional, 30-900; how long `ask_human`/`wait_for_reply` hold a call (default 150). Live checks only: above a client's timeout a reply can be lost                      |
+| `AGENT_BUS_REMOTE_APPROVALS`      | Optional; comma-separated `claude`, `codex`: platforms whose permission prompts can be answered from Slack. Unset: none. Needs the 720 s hook timeout (step 5)         |
 
 The hook CLI reads `AGENT_BUS_TOKEN_<PLATFORM>` and `AGENT_BUS_PORT` too.
 
@@ -317,7 +350,7 @@ headers) and hooks in `~/.claude/settings.json`:
     "PermissionRequest": [
       {
         "hooks": [
-          { "type": "command", "command": "node \"<repo>/src/cli/hook.ts\" claude", "timeout": 10 }
+          { "type": "command", "command": "node \"<repo>/src/cli/hook.ts\" claude", "timeout": 720 }
         ]
       }
     ],
@@ -349,6 +382,10 @@ headers) and hooks in `~/.claude/settings.json`:
 
 `Notification` is optional: it shares the 2-minute throttle with
 `PermissionRequest`, so wiring both never sends two DMs for one prompt.
+Give `PermissionRequest` 720 s: with remote approvals on, the hook waits
+up to 690 s for my answer in Slack, and with a shorter timeout the app kills
+it first, so `AGENT_BUS_REMOTE_APPROVALS` does nothing useful. With remote
+approvals off the hook returns at once, so the long timeout costs nothing.
 Give `Stop` a timeout above 15 s: the hook waits up to 15 s for a busy
 broker before letting the agent stop. Give `SessionEnd` 3 s: the apps allow
 it only 1 to 1.5 s by default, and the hook waits up to 2 s.
@@ -361,7 +398,7 @@ The cost is one short hook process per tool call.
 
 **Codex:** MCP server in `~/.codex/config.toml`, and the `SessionStart`,
 `UserPromptSubmit`, `PermissionRequest`, `Stop` and `SessionEnd` hooks in `~/.codex/hooks.json` with `codex` in
-place of `claude` (the broker handles `Notification` for Claude only). Codex
+place of `claude` and the same timeouts, `PermissionRequest`'s 720 s included (the broker handles `Notification` for Claude only). Codex
 asks you to
 review and trust the hooks once (Settings › Hooks).
 
@@ -468,6 +505,18 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.29.0 (2026-12-04)
+
+- **Phase 4: approve lower-risk permission prompts from Slack**
+  ([#133](https://github.com/nickmagruder/agent-bus/issues/133)): with
+  `AGENT_BUS_REMOTE_APPROVALS` set, a permission prompt I haven't answered
+  in the app gets Approve and Deny buttons in its DM, and the app takes my
+  click. Approve is offered only for lower-risk prompts; the rest can only
+  be denied. Setup docs: the new variable, the 720 s `PermissionRequest`
+  timeout for Claude Code and Codex, a Remote approvals section and the
+  security model. Off by default until the live check
+  ([#134](https://github.com/nickmagruder/agent-bus/issues/134)).
 
 ### 0.28.14 (2026-12-04)
 
