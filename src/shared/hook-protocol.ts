@@ -56,6 +56,22 @@ export const APPROVAL_OUTCOMES = [
 
 export type ApprovalOutcome = (typeof APPROVAL_OUTCOMES)[number];
 
+/**
+ * The hook CLI → broker request (`POST /approval`): one round of waiting on
+ * the approval `/hook` handed back. The app session ID ties it to the hook's
+ * own session; any other session's approval answers `unknown`.
+ */
+export const approvalRequestSchema = z.strictObject({
+  approvalId: z.string().regex(/^ap-[0-9a-f]{12}$/),
+  appSessionId: z.string().min(1).max(HOOK_LIMITS.id),
+});
+
+export type ApprovalRequest = z.infer<typeof approvalRequestSchema>;
+
+export interface ApprovalResponse {
+  outcome: ApprovalOutcome;
+}
+
 export interface HookResponse {
   session: string;
   action: string;
@@ -63,4 +79,6 @@ export interface HookResponse {
   context?: string;
   /** Stop with action `blocked`: my Slack replies, for `{"decision":"block"|"continue","reason":…}`. */
   reason?: string;
+  /** PermissionRequest held with remote approvals on: the approval to wait on at `/approval`. */
+  approvalId?: string;
 }

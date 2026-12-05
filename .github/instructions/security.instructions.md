@@ -1,5 +1,5 @@
 ---
-applyTo: 'src/shared/guard.ts,src/shared/config.ts,src/shared/hook-protocol.ts,src/shared/slack-text.ts,src/broker/http.ts,src/broker/mcp.ts,src/broker/service.ts,src/broker/inbox.ts,src/broker/questions.ts,src/broker/slack/inbound.ts,src/broker/store.ts,src/broker/log.ts,src/cli/**/*.ts'
+applyTo: 'src/shared/guard.ts,src/shared/config.ts,src/shared/hook-protocol.ts,src/shared/slack-text.ts,src/broker/http.ts,src/broker/approvals.ts,src/broker/approval-tier.ts,src/broker/mcp.ts,src/broker/service.ts,src/broker/inbox.ts,src/broker/questions.ts,src/broker/slack/inbound.ts,src/broker/store.ts,src/broker/log.ts,src/cli/**/*.ts'
 ---
 
 # Security-critical code
@@ -18,8 +18,10 @@ change here as a possible security regression.
 - **Slack input:** only events from `SLACK_USER_ID` count. Bots, other users,
   edits, joins and retries are dropped (retries idempotently) and audited
   without their text. Button clicks are checked the same way.
-- **Hooks:** never return allow/deny, never throw out of `main`; exit 0 on
-  every path. Only `Stop` may block, and only with the session's undelivered
+- **Hooks:** return allow/deny only for an `approved`/`denied` `/approval`
+  answer to the hook's own approval ID (Phase 4, A6), never otherwise; never
+  throw out of `main`; exit 0 on every path. `/approval` answers only the
+  caller's own app session's approvals. Only `Stop` may block, and only with the session's undelivered
   inbox as the reason (my Slack replies, plus outcomes of its own questions,
   including expired ones with the agent's own default), within
   `LIMITS.stopBlocksPerSession` per hour. Replies handed to a Stop hook are
