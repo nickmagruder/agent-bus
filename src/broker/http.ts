@@ -128,6 +128,9 @@ async function handle(
   if (url.pathname === '/approval') {
     const parsed = approvalRequestSchema.safeParse(body);
     if (!parsed.success) return reply(res, 400, 'Invalid approval request');
+    // A hook that hung up while its body was read never sees the close event
+    // below: open no round for it, or it would count as listening (A10).
+    if (req.socket.destroyed || res.destroyed) return;
     // A hook that hangs up (killed by the app, timed out) ends its round, so
     // it stops counting as listening and a later click can't decide.
     const controller = new AbortController();
@@ -143,6 +146,7 @@ async function handle(
           controller.signal,
         )
       : 'unknown';
+    if (res.destroyed) return;
     const response: ApprovalResponse = { outcome };
     return json(res, 200, response);
   }

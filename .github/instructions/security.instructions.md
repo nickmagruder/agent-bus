@@ -1,5 +1,5 @@
 ---
-applyTo: 'src/shared/guard.ts,src/shared/config.ts,src/shared/hook-protocol.ts,src/shared/slack-text.ts,src/broker/http.ts,src/broker/mcp.ts,src/broker/service.ts,src/broker/inbox.ts,src/broker/questions.ts,src/broker/slack/inbound.ts,src/broker/store.ts,src/broker/log.ts,src/cli/**/*.ts'
+applyTo: 'src/shared/guard.ts,src/shared/config.ts,src/shared/hook-protocol.ts,src/shared/slack-text.ts,src/broker/http.ts,src/broker/approvals.ts,src/broker/approval-tier.ts,src/broker/mcp.ts,src/broker/service.ts,src/broker/inbox.ts,src/broker/questions.ts,src/broker/slack/inbound.ts,src/broker/store.ts,src/broker/log.ts,src/cli/**/*.ts'
 ---
 
 # Security-critical code

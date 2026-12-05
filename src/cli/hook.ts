@@ -117,7 +117,12 @@ export async function runHook(options: HookRunOptions): Promise<HookRunResult> {
     return { stdout: '', note: `broker answered ${response.status}` };
   }
   const result = (await response.json()) as HookResponse;
-  if (request.event === 'PermissionRequest' && typeof result.approvalId === 'string') {
+  // Only Claude Code and Codex can take a decision from the hook (A4).
+  if (
+    request.event === 'PermissionRequest' &&
+    (platform === 'claude' || platform === 'codex') &&
+    typeof result.approvalId === 'string'
+  ) {
     const answer = await waitForApproval(
       { approvalId: result.approvalId, appSessionId: request.appSessionId },
       { url: `http://127.0.0.1:${port}/approval`, token, doFetch, now: options.now ?? Date.now },

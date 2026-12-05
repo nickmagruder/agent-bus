@@ -468,6 +468,20 @@ describe('runHook waiting for a Slack answer', () => {
     expect(calls).toHaveLength(1);
   });
 
+  it('waits only on Claude Code and Codex, which can take a decision', async () => {
+    const { calls, doFetch, now } = fake([outcome('approved')]);
+    const result = await runHook({
+      argv: ['copilot', '--event', 'PermissionRequest'],
+      stdin: payload({ tool_name: 'shell', tool_input: { command: 'ls' } }),
+      env: { AGENT_BUS_TOKEN_COPILOT: TOKENS.copilot, AGENT_BUS_PORT: '4999' },
+      cwd: repoRoot,
+      fetch: doFetch,
+      now,
+    });
+    expect(result).toEqual({ stdout: '' });
+    expect(calls.map((call) => call.url)).toEqual(['http://127.0.0.1:4999/hook']);
+  });
+
   it('prints nothing when /approval cannot be reached', async () => {
     const { calls, doFetch, now } = fake([new Error('connect ECONNREFUSED')]);
     const result = await permission(doFetch, now);
