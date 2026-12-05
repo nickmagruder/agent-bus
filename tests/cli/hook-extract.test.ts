@@ -7,6 +7,7 @@ import {
   extractHookRequest,
   findRepo,
   renderHookOutput,
+  renderPermissionDecision,
   summarizeToolInput,
 } from '../../src/cli/hook-extract.ts';
 
@@ -530,6 +531,33 @@ describe('renderHookOutput', () => {
 
   it('prints nothing without a broker response', () => {
     expect(renderHookOutput('claude', 'SessionStart', undefined)).toBe('');
+  });
+});
+
+describe('renderPermissionDecision', () => {
+  it.each(['claude', 'codex'] as const)('allows only for approved on %s', (platform) => {
+    expect(renderPermissionDecision(platform, 'approved')).toBe(
+      '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}',
+    );
+  });
+
+  it.each(['claude', 'codex'] as const)('denies with a message on %s', (platform) => {
+    expect(renderPermissionDecision(platform, 'denied')).toBe(
+      '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Denied from Slack."}}}',
+    );
+  });
+
+  it.each(['cancelled', 'expired', 'unknown', 'waiting', undefined] as const)(
+    'prints nothing for %s, leaving the app prompt',
+    (outcome) => {
+      expect(renderPermissionDecision('claude', outcome)).toBe('');
+      expect(renderPermissionDecision('codex', outcome)).toBe('');
+    },
+  );
+
+  it.each(['copilot', 'antigravity'] as const)('prints nothing on %s', (platform) => {
+    expect(renderPermissionDecision(platform, 'approved')).toBe('');
+    expect(renderPermissionDecision(platform, 'denied')).toBe('');
   });
 });
 

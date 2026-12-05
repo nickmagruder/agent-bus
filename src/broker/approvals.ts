@@ -170,6 +170,24 @@ export class Approvals {
   }
 
   /**
+   * A hook's `/approval` round: `wait`, but only on an approval of the
+   * caller's own app session. Any other is `unknown`, so one session can't
+   * hold another's approval open (and keep a click deciding) with the
+   * platform's shared token.
+   */
+  waitForHook(
+    id: string,
+    platform: Platform,
+    appSessionId: string,
+    signal: AbortSignal,
+  ): Promise<ApprovalOutcome> {
+    const session = this.store.findByAppSession(platform, appSessionId);
+    const approval = this.store.getApproval(id);
+    if (!session || approval?.sessionId !== session.id) return Promise.resolve('unknown');
+    return this.wait(id, platform, signal);
+  }
+
+  /**
    * My Approve or Deny click on an approval DM (A4, A5, A10). Checks, in
    * order: only my clicks count (others are audited, and learn nothing about
    * the approval); it must exist and still be waiting; past its deadline it

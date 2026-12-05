@@ -1,11 +1,17 @@
-import { request, type ServerResponse } from 'node:http';
+import { request, type IncomingMessage, type ServerResponse } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { startHttpServer, type RunningHttpServer } from '../../src/broker/http.ts';
+import type { Approvals } from '../../src/broker/approvals.ts';
+import {
+  startHttpServer,
+  type HttpOptions,
+  type RunningHttpServer,
+} from '../../src/broker/http.ts';
 import { Inbox, REACTION } from '../../src/broker/inbox.ts';
 import { silentLogger } from '../../src/broker/log.ts';
 import { Notifier, Questions } from '../../src/broker/questions.ts';
 import { BusService, LIMITS } from '../../src/broker/service.ts';
 import { Store } from '../../src/broker/store.ts';
+import { approvalRequestSchema } from '../../src/shared/hook-protocol.ts';
 import { TOKENS, USER_ID } from './fakes.ts';
 
 const CHANNEL = 'C_STOP';
@@ -16,6 +22,7 @@ let store: Store;
 let service: BusService;
 let inbox: Inbox;
 let http: RunningHttpServer;
+let serverOptions: HttpOptions;
 let reactions: { channel: string; ts: string; name: string }[];
 let lastResponse: ServerResponse | undefined;
 let logs: { level: string; message: string; data?: Record<string, unknown> }[];
@@ -43,7 +50,7 @@ beforeEach(async () => {
     reactions: { add: (channel, ts, name) => reactions.push({ channel, ts, name }) },
   });
   service = new BusService(store, queue);
-  http = await startHttpServer({
+  serverOptions = {
     port: 0,
     tokens: TOKENS,
     service,
@@ -52,7 +59,8 @@ beforeEach(async () => {
     questions,
     notifier,
     log: (level, message, data) => logs.push({ level, message, ...(data ? { data } : {}) }),
-  });
+  };
+  http = await startHttpServer(serverOptions);
   http.server.prependListener('request', (_req, res: ServerResponse) => (lastResponse = res));
 });
 
@@ -113,6 +121,53 @@ function postHook(
     req.end(JSON.stringify({ event, appSessionId, ...extra }));
   });
 }
+
+describe('/approval on a bare server', () => {
+  it('answers unknown when the server was given none', async () => {
+    const response = await fetch(`http://127.0.0.1:${http.port}/approval`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${TOKENS.claude}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ approvalId: 'ap-0123456789ab', appSessionId: 'app-1' }),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ outcome: 'unknown' });
+  });
+
+  it('opens no round for a hook that hung up while its body was read', async () => {
+    await http.close();
+    const waitForHook = vi.fn<Approvals['waitForHook']>(() => Promise.resolve('approved'));
+    http = await startHttpServer({
+      ...serverOptions,
+      approvals: { waitForHook } as unknown as Approvals,
+    });
+    let serverRequest: IncomingMessage | undefined;
+    http.server.prependListener('request', (req: IncomingMessage) => (serverRequest = req));
+    const ask = () =>
+      fetch(`http://127.0.0.1:${http.port}/approval`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${TOKENS.claude}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ approvalId: 'ap-0123456789ab', appSessionId: 'app-1' }),
+      });
+    // A live hook waits.
+    expect(await (await ask()).json()).toEqual({ outcome: 'approved' });
+    expect(waitForHook).toHaveBeenCalledTimes(1);
+    // The connection closes after the body was read, before the round would
+    // start listening for the close.
+    const parse = approvalRequestSchema.safeParse.bind(approvalRequestSchema);
+    const spy = vi.spyOn(approvalRequestSchema, 'safeParse').mockImplementation(((
+      data: unknown,
+    ) => {
+      serverRequest?.socket.destroy();
+      return parse(data);
+    }) as typeof approvalRequestSchema.safeParse);
+    try {
+      await expect(ask()).rejects.toThrow();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(waitForHook).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('/hook bus-ID delivery', () => {
   const contextOf = (body: string | undefined) =>

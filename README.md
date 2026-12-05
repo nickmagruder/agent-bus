@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.28.13 · [MIT license](LICENSE)
+**Version:** 0.28.14 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -160,7 +160,9 @@ broker enforces its rules itself rather than trusting agent instructions:
   can already act as the whole platform.
 - **Sender gating.** Only my Slack user ID can answer or press buttons;
   everything else is dropped and audited.
-- **Hooks don't decide.** They never return allow/deny. The one block is
+- **Hooks don't decide for you.** A permission hook returns allow or deny
+  only when remote approvals are on and I pressed Approve or Deny in Slack
+  for that prompt; anything else leaves the app's own prompt. The one block is
   `Stop`: when I've replied in Slack, it hands the agent my replies (labelled
   as mine) so it keeps going, at most 6 times per session per hour. It may
   also hand over agent-bus's own fixed task notices ("approved",
@@ -467,7 +469,7 @@ are made.
 
 ## Changelog
 
-### 0.28.13 (2026-12-04)
+### 0.28.14 (2026-12-04)
 
 - **Antigravity broker hook routing and Stop delivery**
   ([#145](https://github.com/nickmagruder/agent-bus/issues/145), part of
@@ -478,6 +480,19 @@ are made.
   turn, and receive my Slack replies when they stop (capped per hour like
   Claude Code and Codex). Updated `claim_lease`'s tool description to note
   that Antigravity claims at startup.
+
+### 0.28.13 (2026-12-04)
+
+- **Phase 4: the permission hook waits for my Slack answer**
+  ([#133](https://github.com/nickmagruder/agent-bus/issues/133), Task 5):
+  with `AGENT_BUS_REMOTE_APPROVALS` on, a held `PermissionRequest` hook now
+  asks the broker's new `/approval` endpoint in rounds of up to 50 s, for at
+  most 690 s, so the app gets my Approve (allow) or Deny (deny, "Denied from
+  Slack."). Anything else (answered in the app, expired, the broker down or
+  an unreadable answer) prints nothing and the app shows its own prompt. A
+  hook can only wait on its own session's approval. Clicks now decide
+  instead of expiring. The app's hook timeout needs to be 720 s; the setup
+  docs for that come with 0.29.0 (Task 6).
 
 ### 0.28.12 (2026-12-04)
 
