@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.28.12 · [MIT license](LICENSE)
+**Version:** 0.28.13 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -466,6 +466,21 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.28.13 (2026-12-04)
+
+- **Antigravity broker hook routing and Stop delivery**
+  ([#145](https://github.com/nickmagruder/agent-bus/issues/145), part of
+  [#138](https://github.com/nickmagruder/agent-bus/issues/138)): added
+  `'antigravity'` to `STOP_BLOCK_PLATFORMS` and `CONTEXT_PLATFORMS` in
+  `src/broker/service.ts`, added `HookInput.invocationNum`, and handled
+  `PreInvocation` in `BusService.hook()` (recovering missed/slow
+  `SessionStart` context and delivering one-shot broken-lease notices at
+  `invocationNum: 0` while skipping key rotation and lease notices for
+  mid-turn `invocationNum > 0`, and keeping `PreInvocation` out of
+  `TURN_EVENTS` so continued turns never put back open `Stop` offers before
+  confirmation). Updated `claim_lease`'s tool description in
+  `src/broker/mcp.ts`.
 
 ### 0.28.12 (2026-12-04)
 
