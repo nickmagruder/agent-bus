@@ -3,10 +3,10 @@ import { request } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { silentLogger } from '../../src/broker/log.ts';
 import { startBroker, type Broker } from '../../src/broker/main.ts';
-import { runHook, timeoutFor } from '../../src/cli/hook.ts';
+import { APPROVAL_CLI, runHook, timeoutFor } from '../../src/cli/hook.ts';
 import { FakeSlack, TOKENS, USER_ID } from '../broker/fakes.ts';
 
 const repoRoot = path.resolve(import.meta.dirname, '..', '..');
@@ -197,13 +197,179 @@ describe('runHook against the broker', () => {
     expect(result).toEqual({ stdout: '', note: 'broker answered 500' });
   });
 
-  it('gives Stop the longest wait, SessionStart and UserPromptSubmit the shortest', () => {
+  it('gives Stop the longest wait, SessionStart, UserPromptSubmit and PreInvocation the shortest', () => {
     expect(timeoutFor('Stop')).toBe(15_000);
     expect(timeoutFor('SessionStart')).toBe(2000);
     expect(timeoutFor('UserPromptSubmit')).toBe(2000);
+    expect(timeoutFor('PreInvocation')).toBe(timeoutFor('UserPromptSubmit'));
     // Inside the apps' short SessionEnd budget (#100).
     expect(timeoutFor('SessionEnd')).toBe(2000);
     expect(timeoutFor('PermissionRequest')).toBe(3000);
+  });
+
+  it('reads Antigravity workspacePaths[0] and prints injectSteps on SessionStart', async () => {
+    const result = await runHook({
+      argv: ['antigravity'],
+      stdin: JSON.stringify({
+        hookEventName: 'SessionStart',
+        conversationId: 'conv-ws',
+        workspacePaths: [repoRoot],
+      }),
+      env: { AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity, AGENT_BUS_PORT: String(broker.port) },
+      cwd: path.dirname(repoRoot),
+    });
+    const out = JSON.parse(result.stdout) as {
+      injectSteps: { systemMessage: { systemMessage: string } }[];
+    };
+    expect(out.injectSteps[0]?.systemMessage.systemMessage).toMatch(
+      /antigravity\/agent-bus\/[0-9a-f]{4}/,
+    );
+  });
+
+  it('drops Antigravity subagent hooks silently without calling the broker (AG8)', async () => {
+    let called = false;
+    const result = await runHook({
+      argv: ['antigravity'],
+      stdin: JSON.stringify({
+        hookEventName: 'SessionStart',
+        conversationId: 'sub-1',
+        rootConversationId: 'conv-1',
+        workspacePaths: [repoRoot],
+      }),
+      env: { AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity, AGENT_BUS_PORT: String(broker.port) },
+      cwd: repoRoot,
+      fetch: (async () => {
+        called = true;
+        return new Response('{}');
+      }) as typeof fetch,
+    });
+    expect(result).toEqual({ stdout: '' });
+    expect(called).toBe(false);
+  });
+
+  it('skips calling the broker on Antigravity PreInvocation when invocationNum !== 0', async () => {
+    let called = false;
+    for (const extra of [{ invocationNum: 1 }, {}]) {
+      const skipped = await runHook({
+        argv: ['antigravity'],
+        stdin: JSON.stringify({
+          hookEventName: 'PreInvocation',
+          conversationId: 'conv-pre',
+          rootConversationId: 'conv-pre',
+          ...extra,
+        }),
+        env: {
+          AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity,
+          AGENT_BUS_PORT: String(broker.port),
+        },
+        cwd: repoRoot,
+        fetch: (async () => {
+          called = true;
+          return new Response('{}');
+        }) as typeof fetch,
+      });
+      expect(skipped).toEqual({ stdout: '' });
+    }
+    expect(called).toBe(false);
+
+    // invocationNum === 0 still reaches the broker so Task 4 can recover missed SessionStart context.
+    let firstCall = false;
+    const firstTurn = await runHook({
+      argv: ['antigravity'],
+      stdin: JSON.stringify({
+        hookEventName: 'PreInvocation',
+        conversationId: 'conv-pre',
+        rootConversationId: 'conv-pre',
+        invocationNum: 0,
+      }),
+      env: { AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity, AGENT_BUS_PORT: String(broker.port) },
+      cwd: repoRoot,
+      fetch: (async () => {
+        firstCall = true;
+        return new Response(
+          JSON.stringify({ session: 'antigravity/agent-bus/1234', action: 'ignored' }),
+          {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          },
+        );
+      }) as typeof fetch,
+    });
+    expect(firstTurn).toEqual({ stdout: '' });
+    expect(firstCall).toBe(true);
+  });
+
+  it('Antigravity Stop hands my Slack reply via decision: continue once, then confirms on continued Stop (AG6)', async () => {
+    const agyEnv = {
+      AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity,
+      AGENT_BUS_PORT: String(broker.port),
+    };
+    const start = await runHook({
+      argv: ['antigravity'],
+      stdin: JSON.stringify({
+        hookEventName: 'SessionStart',
+        conversationId: 'agy-cli-1',
+        rootConversationId: 'agy-cli-1',
+        workspacePaths: [repoRoot],
+      }),
+      env: agyEnv,
+      cwd: repoRoot,
+    });
+    const parsedStart = JSON.parse(start.stdout) as {
+      injectSteps: { systemMessage: { systemMessage: string } }[];
+    };
+    const busId =
+      /antigravity\/agent-bus\/[0-9a-f]{4}/.exec(
+        parsedStart.injectSteps[0]?.systemMessage.systemMessage ?? '',
+      )?.[0] ?? '';
+    expect(busId).toMatch(/^antigravity\/agent-bus\/[0-9a-f]{4}$/);
+    const replyTs = '1700000150.000002';
+    broker.store.setThread(busId, 'C_AGY_STOP', '1700000150.000001');
+    broker.inbox.receive({
+      channel: 'C_AGY_STOP',
+      channelType: 'channel',
+      ts: replyTs,
+      threadTs: '1700000150.000001',
+      user: USER_ID,
+      text: 'check this',
+      hasFiles: false,
+    });
+
+    const stop1 = await runHook({
+      argv: ['antigravity'],
+      stdin: JSON.stringify({
+        hookEventName: 'Stop',
+        conversationId: 'agy-cli-1',
+        rootConversationId: 'agy-cli-1',
+        continuationActive: false,
+        executionNum: 0,
+      }),
+      env: agyEnv,
+      cwd: repoRoot,
+    });
+    expect(JSON.parse(stop1.stdout)).toMatchObject({
+      decision: 'continue',
+      reason: expect.stringContaining('check this') as unknown,
+    });
+    expect(broker.store.countUndelivered(busId)).toBe(0);
+    const confirmed = { channel: 'C_AGY_STOP', ts: replyTs, name: 'white_check_mark' };
+    expect(slack.reactions).not.toContainEqual(confirmed);
+
+    // Continued Stop (Antigravity keeps continuationActive: false and bumps executionNum: 1):
+    const stop2 = await runHook({
+      argv: ['antigravity'],
+      stdin: JSON.stringify({
+        hookEventName: 'Stop',
+        conversationId: 'agy-cli-1',
+        rootConversationId: 'agy-cli-1',
+        continuationActive: false,
+        executionNum: 1,
+      }),
+      env: agyEnv,
+      cwd: repoRoot,
+    });
+    expect(stop2).toEqual({ stdout: '' });
+    await expect.poll(() => slack.reactions).toContainEqual(confirmed);
   });
 
   it('UserPromptSubmit hands over the bus ID when SessionStart missed, then stays quiet', async () => {
@@ -257,6 +423,175 @@ describe('runHook against the broker', () => {
   });
 });
 
+describe('runHook waiting for a Slack answer', () => {
+  const APPROVAL_ID = 'ap-0123456789ab';
+  const ALLOW =
+    '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}';
+
+  interface Call {
+    url: string;
+    body: unknown;
+    authorization: string | undefined;
+    signal: AbortSignal | undefined;
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /**
+   * A fake broker: `/hook` answers `hook`, each `/approval` the next of
+   * `rounds` (a Response, or an Error to throw), and every call moves the
+   * clock on by `stepMs`.
+   */
+  function fake(
+    rounds: (Response | Error)[],
+    options: { hook?: Record<string, unknown>; stepMs?: number } = {},
+  ) {
+    const calls: Call[] = [];
+    let clock = 0;
+    const doFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const headers = init?.headers as Record<string, string> | undefined;
+      calls.push({
+        url: String(input),
+        body: JSON.parse(String(init?.body)) as unknown,
+        authorization: headers?.authorization,
+        signal: init?.signal ?? undefined,
+      });
+      clock += options.stepMs ?? 1000;
+      if (String(input).endsWith('/hook')) {
+        return Response.json(
+          options.hook ?? { session: 'claude/x/0001', action: 'held', approvalId: APPROVAL_ID },
+        );
+      }
+      const next = rounds.shift() ?? Response.json({ outcome: 'waiting' });
+      if (next instanceof Error) throw next;
+      return next;
+    }) as typeof fetch;
+    return { calls, doFetch, now: () => clock };
+  }
+
+  const outcome = (value: string) => Response.json({ outcome: value });
+
+  async function permission(doFetch: typeof fetch, now: () => number, event = 'PermissionRequest') {
+    return runHook({
+      argv: ['claude'],
+      stdin: payload({ hook_event_name: event, tool_name: 'Bash', tool_input: { command: 'ls' } }),
+      env: { AGENT_BUS_TOKEN_CLAUDE: TOKENS.claude, AGENT_BUS_PORT: '4999' },
+      cwd: repoRoot,
+      fetch: doFetch,
+      now,
+    });
+  }
+
+  it('waits on /approval after a held PermissionRequest and prints allow', async () => {
+    const { calls, doFetch, now } = fake([
+      outcome('waiting'),
+      outcome('waiting'),
+      outcome('approved'),
+    ]);
+    expect(await permission(doFetch, now)).toEqual({ stdout: ALLOW });
+    expect(calls.map((call) => call.url)).toEqual([
+      'http://127.0.0.1:4999/hook',
+      'http://127.0.0.1:4999/approval',
+      'http://127.0.0.1:4999/approval',
+      'http://127.0.0.1:4999/approval',
+    ]);
+    for (const call of calls.slice(1)) {
+      expect(call.body).toEqual({ approvalId: APPROVAL_ID, appSessionId: 'app-1' });
+      expect(call.authorization).toBe(`Bearer ${TOKENS.claude}`);
+    }
+  });
+
+  it('prints deny with a message for denied', async () => {
+    const { doFetch, now } = fake([outcome('denied')]);
+    const { stdout } = await permission(doFetch, now);
+    expect(JSON.parse(stdout)).toEqual({
+      hookSpecificOutput: {
+        hookEventName: 'PermissionRequest',
+        decision: { behavior: 'deny', message: 'Denied from Slack.' },
+      },
+    });
+  });
+
+  it.each(['cancelled', 'expired', 'unknown'])('prints nothing for %s', async (value) => {
+    const { calls, doFetch, now } = fake([outcome(value)]);
+    expect(await permission(doFetch, now)).toEqual({ stdout: '' });
+    expect(calls).toHaveLength(2);
+  });
+
+  it('stops asking at the deadline', async () => {
+    const stepMs = 60_000;
+    const { calls, doFetch, now } = fake([], { stepMs });
+    const result = await permission(doFetch, now);
+    expect(result.stdout).toBe('');
+    expect(result.note).toBe('no Slack answer before the deadline');
+    // Rounds start at 0, 60 s, …, 660 s after the first: none at 690 s or later.
+    expect(calls).toHaveLength(1 + Math.ceil(APPROVAL_CLI.deadlineMs / stepMs));
+  });
+
+  it('does not wait without an approvalId', async () => {
+    const { calls, doFetch, now } = fake([], {
+      hook: { session: 'claude/x/0001', action: 'held' },
+    });
+    expect(await permission(doFetch, now)).toEqual({ stdout: '' });
+    expect(calls).toHaveLength(1);
+  });
+
+  it('does not wait for other events, even given an approvalId', async () => {
+    const { calls, doFetch, now } = fake([outcome('approved')], {
+      hook: { session: 'claude/x/0001', action: 'sent', approvalId: APPROVAL_ID },
+    });
+    expect(await permission(doFetch, now, 'Stop')).toEqual({ stdout: '' });
+    expect(calls).toHaveLength(1);
+  });
+
+  it('waits only on Claude Code and Codex, which can take a decision', async () => {
+    const { calls, doFetch, now } = fake([outcome('approved')]);
+    const result = await runHook({
+      argv: ['copilot', '--event', 'PermissionRequest'],
+      stdin: payload({ tool_name: 'shell', tool_input: { command: 'ls' } }),
+      env: { AGENT_BUS_TOKEN_COPILOT: TOKENS.copilot, AGENT_BUS_PORT: '4999' },
+      cwd: repoRoot,
+      fetch: doFetch,
+      now,
+    });
+    expect(result).toEqual({ stdout: '' });
+    expect(calls.map((call) => call.url)).toEqual(['http://127.0.0.1:4999/hook']);
+  });
+
+  it('prints nothing when /approval cannot be reached', async () => {
+    const { calls, doFetch, now } = fake([new Error('connect ECONNREFUSED')]);
+    const result = await permission(doFetch, now);
+    expect(result.stdout).toBe('');
+    expect(result.note).toContain('ECONNREFUSED');
+    expect(calls).toHaveLength(2);
+  });
+
+  it.each([
+    ['a 500', new Response('boom', { status: 500 })],
+    ['an unknown outcome', Response.json({ outcome: 'maybe' })],
+    ['a body that is not JSON', new Response('{nope')],
+  ])('prints nothing and stops on %s', async (_, response) => {
+    const { calls, doFetch, now } = fake([response, outcome('approved')]);
+    const result = await permission(doFetch, now);
+    expect(result.stdout).toBe('');
+    expect(result.note).toBeDefined();
+    expect(calls).toHaveLength(2);
+  });
+
+  it('gives each round its own timeout', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    const { calls, doFetch, now } = fake([outcome('waiting'), outcome('approved')]);
+    await permission(doFetch, now);
+    const roundTimeouts = timeout.mock.calls.filter(([ms]) => ms === APPROVAL_CLI.roundTimeoutMs);
+    expect(roundTimeouts).toHaveLength(2);
+    const signals = new Set(calls.slice(1).map((call) => call.signal));
+    expect(signals.size).toBe(2);
+    expect([...signals]).toEqual(timeout.mock.results.slice(1).map((result) => result.value));
+  });
+});
+
 describe('POST /hook', () => {
   function post(body: string, token = TOKENS.claude): Promise<number> {
     return new Promise((resolve, reject) => {
@@ -291,12 +626,30 @@ describe('POST /hook', () => {
       'a malformed toolAction',
       { event: 'PermissionRequest', appSessionId: 'a', toolAction: 'Shot!' },
     ],
+    ['negative invocationNum', { event: 'PreInvocation', appSessionId: 'a', invocationNum: -1 }],
+    [
+      'non-integer invocationNum',
+      { event: 'PreInvocation', appSessionId: 'a', invocationNum: 1.5 },
+    ],
+    ['string invocationNum', { event: 'PreInvocation', appSessionId: 'a', invocationNum: '0' }],
   ])('rejects %s with 400', async (_, body) => {
     expect(await post(JSON.stringify(body))).toBe(400);
   });
 
   it('accepts a valid request', async () => {
     expect(await post(JSON.stringify({ event: 'UserPromptSubmit', appSessionId: 'a' }))).toBe(200);
+    expect(
+      await post(
+        JSON.stringify({ event: 'PreInvocation', appSessionId: 'a', invocationNum: 0 }),
+        TOKENS.antigravity,
+      ),
+    ).toBe(200);
+    expect(
+      await post(
+        JSON.stringify({ event: 'PreInvocation', appSessionId: 'a', invocationNum: 2 }),
+        TOKENS.antigravity,
+      ),
+    ).toBe(200);
   });
 });
 

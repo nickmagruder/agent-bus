@@ -4,6 +4,7 @@ import { newSessionId, NO_PROJECT, projectSlug } from '../shared/session-id.ts';
 import { hashSessionKey, mintSessionKey, sessionKeyMatches } from '../shared/session-key.ts';
 import { escapeSlackText, toSlackMrkdwn } from '../shared/slack-text.ts';
 import { SHOWN_CHARS } from './approval-tier.ts';
+import type { Approvals } from './approvals.ts';
 import type { Headroom } from './budget.ts';
 import { FALLBACK_CHANNEL } from './slack/directory.ts';
 import {
@@ -209,6 +210,8 @@ export interface HookInput {
   toolAction?: string | undefined;
   lastMessage?: string | undefined;
   stopHookActive?: boolean | undefined;
+  /** Antigravity PreInvocation turn step counter (0 on first call of a user turn). */
+  invocationNum?: number | undefined;
 }
 
 export type HookAction =
@@ -371,10 +374,12 @@ export function isReadOnlyToolPrompt(input: HookInput): boolean {
 export interface HookResult {
   session: string;
   action: HookAction;
-  /** Text for the app to add to the model's context (SessionStart, UserPromptSubmit). */
+  /** Text for the app to add to the model's context (SessionStart, UserPromptSubmit, PreInvocation). */
   context?: string;
   /** Why the agent must keep going (Stop, action `blocked`): my replies, labelled as mine. */
   reason?: string;
+  /** A PermissionRequest that opened an approval (Phase 4): the hook waits on it. */
+  approvalId?: string;
 }
 
 /**
@@ -398,11 +403,15 @@ export interface StopOffers {
   putBack(session: SessionRecord, reason: string): void;
 }
 
-/** Hook events that end or begin a turn (see lastStopBlocked). */
+/**
+ * Hook events that end or begin a turn (see lastStopBlocked). Never includes
+ * `PreInvocation`: a `PreInvocation` inside a continued turn must not undo an
+ * open `Stop` offer before the next `Stop` confirms it (AG6).
+ */
 const TURN_EVENTS = ['Stop', 'UserPromptSubmit', 'SessionStart'] as const;
 
-/** Platforms whose Stop hooks run and honour `decision: block` (Phase 0). */
-const STOP_BLOCK_PLATFORMS: ReadonlySet<Platform> = new Set(['claude', 'codex']);
+/** Platforms whose Stop hooks run and honour `decision: block` / `continue` (Phase 0, AG6). */
+const STOP_BLOCK_PLATFORMS: ReadonlySet<Platform> = new Set(['claude', 'codex', 'antigravity']);
 
 /** Platforms whose hooks run and print added context (Copilot's desktop hooks don't run). */
 const CONTEXT_PLATFORMS: ReadonlySet<Platform> = STOP_BLOCK_PLATFORMS;
@@ -448,6 +457,13 @@ export class BusService {
   /** Turns on repo leases at SessionStart and the broken-lease notice on a prompt (#31). */
   useLeases(leases: LeaseHooks): void {
     this.leases = leases;
+  }
+
+  private approvals: Approvals | undefined;
+
+  /** Turns on remote approvals for held permission prompts (Phase 4). */
+  useApprovals(approvals: Approvals): void {
+    this.approvals = approvals;
   }
 
   private budget: { headroom(platform: Platform): Headroom } | undefined;
@@ -664,6 +680,7 @@ export class BusService {
     let action: HookAction = 'ignored';
     let context: string | undefined;
     let reason: string | undefined;
+    let approvalId: string | undefined;
 
     // Anything but the prompt itself means the session moved on: a prompt it
     // was waiting on has been answered in the app, so its held DM is dropped.
@@ -677,7 +694,13 @@ export class BusService {
           this.leases?.atSessionStart(session),
         );
         break;
-      case 'UserPromptSubmit': {
+      case 'UserPromptSubmit':
+      case 'PreInvocation': {
+        // Antigravity fires PreInvocation before every model call in a turn;
+        // only invocation 0 runs before the model acts, so any other or missing
+        // invocationNum fails closed to avoid rotating an active key mid-turn
+        // or consuming lease notices mid-turn (AG5).
+        if (input.event === 'PreInvocation' && input.invocationNum !== 0) break;
         // The sign-in race: SessionStart ran before the broker was up, so the
         // agent never got its bus ID. Hand it over on the first prompt instead.
         const id = this.contextDelivered(session)
@@ -688,11 +711,11 @@ export class BusService {
         break;
       }
       case 'PermissionRequest':
-        action = this.holdPermission(session, input);
+        ({ action, approvalId } = this.holdPermission(session, input));
         break;
       case 'Notification':
         if (input.notificationType === 'permission_prompt') {
-          action = this.holdPermission(session, input);
+          ({ action } = this.holdPermission(session, input));
         }
         break;
       case 'Stop':
@@ -725,6 +748,7 @@ export class BusService {
       action,
       ...(context ? { context } : {}),
       ...(reason ? { reason } : {}),
+      ...(approvalId ? { approvalId } : {}),
     };
   }
 
@@ -766,8 +790,8 @@ export class BusService {
 
   /**
    * Records that a hook response carrying the bus ID was written to the hook
-   * (Claude Code and Codex print it as added context). Called by the HTTP
-   * layer on the response's 'finish', with how long the request took.
+   * (Claude Code, Codex and Antigravity print it as added context). Called by
+   * the HTTP layer on the response's 'finish', with how long the request took.
    * Written isn't read: the hook may already have timed out. So only a fast
    * response counts as delivered; a slow one counts towards the re-send cap.
    */
@@ -889,20 +913,25 @@ export class BusService {
    * sends both a PermissionRequest and a permission_prompt Notification for
    * one prompt, so a Notification joins a DM already held; a new
    * PermissionRequest means the earlier prompt was answered and replaces it.
+   * With remote approvals on, a PermissionRequest also opens an approval
+   * beside the held DM (Phase 4); a Notification never does.
    */
-  private holdPermission(session: SessionRecord, input: HookInput): HookAction {
+  private holdPermission(
+    session: SessionRecord,
+    input: HookInput,
+  ): { action: HookAction; approvalId?: string | undefined } {
     const ownTool = isOwnToolPrompt(input);
     // A read-only prompt leaves any held DM alone: parallel subagents share a
     // session, so it may be for a write prompt that still waits.
-    if (!ownTool && isReadOnlyToolPrompt(input)) return 'read_only';
+    if (!ownTool && isReadOnlyToolPrompt(input)) return { action: 'read_only' };
     const held = this.store.heldPings(session.id).filter((ping) => ping.kind === 'permission');
     if (input.event === 'Notification') {
-      if (held.length > 0) return 'held';
+      if (held.length > 0) return { action: 'held' };
       // Claude's notification for the read-only prompt just handled may name
       // the tool by its display name; it's the same prompt.
-      if (this.justSkippedReadOnly(session)) return 'read_only';
+      if (this.justSkippedReadOnly(session)) return { action: 'read_only' };
     }
-    this.store.transaction(() => {
+    const approvalId = this.store.transaction(() => {
       for (const ping of held) this.closeHeldPing(ping, 'cancelled', 'superseded');
       const ping = this.store.holdPing({
         sessionId: session.id,
@@ -916,8 +945,11 @@ export class BusService {
         sessionId: session.id,
         data: { pingId: ping.id, kind: ping.kind, event: input.event, ownTool },
       });
+      return input.event === 'PermissionRequest'
+        ? this.approvals?.open(session, input, ping.id)?.id
+        : undefined;
     });
-    return 'held';
+    return { action: 'held', approvalId };
   }
 
   /**
@@ -934,8 +966,17 @@ export class BusService {
   /** Drops a session's held DMs: it has moved on (`reason` says how). */
   private cancelHeldPings(session: SessionRecord, reason: string): void {
     const held = this.store.heldPings(session.id);
-    if (held.length === 0) return;
+    // An approval outlives its held DM once the DM is sent, and I may still
+    // answer in the app after that (A11), so it's cancelled even with no
+    // held DM left. Both close together, or neither does. (Every hook event
+    // comes here; with no held DM, cancelForSession opens no transaction
+    // unless the session has a waiting approval.)
+    if (held.length === 0) {
+      this.approvals?.cancelForSession(session.id, reason);
+      return;
+    }
     this.store.transaction(() => {
+      this.approvals?.cancelForSession(session.id, reason);
       for (const ping of held) this.closeHeldPing(ping, 'cancelled', reason);
     });
   }
@@ -959,7 +1000,22 @@ export class BusService {
         continue;
       }
       const action = this.store.transaction(() => {
-        const result = this.hookPing(session, 'permission', 'urgent', ping.text);
+        let approval = this.approvals ? this.store.approvalForPing(ping.id) : undefined;
+        // Past its deadline but not yet ticked (the tick lags up to 10 s, or
+        // the machine slept): expire it here, so no button goes out for an
+        // approval nobody can answer, and send the plain DM instead.
+        if (
+          this.approvals &&
+          approval?.state === 'waiting' &&
+          Date.parse(approval.deadlineAt) <= now.getTime()
+        ) {
+          this.approvals.close(approval.id, 'expired', 'deadline');
+          approval = undefined;
+        }
+        const result =
+          this.approvals && approval?.state === 'waiting'
+            ? this.approvals.post(approval, ping, session, this.approvalDmAllowed(session))
+            : this.hookPing(session, 'permission', 'urgent', ping.text);
         this.store.closeHeldPing(ping.id, result === 'sent' ? 'sent' : 'throttled');
         this.store.appendEvent({
           kind: 'ping.flushed',
@@ -969,7 +1025,11 @@ export class BusService {
         });
         return result;
       });
-      if (action === 'sent') sent++;
+      if (action === 'sent') {
+        sent++;
+        // After the commit, so a DM whose flush rolled back is never sent.
+        this.queue.kick();
+      }
     }
     return sent;
   }
@@ -1040,6 +1100,21 @@ export class BusService {
     });
     if (route !== 'digest') this.queue.kick();
     return route;
+  }
+
+  /**
+   * Whether an approval DM may go out under the session's caps: false
+   * exactly where an urgent notify would be refused (and audited the same
+   * way). Only a store failure throws.
+   */
+  approvalDmAllowed(session: SessionRecord): boolean {
+    try {
+      this.checkCaps(session, 'urgent', 'approval');
+      return true;
+    } catch (error) {
+      if (error instanceof BusError && error.code === 'rate_limited') return false;
+      throw error;
+    }
   }
 
   /** The per-session hourly caps; every post (and every question) counts. */

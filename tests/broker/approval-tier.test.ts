@@ -451,6 +451,14 @@ describe('classifyApproval', () => {
     expect(classify('copilot', { toolName: 'mcp__agent_bus__ask_human' })).toBe('deny_only');
   });
 
+  it('refuses everything on Antigravity', () => {
+    expect(classify('antigravity', { toolName: 'run_command', toolSummary: 'git status' })).toBe(
+      'deny_only',
+    );
+    expect(classify('antigravity', { toolName: 'call_mcp_tool' })).toBe('deny_only');
+    expect(classify('antigravity', { toolName: 'mcp__agent-bus__ask_human' })).toBe('deny_only');
+  });
+
   it("approves agent-bus's own read and ask tools, matched exactly", () => {
     expect(classify('claude', { toolName: 'mcp__agent-bus__ask_human' })).toBe('approvable');
     expect(classify('claude', { toolName: 'mcp__agent-bus__report_usage' })).toBe('approvable');

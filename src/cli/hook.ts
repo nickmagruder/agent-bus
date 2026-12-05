@@ -1,7 +1,7 @@
 /**
- * Hook command for Claude Code and Codex (Copilot desktop hooks don't run yet).
+ * Hook command for Claude Code, Codex and Antigravity (Copilot desktop hooks don't run yet).
  *
- *   node <repo>/src/cli/hook.ts claude|codex|copilot [--event NAME]
+ *   node <repo>/src/cli/hook.ts claude|codex|copilot|antigravity [--event NAME]
  *
  * Reads the app's hook payload from stdin, forwards the useful fields to the
  * local broker (`POST /hook`) with this platform's token, and prints the
@@ -10,26 +10,48 @@
  */
 import { parseArgs } from 'node:util';
 import { DEFAULT_PORT } from '../shared/config.ts';
-import type { HookResponse } from '../shared/hook-protocol.ts';
+import {
+  APPROVAL_OUTCOMES,
+  type ApprovalOutcome,
+  type ApprovalRequest,
+  type HookResponse,
+} from '../shared/hook-protocol.ts';
 import { PLATFORMS, type Platform } from '../shared/platform.ts';
-import { extractHookRequest, findRepo, renderHookOutput } from './hook-extract.ts';
+import {
+  extractHookRequest,
+  findRepo,
+  isSubagentPayload,
+  payloadCwd,
+  renderHookOutput,
+  renderPermissionDecision,
+} from './hook-extract.ts';
 
 /**
- * SessionStart delays the session's first turn and UserPromptSubmit every
- * prompt, so they get the shortest wait.
+ * SessionStart delays the session's first turn and UserPromptSubmit /
+ * PreInvocation every prompt or model call, so they get the shortest wait.
  * Stop isn't latency-sensitive and may carry my Slack replies: give a busy
  * broker longer before the agent stops without them.
  */
 const TIMEOUT_MS = { SessionStart: 2000, Stop: 15_000, default: 3000 } as const;
 
 export function timeoutFor(event: string): number {
-  // Both delay the agent: SessionStart its first turn, UserPromptSubmit every prompt.
-  if (event === 'SessionStart' || event === 'UserPromptSubmit') return TIMEOUT_MS.SessionStart;
+  // All three delay the agent: SessionStart its first turn, UserPromptSubmit / PreInvocation each turn/call.
+  if (event === 'SessionStart' || event === 'UserPromptSubmit' || event === 'PreInvocation') {
+    return TIMEOUT_MS.SessionStart;
+  }
   // The app gives SessionEnd hooks a short budget (Claude Code 1.5 s, Codex 1 s by default).
   if (event === 'SessionEnd') return TIMEOUT_MS.SessionStart;
   if (event === 'Stop') return TIMEOUT_MS.Stop;
   return TIMEOUT_MS.default;
 }
+
+/**
+ * A held PermissionRequest's wait for my Slack answer (Phase 4, A3): the
+ * broker answers each `/approval` round within 50 s; a round that hangs gives
+ * up after `roundTimeoutMs`, and no round starts once `deadlineMs` have passed
+ * since the first. The app's hook `timeout` (720 s) must outlast both.
+ */
+export const APPROVAL_CLI = { deadlineMs: 690_000, roundTimeoutMs: 60_000 } as const;
 
 export interface HookRunOptions {
   argv: string[];
@@ -37,6 +59,8 @@ export interface HookRunOptions {
   env: NodeJS.ProcessEnv;
   cwd: string;
   fetch?: typeof fetch;
+  /** Clock for the approval deadline (tests); `Date.now` by default. */
+  now?: () => number;
 }
 
 export interface HookRunResult {
@@ -66,10 +90,19 @@ export async function runHook(options: HookRunOptions): Promise<HookRunResult> {
   } catch {
     return { stdout: '', note: 'hook payload is not JSON' };
   }
-  const payloadCwd = (payload as { cwd?: unknown } | null)?.cwd;
-  const cwd = typeof payloadCwd === 'string' ? payloadCwd : options.cwd;
+  // Check before findRepo and extractHookRequest so subagent hooks avoid the
+  // repo walk and stay silent (no stderr note); extractHookRequest also guards
+  // callers outside runHook (AG8).
+  if (isSubagentPayload(payload)) return { stdout: '' };
+  const cwd = payloadCwd(payload) ?? options.cwd;
   const request = extractHookRequest(payload, { event: values.event, repo: findRepo(cwd) });
   if (!request) return { stdout: '', note: 'hook payload has no event or session ID' };
+  // Only PreInvocation with invocationNum === 0 can deliver context or lease
+  // notices (AG5); skip mid-turn or unnumbered calls to avoid per-step latency
+  // and audit noise during tool loops.
+  if (request.event === 'PreInvocation' && request.invocationNum !== 0) {
+    return { stdout: '' };
+  }
 
   const port = Number(options.env.AGENT_BUS_PORT ?? DEFAULT_PORT);
   const timeout = timeoutFor(request.event);
@@ -84,7 +117,61 @@ export async function runHook(options: HookRunOptions): Promise<HookRunResult> {
     return { stdout: '', note: `broker answered ${response.status}` };
   }
   const result = (await response.json()) as HookResponse;
+  // Only Claude Code and Codex can take a decision from the hook (A4).
+  if (
+    request.event === 'PermissionRequest' &&
+    (platform === 'claude' || platform === 'codex') &&
+    typeof result.approvalId === 'string'
+  ) {
+    const answer = await waitForApproval(
+      { approvalId: result.approvalId, appSessionId: request.appSessionId },
+      { url: `http://127.0.0.1:${port}/approval`, token, doFetch, now: options.now ?? Date.now },
+    );
+    return {
+      stdout: renderPermissionDecision(platform, answer.outcome),
+      ...(answer.note && { note: answer.note }),
+    };
+  }
   return { stdout: renderHookOutput(platform, request.event, result) };
+}
+
+/**
+ * Asks `/approval` in rounds until the approval closes or the deadline
+ * passes. Any failure (connection, status, an answer it can't read) ends the
+ * wait with no outcome: the app then shows its own prompt (A6).
+ */
+async function waitForApproval(
+  body: ApprovalRequest,
+  options: { url: string; token: string; doFetch: typeof fetch; now: () => number },
+): Promise<{ outcome?: ApprovalOutcome; note?: string }> {
+  const started = options.now();
+  while (options.now() - started < APPROVAL_CLI.deadlineMs) {
+    let response: Response;
+    try {
+      response = await options.doFetch(options.url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${options.token}` },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(APPROVAL_CLI.roundTimeoutMs),
+      });
+    } catch (error) {
+      return { note: `approval wait failed: ${error instanceof Error ? error.message : 'error'}` };
+    }
+    if (!response.ok) return { note: `broker answered ${response.status} to /approval` };
+    const outcome = await readOutcome(response);
+    if (!outcome) return { note: 'broker sent an unreadable approval answer' };
+    if (outcome !== 'waiting') return { outcome };
+  }
+  return { note: 'no Slack answer before the deadline' };
+}
+
+async function readOutcome(response: Response): Promise<ApprovalOutcome | undefined> {
+  try {
+    const { outcome } = (await response.json()) as { outcome?: unknown };
+    return APPROVAL_OUTCOMES.find((known) => known === outcome);
+  } catch {
+    return undefined;
+  }
 }
 
 async function readStdin(): Promise<string> {

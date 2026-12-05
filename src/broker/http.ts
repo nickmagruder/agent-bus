@@ -2,8 +2,15 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { checkRequest } from '../shared/guard.ts';
-import { hookRequestSchema, type HookResponse } from '../shared/hook-protocol.ts';
+import {
+  approvalRequestSchema,
+  hookRequestSchema,
+  type ApprovalOutcome,
+  type ApprovalResponse,
+  type HookResponse,
+} from '../shared/hook-protocol.ts';
 import type { Platform } from '../shared/platform.ts';
+import type { Approvals } from './approvals.ts';
 import { errorMessage, type Logger } from './log.ts';
 import { createBusMcpServer, type McpDeps } from './mcp.ts';
 import { StopDelivery } from './stop-hook.ts';
@@ -20,10 +27,12 @@ export interface HttpOptions extends Omit<McpDeps, 'tasks' | 'taskInbox'> {
   /** Task items for agents; made from `store` when not given. */
   taskInbox?: TaskInbox | undefined;
   port: number;
-  tokens: Record<Platform, string>;
+  tokens: Partial<Record<Platform, string>>;
   service: BusService;
   store: Store;
   log: Logger;
+  /** Phase 4 approvals for `/approval`; without them every round answers `unknown`. */
+  approvals?: Approvals | undefined;
   /** Extra fields for GET /health (e.g. the Slack connection state). */
   health?: () => Record<string, unknown>;
 }
@@ -103,7 +112,9 @@ async function handle(
     if (req.method !== 'GET') return methodNotAllowed(res, 'GET');
     return json(res, 200, { ok: true, platform: verdict.platform, ...options.health?.() });
   }
-  if (url.pathname !== '/mcp' && url.pathname !== '/hook') return reply(res, 404, 'Not found');
+  if (url.pathname !== '/mcp' && url.pathname !== '/hook' && url.pathname !== '/approval') {
+    return reply(res, 404, 'Not found');
+  }
   // Stateless MCP: no server-to-client GET stream and no session DELETE.
   if (req.method !== 'POST') return methodNotAllowed(res, 'POST');
 
@@ -112,6 +123,32 @@ async function handle(
     body = await readJsonBody(req);
   } catch (error) {
     return reply(res, 400, errorMessage(error));
+  }
+
+  if (url.pathname === '/approval') {
+    const parsed = approvalRequestSchema.safeParse(body);
+    if (!parsed.success) return reply(res, 400, 'Invalid approval request');
+    // A hook that hung up while its body was read never sees the close event
+    // below: open no round for it, or it would count as listening (A10).
+    if (req.socket.destroyed || res.destroyed) return;
+    // A hook that hangs up (killed by the app, timed out) ends its round, so
+    // it stops counting as listening and a later click can't decide.
+    const controller = new AbortController();
+    res.once('close', () => {
+      controller.abort();
+    });
+    const { approvalId, appSessionId } = parsed.data;
+    const outcome: ApprovalOutcome = options.approvals
+      ? await options.approvals.waitForHook(
+          approvalId,
+          verdict.platform,
+          appSessionId,
+          controller.signal,
+        )
+      : 'unknown';
+    if (res.destroyed) return;
+    const response: ApprovalResponse = { outcome };
+    return json(res, 200, response);
   }
 
   if (url.pathname === '/hook') {
@@ -143,7 +180,7 @@ async function handle(
       'close',
       afterResponse('delivery', () => delivery.settle(written)),
     );
-    // The bus ID: UserPromptSubmit re-sends it until the broker can tell the
+    // The bus ID: UserPromptSubmit / PreInvocation re-sends it until the broker can tell the
     // agent has it (see BusService.markContextDelivered).
     if (result.context) {
       const { session } = result;

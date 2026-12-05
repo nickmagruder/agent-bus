@@ -34,15 +34,51 @@ export const hookRequestSchema = z.strictObject({
     .optional(),
   lastMessage: text(HOOK_LIMITS.text),
   stopHookActive: z.boolean().optional(),
+  /** Antigravity PreInvocation turn step counter (0 on first call of a user turn). */
+  invocationNum: z.number().int().min(0).optional(),
 });
 
 export type HookRequest = z.infer<typeof hookRequestSchema>;
 
+/**
+ * What one `/approval` round answers (Phase 4): the approval's closed state,
+ * `unknown` for an ID the caller can't wait on, or `waiting` (this round
+ * ended; ask again).
+ */
+export const APPROVAL_OUTCOMES = [
+  'approved',
+  'denied',
+  'cancelled',
+  'expired',
+  'unknown',
+  'waiting',
+] as const;
+
+export type ApprovalOutcome = (typeof APPROVAL_OUTCOMES)[number];
+
+/**
+ * The hook CLI → broker request (`POST /approval`): one round of waiting on
+ * the approval `/hook` handed back. The app session ID ties it to the hook's
+ * own session; any other session's approval answers `unknown`.
+ */
+export const approvalRequestSchema = z.strictObject({
+  approvalId: z.string().regex(/^ap-[0-9a-f]{12}$/),
+  appSessionId: z.string().min(1).max(HOOK_LIMITS.id),
+});
+
+export type ApprovalRequest = z.infer<typeof approvalRequestSchema>;
+
+export interface ApprovalResponse {
+  outcome: ApprovalOutcome;
+}
+
 export interface HookResponse {
   session: string;
   action: string;
-  /** SessionStart, and UserPromptSubmit until delivered: the bus ID as added context. */
+  /** SessionStart, and UserPromptSubmit / PreInvocation until delivered: the bus ID as added context. */
   context?: string;
-  /** Stop with action `blocked`: my Slack replies, for `{"decision":"block","reason":…}`. */
+  /** Stop with action `blocked`: my Slack replies, for `{"decision":"block"|"continue","reason":…}`. */
   reason?: string;
+  /** PermissionRequest held with remote approvals on: the approval to wait on at `/approval`. */
+  approvalId?: string;
 }

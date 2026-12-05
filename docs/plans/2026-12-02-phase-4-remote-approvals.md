@@ -209,7 +209,7 @@ git commit -m "Classify permission prompts into approval tiers"
 
 Wakes: `close` never resolves waiters directly. It schedules `queueMicrotask(() => recheck(id))`, and a woken waiter re-reads `getApproval(id)`; if still `waiting` (the transaction rolled back), it keeps waiting. So a rollback can't leave a waiter with an outcome the database doesn't have.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Use `startBroker` as in `tests/broker/held-pings.test.ts`, with `remoteApprovals: ['claude']` and `deps.now` reading a mutable test time; reach the core through `broker.approvals`.
 
@@ -232,21 +232,21 @@ Use `startBroker` as in `tests/broker/held-pings.test.ts`, with `remoteApprovals
 - `a rolled-back close wakes no one with an outcome`: inside `store.transaction`, `close(id, 'approved', 'x')` then throw → open `wait` keeps waiting; stored state `waiting`.
 - `close runs once`: two `close` calls → second returns `false`; one `approval.approved` event in the audit log.
 
-- [ ] **Step 2: Run them to verify they fail**
+- [x] **Step 2: Run them to verify they fail**
 
 Run: `npx vitest run tests/broker/approvals.test.ts`
 Expected: FAIL (module not found).
 
-- [ ] **Step 3: Implement `Approvals` in `src/broker/approvals.ts` and wire it**
+- [x] **Step 3: Implement `Approvals` in `src/broker/approvals.ts` and wire it**
 
-Waiters: `Map<string, Set<() => void>>` of recheck callbacks plus `Map<string, number>` of last round end times for `isListening`. `holdPermission` calls `approvals?.open(session, input, ping.id)` inside its transaction, for a new held ping from a `PermissionRequest` only, and returns the ID through `HookResult`. `cancelHeldPings` calls `approvals?.cancelForSession(session.id, reason)` as its first line, before the early return for no held pings (A11). `main.ts` builds `Approvals` with `enabled: new Set(config.remoteApprovals ?? [])`, the post queue, `config.slack.userId` and the Slack editor `Questions` uses; calls `expireWaitingAtStart()` before the HTTP server starts, `start()` with the other ticks, `stop()` in shutdown.
+Waiters: `Map<string, Set<() => void>>` of recheck callbacks plus `Map<string, number>` of last round end times for `isListening`. `holdPermission` calls `approvals?.open(session, input, ping.id)` inside its transaction, for a new held ping from a `PermissionRequest` only, and returns the ID through `HookResult`. `cancelHeldPings` calls `approvals?.cancelForSession(session.id, reason)` even when no held pings are left (A11), in the same transaction as closing them when there are. `main.ts` builds `Approvals` with `enabled: new Set(config.remoteApprovals ?? [])`, the post queue, `config.slack.userId` and the Slack editor `Questions` uses; calls `expireWaitingAtStart()` right after the HTTP server binds its port (so a second broker failing with `EADDRINUSE` expires nothing; review of #151), `start(deps.tickMs)` with the other ticks, `stop()` in shutdown.
 
-- [ ] **Step 4: Run the new tests and the existing hook tests**
+- [x] **Step 4: Run the new tests and the existing hook tests**
 
 Run: `npx vitest run tests/broker/approvals.test.ts tests/broker/held-pings.test.ts tests/broker/hooks.test.ts`
 Expected: PASS (existing tests unchanged).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/shared/hook-protocol.ts src/broker/approvals.ts src/broker/service.ts src/broker/main.ts tests/broker/approvals.test.ts
@@ -254,6 +254,8 @@ git commit -m "Track approvals for held permission prompts"
 ```
 
 ### Task 4: Approval DMs and buttons in Slack
+
+Built in two PRs: the DM, its caps and its edits first (4a), then the clicks (4b: `decideByButton`, `APPROVAL_REPLIES`, `toApprovalClick`, `registerApprovalActions`). As built, `approvalMessage` also takes the session (for the DM's header) and `post` takes the approval record; the click handler checks `deadlineAt` itself, since the tick can lag by up to 10 s (review of #150). `decideByButton` refuses another user's click before looking the approval up (as the task buttons do), so a stranger learns nothing about an ID; the plan's order otherwise stands. Done in #153 and the clicks PR.
 
 **Files:**
 
@@ -277,7 +279,7 @@ git commit -m "Track approvals for held permission prompts"
   - `toApprovalClick(body: unknown, action: unknown): { approvalId: string; choice: 'approve' | 'deny'; userId: string } | undefined`
   - `registerApprovalActions(app: App, approvals: Approvals, log: Logger): void`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Same broker setup as Task 3. "With a hook listening" means a `broker.approvals.wait(id, 'claude', signal)` is open.
 
@@ -295,21 +297,21 @@ Same broker setup as Task 3. "With a hook listening" means a `broker.approvals.w
 - `edits the DM on expiry`: `tick()` past the deadline → edit "Expired: answer in the app".
 - `toApprovalClick parses only approval buttons`: valid payload → parsed; `action_id` `agentbus_answer_1`, missing block ID, non-button → `undefined`.
 
-- [ ] **Step 2: Run them to verify they fail**
+- [x] **Step 2: Run them to verify they fail**
 
 Run: `npx vitest run tests/broker/approval-slack.test.ts`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `flushHeldPings` checks `store.approvalForPing(ping.id)`; when one is `waiting`, it calls `approvals.post(ping, session, this.approvalDmAllowed(session))` instead of `hookPing`, inside the same transaction that closes the held ping. The handler acks first, answers with an ephemeral reply from `APPROVAL_REPLIES` when there is one, and logs errors like `registerLeaseActions`.
 
-- [ ] **Step 4: Run them to verify they pass**
+- [x] **Step 4: Run them to verify they pass**
 
 Run: `npx vitest run tests/broker/approval-slack.test.ts tests/broker/approvals.test.ts tests/broker/held-pings.test.ts`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/broker/approvals.ts src/broker/service.ts src/broker/slack/inbound.ts src/broker/main.ts tests/broker/approval-slack.test.ts
@@ -317,6 +319,8 @@ git commit -m "Post approval DMs with Approve and Deny buttons"
 ```
 
 ### Task 5: `/approval` endpoint and the hook CLI
+
+As built, `/approval` also takes the hook's `appSessionId`, and `Approvals.waitForHook` answers `unknown` unless the approval belongs to that app session, so one session can't keep another's approval listening with the platform's shared token (review of #150). The endpoint tests live in `tests/broker/approval-http.test.ts` (with an end-to-end run of the hook CLI against the broker) rather than `http.test.ts`, whose broker has remote approvals off; the no-approvals case is in `tests/broker/hook-delivery.test.ts`. The rule lines in `AGENTS.md`, `CONTRIBUTING.md`, `docs/design.md`, the README security model and the reviewers' instructions moved here from Task 6, since this PR is where hooks start deciding. Done in the wait PR.
 
 **Files:**
 
@@ -337,7 +341,7 @@ git commit -m "Post approval DMs with Approve and Deny buttons"
   - In `hook.ts`: `APPROVAL_CLI = { deadlineMs: 690_000, roundTimeoutMs: 60_000 } as const`
   - `renderPermissionDecision(platform: Platform, outcome: ApprovalOutcome | undefined): string` in `hook-extract.ts`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 `tests/broker/http.test.ts`:
 
@@ -365,21 +369,21 @@ git commit -m "Post approval DMs with Approve and Deny buttons"
 - `cli prints nothing on a non-200 or malformed /approval`: 500, and `{"outcome":"maybe"}` → `''`, no further rounds.
 - `each round has its own timeout`: every `/approval` call's `signal` comes from `AbortSignal.timeout(APPROVAL_CLI.roundTimeoutMs)` (spy on `AbortSignal.timeout`).
 
-- [ ] **Step 2: Run them to verify they fail**
+- [x] **Step 2: Run them to verify they fail**
 
 Run: `npx vitest run tests/broker/http.test.ts tests/cli`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `http.ts`: accept `/approval` beside `/mcp` and `/hook` (POST only, same guard and body reader), validate, call `approvals.wait(id, verdict.platform, controller.signal)` with the controller aborted on `res` `close` when `!res.writableFinished` (as the `/hook` delivery settle does; never `req` `close`, which can fire once the body is read), answer JSON. `hook.ts`: only for `request.event === 'PermissionRequest'` and a string `approvalId`; loop while `waiting` and under `deadlineMs` from the first `/approval` call; any outcome not in `APPROVAL_OUTCOMES`, a non-200 or a thrown fetch ends the loop with `undefined`.
 
-- [ ] **Step 4: Run them to verify they pass**
+- [x] **Step 4: Run them to verify they pass**
 
 Run: `npx vitest run tests/broker/http.test.ts tests/cli`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/shared/hook-protocol.ts src/broker/http.ts src/broker/main.ts src/cli/hook.ts src/cli/hook-extract.ts tests/broker/http.test.ts tests/cli
@@ -388,25 +392,27 @@ git commit -m "Let the PermissionRequest hook wait for a Slack answer"
 
 ### Task 6: Docs, version and full check
 
+As built, the rule lines moved to Task 5 (#159), and `docs/phase-4.md` gained a "Build notes" section. Done in the docs PR.
+
 **Files:**
 
 - Modify: `README.md`: Hooks table `PermissionRequest` row; Security model; setup: `AGENT_BUS_REMOTE_APPROVALS`, and `"timeout": 720` on `PermissionRequest` in the Claude and Codex config samples, with a line that the flag does nothing useful without that timeout (the app kills the hook first); changelog entry `0.29.0`
 - Modify: `package.json`, `package-lock.json` (version `0.29.0`)
 - Modify: `docs/design.md` (status line, Phase 4 row → "In progress", "Hooks don't decide" rule → Phase 4's rule with A6), `docs/phase-4.md` (build notes section), `AGENTS.md` (key files: `approval-tier.ts`, `approvals.ts`, `docs/phase-4.md`; Working rules "Hooks never return allow/deny" → the Phase 4 exception), `CONTRIBUTING.md` if it lists the hook rules, `SECURITY.md` scope if it names approvals
 
-- [ ] **Step 1: Update the docs and version as listed**
+- [x] **Step 1: Update the docs and version as listed**
 
-- [ ] **Step 2: Run the full check**
+- [x] **Step 2: Run the full check**
 
 Run: `npm run check`
 Expected: exits 0 (typecheck, lint, knip, markdownlint, Prettier, tests).
 
-- [ ] **Step 3: Run the change guards**
+- [x] **Step 3: Run the change guards**
 
 Run: `npm run guards`
 Expected: exits 0.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add README.md package.json package-lock.json docs AGENTS.md CONTRIBUTING.md SECURITY.md

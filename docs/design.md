@@ -1,9 +1,9 @@
 # agent-bus design
 
-Status (2026-12-02): Phases 0 to 3 complete (Phase 2 checked live on all
+Status (2026-12-04): Phases 0 to 3 complete (Phase 2 checked live on all
 three apps, #25; Phase 3's tasks, Slack approval and repo leases checked live
-across Claude Code, Codex and Copilot, #63). Phase 4 is planned
-([spec](phase-4.md), #133, #134). Each phase's plan,
+across Claude Code, Codex and Copilot, #63). Phase 4 is built, off by
+default, and waits on its live check ([spec](phase-4.md), #133, #134). Each phase's plan,
 decisions and live results live in its own doc: [Phase 0](spikes/phase-0.md),
 [Phase 1](phase-1.md), [Phase 2](phase-2.md), [Phase 3](phase-3.md), [Phase 4](phase-4.md).
 
@@ -61,7 +61,8 @@ The design is limited by the weakest platform. Verified in the
      Works everywhere, least reliable.
 - **Remote approvals** would use the `PermissionRequest` hook: post
   Approve/Deny, wait a few minutes, return allow/deny, else fall back to the
-  in-app prompt. That's Phase 4; until then hooks only notify.
+  in-app prompt. That's Phase 4 (built; off unless `AGENT_BUS_REMOTE_APPROVALS`
+  is set); otherwise hooks only notify.
 - **Use native features where they exist.** Claude ↔ Claude coordination
   stays on Claude Code's own features; the bus is for **cross-platform**
   traffic and for **me**.
@@ -144,8 +145,10 @@ Enforced in the broker, not left to agent instructions:
   (#64).
 - **Sender gating:** only my Slack user ID can answer, send to a session or
   press buttons. Everything else is dropped and audited (without its text).
-- **Hooks don't decide.** They never return allow/deny until Phase 4, and
-  then only with tests for every path. Since Phase 2, `Stop` may block to
+- **Hooks don't decide, except on my answer.** Since Phase 4, with remote
+  approvals on, a `PermissionRequest` hook returns allow only for my Slack
+  Approve of its own approval and deny for my Deny; a timeout, error or any
+  other outcome returns nothing (A6). Every path is tested. Since Phase 2, `Stop` may block to
   hand the agent my Slack replies, within a per-session hourly cap.
 - **Minimal hook data:** prompts, transcripts and full tool input stay on the
   machine; only the fields in `src/shared/hook-protocol.ts` are sent.
@@ -172,7 +175,7 @@ Enforced in the broker, not left to agent instructions:
 | 1     | Outbound pings: broker, `register`, `notify_human`, hook pings, start at login; verified on all three apps                                                | Done    |
 | 2     | I answer from Slack: inbox, `ask_human` with buttons, reminders and expiry, Stop-hook inbox check, digest                                                 | Done    |
 | 3     | Cross-platform tasks and handoffs: agent cards, task board, provenance (no signing, D4), per-session key, hop and rate limits                             | Done    |
-| 4     | Remote approvals for lower-risk actions via `PermissionRequest`; risky actions stay app-only                                                              | Planned |
+| 4     | Remote approvals for lower-risk actions via `PermissionRequest`; risky actions stay app-only                                                              | In progress |
 | 5     | CLI agents: Claude Code channels for true push, Codex/Copilot equivalents, optional A2A, OpenTelemetry ([CLI investigation](spikes/cli-orchestration.md)) | Later   |
 
 ## Decisions

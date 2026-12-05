@@ -57,8 +57,10 @@ below, and [`AGENTS.md`](AGENTS.md) holds the agent-facing version.
   rejections.
 - Tokens and Slack IDs come from `process.env`, never from files, logs or
   test fixtures.
-- Hooks never return allow/deny and must never fail the agent (catch
-  everything, exit 0). Only `Stop` may block, to hand the agent my Slack
+- Hooks must never fail the agent (catch everything, exit 0). They return
+  allow/deny only for Phase 4 remote approvals: a `PermissionRequest` hook
+  prints allow only for my Slack Approve of its own approval, deny for my
+  Deny, and nothing on any other outcome or error. Only `Stop` may block, to hand the agent my Slack
   replies, within the per-session loop guard; every blocking path is tested.
 - Hook payloads hold prompts and tool input: send only the fields in
   `src/shared/hook-protocol.ts`, never the whole payload.

@@ -65,7 +65,11 @@ describe('loadBrokerConfig', () => {
   it('loads a valid environment with defaults', () => {
     const config = loadBrokerConfig(validEnv);
     expect(config.port).toBe(47823);
-    expect(config.tokens).toEqual(TOKENS);
+    expect(config.tokens).toEqual({
+      claude: TOKENS.claude,
+      codex: TOKENS.codex,
+      copilot: TOKENS.copilot,
+    });
     expect(config.slack.userId).toBe(USER_ID);
     expect(config.dataDir).toBe(defaultDataDir(validEnv.LOCALAPPDATA));
   });
@@ -143,6 +147,27 @@ describe('loadBrokerConfig', () => {
       );
     },
   );
+
+  it('allows AGENT_BUS_TOKEN_ANTIGRAVITY to be omitted and validates it when set', () => {
+    expect(loadBrokerConfig(validEnv).tokens.antigravity).toBeUndefined();
+    const withAgy = loadBrokerConfig({
+      ...validEnv,
+      AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity,
+    });
+    expect(withAgy.tokens).toEqual(TOKENS);
+    expect(() => loadBrokerConfig({ ...validEnv, AGENT_BUS_TOKEN_ANTIGRAVITY: '' })).toThrow(
+      'AGENT_BUS_TOKEN_ANTIGRAVITY',
+    );
+    expect(() => loadBrokerConfig({ ...validEnv, AGENT_BUS_TOKEN_ANTIGRAVITY: 'short' })).toThrow(
+      'AGENT_BUS_TOKEN_ANTIGRAVITY',
+    );
+    expect(() =>
+      loadBrokerConfig({ ...validEnv, AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.claude }),
+    ).toThrow('Each AGENT_BUS_TOKEN_<PLATFORM> must be different');
+    expect(() =>
+      loadBrokerConfig({ ...validEnv, AGENT_BUS_REMOTE_APPROVALS: 'antigravity' }),
+    ).toThrow('AGENT_BUS_REMOTE_APPROVALS');
+  });
 
   it('names a missing variable', () => {
     const env: Record<string, string> = { ...validEnv };

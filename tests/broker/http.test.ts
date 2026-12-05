@@ -472,7 +472,7 @@ describe('MCP tools end to end', () => {
       await client.close();
     });
 
-    it('needs the key, and refuses Codex and Copilot sessions', async () => {
+    it('needs the key, and refuses Codex, Copilot and Antigravity sessions', async () => {
       const claude = await connect('claude');
       const mine = await claudeSession(claude);
       const keyless = await claude.callTool({
@@ -485,6 +485,7 @@ describe('MCP tools end to end', () => {
       for (const [platform, reason] of [
         ['codex', 'reads Codex'],
         ['copilot', 'from GitHub billing'],
+        ['antigravity', "Antigravity's quota is not reported"],
       ] as const) {
         const client = await connect(platform);
         const { session, key } = await claudeSession(client);
