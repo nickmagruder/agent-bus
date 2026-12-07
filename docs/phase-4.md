@@ -212,3 +212,19 @@ Findings:
 Codex (Steps 2 and 4 of the plan's Task 7) is deferred to [#167](https://github.com/nickmagruder/agent-bus/issues/167): Codex
 will rarely use this, so `codex` stays out of the flag and its shell and
 edit tools stay out of the allowlist until then.
+
+## Phase 5 headless worker relationship
+
+Phase 4's `approvals` table (`held_ping_id NOT NULL UNIQUE REFERENCES held_pings(id)`),
+60 s grace period, and `/approval` HTTP polling stay scoped to interactive
+desktop/CLI `PermissionRequest` hooks. Phase 5 Wave 3 ([`phase-5.md`](phase-5.md),
+[#178](https://github.com/nickmagruder/agent-bus/issues/178),
+[#179](https://github.com/nickmagruder/agent-bus/issues/179) — gated on
+[#134](https://github.com/nickmagruder/agent-bus/issues/134) (done) and
+[#147](https://github.com/nickmagruder/agent-bus/issues/147)) reuses
+`classifyApproval()` through a separate `worker_approvals` table for ACP
+`session/request_permission` callbacks: `approvable` edits (rooted at the
+worker's dedicated git worktree) and safe commands post an immediate Slack
+Approve/Deny DM (`allow_once`, fail-closed on timeout/restart), while
+`deny_only` requests auto-deny immediately with a thread notice and local
+takeover command.
