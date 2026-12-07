@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.29.1 · [MIT license](LICENSE)
+**Version:** 0.29.2 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -63,14 +63,14 @@ and decisions) is in [docs/design.md](docs/design.md).
 
 ## Status
 
-| Phase | What                                                                                   | Status                         |
-| ----- | -------------------------------------------------------------------------------------- | ------------------------------ |
-| 0     | Spikes: MCP, hooks and timeouts on each app                                            | [Done](docs/spikes/phase-0.md) |
-| 1     | Outbound pings, hook pings, start at login; verified on Claude Code, Codex and Copilot | [Done](docs/phase-1.md)        |
-| 2     | Answering from Slack: inbox, `ask_human` with buttons, reminders and expiry            | [Done](docs/phase-2.md)        |
-| 3     | Cross-platform task handoffs between agents                                            | [Done](docs/phase-3.md)        |
-| 4     | Approving lower-risk actions from Slack                                                | [In progress](docs/phase-4.md) |
-| 5     | CLI agents, true push, optional A2A endpoint                                           | Later                          |
+| Phase | What                                                                                   | Status                                 |
+| ----- | -------------------------------------------------------------------------------------- | -------------------------------------- |
+| 0     | Spikes: MCP, hooks and timeouts on each app                                            | [Done](docs/spikes/phase-0.md)         |
+| 1     | Outbound pings, hook pings, start at login; verified on Claude Code, Codex and Copilot | [Done](docs/phase-1.md)                |
+| 2     | Answering from Slack: inbox, `ask_human` with buttons, reminders and expiry            | [Done](docs/phase-2.md)                |
+| 3     | Cross-platform task handoffs between agents                                            | [Done](docs/phase-3.md)                |
+| 4     | Approving lower-risk actions from Slack                                                | [Done on Claude Code](docs/phase-4.md) |
+| 5     | CLI agents, true push, optional A2A endpoint                                           | Later                                  |
 
 ## Features
 
@@ -128,8 +128,17 @@ in the app within 60 s reaches me as a DM with buttons:
   to say so and its buttons go. After 10 minutes, or if the broker restarts,
   it expires and the app's prompt stays.
 
-Off by default. Approvals are still being checked live
-([#134](https://github.com/nickmagruder/agent-bus/issues/134)).
+In practice Approve shows up most for file edits. Claude Code doesn't
+prompt at all for commands it treats as read-only (`git status`, `ls`) or
+for ones my settings already allow, so few allowlisted shell commands ever
+reach Slack. A prompt from a background subagent always falls back to the
+app: the parent agent ends its turn at once, which cancels the wait. If I
+deny in the app and then tap Approve before the session does anything else,
+the DM says "Approved" but the tool doesn't run: the app ignores a hook
+answer that comes after its own.
+
+Off by default. Checked live on Claude Code ([#134](https://github.com/nickmagruder/agent-bus/issues/134)); Codex isn't checked
+yet ([#167](https://github.com/nickmagruder/agent-bus/issues/167)), so set only `claude` for now.
 
 ### Hooks (Claude Code, Codex, Antigravity)
 
@@ -581,6 +590,16 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.29.2 (2026-12-06)
+
+- **Phase 4 live check on Claude Code** ([#134](https://github.com/nickmagruder/agent-bus/issues/134)): Approve and Deny from
+  Slack, Approve after minute 7, an in-app answer during the wait, Deny in
+  the app then Approve in Slack (the tool didn't run), parallel prompts, a
+  risky command (Deny only) and a broker restart mid-wait all behaved as
+  designed. Results and findings are in `docs/phase-4.md`; the README
+  says when Approve actually shows up. The Codex half is deferred to
+  [#167](https://github.com/nickmagruder/agent-bus/issues/167), so set `AGENT_BUS_REMOTE_APPROVALS=claude` for now.
 
 ### 0.29.1 (2026-12-04)
 

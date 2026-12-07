@@ -1,6 +1,8 @@
 # Phase 4: Approve lower-risk prompts from Slack
 
-Status (2026-12-04): built, off by default; the live check is next. Plan:
+Status (2026-12-06): built, off by default, and checked live on Claude
+Code (results below). The Codex half of the live check is deferred to
+[#167](https://github.com/nickmagruder/agent-bus/issues/167), so set `AGENT_BUS_REMOTE_APPROVALS=claude` for now. Plan:
 [`plans/2026-12-02-phase-4-remote-approvals.md`](plans/2026-12-02-phase-4-remote-approvals.md).
 The plan was reviewed by a separate Claude session on 2026-12-02 (3
 blockers, 12 should-fix, 3 nits); all its findings are folded in below.
@@ -167,3 +169,46 @@ prompt while the hook waits (if not, Codex stays out of
 `AGENT_BUS_REMOTE_APPROVALS`); which input field Codex's shell and edit
 summaries come from; a 720 s hook timeout accepted by both apps; a risky
 command shows Deny only.
+
+### Results: Claude Code (2026-12-06)
+
+Run in the Claude Code desktop app on 0.29.1, in a new session in a scratch
+repo in Ask permissions mode, with the 720 s timeout and
+`AGENT_BUS_REMOTE_APPROVALS=claude`. Each step was checked in the
+`approvals` and `events` tables. The test prompt was a `Write` of a new
+file. Claude Code ran `git status` without prompting even in manual
+mode (it treats it as read-only), so no shell prompt reached the hook.
+
+| Case                                     | Result                                                                                                                |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Approve at about 2 min                   | Pass: `allow` honoured (its first live run); the file was written and the DM edited                                   |
+| Approve at 7 min 35 s                    | Pass: still listening past Node's 300 s; written                                                                      |
+| Deny from Slack                          | Pass: the tool didn't run; the DM was edited                                                                          |
+| Answer in the app during the wait        | Pass: the session's next event (Stop) cancelled the approval and the DM said "answer in the app" before I could tap   |
+| Deny in the app, then Approve in Slack   | Pass: the tool didn't run. Finding 1 below                                                                            |
+| Two prompts at once (parallel subagents) | Pass: both prompts answered in the app; the second superseded the first (A8). Finding 2 below                         |
+| Risky command (`git push --dry-run`)     | Pass: `deny_only`; the DM had only Deny, and Deny was honoured                                                        |
+| Broker restart mid-wait                  | Pass: the restart expired the approval (`broker_restart`) and edited the DM to Expired; Allow in the app still worked |
+| 720 s hook timeout                       | Accepted by Claude Code                                                                                               |
+
+Findings:
+
+1. **Approved, but not run.** Denying in the app produces no hook event
+   until the session does something else, so the approval stays open and a
+   quick Slack Approve is recorded and shown as "Approved". The app ignores
+   that late answer, so nothing runs; only the DM and audit are wrong. This
+   is A11's limit (a cancel comes only from the session's next event).
+2. **Background subagents fall back to the app.** When subagents run in the
+   background, the parent ends its turn at once, and that Stop cancels the
+   waiting approval within a second. Their prompts get the plain "answer in
+   the app" DM, never buttons.
+3. **Approve shows up mostly for edits.** Claude Code skips the prompt for
+   commands it treats as read-only and for ones the user's settings allow,
+   which covers almost all of the shell allowlist here.
+4. **More DMs from other sessions.** With the flag on, every Claude Code
+   session not in auto mode gets approval DMs (Deny only for risky prompts),
+   not just the one under test.
+
+Codex (Steps 2 and 4 of the plan's Task 7) is deferred to [#167](https://github.com/nickmagruder/agent-bus/issues/167): Codex
+will rarely use this, so `codex` stays out of the flag and its shell and
+edit tools stay out of the allowlist until then.

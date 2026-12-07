@@ -428,11 +428,11 @@ Needs me at the keyboard and phone; an agent prepares and records, it doesn't cl
 - Modify: `docs/phase-4.md` (Live check results table and findings)
 - Modify: `src/broker/approval-tier.ts`, `tests/broker/approval-tier.test.ts` (Codex tools, only if Step 4 allows)
 
-- [ ] **Step 1: Claude Code**: ask for `git status` without an allow rule. Approve in Slack at about 2 min → runs, DM edited. Approve at about 7 min (past Node's 300 s) → runs. Deny → the agent sees "Denied from Slack." Answer in the app at 90 s → DM edited "Answered in the app" on the next event; a later click says too late. Deny in the app, then press Approve in Slack before the session's next event → the tool doesn't run. While one hook waits, a second tool call from a parallel subagent still prompts. `git push --dry-run` → Deny only.
-- [ ] **Step 2: Codex**: the same runs. Record whether the in-app prompt shows while the hook waits; if not, leave `codex` out of `AGENT_BUS_REMOTE_APPROVALS` and record that.
-- [ ] **Step 3: Restart mid-wait**: restart the broker during a wait → the app prompt still answers; the DM is edited "Expired"; a click says too late.
-- [ ] **Step 4: Codex tools**: from the broker's `hook` events and the raw hook payload (read locally, never committed), record each Codex shell and edit tool's name and the input field its summary comes from. Add a tool to `SHELL_TOOLS.codex` only if the summary is the whole command as one string, and to `EDIT_TOOLS.codex` only if it is the one file the call writes (not a multi-file patch). Add a test per tool added and one asserting any other Codex tool stays `deny_only`; run `npx vitest run tests/broker/approval-tier.test.ts` (PASS).
-- [ ] **Step 5: Record results and commit**
+- [x] **Step 1: Claude Code**: ask for `git status` without an allow rule. Approve in Slack at about 2 min → runs, DM edited. Approve at about 7 min (past Node's 300 s) → runs. Deny → the agent sees "Denied from Slack." Answer in the app at 90 s → DM edited "Answered in the app" on the next event; a later click says too late. Deny in the app, then press Approve in Slack before the session's next event → the tool doesn't run. While one hook waits, a second tool call from a parallel subagent still prompts. `git push --dry-run` → Deny only.
+- [ ] **Step 2: Codex** (deferred to #167, 2026-12-06): the same runs. Record whether the in-app prompt shows while the hook waits; if not, leave `codex` out of `AGENT_BUS_REMOTE_APPROVALS` and record that.
+- [x] **Step 3: Restart mid-wait**: restart the broker during a wait → the app prompt still answers; the DM is edited "Expired"; a click says too late.
+- [ ] **Step 4: Codex tools** (deferred to #167, 2026-12-06): from the broker's `hook` events and the raw hook payload (read locally, never committed), record each Codex shell and edit tool's name and the input field its summary comes from. Add a tool to `SHELL_TOOLS.codex` only if the summary is the whole command as one string, and to `EDIT_TOOLS.codex` only if it is the one file the call writes (not a multi-file patch). Add a test per tool added and one asserting any other Codex tool stays `deny_only`; run `npx vitest run tests/broker/approval-tier.test.ts` (PASS).
+- [x] **Step 5: Record results and commit**
 
 ```bash
 git add docs/phase-4.md src/broker/approval-tier.ts tests/broker/approval-tier.test.ts
