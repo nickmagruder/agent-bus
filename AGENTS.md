@@ -145,6 +145,7 @@ into tracked files.
 - `docs/design.md`: keep its status and phase table current
 - `docs/going-public.md`: going-public and repo-standards checklist
 - `docs/spikes/phase-0.md`
+- `docs/spikes/cli-orchestration.md`: coding-agent CLI and generic orchestration investigation, security delta and pre-install spike checklist
 - `docs/phase-1.md`: Phase 1 plan, decisions and checklist
 - `docs/phase-2.md`: Phase 2 plan (answering from Slack), decisions and checklist
 - `docs/phase-3.md`: Phase 3 plan (cross-platform tasks and handoffs), open decisions and work breakdown
