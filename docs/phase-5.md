@@ -1,6 +1,6 @@
 # Phase 5: CLI surfaces, ACP workers and turn-boundary continuity
 
-Status (2026-12-06): **specified** ([#170](https://github.com/nickmagruder/agent-bus/issues/170)); Wave 1 plan written in [`plans/2026-12-06-phase-5-wave-1-cli-parity.md`](plans/2026-12-06-phase-5-wave-1-cli-parity.md) (awaiting separate-session plan review before code starts). Tracked in the [Phase 5 milestone](https://github.com/nickmagruder/agent-bus/milestone/6). Overall design: [`design.md`](design.md); pre-design research: [`spikes/cli-orchestration.md`](spikes/cli-orchestration.md); prior phase: [`phase-4.md`](phase-4.md).
+Status (2026-12-07): **specified** ([#170](https://github.com/nickmagruder/agent-bus/issues/170)); Wave 1 plan in [`plans/2026-12-06-phase-5-wave-1-cli-parity.md`](plans/2026-12-06-phase-5-wave-1-cli-parity.md), reviewed 2026-12-07 by a separate Claude session (2 blockers, both spike safety, and 16 other findings, all fixed in [#184](https://github.com/nickmagruder/agent-bus/pull/184)), then re-read after merge (1 should-fix: Copilot Desktop hook sessions took automatic leases; Task 3 now gates them). Ready for Task 0 ([#171](https://github.com/nickmagruder/agent-bus/issues/171)). Tracked in the [Phase 5 milestone](https://github.com/nickmagruder/agent-bus/milestone/6). Overall design: [`design.md`](design.md); pre-design research: [`spikes/cli-orchestration.md`](spikes/cli-orchestration.md); prior phase: [`phase-4.md`](phase-4.md).
 
 ## Goals & rollout waves
 
