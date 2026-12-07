@@ -55,7 +55,7 @@ Branch `docs/171-wave-1-spikes`. Nothing here may reach the live broker, its SQL
 
 **Files:**
 
-- Modify: `docs/phase-5.md` ("Remaining pre-code spikes" results, and the P5-3 row: graduation needs `surface = 'cli'` and a used bus ID, per this plan's Task 3)
+- Modify: `docs/phase-5.md` ("Remaining pre-code spikes" results; the P5-3 row already requires `surface = 'cli'` and a used bus ID, per #182)
 - Modify: `docs/spikes/cli-orchestration.md` (§9 status notes for `1.2`, `2.2`, `2.3`, `2.5`)
 - Scratch only, never committed: the spike logger script, its log file, config backups (all under `$env:TEMP\agent-bus-spike\`)
 
