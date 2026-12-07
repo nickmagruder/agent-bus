@@ -27,8 +27,10 @@ The skill and its executors are vendored in `.github/skills/` from
   questions), then plan from it.
 - **Review before executing:** a plan with more than one task, or one that
   touches security, approval, concurrency or data-migration code, gets a
-  review from a separate session (never the author; for now a Claude
-  session) after the skill's self-review and before any task starts. It
+  review from a separate session (never the authoring session; cross-reviewed
+  across the primary platforms Claude, Antigravity and GitHub Copilot, falling
+  back to a separate session on the authoring platform, with Codex reviews
+  paused) after the skill's self-review and before any task starts. It
   reads the spec, the plan and the code the plan touches, read-only, and
   ranks its findings by severity, each checked against the code. Fold each
   finding into the spec and plan or record why it's rejected, note the

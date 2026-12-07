@@ -1,7 +1,7 @@
 # Integrating Antigravity into agent-bus
 
-Status (2026-12-04): Complete and verified live ([#138](https://github.com/nickmagruder/agent-bus/issues/138),
-[#141](https://github.com/nickmagruder/agent-bus/issues/141)–[#146](https://github.com/nickmagruder/agent-bus/issues/146)). Plan:
+Status (2026-12-06): Complete and verified live on Antigravity App ([#138](https://github.com/nickmagruder/agent-bus/issues/138),
+[#141](https://github.com/nickmagruder/agent-bus/issues/141)–[#146](https://github.com/nickmagruder/agent-bus/issues/146), remaining App edge cases in [#169](https://github.com/nickmagruder/agent-bus/issues/169)); standalone `agy` CLI parity ([#171](https://github.com/nickmagruder/agent-bus/issues/171)) and `agy acp` headless workers ([#174](https://github.com/nickmagruder/agent-bus/issues/174)–[#179](https://github.com/nickmagruder/agent-bus/issues/179)) are tracked in [`phase-5.md`](phase-5.md). Plan:
 [`plans/2026-12-03-antigravity.md`](plans/2026-12-03-antigravity.md).
 Issue: [#138](https://github.com/nickmagruder/agent-bus/issues/138).
 The spec and plan were reviewed by a separate Antigravity session on
@@ -26,7 +26,7 @@ under `.agents/`, `AGENTS.md` instructions, and the same hook and MCP schemas.
 | **Lifecycle hooks**  | `SessionStart`, `PreInvocation`, `PostInvocation`, `PreToolUse`, `PostToolUse`, `Stop` in `~/.gemini/config/hooks.json`; flat arrays for non-tool events, empty stdout OK on `cmd /c`        | Maps `SessionStart`, `PreInvocation` (`invocationNum` resets per turn), and `Stop` (`decision: "continue"`, `continuationActive \|\| executionNum > 0`)  |
 | **Permission hooks** | None (`PreToolUse` fires on every tool call before policy evaluation, with no indication of whether a UI prompt will show)                                                                   | No automatic permission DMs and no Phase 4 remote approvals (`deny_only`, excluded from `AGENT_BUS_REMOTE_APPROVALS`)                                    |
 | **Session end hook** | None                                                                                                                                                                                         | Repo leases lapse after 2 h idle or explicit `release_lease` (Copilot also lacks `SessionEnd`; Codex supports it)                                        |
-| **Quota / usage**    | Shown in UI / CLI `/usage`; no documented local API or agent tool                                                                                                                            | `headroom('antigravity')` stays `unknown`                                                                                                                |
+| **Quota / usage**    | Shown in UI / CLI `/usage`; `agy` 1.5.25 also exposes `agy usage --json`                                                                                                                     | `headroom('antigravity')` is `unknown` today; optional `agy usage --json` poller tracked in [#180](https://github.com/nickmagruder/agent-bus/issues/180) |
 | **Instructions**     | `AGENTS.md` (workspace and hierarchical) and `~/.gemini/config/` rules                                                                                                                       | Shares `AGENTS.md` / `clankers` `standards/agent-comms.md`                                                                                               |
 
 ## Decisions (2026-12-03)
