@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.29.3 · [MIT license](LICENSE)
+**Version:** 0.29.4 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -590,6 +590,14 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.29.4 (2026-12-07)
+
+- **Phase 5 Wave 1 plan: Copilot Desktop leases** ([#173](https://github.com/nickmagruder/agent-bus/issues/173)):
+  Task 3 now also gates the automatic `SessionStart` lease claim, the
+  broken-lease notice and the `SessionEnd` release on a verified Copilot CLI
+  session, with a Copilot Desktop regression test, so Desktop stays
+  pool-only as P5-3 says. `docs/phase-5.md` records the plan review.
 
 ### 0.29.3 (2026-12-07)
 

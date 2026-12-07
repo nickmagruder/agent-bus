@@ -628,8 +628,8 @@ Branch `feat/173-copilot-cli-graduate` (with Task 4; the PR closes #173).
 - Modify: `src/broker/service.ts`:
   - new exported `CopilotCliCapabilities` and `COPILOT_CLI` (values from Task 0 Step 4);
   - `BusService` constructor: new optional fifth parameter;
-  - new private helpers `isCopilotCli`, `canInjectContext`, `canBlockStop`; new public `isNamedCopilotTarget`;
-  - modify `hook` (offer settling, `:674`), `stopBlockReason` (`:760-765`), `markContextDelivered` (`:798-804`).
+  - new private helpers `isCopilotCli`, `canInjectContext`, `canBlockStop`, `canAutoLease`; new public `isNamedCopilotTarget`;
+  - modify `hook` (offer settling, `:674`; the lease calls at `SessionStart`, `:694`, and on a prompt, `:709`), the `SessionEnd` lease release (`:885`), `stopBlockReason` (`:760-765`), `markContextDelivered` (`:798-804`).
 - Modify: `src/broker/tasks.ts` (`resolveTarget`, `:577`)
 - Modify: `src/broker/mcp.ts` (`create_task` and `claim_lease` descriptions: named `to_session` reaches a Copilot session only when it's a hook-verified CLI session that has used its ID)
 - Test: `tests/broker/hooks.test.ts`, `tests/broker/tasks.test.ts`, `tests/broker/leases.test.ts`
@@ -644,8 +644,9 @@ Branch `feat/173-copilot-cli-graduate` (with Task 4; the PR closes #173).
   - `private isCopilotCli(session: SessionRecord): boolean` = `session.platform === 'copilot' && session.hookVerified && session.surface === 'cli'`.
   - `private canInjectContext(session: SessionRecord): boolean` = `CONTEXT_PLATFORMS.has(session.platform) || (this.isCopilotCli(session) && this.copilotCli.context)`.
   - `private canBlockStop(session: SessionRecord): boolean` = `STOP_BLOCK_PLATFORMS.has(session.platform) || (this.isCopilotCli(session) && this.copilotCli.stopBlocks)`. Stop blocking is its own capability: a verified hook doesn't imply `agentStop` honors `decision: block`.
+  - `private canAutoLease(session: SessionRecord): boolean` = `session.platform !== 'copilot' || this.isCopilotCli(session)`. Automatic leases are a D7 graduation privilege (P5-3): a Copilot hook session that isn't a verified CLI session (Copilot Desktop, if its hooks fire after all) never claims a lease at `SessionStart`, gets the broken-lease notice on a prompt, or releases at `SessionEnd`. Copilot Desktop still claims and releases by hand through `claim_lease` / `release_lease`, which this doesn't touch.
   - `isNamedCopilotTarget(session: SessionRecord): boolean` = `this.isCopilotCli(session)` and a `session.used` event exists since the session's last `SessionStart` hook (the same query `markUsed` runs), so the agent provably has its ID.
-  - `hook` settles offers when `offers && this.canBlockStop(session)`; `stopBlockReason` returns `undefined` unless `this.canBlockStop(session)`; `markContextDelivered` keeps its signature `(platform, sessionId, event, elapsedMs)` and looks the session up with `this.store.getSession(sessionId)`, returning when it's missing or `!this.canInjectContext(session)`.
+  - `hook` settles offers when `offers && this.canBlockStop(session)`; `stopBlockReason` returns `undefined` unless `this.canBlockStop(session)`; `markContextDelivered` keeps its signature `(platform, sessionId, event, elapsedMs)` and looks the session up with `this.store.getSession(sessionId)`, returning when it's missing or `!this.canInjectContext(session)`; `this.leases?.atSessionStart`, `atPrompt` and `atSessionEnd` run only when `this.canAutoLease(session)` (`SessionEnd` then reports `ignored`).
 - Produces in `src/broker/tasks.ts`: `resolveTarget` refuses a named Copilot target with today's `invalid_target` message unless `this.service.isNamedCopilotTarget(target)`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -802,6 +803,31 @@ Branch `feat/173-copilot-cli-graduate` (with Task 4; the PR closes #173).
       expect(cli('UserPromptSubmit').context ?? '').not.toContain('broke your lease');
     });
   });
+
+  describe('Copilot Desktop hook sessions (#173, P5-3)', () => {
+    // No `surface`: a Copilot hook session without `--surface cli` stays `desktop`.
+    const desktop = (event: string) =>
+      service.hook('copilot', { event, appSessionId: 'cp-desktop', project: 'code-notes' });
+
+    it('never claims, notices or releases a lease from its hooks', () => {
+      const started = desktop('SessionStart');
+      expect(started.context ?? '').not.toContain('you hold the lease');
+      expect(leases.current('code-notes')).toBeUndefined();
+      expect(desktop('UserPromptSubmit').context ?? '').not.toContain('lease');
+      expect(desktop('SessionEnd')).toEqual({ session: started.session, action: 'ignored' });
+    });
+
+    it("doesn't take a lease a CLI session would get", () => {
+      desktop('SessionStart');
+      const cliStart = service.hook('copilot', {
+        event: 'SessionStart',
+        appSessionId: 'cp-cli-2',
+        project: 'code-notes',
+        surface: 'cli',
+      });
+      expect(leases.current('code-notes')?.holder).toBe(cliStart.session);
+    });
+  });
   ```
 
   (Import `type HookInput` from `service.ts` if `leases.test.ts` doesn't yet.)
@@ -809,11 +835,11 @@ Branch `feat/173-copilot-cli-graduate` (with Task 4; the PR closes #173).
 - [ ] **Step 2: Run tests to verify they fail**
 
   Run: `npx vitest run tests/broker/tasks.test.ts tests/broker/hooks.test.ts tests/broker/leases.test.ts`
-  Expected: FAIL for the new non-characterization tests (`resolveTarget` refuses every named Copilot target; `BusService` takes no capability option; `STOP_BLOCK_PLATFORMS` excludes `copilot`). The lease characterization test passes already.
+  Expected: FAIL for the new non-characterization tests (`resolveTarget` refuses every named Copilot target; `BusService` takes no capability option; `STOP_BLOCK_PLATFORMS` excludes `copilot`). The lease characterization tests pass already; the Copilot Desktop lease tests fail (hook lease calls aren't gated by platform today).
 
 - [ ] **Step 3: Implement the capability-gated Copilot rules in `service.ts`, `tasks.ts`, and `mcp.ts`**
 
-  Add `COPILOT_CLI`, the constructor option and the helpers above; replace `STOP_BLOCK_PLATFORMS.has(platform)` at `:674` and `:765` with `this.canBlockStop(session)` and `CONTEXT_PLATFORMS.has(platform)` at `:804` with the session lookup plus `this.canInjectContext(session)`; gate `resolveTarget` on `isNamedCopilotTarget`; update the two MCP descriptions.
+  Add `COPILOT_CLI`, the constructor option and the helpers above; replace `STOP_BLOCK_PLATFORMS.has(platform)` at `:674` and `:765` with `this.canBlockStop(session)` and `CONTEXT_PLATFORMS.has(platform)` at `:804` with the session lookup plus `this.canInjectContext(session)`; gate the lease calls at `:694`, `:709` and `:885` on `this.canAutoLease(session)`; gate `resolveTarget` on `isNamedCopilotTarget`; update the two MCP descriptions.
 
 - [ ] **Step 4: Run the full check to verify it passes**
 
