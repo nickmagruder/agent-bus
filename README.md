@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.29.2 · [MIT license](LICENSE)
+**Version:** 0.29.3 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -70,7 +70,7 @@ and decisions) is in [docs/design.md](docs/design.md).
 | 2     | Answering from Slack: inbox, `ask_human` with buttons, reminders and expiry            | [Done](docs/phase-2.md)                |
 | 3     | Cross-platform task handoffs between agents                                            | [Done](docs/phase-3.md)                |
 | 4     | Approving lower-risk actions from Slack                                                | [Done on Claude Code](docs/phase-4.md) |
-| 5     | CLI agents, true push, optional A2A endpoint                                           | Later                                  |
+| 5     | CLI parity, D2-gated ACP workers and turn-boundary hibernation                         | [Specified](docs/phase-5.md)           |
 
 ## Features
 
@@ -590,6 +590,17 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.29.3 (2026-12-07)
+
+- **Phase 5 CLI integration spec** ([#170](https://github.com/nickmagruder/agent-bus/issues/170)): added
+  [`docs/phase-5.md`](docs/phase-5.md) specifying the hybrid desktop + CLI
+  architecture across Claude Code (`claude`), Antigravity (`agy`), and GitHub
+  Copilot (`copilot`) (with Codex as fallback): Wave 1 passive CLI parity
+  (`HookDialect` and surface-gated Copilot CLI graduation), Wave 2 D2-approved
+  read-only ACP workers with turn-boundary hibernation and auto-resume, and
+  Wave 3 worktree-isolated edit workers gated on `#134` and `#147`. Updated
+  [`docs/design.md`](docs/design.md) and `AGENTS.md`.
 
 ### 0.29.2 (2026-12-06)
 

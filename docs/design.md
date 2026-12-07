@@ -5,10 +5,12 @@ Code, Codex and Copilot, #25; Phase 3's tasks, Slack approval and repo leases
 checked live across all three, #63). Google Antigravity support is complete
 and checked live ([spec](antigravity.md), #138, #146). Phase 4 is built, off
 by default, and checked live on Claude Code ([spec](phase-4.md), #133, #134);
-its Codex check is deferred (#167).
+its Codex check is deferred (#167). Phase 5 (CLI surfaces, ACP headless workers
+and turn-boundary hibernation) is specified ([spec](phase-5.md), #170).
 Each phase's plan, decisions and live results live in its own doc:
 [Phase 0](spikes/phase-0.md), [Phase 1](phase-1.md), [Phase 2](phase-2.md),
-[Phase 3](phase-3.md), [Phase 4](phase-4.md), and [Antigravity](antigravity.md).
+[Phase 3](phase-3.md), [Phase 4](phase-4.md), [Phase 5](phase-5.md), and
+[Antigravity](antigravity.md).
 
 This document is the overall design: goals, what the platforms allow, the
 architecture, safety rules and the phase roadmap. It started as a plan in my
@@ -28,27 +30,30 @@ Connect four coding-agent platforms to one Slack workspace so that:
 
 Platforms:
 
-| Platform           | Surface now                   | Later                 |
-| ------------------ | ----------------------------- | --------------------- |
-| Claude Code        | Claude desktop app, Code tab  | CLI / headless agents |
-| OpenAI Codex       | Codex desktop app             | Codex CLI             |
-| GitHub Copilot     | GitHub Copilot desktop app    | Copilot CLI           |
-| Google Antigravity | Antigravity 2.0 App, CLI, IDE | Same shared config    |
+| Platform           | Interactive surface now       | Phase 5 CLI & headless surface ([spec](phase-5.md))                     |
+| ------------------ | ----------------------------- | ----------------------------------------------------------------------- |
+| Claude Code        | Claude desktop app, Code tab  | `claude` CLI + ACP worker via `@agentclientprotocol/claude-agent-acp`   |
+| Google Antigravity | Antigravity 2.0 App, CLI, IDE | `agy` CLI (shared `~/.gemini/config/`) + native `agy acp` worker        |
+| GitHub Copilot     | GitHub Copilot desktop app    | `copilot` CLI (hooks, `--resume`, named tasks) + native `copilot --acp` |
+| OpenAI Codex       | Codex desktop app (fallback)  | Fallback only (`codex app-server` quota reader; CLI deferred)           |
 
 ## What each platform can do
 
-The design is limited by the weakest platform. Verified in the
-[Phase 0 spikes](spikes/phase-0.md) and the
-[Antigravity spike](antigravity.md):
+The design is limited by the weakest surface on each path. Verified in the
+[Phase 0 spikes](spikes/phase-0.md), the
+[Antigravity spike](antigravity.md), and the
+[Phase 5 CLI check](phase-5.md):
 
-| Capability                                | Claude Code (desktop)                                               | Codex (desktop)                                                                | Copilot (desktop)                                | Google Antigravity (App / CLI / IDE)                                                                    |
-| ----------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
-| **MCP servers**                           | Yes (user or project config)                                        | Yes, from user config only (`~/.codex/config.toml`)                            | Yes (Customize › MCP)                            | Yes (`~/.gemini/config/mcp_config.json`; `stdio` bridge needed because `${VAR}` isn't expanded in HTTP) |
-| **MCP tool-call timeout**                 | 300 s; progress notifications keep a call alive                     | 300 s                                                                          | 180 s                                            | 180 s default; `timeoutSeconds: 600` + progress notifications hold cleanly past 180 s                   |
-| **Lifecycle hooks**                       | Yes: `SessionStart`, `PermissionRequest`, `Notification`, `Stop`, … | Yes: `SessionStart`, `PermissionRequest`, `Stop`, … (trusted once in Settings) | Not in the desktop app                           | Yes: `SessionStart`, `PreInvocation`, `Stop`, … (no `PermissionRequest` or `SessionEnd`)                |
-| **Push a message into a running session** | Channels exist for the CLI only, not the desktop app                | Not documented                                                                 | Not documented                                   | Not documented                                                                                          |
-| **Native agent-to-agent**                 | Cross-session messaging, agent teams (Claude only)                  | Parallel cloud tasks (no messaging)                                            | Agent HQ runs several vendors on one GitHub task | Subagents (`invoke_subagent`) and `/swarm` within Antigravity                                           |
-| **Shared instructions file**              | `CLAUDE.md` (imports `AGENTS.md`)                                   | `AGENTS.md`                                                                    | `AGENTS.md` / Copilot instructions               | `AGENTS.md` / `~/.gemini/config/` rules                                                                 |
+| Capability                                | Claude Code (Desktop & `claude` CLI)                                                               | Google Antigravity (App, IDE & `agy` CLI)                                                              | GitHub Copilot (Desktop vs. `copilot` CLI)                                                                                 | Codex (Desktop — fallback)                                                  |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| **MCP servers**                           | Yes (shared `.mcp.json` / `~/.claude.json`; `${VAR}` headers)                                      | Yes (shared `~/.gemini/config/mcp_config.json`; `stdio` bridge `mcp-bridge.ts` because `${VAR}` fails) | Desktop: Customize › MCP. CLI: `~/.copilot/mcp-config.json` (verify `${VAR}` vs `mcp-bridge.ts` in #171)                   | Yes, user config only (`~/.codex/config.toml`)                              |
+| **MCP tool-call timeout**                 | 300 s; progress notifications keep a call alive                                                    | 180 s default; `timeoutSeconds: 600` + progress notifications hold cleanly past 180 s                  | Desktop: 180 s. CLI: verify > 180 s progress reset in #171                                                                 | 300 s                                                                       |
+| **Lifecycle hooks**                       | Yes: `SessionStart`, `UserPromptSubmit`, `PermissionRequest`, `Notification`, `Stop`, `SessionEnd` | Yes: `SessionStart`, `PreInvocation`, `Stop` (no `PermissionRequest` or `SessionEnd`)                  | Desktop: none. CLI (Phase 5 Wave 1): `sessionStart`, `userPromptSubmitted`, `permissionRequest`, `agentStop`, `sessionEnd` | Yes: `SessionStart`, `PermissionRequest`, `Stop` (trusted once in Settings) |
+| **Headless worker RPC (Phase 5)**         | ACP via `@agentclientprotocol/claude-agent-acp` (native `stream-json` fallback)                    | Native `agy acp` (stdio JSON-RPC) + `agy -p --json-schema --sandbox`                                   | Native `copilot --acp` (stdio JSON-RPC, `--plan`, `--sandbox`, `COPILOT_ALLOW_PROCESS_SPAWN=0`)                            | Native `codex app-server` (used read-only for quota today; worker deferred) |
+| **Session resume & continuity**           | Stable `session_id`; `claude --resume <id>`                                                        | Stable `conversationId`; `agy --conversation <id>`                                                     | Desktop: unstable (pool-only, D7). CLI: stable `sessionId` (`copilot --resume=<id>`)                                       | Stable thread IDs                                                           |
+| **Push a message into a running session** | Channels exist for the CLI only (deferred); ACP `session/load` auto-resumes workers                | None into interactive UI; ACP `session/load` auto-resumes workers                                      | None into interactive UI; ACP `session/load` auto-resumes workers                                                          | Not documented on desktop                                                   |
+| **Native agent-to-agent**                 | Cross-session messaging, agent teams (Claude only)                                                 | Subagents (`invoke_subagent`) and `/swarm` within Antigravity                                          | Agent HQ runs several vendors on one GitHub task                                                                           | Parallel cloud tasks (no messaging)                                         |
+| **Shared instructions file**              | `CLAUDE.md` (imports `AGENTS.md`)                                                                  | `AGENTS.md` / `~/.gemini/config/` rules                                                                | `AGENTS.md` / Copilot instructions                                                                                         | `AGENTS.md`                                                                 |
 
 **Consequences:**
 
@@ -76,21 +81,20 @@ The design is limited by the weakest platform. Verified in the
 ## Architecture
 
 ```text
- Slack                                         this PC
-┌──────────────────────┐  Socket Mode  ┌─────────────────────────────────────────┐
-│ #agents  #proj-*     │◄─────────────►│ agent-bus broker (1 process)            │
-│ DM: me ↔ bot         │  (outbound    │  - the only Slack connection            │
-└──────────────────────┘   WebSocket,  │  - MCP server on                        │
-                           no public   │    http://127.0.0.1:47823/mcp           │
-                           URL)        │  - hook endpoints /hook, /approval      │
-                                       │  - sessions, inboxes,                   │
-                                       │    questions, audit (SQLite)            │
-                                       └──▲──────────▲──────────▲──────────▲─────┘
-                              MCP + hooks │ MCP+hooks│      MCP │stdio+hook│
-                                ┌─────────┴─┐ ┌──────┴────┐ ┌───┴─────┐ ┌──┴──────────┐
-                                │Claude Code│ │  Codex    │ │ Copilot │ │ Antigravity │
-                                │ desktop   │ │  desktop  │ │ desktop │ │App/CLI/IDE  │
-                                └───────────┘ └───────────┘ └─────────┘ └─────────────┘
+ Slack                                         this PC (127.0.0.1)
+┌──────────────────────┐  Socket Mode  ┌──────────────────────────────────────────────┐
+│ #agents  #proj-*     │◄─────────────►│ agent-bus broker (1 process)                 │
+│ DM: me ↔ bot         │  (outbound    │  - the only Slack connection                 │
+└──────────────────────┘   WebSocket,  │  - HTTP MCP on http://127.0.0.1:47823/mcp    │
+                           no public   │  - hook endpoints /hook, /approval           │
+                           URL)        │  - sessions, tasks, worker_runs (SQLite)     │
+                                       │  - Phase 5 ACP WorkerSupervisor (D2-gated)   │
+                                       └──▲──────────────▲──────────────▲─────────────┘
+                         Desktop + hooks  │   CLI+hooks  │              │ ACP stdio (shell:false)
+                       ┌──────────────────┴──┐ ┌─────────┴──────────┐ ┌─┴──────────────────────┐
+                       │ Claude / Antigravity │ │ claude / agy /     │ │ Spawned ACP workers    │
+                       │ Copilot / Codex apps │ │ copilot CLIs (W1)  │ │ Read-only(W2)/Edit(W3) │
+                       └─────────────────────┘ └────────────────────┘ └────────────────────────┘
 ```
 
 Key choices:
@@ -177,37 +181,44 @@ Enforced in the broker, not left to agent instructions:
 
 ## Phases
 
-| Phase | Scope                                                                                                                                                     | Status                             |
-| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
-| 0     | Spikes: MCP, hooks and timeouts on each desktop app                                                                                                       | Done                               |
-| 1     | Outbound pings: broker, `register`, `notify_human`, hook pings, start at login; verified on all three apps                                                | Done                               |
-| 2     | I answer from Slack: inbox, `ask_human` with buttons, reminders and expiry, Stop-hook inbox check, digest                                                 | Done                               |
-| 3     | Cross-platform tasks and handoffs: agent cards, task board, provenance (no signing, D4), per-session key, hop and rate limits                             | Done                               |
-| 4     | Remote approvals for lower-risk actions via `PermissionRequest`; risky actions stay app-only                                                              | Done on Claude Code; Codex in #167 |
-| 5     | CLI agents: Claude Code channels for true push, Codex/Copilot equivalents, optional A2A, OpenTelemetry ([CLI investigation](spikes/cli-orchestration.md)) | Later                              |
+| Phase | Scope                                                                                                                                                                                                                                         | Status                             |
+| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
+| 0     | Spikes: MCP, hooks and timeouts on each desktop app                                                                                                                                                                                           | Done                               |
+| 1     | Outbound pings: broker, `register`, `notify_human`, hook pings, start at login; verified on all three apps                                                                                                                                    | Done                               |
+| 2     | I answer from Slack: inbox, `ask_human` with buttons, reminders and expiry, Stop-hook inbox check, digest                                                                                                                                     | Done                               |
+| 3     | Cross-platform tasks and handoffs: agent cards, task board, provenance (no signing, D4), per-session key, hop and rate limits                                                                                                                 | Done                               |
+| 4     | Remote approvals for lower-risk actions via `PermissionRequest`; risky actions stay app-only                                                                                                                                                  | Done on Claude Code; Codex in #167 |
+| 5     | Hybrid CLI parity (`HookDialect`, Copilot CLI graduation), D2-gated ACP headless workers (read-only Wave 2, worktree-isolated edit Wave 3) & turn-boundary hibernation ([spec](phase-5.md), [CLI investigation](spikes/cli-orchestration.md)) | Specified (#170)                   |
 
 ## Decisions
 
-| Topic                | Decision                                                                                                                                               |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Primary surface      | Desktop apps for Claude Code, Codex and Copilot (CLI later in Phase 5), plus Antigravity App/CLI/IDE sharing one config                                |
-| Build vs adopt       | Build from scratch. Existing buses (Marcus, agmsg, Coral, Agent Room) were references only                                                             |
-| Approvals from Slack | Tiered: buttons only for lower-risk actions; pushes, deletes and outward-facing actions are approvable only in the app; unanswered approvals fall back |
-| Agent-to-agent scope | Fire-and-forget structured handoffs first; agents blocking on each other only if missed                                                                |
-| Ping policy          | DM only when blocked (`urgent`); status to the session thread (`normal`); everything else to the digest (`fyi`). Finished tasks don't DM               |
-| Durable state        | SQLite in the broker, not a workflow engine                                                                                                            |
+| Topic                | Decision                                                                                                                                                                       |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Primary surface      | Hybrid: desktop apps stay primary, with `claude`, `agy` and `copilot` CLIs adding interactive parity (Wave 1) and D2-approved ACP headless workers (Waves 2–3); Codex fallback |
+| Build vs adopt       | Build from scratch; adopt ACP (`agentclientprotocol.com`) for local CLI worker control while keeping SQLite in A2A v1.0.0 shapes (D8)                                          |
+| Approvals from Slack | Tiered (A1, A6): lower-risk edits/commands only; desktop hooks fall back to the app on timeout, while Phase 5 Wave 3 headless workers auto-deny `deny_only` and fail closed    |
+| Agent-to-agent scope | Structured handoffs behind D2 Slack approval; headless workers hibernate cleanly at turn boundaries on `ask_human` / `input-required` and auto-resume via `session/load`       |
+| Ping policy          | DM only when blocked (`urgent`); status to the session thread (`normal`); everything else to the digest (`fyi`). Finished tasks don't DM                                       |
+| Durable state        | SQLite in the broker, not a workflow engine                                                                                                                                    |
 
 ## Risks
 
-- **No push into desktop apps.** An idle session won't see a message until it
-  calls a tool or a hook fires.
-- **Copilot desktop has no hooks**, so no automatic pings for it; it still
-  works through the MCP tools its agent calls. Its session IDs aren't stable
-  across restarts, so Phase 3 gives it tasks only as a project pool.
-- **Antigravity has no `PermissionRequest` or `SessionEnd` hooks**, so it stays
-  out of Phase 4 remote approvals (`notify_human` / `ask_human` handle
-  blocked prompts) and repo leases lapse after 2 hours idle or on
-  `release_lease`.
+- **No push into desktop apps.** An idle desktop session won't see a message
+  until it calls a tool or a hook fires (Phase 5 headless workers hibernate at
+  turn end and auto-resume instead).
+- **Copilot desktop vs. CLI split:** Copilot desktop has no hooks and unstable
+  session IDs (pool-only, D7); Phase 5 Wave 1 tracks `sessions.surface` and
+  `hook_verified` so only hook-verified Copilot CLI sessions graduate to named
+  tasks, automatic leases, and `Stop` delivery.
+- **Antigravity has no `PermissionRequest` or `SessionEnd` hooks**, so
+  interactive Antigravity sessions stay out of Phase 4 hook approvals and rely
+  on 2-hour lease lapse or `release_lease`; Phase 5 Wave 3 `agy acp` workers
+  use ACP `session/request_permission` callbacks instead.
+- **Spawned-worker host blast radius (Phase 5 Waves 2–3):** mitigated by D2
+  human spawn buttons, `shell: false`, stripped `childEnv()`, canonical
+  `AGENT_BUS_WORKER_REPOS`, Windows `taskkill /T /F` + Job Object cleanup,
+  worktree isolation outside the repo, and a hard ban on `--yolo` /
+  `--dangerously-skip-permissions`.
 - **Blocking tools vs timeouts:** `ask_human` returns `pending` well before
   each app's tool timeout.
 - **Prompt injection across agents:** guardrails in prompts alone leave most

@@ -43,8 +43,12 @@ into tracked files.
   to "hooks only notify": `Stop` may block to hand the agent my Slack
   replies and the fixed broker task notices (never agent text, D3), capped
   per session per hour (`LIMITS.stopBlocksPerSession`), on Claude Code,
-  Codex and Antigravity. Any change to a blocking path needs tests for every
-  path.
+  Codex, Antigravity, and (from Phase 5 Wave 1) hook-verified Copilot CLI
+  sessions. In Phase 5, `src/cli/hook.ts` exits 0 silently when
+  `AGENT_BUS_WORKER_HOOK_SKIP=1` is set in a broker-spawned worker, and Wave 3
+  ACP workers route permissions through `classifyApproval()` (auto-denying
+  `deny_only`, never `--yolo` / `--dangerously-skip-permissions`). Any change
+  to a blocking or approval path needs tests for every path.
 - Hook payloads hold prompts and tool input: send only the fields in
   `src/shared/hook-protocol.ts`, never the whole payload.
 - **Git, PRs and AI review:** clankers `standards/git.md`. agent-bus facts:
@@ -150,4 +154,5 @@ into tracked files.
 - `docs/phase-2.md`: Phase 2 plan (answering from Slack), decisions and checklist
 - `docs/phase-3.md`: Phase 3 plan (cross-platform tasks and handoffs), open decisions and work breakdown
 - `docs/phase-4.md`: Phase 4 spec (remote approvals from Slack): decisions, the approvable allowlist, build notes, live check
+- `docs/phase-5.md`: Phase 5 spec (CLI parity, D2-gated ACP workers, turn-boundary hibernation & auto-resume): decisions (P5-1–P5-14), Wave 1–3 design, security bar, checklists (#170)
 - `docs/antigravity.md`: Google Antigravity integration spec, decisions (AG1–AG8), spike and live-check checklists (#138)
