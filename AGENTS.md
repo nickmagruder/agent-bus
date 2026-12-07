@@ -43,8 +43,15 @@ into tracked files.
   to "hooks only notify": `Stop` may block to hand the agent my Slack
   replies and the fixed broker task notices (never agent text, D3), capped
   per session per hour (`LIMITS.stopBlocksPerSession`), on Claude Code,
-  Codex and Antigravity. Any change to a blocking path needs tests for every
-  path.
+  Codex and Antigravity. Any change to a blocking or approval path needs
+  tests for every path.
+- **Planned for Phase 5, not built yet** (#172, #173, #179; see
+  `docs/phase-5.md`): none of this applies until it ships with tests for
+  every path. Hook-verified Copilot CLI sessions join the `Stop` exception
+  above; `src/cli/hook.ts` exits 0 silently when `AGENT_BUS_WORKER_HOOK_SKIP=1`
+  is set in a broker-spawned worker; Wave 3 ACP workers classify permission
+  requests with the Phase 4 tiers (auto-denying `deny_only`, never `--yolo` /
+  `--dangerously-skip-permissions`).
 - Hook payloads hold prompts and tool input: send only the fields in
   `src/shared/hook-protocol.ts`, never the whole payload.
 - **Git, PRs and AI review:** clankers `standards/git.md`. agent-bus facts:
@@ -145,9 +152,10 @@ into tracked files.
 - `docs/design.md`: keep its status and phase table current
 - `docs/going-public.md`: going-public and repo-standards checklist
 - `docs/spikes/phase-0.md`
-- `docs/spikes/cli-orchestration.md`: coding-agent CLI and generic orchestration investigation, security delta and pre-install spike checklist
+- `docs/spikes/cli-orchestration.md`: coding-agent CLI and generic orchestration investigation, security delta, post-install Windows findings and the §9 spike table reconciled with Phase 5 (#171, #174, #178, #180)
 - `docs/phase-1.md`: Phase 1 plan, decisions and checklist
 - `docs/phase-2.md`: Phase 2 plan (answering from Slack), decisions and checklist
 - `docs/phase-3.md`: Phase 3 plan (cross-platform tasks and handoffs), open decisions and work breakdown
 - `docs/phase-4.md`: Phase 4 spec (remote approvals from Slack): decisions, the approvable allowlist, build notes, live check
+- `docs/phase-5.md`: Phase 5 spec (CLI parity, D2-gated ACP workers, turn-boundary hibernation & auto-resume): decisions (P5-1–P5-14), Wave 1–3 design, security bar, checklists (#170)
 - `docs/antigravity.md`: Google Antigravity integration spec, decisions (AG1–AG8), spike and live-check checklists (#138)
