@@ -6,7 +6,7 @@ This document investigates how installing and integrating **coding-agent CLIs** 
 
 > **Research scope & provenance (2026-12-03):**
 >
-> - **Read directly in full:** `agent-bus` docs and source on `main` ([`AGENTS.md`](../../AGENTS.md), [`docs/design.md`](../design.md), [`docs/spikes/phase-0.md`](phase-0.md), [`docs/phase-3.md`](../phase-3.md), [`docs/phase-4.md`](../phase-4.md), and broker/CLI modules), the in-progress Antigravity plan (`docs/antigravity.md` and `docs/plans/2026-12-03-antigravity.md`, not yet merged to `main`), and local Antigravity reference docs (`antigravity-guide`, `conversations`).
+> - **Read directly in full:** `agent-bus` docs and source on `main` ([`AGENTS.md`](../../AGENTS.md), [`docs/design.md`](../design.md), [`docs/spikes/phase-0.md`](phase-0.md), [`docs/phase-3.md`](../phase-3.md), [`docs/phase-4.md`](../phase-4.md), [`docs/antigravity.md`](../antigravity.md), [`docs/plans/2026-12-03-antigravity.md`](../plans/2026-12-03-antigravity.md), and broker/CLI modules), and local Antigravity reference docs (`antigravity-guide`, `conversations`).
 > - **Search summaries only:** External vendor and protocol capabilities in Sections 2–4 and 10 (Copilot CLI, Claude Code CLI, `agy` CLI flags, Codex CLI/`app-server`, Tier 2 CLIs, ACP, A2A, MCP `2025-11-25`) were gathered from web-search summaries of official documentation on 2026-12-03 rather than full page reads. Treat all external CLI flag and protocol claims as search-summary-sourced until verified; high-risk gaps, undocumented behaviors, and Windows runtime quirks are additionally highlighted inline as **`Unverified — check in spike`**.
 > - **Facts vs. judgment:** Sections 2, 4.1, and 4.2 summarize documented (via search summaries) and Phase 0–verified platform/protocol facts (**Sources say**); Section 4.3, the evaluative notes in Sections 3–4, and Sections 1 and 5–9 are architectural synthesis, threat modeling, and recommendations (**Judgment**).
 
@@ -89,7 +89,7 @@ Every cell reflects official vendor documentation checked on 2026-12-03 (via sea
 
 ### 3.3 Google Antigravity CLI (`agy`) (vs. Antigravity App/IDE & Python SDK)
 
-- **Integration wins:** As documented in the in-progress Antigravity plan (`docs/antigravity.md`), Antigravity App, IDE, and `agy` CLI share `~/.gemini/config/mcp_config.json`, `~/.gemini/config/hooks.json`, `.agents/`, and `AGENTS.md`. That means the planned Antigravity integration (`docs/plans/2026-12-03-antigravity.md`) automatically covers `agy` for MCP and `SessionStart`/`PreInvocation`/`Stop` hooks once Task 0 verifies `${VAR}` expansion and payload shapes.
+- **Integration wins:** As documented in [`docs/antigravity.md`](../antigravity.md), Antigravity App, IDE, and `agy` CLI share `~/.gemini/config/mcp_config.json`, `~/.gemini/config/hooks.json`, `.agents/`, and `AGENTS.md`. That means the planned Antigravity integration ([`docs/plans/2026-12-03-antigravity.md`](../plans/2026-12-03-antigravity.md)) automatically covers `agy` for MCP and `SessionStart`/`PreInvocation`/`Stop` hooks once Task 0 verifies `${VAR}` expansion and payload shapes.
 - **Orchestration potential:** `agy` adds **two major capabilities** that Antigravity App/IDE lack for automation:
   1. **Native ACP server (`agy acp`):** Runs Antigravity over stdio JSON-RPC 2.0, plugging directly into a generic Phase 5 ACP worker orchestrator alongside Copilot CLI.
   2. **Rich headless print mode (`agy -p`):** Supports `--output-format text|json|stream-json`, `--input-format stream-json`, `--json-schema` (enforcing structured `{text, links}` task artifact output!), `--model`, `--effort`, `--mode=plan|accept-edits|auto`, `--sandbox` (OS-level terminal sandbox blocking `~/.ssh`, `.env`, `~/.git-credentials`), `--print-timeout`, and `--conversation <id>` resume.
@@ -388,7 +388,7 @@ Supporting arbitrary BYOC / Tier 2 CLIs introduces a supply-chain and identity-w
 
 ### High-Value / Near-Term (Aligns with Antigravity & Phase 4)
 
-1. **Run the Antigravity (`agy` + App) Task 0 spike and ship `src/cli/mcp-bridge.ts` if needed** (per the in-progress `docs/antigravity.md` plan).
+1. **Run the Antigravity (`agy` + App) Task 0 spike and ship `src/cli/mcp-bridge.ts` if needed** ([`docs/antigravity.md`](../antigravity.md)).
    - _Why:_ Already planned and immediately validates whether `agy` and Antigravity App share identical MCP/hook behavior on Windows. If `src/cli/mcp-bridge.ts` is built, design it generically (`node src/cli/mcp-bridge.ts <platform>`) so it automatically unlocks _any_ future BYOC CLI lacking `${VAR}` header expansion.
 2. **Refactor `src/cli/hook-extract.ts` into a declarative `HookDialect` table** when landing Antigravity (Task 3 of `2026-12-03-antigravity.md`) or right after.
    - _Why:_ Avoids accumulating brittle `if (platform === …)` branches across Claude, Codex, Antigravity, and Copilot CLI as new dialects land, and prepares clean BYOC support with almost zero extra code.
@@ -511,4 +511,5 @@ Official vendor and protocol documentation consulted via web-search summaries on
 - [`docs/spikes/phase-0.md`](phase-0.md)
 - [`docs/phase-3.md`](../phase-3.md)
 - [`docs/phase-4.md`](../phase-4.md)
-- In-progress Antigravity integration docs (not yet merged to `main`): `docs/antigravity.md`, `docs/plans/2026-12-03-antigravity.md`
+- [`docs/antigravity.md`](../antigravity.md)
+- [`docs/plans/2026-12-03-antigravity.md`](../plans/2026-12-03-antigravity.md)

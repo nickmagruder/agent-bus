@@ -177,14 +177,14 @@ Enforced in the broker, not left to agent instructions:
 
 ## Phases
 
-| Phase | Scope                                                                                                                         | Status                             |
-| ----- | ----------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
-| 0     | Spikes: MCP, hooks and timeouts on each desktop app                                                                           | Done                               |
-| 1     | Outbound pings: broker, `register`, `notify_human`, hook pings, start at login; verified on all three apps                    | Done                               |
-| 2     | I answer from Slack: inbox, `ask_human` with buttons, reminders and expiry, Stop-hook inbox check, digest                     | Done                               |
-| 3     | Cross-platform tasks and handoffs: agent cards, task board, provenance (no signing, D4), per-session key, hop and rate limits | Done                               |
-| 4     | Remote approvals for lower-risk actions via `PermissionRequest`; risky actions stay app-only                                  | Done on Claude Code; Codex in #167 |
-| 5     | CLI agents: Claude Code channels for true push, Codex/Copilot equivalents, optional A2A, OpenTelemetry                        | Later                              |
+| Phase | Scope                                                                                                                                                     | Status                             |
+| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
+| 0     | Spikes: MCP, hooks and timeouts on each desktop app                                                                                                       | Done                               |
+| 1     | Outbound pings: broker, `register`, `notify_human`, hook pings, start at login; verified on all three apps                                                | Done                               |
+| 2     | I answer from Slack: inbox, `ask_human` with buttons, reminders and expiry, Stop-hook inbox check, digest                                                 | Done                               |
+| 3     | Cross-platform tasks and handoffs: agent cards, task board, provenance (no signing, D4), per-session key, hop and rate limits                             | Done                               |
+| 4     | Remote approvals for lower-risk actions via `PermissionRequest`; risky actions stay app-only                                                              | Done on Claude Code; Codex in #167 |
+| 5     | CLI agents: Claude Code channels for true push, Codex/Copilot equivalents, optional A2A, OpenTelemetry ([CLI investigation](spikes/cli-orchestration.md)) | Later                              |
 
 ## Decisions
 
