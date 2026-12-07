@@ -27,15 +27,13 @@ The skill and its executors are vendored in `.github/skills/` from
   questions), then plan from it.
 - **Review before executing:** a plan with more than one task, or one that
   touches security, approval, concurrency or data-migration code, gets a
-  review from a separate session (never the authoring session; cross-reviewed
-  across the primary platforms Claude, Antigravity and GitHub Copilot, falling
-  back to a separate session on the authoring platform, with Codex reviews
-  paused) after the skill's self-review and before any task starts. It
-  reads the spec, the plan and the code the plan touches, read-only, and
-  ranks its findings by severity, each checked against the code. Fold each
-  finding into the spec and plan or record why it's rejected, note the
-  review (date and blocker count) in the phase doc, then ask for the
-  execution method.
+  review from a separate session (never the plan's author; the reviewer is
+  picked as clankers `standards/git.md` "Who reviews" says) after the
+  skill's self-review and before any task starts. It reads the spec, the
+  plan and the code the plan touches, read-only, and ranks its findings by
+  severity, each checked against the code. Fold each finding into the spec
+  and plan or record why it's rejected, note the review (date and blocker
+  count) in the phase doc, then ask for the execution method.
 - **Status** lives in the issue. The steps' `- [ ]` boxes are the executor's
   working list.
 - **Commit messages** are a plain imperative summary of 72 characters or

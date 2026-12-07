@@ -219,8 +219,9 @@ Phase 4's `approvals` table (`held_ping_id NOT NULL UNIQUE REFERENCES held_pings
 60 s grace period, and `/approval` HTTP polling stay scoped to interactive
 desktop/CLI `PermissionRequest` hooks. Phase 5 Wave 3 ([`phase-5.md`](phase-5.md),
 [#178](https://github.com/nickmagruder/agent-bus/issues/178),
-[#179](https://github.com/nickmagruder/agent-bus/issues/179) — gated on closing
-`#134` and [#147](https://github.com/nickmagruder/agent-bus/issues/147)) reuses
+[#179](https://github.com/nickmagruder/agent-bus/issues/179) — gated on
+[#134](https://github.com/nickmagruder/agent-bus/issues/134) (done) and
+[#147](https://github.com/nickmagruder/agent-bus/issues/147)) reuses
 `classifyApproval()` through a separate `worker_approvals` table for ACP
 `session/request_permission` callbacks: `approvable` edits (rooted at the
 worker's dedicated git worktree) and safe commands post an immediate Slack
