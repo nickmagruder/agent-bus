@@ -40,7 +40,7 @@
 ## Review Focus
 
 - **Unverified Copilot Desktop session impersonating CLI via MCP `register`:** An MCP-only `register` call has no `/hook` proof and must always leave `hook_verified = 0` (`surface = 'desktop'`), so a hookless Copilot Desktop session can never accept a named `to_session` task that would strand on restart. Tests: Task 2 `hooks.test.ts`, Task 3 `tasks.test.ts`.
-- **Copilot Desktop hooks that fire after all:** a Copilot hook session without `--surface cli` is hook-verified but stays `surface = 'desktop'`, and only `surface = 'cli'` Copilot sessions graduate, so a Desktop that reads the hook file without the flag stays pool-only. Tests: Task 3 `tasks.test.ts` and `hooks.test.ts` (the existing Copilot tests stay unchanged as the Desktop regression).
+- **Copilot Desktop hooks that fire after all:** a Copilot hook session without `--surface cli` is hook-verified but stays `surface = 'desktop'`, and only `surface = 'cli'` Copilot sessions graduate, so a Desktop that reads the hook file without the flag stays pool-only. Tests: Task 3 `tasks.test.ts`, `hooks.test.ts` and `leases.test.ts` (the existing Copilot tests stay unchanged as the Desktop regression; the new Copilot Desktop lease tests cover automatic leases).
 - **A verified Copilot CLI session that never learned its bus ID (context injection ignored):** it would be named-targetable but its agent registers a second, unverified session, stranding tasks. A Copilot session is a named target only after it used its ID in an MCP call since its last `SessionStart`. Tests: Task 3 `tasks.test.ts`.
 - **Copilot CLI subagent hooks rotating parent keys or stealing `Stop` replies:** Copilot CLI injects `parentAgentId` (camelCase) or `parent_agent_id` (Claude-compat snake_case) on subagent events; failing to drop them before `findRepo` / `/hook` creates phantom sessions and rotates keys like AG8. Tests: Task 1 `hook-extract.test.ts` and `hook.test.ts` (silent: no `note`, no fetch).
 - **Global user hooks firing inside future broker-spawned workers (P5-6):** When `AGENT_BUS_WORKER_HOOK_SKIP=1` is present in `env`, `runHook` must return `{ stdout: '' }` as its first statement, before `parseArgs`, tokens or `.git` walks, even for flags it doesn't know. Tests: Task 1 `hook.test.ts`.
@@ -775,7 +775,7 @@ Branch `feat/173-copilot-cli-graduate` (with Task 4; the PR closes #173).
 
   (Import `type CopilotCliCapabilities` from `service.ts` in `hooks.test.ts`; `FAST` and `fakeInbox` already exist there.)
 
-  Characterization tests in `tests/broker/leases.test.ts` (they pass before Step 3: lease claims and releases at `SessionStart` / `SessionEnd` aren't gated by platform, `service.ts:690`, `:885`; `leases.ts`), using that file's `leases` (repos `code-notes`, `vault`):
+  Characterization tests in `tests/broker/leases.test.ts` (they pass before Step 3: lease claims and releases at `SessionStart` / `SessionEnd` aren't gated by platform, `service.ts:694`, `:709`, `:885`; `leases.ts`), using that file's `leases` (repos `code-notes`, `vault`):
 
   ```ts
   describe('Copilot CLI sessions (#173, characterization)', () => {
@@ -813,8 +813,21 @@ Branch `feat/173-copilot-cli-graduate` (with Task 4; the PR closes #173).
       const started = desktop('SessionStart');
       expect(started.context ?? '').not.toContain('you hold the lease');
       expect(leases.current('code-notes')).toBeUndefined();
-      expect(desktop('UserPromptSubmit').context ?? '').not.toContain('lease');
+      expect(desktop('UserPromptSubmit').context ?? '').not.toContain('you hold the lease');
       expect(desktop('SessionEnd')).toEqual({ session: started.session, action: 'ignored' });
+    });
+
+    it('keeps the broken-lease notice of a hand-claimed lease for its next claim_lease', () => {
+      // Fails without the `:709` gate: today `atPrompt` takes the notice on a
+      // Desktop prompt hook, where the model never sees it.
+      const started = desktop('SessionStart');
+      expect(leases.claim(sessionOf(started.session), 'code-notes', 'tool').held).toBe(true);
+      expect(leases.breakByButton(`code-notes|${started.session}`, USER_ID)).toBe('broken');
+      expect(desktop('UserPromptSubmit').context ?? '').not.toContain('broke your lease');
+      expect(leases.claim(sessionOf(started.session), 'code-notes', 'tool')).toMatchObject({
+        held: false,
+        broken: expect.stringContaining('broke your lease'),
+      });
     });
 
     it("doesn't take a lease a CLI session would get", () => {
@@ -839,7 +852,7 @@ Branch `feat/173-copilot-cli-graduate` (with Task 4; the PR closes #173).
 
 - [ ] **Step 3: Implement the capability-gated Copilot rules in `service.ts`, `tasks.ts`, and `mcp.ts`**
 
-  Add `COPILOT_CLI`, the constructor option and the helpers above; replace `STOP_BLOCK_PLATFORMS.has(platform)` at `:674` and `:765` with `this.canBlockStop(session)` and `CONTEXT_PLATFORMS.has(platform)` at `:804` with the session lookup plus `this.canInjectContext(session)`; gate the lease calls at `:694`, `:709` and `:885` on `this.canAutoLease(session)`; gate `resolveTarget` on `isNamedCopilotTarget`; update the two MCP descriptions.
+  Add `COPILOT_CLI`, the constructor option and the helpers above; replace `STOP_BLOCK_PLATFORMS.has(platform)` at `:674` and `:765` with `this.canBlockStop(session)` and `CONTEXT_PLATFORMS.has(platform)` at `:804` with the session lookup plus `this.canInjectContext(session)`; gate the lease calls at `:694`, `:709` and `:885` on `this.canAutoLease(session)`, and update the `sessionEnd` doc comment (`:870-879`: "Apps without the event (Copilot) are unchanged" becomes "Copilot releases only from a verified CLI session; a lease Copilot Desktop claims by hand lapses after 2 h idle, as today"); gate `resolveTarget` on `isNamedCopilotTarget`; update the two MCP descriptions.
 
 - [ ] **Step 4: Run the full check to verify it passes**
 
