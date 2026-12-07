@@ -599,8 +599,17 @@ are made.
   Copilot (`copilot`) (with Codex as fallback): Wave 1 passive CLI parity
   (`HookDialect` and surface-gated Copilot CLI graduation), Wave 2 D2-approved
   read-only ACP workers with turn-boundary hibernation and auto-resume, and
-  Wave 3 worktree-isolated edit workers gated on `#134` and `#147`. Updated
+  Wave 3 worktree-isolated edit workers gated on `#134` (done) and `#147`. Updated
   [`docs/design.md`](docs/design.md) and `AGENTS.md`.
+- **Docs reconciled with Phase 5** ([#170](https://github.com/nickmagruder/agent-bus/issues/170)):
+  [`docs/spikes/cli-orchestration.md`](docs/spikes/cli-orchestration.md)
+  records the post-install Windows CLI findings and reconciles its §9 spike
+  table with the Phase 5 issues; [`docs/phase-4.md`](docs/phase-4.md) notes
+  how Wave 3 reuses the approval tiers through a separate `worker_approvals`
+  table; [`docs/antigravity.md`](docs/antigravity.md) links `agy` CLI parity,
+  `agy acp` workers and the quota reader; and
+  [`docs/plans/README.md`](docs/plans/README.md) points separate-session plan
+  reviews at the cross-platform reviewer order.
 
 ### 0.29.2 (2026-12-06)
 
