@@ -45,11 +45,13 @@ into tracked files.
   per session per hour (`LIMITS.stopBlocksPerSession`), on Claude Code,
   Codex and Antigravity. Any change to a blocking or approval path needs
   tests for every path.
-- **Planned for Phase 5, not built yet** (#172, #173, #179; see
+- **Planned for Phase 5, not built yet** (#173, #179; see
   `docs/phase-5.md`): none of this applies until it ships with tests for
   every path. Hook-verified Copilot CLI sessions join the `Stop` exception
-  above; `src/cli/hook.ts` exits 0 silently when `AGENT_BUS_WORKER_HOOK_SKIP=1`
-  is set in a broker-spawned worker; Wave 3 ACP workers classify permission
+  above (#172 built the dialects and `hook_verified` tracking they need;
+  `src/cli/hook.ts` already exits 0 silently when
+  `AGENT_BUS_WORKER_HOOK_SKIP=1` is set, for the Wave 2 workers that will set
+  it); Wave 3 ACP workers classify permission
   requests with the Phase 4 tiers (auto-denying `deny_only`, never `--yolo` /
   `--dangerously-skip-permissions`).
 - Hook payloads hold prompts and tool input: send only the fields in
@@ -105,13 +107,14 @@ into tracked files.
 - `src/broker/github.ts`: read-only GitHub client for the digest's merged PRs
 - `src/broker/questions.ts`: `ask_human` questions after they're asked (answers, reminder, expiry, outcomes, waiting)
 - `src/broker/http.ts`: `127.0.0.1` HTTP server (`/mcp`, `/hook`, `/approval`, `/health`) behind the guard
-- `src/cli/hook.ts`: hook command for Claude Code, Codex and Antigravity (always exits 0); a held `PermissionRequest` (Claude Code / Codex) waits on `/approval` for my Slack answer
-- `src/cli/hook-extract.ts`: picks fields from hook payloads, finds repo/branch, renders app output
+- `src/cli/hook.ts`: hook command for Claude Code, Codex, Antigravity and Copilot (always exits 0; `--surface desktop|cli`; silent when `AGENT_BUS_WORKER_HOOK_SKIP=1`); a held `PermissionRequest` (Claude Code / Codex) waits on `/approval` for my Slack answer
+- `src/cli/hook-extract.ts`: picks fields from hook payloads through a dialect, finds repo/branch, renders app output
+- `src/cli/hook-dialect.ts`: `HookDialect` registry (#172): per-platform event mapping, session ID keys, tool fields, subagent predicate, `stop_hook_active`, context/Stop/permission renderers
 - `src/cli/mcp-bridge.ts`: local stdio-to-HTTP MCP bridge reading `AGENT_BUS_TOKEN_<PLATFORM>` from `process.env` (for Antigravity, AG3 / #143)
 - `src/broker/stop-hook.ts`: Stop-hook delivery of my replies and fixed task notices (take, then confirm or put back)
 - `src/broker/task-inbox.ts`: task offers, messages and notices for agents (pool offers once each; take and put back; #60), and my task-thread replies to both sides (#61)
 - `src/shared/hook-protocol.ts`: `/hook` request schema and size limits
-- `src/broker/store.ts`: SQLite (`node:sqlite`) sessions, append-only audit log, outbox, migrations
+- `src/broker/store.ts`: SQLite (`node:sqlite`) sessions (with `surface` and `hook_verified`, v14), append-only audit log, outbox, migrations
 - `src/broker/slack/`: Socket Mode connection, Web API adapter, channel directory, post queue (posts and edits; network failures retried up to 24 h, #105)
 - `src/broker/slack/watchdog.ts`: Socket Mode watchdog: 5 min off `connected` → DM, exit 1 for the launcher to restart; "back" DM after (#106)
 - `src/broker/shutdown.ts`: the broker's exit path: 0 stops the launcher, 1 restarts it; forced exit after 15 s

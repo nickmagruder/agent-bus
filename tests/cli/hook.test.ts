@@ -423,6 +423,145 @@ describe('runHook against the broker', () => {
   });
 });
 
+describe('runHook dialects, surface and worker skip', () => {
+  const copilotEnv = { AGENT_BUS_TOKEN_COPILOT: TOKENS.copilot, AGENT_BUS_PORT: '4999' };
+
+  function spy(response: Record<string, unknown> = { session: 's', action: 'ignored' }) {
+    const calls: { url: string; body: unknown }[] = [];
+    const doFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(input), body: JSON.parse(String(init?.body)) as unknown });
+      return Response.json(response);
+    }) as typeof fetch;
+    return { calls, doFetch };
+  }
+
+  it.each([[['claude']], [['claude', '--unknown']], [['--bogus', 'flag']], [[]]])(
+    'exits silently with zero HTTP calls when AGENT_BUS_WORKER_HOOK_SKIP=1 (%j)',
+    async (argv) => {
+      const { calls, doFetch } = spy();
+      const res = await runHook({
+        argv,
+        stdin: '{not-even-json',
+        env: { ...env(), AGENT_BUS_WORKER_HOOK_SKIP: '1' },
+        cwd: repoRoot,
+        fetch: doFetch,
+      });
+      expect(res).toEqual({ stdout: '' });
+      expect(calls).toEqual([]);
+    },
+  );
+
+  it.each(['0', '', 'true', 'yes'])(
+    'does not skip when AGENT_BUS_WORKER_HOOK_SKIP=%j',
+    async (value) => {
+      const { calls, doFetch } = spy();
+      await runHook({
+        argv: ['claude'],
+        stdin: payload({ hook_event_name: 'Stop' }),
+        env: { ...env(), AGENT_BUS_WORKER_HOOK_SKIP: value },
+        cwd: repoRoot,
+        fetch: doFetch,
+      });
+      expect(calls).toHaveLength(1);
+    },
+  );
+
+  it('forwards --surface cli and the normalized Copilot event to /hook', async () => {
+    const { calls, doFetch } = spy({
+      session: 'copilot/agent-bus/0001',
+      action: 'context',
+      context: 'id',
+    });
+    const res = await runHook({
+      argv: ['copilot', '--event', 'sessionStart', '--surface', 'cli'],
+      stdin: JSON.stringify({ sessionId: 'cp-cli-1', cwd: repoRoot }),
+      env: copilotEnv,
+      cwd: repoRoot,
+      fetch: doFetch,
+    });
+    expect(calls[0]?.body).toMatchObject({
+      event: 'SessionStart',
+      appSessionId: 'cp-cli-1',
+      surface: 'cli',
+    });
+    // Copilot context stays off until #173.
+    expect(res.stdout).toBe('');
+  });
+
+  it('infers the surface from AGENT_BUS_HOOK_SURFACE, and the flag wins', async () => {
+    const { calls, doFetch } = spy();
+    const run = (argv: string[], hookSurface: string | undefined) =>
+      runHook({
+        argv,
+        stdin: JSON.stringify({ sessionId: 'cp-1', cwd: repoRoot }),
+        env: { ...copilotEnv, ...(hookSurface ? { AGENT_BUS_HOOK_SURFACE: hookSurface } : {}) },
+        cwd: repoRoot,
+        fetch: doFetch,
+      });
+    await run(['copilot', '--event', 'sessionStart'], 'cli');
+    await run(['copilot', '--event', 'sessionStart', '--surface', 'desktop'], 'cli');
+    await run(['copilot', '--event', 'sessionStart'], 'laptop');
+    await run(['copilot', '--event', 'sessionStart'], undefined);
+    expect(calls.map((call) => (call.body as { surface?: string }).surface)).toEqual([
+      'cli',
+      'desktop',
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it('notes an invalid --surface without calling the broker', async () => {
+    const { calls, doFetch } = spy();
+    const res = await runHook({
+      argv: ['copilot', '--event', 'sessionStart', '--surface', 'laptop'],
+      stdin: JSON.stringify({ sessionId: 'cp-cli-1' }),
+      env: copilotEnv,
+      cwd: repoRoot,
+      fetch: doFetch,
+    });
+    expect(res).toEqual({ stdout: '', note: 'surface must be desktop or cli' });
+    expect(calls).toEqual([]);
+  });
+
+  it('drops a Copilot subagent hook silently: no note, no fetch', async () => {
+    const { calls, doFetch } = spy();
+    const res = await runHook({
+      argv: ['copilot', '--event', 'agentStop'],
+      stdin: JSON.stringify({ sessionId: 'cp-sub', parentAgentId: 'cp-1', cwd: repoRoot }),
+      env: copilotEnv,
+      cwd: repoRoot,
+      fetch: doFetch,
+    });
+    expect(res).toEqual({ stdout: '' });
+    expect(calls).toEqual([]);
+  });
+
+  it('drops an Antigravity subagent hook silently: no note, no fetch', async () => {
+    const { calls, doFetch } = spy();
+    const res = await runHook({
+      argv: ['antigravity', '--event', 'Stop'],
+      stdin: JSON.stringify({ conversationId: 'c-sub', rootConversationId: 'c-1', cwd: repoRoot }),
+      env: { AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity, AGENT_BUS_PORT: '4999' },
+      cwd: repoRoot,
+      fetch: doFetch,
+    });
+    expect(res).toEqual({ stdout: '' });
+    expect(calls).toEqual([]);
+  });
+
+  it("does not apply Copilot's subagent keys to another platform", async () => {
+    const { calls, doFetch } = spy();
+    await runHook({
+      argv: ['claude', '--event', 'Stop'],
+      stdin: payload({ parentAgentId: 'x' }),
+      env: env(),
+      cwd: repoRoot,
+      fetch: doFetch,
+    });
+    expect(calls).toHaveLength(1);
+  });
+});
+
 describe('runHook waiting for a Slack answer', () => {
   const APPROVAL_ID = 'ap-0123456789ab';
   const ALLOW =
@@ -560,6 +699,28 @@ describe('runHook waiting for a Slack answer', () => {
     expect(calls.map((call) => call.url)).toEqual(['http://127.0.0.1:4999/hook']);
   });
 
+  it('never waits on /approval for a Copilot CLI permissionRequest, even given an approvalId', async () => {
+    const { calls, doFetch, now } = fake([outcome('approved')], {
+      hook: { session: 'copilot/x/0001', action: 'held', approvalId: APPROVAL_ID },
+    });
+    const result = await runHook({
+      argv: ['copilot', '--event', 'permissionRequest', '--surface', 'cli'],
+      stdin: JSON.stringify({
+        sessionId: 'cp-1',
+        cwd: repoRoot,
+        toolName: 'powershell',
+        toolArgs: '{"command":"ls"}',
+      }),
+      env: { AGENT_BUS_TOKEN_COPILOT: TOKENS.copilot, AGENT_BUS_PORT: '4999' },
+      cwd: repoRoot,
+      fetch: doFetch,
+      now,
+    });
+    expect(result).toEqual({ stdout: '' });
+    expect(calls.map((call) => call.url)).toEqual(['http://127.0.0.1:4999/hook']);
+    expect(calls[0]?.body).toMatchObject({ event: 'PermissionRequest', toolSummary: 'ls' });
+  });
+
   it('prints nothing when /approval cannot be reached', async () => {
     const { calls, doFetch, now } = fake([new Error('connect ECONNREFUSED')]);
     const result = await permission(doFetch, now);
@@ -632,11 +793,21 @@ describe('POST /hook', () => {
       { event: 'PreInvocation', appSessionId: 'a', invocationNum: 1.5 },
     ],
     ['string invocationNum', { event: 'PreInvocation', appSessionId: 'a', invocationNum: '0' }],
+    ['an unknown surface', { event: 'SessionStart', appSessionId: 'a', surface: 'laptop' }],
+    ['a worker surface', { event: 'SessionStart', appSessionId: 'a', surface: 'worker' }],
   ])('rejects %s with 400', async (_, body) => {
     expect(await post(JSON.stringify(body))).toBe(400);
   });
 
   it('accepts a valid request', async () => {
+    for (const surface of ['cli', 'desktop']) {
+      expect(
+        await post(
+          JSON.stringify({ event: 'SessionStart', appSessionId: 'cp', surface }),
+          TOKENS.copilot,
+        ),
+      ).toBe(200);
+    }
     expect(await post(JSON.stringify({ event: 'UserPromptSubmit', appSessionId: 'a' }))).toBe(200);
     expect(
       await post(

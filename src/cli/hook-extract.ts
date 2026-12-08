@@ -6,25 +6,25 @@ import {
   type ApprovalOutcome,
   type HookRequest,
   type HookResponse,
+  type HookSurface,
 } from '../shared/hook-protocol.ts';
 import type { Platform } from '../shared/platform.ts';
-
-type Payload = Record<string, unknown>;
+import {
+  dialectFor,
+  isRecord,
+  nonNegativeInt,
+  parseMcpArguments,
+  str,
+  type Payload,
+} from './hook-dialect.ts';
 
 /**
- * Antigravity subagents fire lifecycle hooks with their own `conversationId`
- * and their parent's `rootConversationId` (AG8). Drop those quietly so
- * subagents don't register as sessions or consume the parent's inbox.
+ * Subagent hooks (Antigravity `conversationId !== rootConversationId`, AG8;
+ * Copilot CLI `parentAgentId`) are dropped quietly so subagents don't register
+ * as sessions, rotate the parent's key or take its Stop replies.
  */
-export function isSubagentPayload(payload: unknown): boolean {
-  if (!isRecord(payload)) return false;
-  const conversationId = str(payload.conversationId);
-  const rootConversationId = str(payload.rootConversationId);
-  return (
-    conversationId !== undefined &&
-    rootConversationId !== undefined &&
-    conversationId !== rootConversationId
-  );
+export function isSubagentPayload(payload: unknown, platform?: Platform): boolean {
+  return isRecord(payload) && dialectFor(platform).isSubagent(payload);
 }
 
 /**
@@ -43,17 +43,22 @@ export function payloadCwd(payload: unknown): string | undefined {
  */
 export function extractHookRequest(
   payload: unknown,
-  options: { event?: string | undefined; repo?: RepoInfo | undefined } = {},
+  options: {
+    platform?: Platform | undefined;
+    event?: string | undefined;
+    surface?: HookSurface | undefined;
+    repo?: RepoInfo | undefined;
+  } = {},
 ): HookRequest | undefined {
-  if (!isRecord(payload) || isSubagentPayload(payload)) return undefined;
-  const event = options.event ?? str(payload.hook_event_name) ?? str(payload.hookEventName);
-  const appSessionId =
-    str(payload.session_id) ?? str(payload.sessionId) ?? str(payload.conversationId);
-  if (!event || !appSessionId) return undefined;
+  const dialect = dialectFor(options.platform);
+  if (!isRecord(payload) || dialect.isSubagent(payload)) return undefined;
+  const rawEvent = options.event ?? str(payload.hook_event_name) ?? str(payload.hookEventName);
+  const appSessionId = firstString(dialect.sessionIdKeys.map((key) => payload[key]));
+  if (!rawEvent || !appSessionId) return undefined;
+  const event = dialect.normalizeEvent(rawEvent);
 
-  const toolCall = isRecord(payload.toolCall) ? payload.toolCall : undefined;
-  const toolName = str(payload.tool_name) ?? str(toolCall?.name);
-  const toolInput = payload.tool_input ?? toolCall?.args;
+  const toolName = dialect.toolName(payload);
+  const toolInput = dialect.toolInput(payload);
   const request: HookRequest = {
     event: event.slice(0, 64),
     appSessionId: appSessionId.slice(0, HOOK_LIMITS.id),
@@ -68,8 +73,9 @@ export function extractHookRequest(
     toolSummary: clip(summarizeToolInput(toolInput), HOOK_LIMITS.text),
     toolAction: computerAction(toolName, toolInput),
     lastMessage: clip(str(payload.last_assistant_message), HOOK_LIMITS.text),
-    stopHookActive: extractStopHookActive(payload),
+    stopHookActive: dialect.extractStopActive(payload),
     invocationNum: nonNegativeInt(payload.invocationNum),
+    surface: options.surface,
   };
   return Object.fromEntries(
     Object.entries(request).filter(([, value]) => value !== undefined),
@@ -143,17 +149,6 @@ function cleanOneLine(value: unknown): string | undefined {
   return text;
 }
 
-function parseMcpArguments(raw: unknown): Payload | undefined {
-  if (isRecord(raw)) return raw;
-  if (typeof raw !== 'string' || raw.length === 0) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return isRecord(parsed) ? parsed : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 function summarizeArguments(input: Payload): string | undefined {
   const parts: string[] = [];
   for (const [name, value] of Object.entries(input)) {
@@ -183,26 +178,13 @@ export function renderHookOutput(
   response: HookResponse | undefined,
 ): string {
   if (!response) return '';
-  if (platform === 'antigravity') {
-    if ((event === 'SessionStart' || event === 'PreInvocation') && response.context) {
-      return JSON.stringify({
-        injectSteps: [{ systemMessage: { systemMessage: response.context } }],
-      });
-    }
-    if (event === 'Stop' && response.action === 'blocked' && response.reason) {
-      return JSON.stringify({ decision: 'continue', reason: response.reason });
-    }
-    return '';
+  const dialect = dialectFor(platform);
+  if (dialect.context && response.context) {
+    const output = dialect.renderContext(event, response.context);
+    if (output) return output;
   }
-  // Claude Code and Codex share these shapes; Copilot prints nothing.
-  if (platform !== 'claude' && platform !== 'codex') return '';
-  if ((event === 'SessionStart' || event === 'UserPromptSubmit') && response.context) {
-    return JSON.stringify({
-      hookSpecificOutput: { hookEventName: event, additionalContext: response.context },
-    });
-  }
-  if (event === 'Stop' && response.action === 'blocked' && response.reason) {
-    return JSON.stringify({ decision: 'block', reason: response.reason });
+  if (dialect.stopBlocks && event === 'Stop' && response.action === 'blocked' && response.reason) {
+    return dialect.renderStopBlock(response.reason);
   }
   return '';
 }
@@ -216,15 +198,7 @@ export function renderPermissionDecision(
   platform: Platform,
   outcome: ApprovalOutcome | undefined,
 ): string {
-  if (platform !== 'claude' && platform !== 'codex') return '';
-  const decision =
-    outcome === 'approved'
-      ? { behavior: 'allow' }
-      : outcome === 'denied'
-        ? { behavior: 'deny', message: 'Denied from Slack.' }
-        : undefined;
-  if (!decision) return '';
-  return JSON.stringify({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision } });
+  return dialectFor(platform).renderPermission(outcome);
 }
 
 export interface RepoInfo {
@@ -290,20 +264,6 @@ function statKind(file: string): 'dir' | 'file' | undefined {
   }
 }
 
-function extractStopHookActive(payload: Payload): boolean | undefined {
-  if (typeof payload.stop_hook_active === 'boolean') return payload.stop_hook_active;
-  const hasContinuation = typeof payload.continuationActive === 'boolean';
-  const executionNum = nonNegativeInt(payload.executionNum);
-  if (!hasContinuation && executionNum === undefined) return undefined;
-  // Antigravity keeps `continuationActive: false` on continued Stop hooks while
-  // incrementing `executionNum` (0 -> 1 -> ...), so treat either as active (AG6).
-  return payload.continuationActive === true || (executionNum !== undefined && executionNum > 0);
-}
-
-function nonNegativeInt(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
-}
-
 function firstString(value: unknown): string | undefined {
   if (!Array.isArray(value)) return undefined;
   for (const item of value) {
@@ -311,14 +271,6 @@ function firstString(value: unknown): string | undefined {
     if (text) return text;
   }
   return undefined;
-}
-
-function isRecord(value: unknown): value is Payload {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function str(value: unknown): string | undefined {
-  return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
 function clip(value: string | undefined, max: number): string | undefined {

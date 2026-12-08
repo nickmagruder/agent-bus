@@ -1,7 +1,7 @@
 /**
  * Hook command for Claude Code, Codex and Antigravity (Copilot desktop hooks don't run yet).
  *
- *   node <repo>/src/cli/hook.ts claude|codex|copilot|antigravity [--event NAME]
+ *   node <repo>/src/cli/hook.ts claude|codex|copilot|antigravity [--event NAME] [--surface desktop|cli]
  *
  * Reads the app's hook payload from stdin, forwards the useful fields to the
  * local broker (`POST /hook`) with this platform's token, and prints the
@@ -14,7 +14,9 @@ import {
   APPROVAL_OUTCOMES,
   type ApprovalOutcome,
   type ApprovalRequest,
+  HOOK_SURFACES,
   type HookResponse,
+  type HookSurface,
 } from '../shared/hook-protocol.ts';
 import { PLATFORMS, type Platform } from '../shared/platform.ts';
 import {
@@ -69,16 +71,37 @@ export interface HookRunResult {
   note?: string;
 }
 
+/**
+ * Set to `1` in a broker-spawned worker's environment so the user's global
+ * hooks stay out of it: no second session row, no key rotation, no Stop
+ * delivery. Only the worker's own environment sets it.
+ */
+export const WORKER_HOOK_SKIP = 'AGENT_BUS_WORKER_HOOK_SKIP';
+
+/** The `--surface` env fallback; the flag wins, an unknown value is ignored. */
+export const HOOK_SURFACE_ENV = 'AGENT_BUS_HOOK_SURFACE';
+
 export async function runHook(options: HookRunOptions): Promise<HookRunResult> {
+  // First, before parseArgs (which throws on unknown flags) or any token,
+  // payload or .git work: a worker's hooks do nothing at all.
+  if (options.env[WORKER_HOOK_SKIP] === '1') return { stdout: '' };
   const { values, positionals } = parseArgs({
     args: options.argv,
-    options: { event: { type: 'string' } },
+    options: { event: { type: 'string' }, surface: { type: 'string' } },
     allowPositionals: true,
     strict: true,
   });
   const platform = positionals[0] as Platform;
   if (!PLATFORMS.includes(platform)) {
     return { stdout: '', note: `first argument must be one of ${PLATFORMS.join(', ')}` };
+  }
+
+  let surface: HookSurface | undefined;
+  if (values.surface !== undefined) {
+    surface = HOOK_SURFACES.find((known) => known === values.surface);
+    if (!surface) return { stdout: '', note: `surface must be ${HOOK_SURFACES.join(' or ')}` };
+  } else {
+    surface = HOOK_SURFACES.find((known) => known === options.env[HOOK_SURFACE_ENV]);
   }
 
   const token = options.env[`AGENT_BUS_TOKEN_${platform.toUpperCase()}`];
@@ -93,9 +116,14 @@ export async function runHook(options: HookRunOptions): Promise<HookRunResult> {
   // Check before findRepo and extractHookRequest so subagent hooks avoid the
   // repo walk and stay silent (no stderr note); extractHookRequest also guards
   // callers outside runHook (AG8).
-  if (isSubagentPayload(payload)) return { stdout: '' };
+  if (isSubagentPayload(payload, platform)) return { stdout: '' };
   const cwd = payloadCwd(payload) ?? options.cwd;
-  const request = extractHookRequest(payload, { event: values.event, repo: findRepo(cwd) });
+  const request = extractHookRequest(payload, {
+    platform,
+    event: values.event,
+    surface,
+    repo: findRepo(cwd),
+  });
   if (!request) return { stdout: '', note: 'hook payload has no event or session ID' };
   // Only PreInvocation with invocationNum === 0 can deliver context or lease
   // notices (AG5); skip mid-turn or unnumbered calls to avoid per-step latency

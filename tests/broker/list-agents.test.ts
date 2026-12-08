@@ -130,6 +130,17 @@ describe('listAgents', () => {
     );
   });
 
+  it('never shows a session surface or hook verification (T14)', () => {
+    const me = registered('claude');
+    service.hook('copilot', { event: 'SessionStart', appSessionId: 'cp-cli-1', surface: 'cli' });
+    const cards = service.listAgents({ platform: 'claude', session: me.id, key: me.key });
+    expect(cards).toHaveLength(1);
+    expect(Object.keys(cards[0] ?? {}).sort()).toEqual(
+      ['branch', 'headroom', 'lastSeen', 'platform', 'project', 'purpose', 'session'].sort(),
+    );
+    expect(JSON.stringify(cards)).not.toMatch(/surface|hookVerified|hook_verified|cp-cli-1/);
+  });
+
   it('never shows a key, key hash, app session ID or Slack thread', () => {
     const me = registered('claude');
     const hooked = service.hook('codex', {

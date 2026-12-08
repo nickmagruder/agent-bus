@@ -12,6 +12,11 @@ export const HOOK_LIMITS = {
   text: 2000,
 } as const;
 
+/** Where a hook's app runs, when the hook command says (`--surface`); the broker assumes `desktop` otherwise. */
+export const HOOK_SURFACES = ['desktop', 'cli'] as const;
+
+export type HookSurface = (typeof HOOK_SURFACES)[number];
+
 const text = (max: number) => z.string().max(max).optional();
 
 export const hookRequestSchema = z.strictObject({
@@ -36,6 +41,8 @@ export const hookRequestSchema = z.strictObject({
   stopHookActive: z.boolean().optional(),
   /** Antigravity PreInvocation turn step counter (0 on first call of a user turn). */
   invocationNum: z.number().int().min(0).optional(),
+  /** Set by `--surface` (or `AGENT_BUS_HOOK_SURFACE`); absent means the broker keeps what it knows. */
+  surface: z.enum(HOOK_SURFACES).optional(),
 });
 
 export type HookRequest = z.infer<typeof hookRequestSchema>;

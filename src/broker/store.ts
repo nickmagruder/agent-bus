@@ -2,6 +2,7 @@ import { redactSessionKeys } from '../shared/session-key.ts';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import type { HookSurface } from '../shared/hook-protocol.ts';
 import type { Platform } from '../shared/platform.ts';
 
 /**
@@ -301,6 +302,18 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX approvals_by_session ON approvals (session_id, state);
   CREATE INDEX approvals_due ON approvals (state, deadline_at);
   `,
+
+  // v14 (Phase 5, Wave 1): where a session runs and whether a hook ever
+  // reached the broker for it. An MCP register alone never sets hook_verified,
+  // so a hookless Copilot Desktop session stays distinguishable from a Copilot
+  // CLI one. Rows made by a hook (app_session_id set) are backfilled verified.
+  `
+  ALTER TABLE sessions ADD COLUMN surface TEXT NOT NULL DEFAULT 'desktop'
+    CHECK (surface IN ('desktop', 'cli', 'worker'));
+  ALTER TABLE sessions ADD COLUMN hook_verified INTEGER NOT NULL DEFAULT 0
+    CHECK (hook_verified IN (0, 1));
+  UPDATE sessions SET hook_verified = 1 WHERE app_session_id IS NOT NULL;
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
@@ -310,6 +323,11 @@ export const LEASE_IDLE_MS = 2 * 60 * 60_000;
 
 /** Outbox target for a DM to me; anything else is a channel name without `#`. */
 export const DM_TARGET = '@me';
+
+/** Where a session runs: an app (`desktop`), an interactive CLI, or a broker-spawned worker. */
+export const SESSION_SURFACES = ['desktop', 'cli', 'worker'] as const;
+
+export type SessionSurface = (typeof SESSION_SURFACES)[number];
 
 export interface SessionRecord {
   id: string;
@@ -325,6 +343,10 @@ export interface SessionRecord {
   appSessionId: string | null;
   /** When the session's thread root was queued; null until its first post. */
   announcedAt: string | null;
+  /** Where the session runs; `desktop` until a hook says otherwise. Internal: never on an AgentCard (T14). */
+  surface: SessionSurface;
+  /** Whether an authenticated `/hook` lifecycle event ever arrived for it. Internal (T14). */
+  hookVerified: boolean;
   createdAt: string;
   lastSeenAt: string;
 }
@@ -559,14 +581,17 @@ export class Store {
       'id' | 'platform' | 'project' | 'branch' | 'purpose' | 'channel'
     > & {
       appSessionId?: string | null;
+      surface?: SessionSurface;
+      hookVerified?: boolean;
     },
   ): SessionRecord {
     const at = this.timestamp();
     this.db
       .prepare(
         `INSERT INTO sessions
-           (id, platform, project, branch, purpose, channel, app_session_id, created_at, last_seen_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (id, platform, project, branch, purpose, channel, app_session_id, surface,
+            hook_verified, created_at, last_seen_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         session.id,
@@ -576,6 +601,8 @@ export class Store {
         session.purpose,
         session.channel,
         session.appSessionId ?? null,
+        session.surface ?? 'desktop',
+        session.hookVerified ? 1 : 0,
         at,
         at,
       );
@@ -592,6 +619,21 @@ export class Store {
       .prepare('SELECT * FROM sessions WHERE platform = ? AND app_session_id = ?')
       .get(platform, appSessionId) as Row | undefined;
     return row && toSession(row);
+  }
+
+  /**
+   * Records that an authenticated hook event arrived for the session, and
+   * where it runs when the hook said (otherwise the known surface stays; a
+   * `worker` is never relabelled).
+   */
+  markHookVerified(id: string, surface?: HookSurface): void {
+    this.db
+      .prepare(
+        `UPDATE sessions SET hook_verified = 1,
+           surface = CASE WHEN surface = 'worker' THEN surface ELSE COALESCE(?, surface) END
+         WHERE id = ?`,
+      )
+      .run(surface ?? null, id);
   }
 
   markAnnounced(id: string): void {
@@ -1381,6 +1423,8 @@ function toSession(row: Row): SessionRecord {
     threadTs: nullableString(row.thread_ts),
     appSessionId: nullableString(row.app_session_id),
     announcedAt: nullableString(row.announced_at),
+    surface: row.surface as SessionSurface,
+    hookVerified: Number(row.hook_verified) === 1,
     createdAt: String(row.created_at),
     lastSeenAt: String(row.last_seen_at),
   };

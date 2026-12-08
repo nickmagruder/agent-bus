@@ -42,6 +42,100 @@ describe('Store migrations', () => {
     expect(memoryStore().schemaVersion).toBe(SCHEMA_VERSION);
   });
 
+  it('creates sessions as desktop and unverified by default, and verifies them on request', () => {
+    const store = memoryStore();
+    const base = {
+      platform: 'copilot' as const,
+      project: 'x',
+      branch: null,
+      purpose: null,
+      channel: 'agents',
+    };
+    expect(store.insertSession({ ...base, id: 'copilot/x/0001' })).toMatchObject({
+      surface: 'desktop',
+      hookVerified: false,
+    });
+    store.markHookVerified('copilot/x/0001');
+    expect(store.getSession('copilot/x/0001')).toMatchObject({
+      surface: 'desktop',
+      hookVerified: true,
+    });
+    store.markHookVerified('copilot/x/0001', 'cli');
+    expect(store.getSession('copilot/x/0001')).toMatchObject({
+      surface: 'cli',
+      hookVerified: true,
+    });
+    store.markHookVerified('copilot/x/0001');
+    expect(store.getSession('copilot/x/0001')).toMatchObject({ surface: 'cli' });
+    expect(
+      store.insertSession({ ...base, id: 'copilot/x/0002', surface: 'worker', hookVerified: true }),
+    ).toMatchObject({ surface: 'worker', hookVerified: true });
+  });
+
+  it('never relabels a worker session when a hook names a surface', () => {
+    const store = memoryStore();
+    store.insertSession({
+      id: 'copilot/x/0009',
+      platform: 'copilot',
+      project: 'x',
+      branch: null,
+      purpose: null,
+      channel: 'agents',
+      surface: 'worker',
+    });
+    store.markHookVerified('copilot/x/0009', 'cli');
+    expect(store.getSession('copilot/x/0009')).toMatchObject({
+      surface: 'worker',
+      hookVerified: true,
+    });
+  });
+
+  it('refuses a surface or hook_verified value outside its CHECK', () => {
+    const store = memoryStore();
+    store.insertSession({
+      id: 'copilot/x/0001',
+      platform: 'copilot',
+      project: 'x',
+      branch: null,
+      purpose: null,
+      channel: 'agents',
+    });
+    expect(() =>
+      store.db.prepare("UPDATE sessions SET surface = 'laptop' WHERE id = 'copilot/x/0001'").run(),
+    ).toThrow();
+    expect(() =>
+      store.db.prepare("UPDATE sessions SET hook_verified = 2 WHERE id = 'copilot/x/0001'").run(),
+    ).toThrow();
+  });
+
+  it('upgrades a v13 database: sessions become desktop, hook-made ones verified', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'agent-bus-store-'));
+    try {
+      const file = path.join(dir, 'bus.db');
+      oldDatabase(
+        file,
+        13,
+        `INSERT INTO sessions (id, platform, project, channel, app_session_id, created_at, last_seen_at)
+         VALUES ('claude/x/0001', 'claude', 'x', 'proj-x', 'app-1', '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00.000Z'),
+                ('copilot/x/0001', 'copilot', 'x', 'proj-x', NULL, '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00.000Z')`,
+      );
+      const store = new Store(file);
+      expect(store.schemaVersion).toBe(SCHEMA_VERSION);
+      expect(SCHEMA_VERSION).toBe(14);
+      expect(store.getSession('claude/x/0001')).toMatchObject({
+        surface: 'desktop',
+        hookVerified: true,
+      });
+      expect(store.getSession('copilot/x/0001')).toMatchObject({
+        surface: 'desktop',
+        hookVerified: false,
+      });
+      store.close();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('upgrades a v1 database, treating existing sessions as announced', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'agent-bus-store-'));
     try {
