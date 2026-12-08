@@ -14,30 +14,32 @@ import { FakeSlack, TOKENS, USER_ID } from './fakes.ts';
 const T0 = new Date('2026-12-03T10:00:00.000Z').getTime();
 
 describe('approvals through the broker', () => {
-  let dir: string;
   let now: number;
   const running: Broker[] = [];
 
-  beforeEach(async () => {
-    dir = await mkdtemp(path.join(tmpdir(), 'agent-bus-approvals-'));
+  beforeEach(() => {
     now = T0;
   });
 
   afterEach(async () => {
     for (const broker of running.splice(0)) await broker.stop();
-    await rm(dir, { recursive: true, force: true });
   });
 
-  async function start(remoteApprovals: Platform[] | null = ['claude'], port = 0): Promise<Broker> {
+  async function start(
+    remoteApprovals: Platform[] | null = ['claude'],
+    port = 0,
+    dataDir?: string,
+  ): Promise<Broker> {
     const broker = await startBroker(
       {
         port,
-        dataDir: dir,
+        dataDir: dataDir ?? 'unused',
         tokens: TOKENS,
         slack: { botToken: 'xoxb-test', appToken: 'xapp-test', userId: USER_ID },
         ...(remoteApprovals ? { remoteApprovals } : {}),
       },
       {
+        ...(dataDir ? {} : { dbFile: ':memory:' }),
         log: silentLogger,
         slackApi: new FakeSlack(),
         connection: null,
@@ -290,14 +292,21 @@ describe('approvals through the broker', () => {
   });
 
   it('expires waiting approvals at start', async () => {
-    const first = await start();
-    const { approvalId } = first.service.hook('claude', permission());
-    await stop(first);
-    const second = await start();
-    expect(second.store.getApproval(approvalId ?? '')).toMatchObject({
-      state: 'expired',
-      reason: 'broker_restart',
-    });
+    const dir = await mkdtemp(path.join(tmpdir(), 'agent-bus-approvals-'));
+    try {
+      const first = await start(['claude'], 0, dir);
+      const { approvalId } = first.service.hook('claude', permission());
+      await stop(first);
+      const second = await start(['claude'], 0, dir);
+      expect(second.store.getApproval(approvalId ?? '')).toMatchObject({
+        state: 'expired',
+        reason: 'broker_restart',
+      });
+      await stop(second);
+    } finally {
+      for (const broker of running.splice(0)) await broker.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 
