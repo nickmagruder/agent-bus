@@ -68,6 +68,8 @@ export interface Broker {
 }
 
 export interface BrokerDeps {
+  /** Overrides the SQLite file path (tests pass `':memory:'` to skip disk I/O). */
+  dbFile?: string;
   /** The broker's clock (tests drive time with it); defaults to the real one. */
   now?: () => Date;
   /** ask_human / wait_for_reply hold limit (tests shorten it). */
@@ -125,7 +127,8 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     log('info', 'hold limit set by AGENT_BUS_HOLD_SECONDS', { seconds: config.holdSeconds });
   }
   const now = deps.now ?? (() => new Date());
-  const store = new Store(path.join(config.dataDir, 'bus.db'), { now });
+  const dbFile = deps.dbFile ?? path.join(config.dataDir, 'bus.db');
+  const store = new Store(dbFile, { now });
   const slackApi = deps.slackApi ?? createWebSlackApi(config.slack.botToken);
   const directory = new ChannelDirectory(slackApi, config.slack.userId);
   const queue = new PostQueue(store, slackApi, directory, { log, ...deps.queueOptions });

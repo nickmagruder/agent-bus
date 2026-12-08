@@ -132,17 +132,20 @@ describe('commit-msg hook script', () => {
     return spawnSync(process.execPath, args, { encoding: 'utf8' });
   }
 
-  it('exits 1 and lists the problems for a bad message', () => {
+  // Cold-starting Node to run the script can exceed 5 s under worker oversubscription (#197).
+  const PROCESS_TIMEOUT_MS = 15_000;
+
+  it('exits 1 and lists the problems for a bad message', { timeout: PROCESS_TIMEOUT_MS }, () => {
     const result = run('Added stuff.\n');
     expect(result.status).toBe(1);
     expect(result.stderr).toContain('Summary ends with a period');
   });
 
-  it('exits 0 for a good message', () => {
+  it('exits 0 for a good message', { timeout: PROCESS_TIMEOUT_MS }, () => {
     expect(run('Add stuff\n').status).toBe(0);
   });
 
-  it('exits 2 without a message file', () => {
+  it('exits 2 without a message file', { timeout: PROCESS_TIMEOUT_MS }, () => {
     expect(run().status).toBe(2);
   });
 });

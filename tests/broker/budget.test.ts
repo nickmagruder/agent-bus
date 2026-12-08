@@ -265,16 +265,23 @@ describe('readFromAppServer', () => {
 
   const fake = (mode: string) => ({ file: process.execPath, args: ['-e', FAKE, mode] });
 
-  it('runs initialize, initialized and account/rateLimits/read, skipping other lines', async () => {
-    await expect(readFromAppServer(fake('ok'))).resolves.toEqual([
-      {
-        window: '30-day',
-        usedPercent: 24,
-        windowMinutes: 43_200,
-        resetsAt: new Date(1_797_474_829_000).toISOString(),
-      },
-    ]);
-  });
+  // Cold-starting Node per fake server can exceed 5 s under worker oversubscription (#197).
+  const PROCESS_TIMEOUT_MS = 15_000;
+
+  it(
+    'runs initialize, initialized and account/rateLimits/read, skipping other lines',
+    { timeout: PROCESS_TIMEOUT_MS },
+    async () => {
+      await expect(readFromAppServer(fake('ok'))).resolves.toEqual([
+        {
+          window: '30-day',
+          usedPercent: 24,
+          windowMinutes: 43_200,
+          resetsAt: new Date(1_797_474_829_000).toISOString(),
+        },
+      ]);
+    },
+  );
 
   // One fake server per test: under a loaded run each Node start can take
   // over a second, so five in one test ran past the 5 s timeout.
@@ -283,35 +290,39 @@ describe('readFromAppServer', () => {
     ['a bad answer', 'bad', "didn't parse"],
     ['an early exit', 'exit', 'exited'],
     ['a flood', 'flood', 'too much'],
-  ])('rejects %s', async (_name, mode, message) => {
+  ])('rejects %s', { timeout: PROCESS_TIMEOUT_MS }, async (_name, mode, message) => {
     await expect(readFromAppServer(fake(mode))).rejects.toThrow(message);
   });
 
-  it('rejects silence at its timeout', async () => {
+  it('rejects silence at its timeout', { timeout: PROCESS_TIMEOUT_MS }, async () => {
     await expect(readFromAppServer(fake('silent'), { timeoutMs: 300 })).rejects.toThrow(
       "didn't answer",
     );
   });
 
-  it("never hands the broker's tokens to the app-server", async () => {
-    const saved = { ...process.env };
-    process.env.SLACK_BOT_TOKEN = 'xoxb-secret';
-    process.env.AGENT_BUS_TOKEN_CODEX = 'secret';
-    try {
-      await expect(readFromAppServer(fake('env'))).resolves.toHaveLength(1);
-    } finally {
-      for (const key of ['SLACK_BOT_TOKEN', 'AGENT_BUS_TOKEN_CODEX']) {
-        if (saved[key] === undefined) Reflect.deleteProperty(process.env, key);
-        else process.env[key] = saved[key];
+  it(
+    "never hands the broker's tokens to the app-server",
+    { timeout: PROCESS_TIMEOUT_MS },
+    async () => {
+      const saved = { ...process.env };
+      process.env.SLACK_BOT_TOKEN = 'xoxb-secret';
+      process.env.AGENT_BUS_TOKEN_CODEX = 'secret';
+      try {
+        await expect(readFromAppServer(fake('env'))).resolves.toHaveLength(1);
+      } finally {
+        for (const key of ['SLACK_BOT_TOKEN', 'AGENT_BUS_TOKEN_CODEX']) {
+          if (saved[key] === undefined) Reflect.deleteProperty(process.env, key);
+          else process.env[key] = saved[key];
+        }
       }
-    }
-    expect(childEnv({ Path: 'p', SystemRoot: 'r', SLACK_APP_TOKEN: 'x', OTHER: 'y' })).toEqual({
-      Path: 'p',
-      SystemRoot: 'r',
-    });
-  });
+      expect(childEnv({ Path: 'p', SystemRoot: 'r', SLACK_APP_TOKEN: 'x', OTHER: 'y' })).toEqual({
+        Path: 'p',
+        SystemRoot: 'r',
+      });
+    },
+  );
 
-  it('kills the app-server when the signal aborts', async () => {
+  it('kills the app-server when the signal aborts', { timeout: PROCESS_TIMEOUT_MS }, async () => {
     const controller = new AbortController();
     const read = readFromAppServer(fake('silent'), { signal: controller.signal });
     controller.abort();
