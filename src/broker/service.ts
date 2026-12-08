@@ -1,3 +1,4 @@
+import type { HookSurface } from '../shared/hook-protocol.ts';
 import { redactSessionKeys } from '../shared/session-key.ts';
 import { postStyle, type Platform } from '../shared/platform.ts';
 import { newSessionId, NO_PROJECT, projectSlug } from '../shared/session-id.ts';
@@ -20,6 +21,7 @@ import {
   type HeldPingRecord,
   type QuestionRecord,
   type SessionRecord,
+  type SessionSurface,
   type Store,
 } from './store.ts';
 
@@ -212,6 +214,8 @@ export interface HookInput {
   stopHookActive?: boolean | undefined;
   /** Antigravity PreInvocation turn step counter (0 on first call of a user turn). */
   invocationNum?: number | undefined;
+  /** Where the hook's app runs, when its hook command said (`--surface`). */
+  surface?: HookSurface | undefined;
 }
 
 export type HookAction =
@@ -892,7 +896,12 @@ export class BusService {
   private hookSession(platform: Platform, input: HookInput): SessionRecord {
     const existing = this.store.findByAppSession(platform, input.appSessionId);
     if (existing) {
-      this.store.touchSession(existing.id, input.branch ? { branch: input.branch } : {});
+      // Touch and verify together: a hook that reached us proves the app runs
+      // hooks, and says where when it was told to (`--surface`).
+      this.store.transaction(() => {
+        this.store.touchSession(existing.id, input.branch ? { branch: input.branch } : {});
+        this.store.markHookVerified(existing.id, input.surface);
+      });
       return this.reload(existing.id);
     }
     return this.store.transaction(() =>
@@ -904,6 +913,8 @@ export class BusService {
         appSessionId: input.appSessionId,
         source: 'hook',
         cwd: input.cwd,
+        surface: input.surface ?? 'desktop',
+        hookVerified: true,
       }),
     );
   }
@@ -1147,6 +1158,8 @@ export class BusService {
     appSessionId?: string;
     source: 'mcp' | 'hook';
     cwd?: string | undefined;
+    surface?: SessionSurface;
+    hookVerified?: boolean;
   }): SessionRecord {
     const project = input.project ? projectSlug(input.project) : NO_PROJECT;
     const projectChannel = `proj-${project}`;
@@ -1166,6 +1179,8 @@ export class BusService {
       purpose: input.purpose ?? null,
       channel,
       appSessionId: input.appSessionId ?? null,
+      ...(input.surface ? { surface: input.surface } : {}),
+      ...(input.hookVerified ? { hookVerified: true } : {}),
     });
     this.store.appendEvent({
       kind: 'session.created',
