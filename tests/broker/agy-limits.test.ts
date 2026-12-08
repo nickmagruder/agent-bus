@@ -107,6 +107,15 @@ describe('parseAgyUsage', () => {
     }
   });
 
+  it('labels unknown meters and windows generically, not with agy text', () => {
+    const raw = usage().replace('Gemini Models', 'me@example.com').replace('"weekly"', '"acct"');
+    expect(
+      parseAgyUsage(raw)
+        .map((w) => w.window)
+        .join(),
+    ).not.toMatch(/example|acct/);
+  });
+
   it('clamps a fraction outside 0-1', () => {
     const raw = usage().replace('"remaining_fraction":0.25', '"remaining_fraction":-0.5');
     expect(parseAgyUsage(raw)[0]?.usedPercent).toBe(100);
@@ -172,11 +181,28 @@ describe('readFromAgy', () => {
     );
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toMatch(/didn't parse/);
-    expect((error as Error).message).not.toContain('secret-account');
+    expect((error as Error).message).not.toContain('secret');
+    expect((error as Error).message).toContain('not JSON');
+  });
+
+  it('does not echo what a failing agy wrote to stderr', async () => {
+    const error = await run(
+      `process.stderr.write('acct=secret@example.com'); process.exit(2);`,
+    ).catch((e: unknown) => e as Error);
+    expect((error as Error).message).toBe('agy usage failed: exit 2');
+  });
+
+  it('does not echo values in schema errors', async () => {
+    const raw = JSON.stringify({ command: { data: { groups: 'secret@example.com' } } });
+    const error = await run(`process.stdout.write(${JSON.stringify(raw)});`).catch(
+      (e: unknown) => e as Error,
+    );
+    expect((error as Error).message).toContain('command.data.groups');
+    expect((error as Error).message).not.toContain('secret');
   });
 
   it('rejects on a non-zero exit', async () => {
-    await expect(run('process.exit(2);')).rejects.toThrow(/failed/);
+    await expect(run('process.exit(2);')).rejects.toThrow('agy usage failed: exit 2');
   });
 
   it('rejects on oversized output', async () => {
@@ -185,7 +211,9 @@ describe('readFromAgy', () => {
   });
 
   it('rejects on a timeout', async () => {
-    await expect(run('setTimeout(() => {}, 60000);', { timeoutMs: 300 })).rejects.toThrow(/failed/);
+    await expect(run('setTimeout(() => {}, 60000);', { timeoutMs: 300 })).rejects.toThrow(
+      'agy usage failed: timed out',
+    );
   });
 
   it('rejects when the signal aborts', async () => {
@@ -196,7 +224,7 @@ describe('readFromAgy', () => {
   });
 
   it('rejects when the binary is missing', async () => {
-    await expect(readFromAgy(path.join(dir, 'no-such-agy'))).rejects.toThrow(/failed/);
+    await expect(readFromAgy(path.join(dir, 'no-such-agy'))).rejects.toThrow(/agy not found/);
   });
 });
 

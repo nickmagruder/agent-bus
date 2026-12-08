@@ -5,7 +5,6 @@ import { z } from 'zod';
 import type { BudgetWindow } from './budget.ts';
 import type { BudgetReader } from './budget-poller.ts';
 import { childEnv } from './codex-limits.ts';
-import { errorMessage } from './log.ts';
 
 /**
  * Antigravity's quota left (#180), read from `agy usage --json`. It answers
@@ -38,6 +37,7 @@ const outputSchema = z.object({
   }),
 });
 
+const NO_WINDOWS = 'agy usage listed no windows';
 const WINDOW_MINUTES: Record<string, number> = { weekly: 7 * 24 * 60, '5h': 5 * 60 };
 const WINDOW_NAMES: Record<string, string> = { weekly: 'weekly', '5h': '5-hour' };
 const GROUP_NAMES: Record<string, string> = {
@@ -50,9 +50,9 @@ export function parseAgyUsage(stdout: string): BudgetWindow[] {
   const { command } = outputSchema.parse(JSON.parse(stdout));
   const windows: BudgetWindow[] = [];
   for (const group of command.data.groups) {
-    const meter = GROUP_NAMES[group.name] ?? group.name;
+    const meter = GROUP_NAMES[group.name] ?? 'Other';
     for (const bucket of group.buckets) {
-      const name = WINDOW_NAMES[bucket.window] ?? bucket.window;
+      const name = WINDOW_NAMES[bucket.window] ?? 'other';
       windows.push({
         window: `${meter} ${name}`,
         // `remaining_fraction` is what's LEFT.
@@ -62,8 +62,35 @@ export function parseAgyUsage(stdout: string): BudgetWindow[] {
       });
     }
   }
-  if (windows.length === 0) throw new Error('agy usage listed no windows');
+  if (windows.length === 0) throw new Error(NO_WINDOWS);
   return windows;
+}
+
+/**
+ * Why `agy` failed, from the error's code, signal and kill flag only. Never
+ * its message: that holds the command's stderr, which can carry account
+ * details.
+ */
+function describeFailure(error: Error & { code?: unknown; signal?: unknown; killed?: boolean }) {
+  if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return 'agy usage said too much';
+  if (error.code === 'ENOENT') return 'agy usage failed: agy not found';
+  if (error.name === 'AbortError') return 'agy usage failed: stopped';
+  if (error.killed) return 'agy usage failed: timed out';
+  if (typeof error.code === 'number') return `agy usage failed: exit ${String(error.code)}`;
+  return 'agy usage failed';
+}
+
+/**
+ * Why the output didn't parse, without any of it: a JSON syntax error quotes
+ * the start of the input, and a zod issue can quote what it received. Only
+ * the paths and issue codes are kept.
+ */
+function describeParseError(error: unknown): string {
+  if (error instanceof z.ZodError) {
+    return error.issues.map((i) => `${i.path.join('.') || 'root'} (${i.code})`).join(', ');
+  }
+  if (error instanceof SyntaxError) return 'not JSON';
+  return error instanceof Error && error.message === NO_WINDOWS ? NO_WINDOWS : 'unexpected output';
 }
 
 /** An ISO time, or null: an unused window reports the 1970 epoch for "no reset known". */
@@ -102,20 +129,13 @@ export function readFromAgy(
       },
       (error, stdout) => {
         if (error) {
-          reject(
-            new Error(
-              (error as NodeJS.ErrnoException).code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
-                ? 'agy usage said too much'
-                : `agy usage failed: ${errorMessage(error)}`,
-            ),
-          );
+          reject(new Error(describeFailure(error)));
           return;
         }
         try {
           resolve(parseAgyUsage(stdout));
         } catch (parseError) {
-          // Only the error, never the output: it holds account details.
-          reject(new Error(`agy usage didn't parse: ${errorMessage(parseError)}`));
+          reject(new Error(`agy usage didn't parse: ${describeParseError(parseError)}`));
         }
       },
     );
