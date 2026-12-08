@@ -142,6 +142,15 @@ function isRiskyWord(word: string): boolean {
 }
 
 /**
+ * The allowlist (#147): an approvable edit is a file under one of these
+ * top-level folders, or one of these files at the repo root. Everything else
+ * is `deny_only`. The exclusions below still apply inside them. Matching is
+ * case-insensitive on Windows and exact elsewhere.
+ */
+const APPROVABLE_FOLDERS = ['src', 'tests', 'docs'];
+const APPROVABLE_ROOT_FILES = ['README.md', 'CHANGELOG.md', 'CONTRIBUTING.md'];
+
+/**
  * Folders an approvable edit never touches (case-insensitive): git and CI,
  * every agent's config and memory, hooks, scripts the test and check
  * commands run, and dependencies.
@@ -214,10 +223,13 @@ const WINDOWS_DRIVE = /^[A-Za-z]:[\\/]/;
 
 /**
  * Whether `filePath` is a file inside `repoRoot` that an approvable edit may
- * write: absolute, no `..` escape, not an excluded folder or file, and still
- * so after resolving links and junctions on disk. Windows forms that name a
- * file other than they seem (streams, trailing dots or spaces, 8.3 short
- * names, UNC) are refused outright.
+ * write: absolute, no `..` escape, on the allowlist (`src/`, `tests/`,
+ * `docs/` or a root README, CHANGELOG or CONTRIBUTING), not an excluded
+ * folder or file, and still so after resolving links and junctions on disk.
+ * Windows forms that name a file other than they seem (streams, trailing dots
+ * or spaces, 8.3 short names, UNC) are refused outright, and so is a `\`
+ * off Windows, where it is an ordinary file-name character that the segment
+ * split would read as a separator.
  */
 export function isRepoEdit(
   filePath: string,
@@ -227,6 +239,7 @@ export function isRepoEdit(
   const win = WINDOWS_DRIVE.test(repoRoot);
   const mod = win ? path.win32 : path.posix;
   if (hasTrickyForm(filePath) || hasTrickyForm(repoRoot)) return false;
+  if (!win && (filePath.includes('\\') || repoRoot.includes('\\'))) return false;
   if (win ? !WINDOWS_DRIVE.test(filePath) : !mod.isAbsolute(filePath)) return false;
   if (!allowedInside(mod, win, filePath, repoRoot)) return false;
   let realFile: string;
@@ -237,6 +250,7 @@ export function isRepoEdit(
   } catch {
     return false;
   }
+  if (!win && (realFile.includes('\\') || realRoot.includes('\\'))) return false;
   return !hasTrickyForm(realFile) && allowedInside(mod, win, realFile, realRoot);
 }
 
@@ -267,11 +281,22 @@ function allowedInside(
   const segments = relative.split(/[\\/]/).filter((segment) => segment.length > 0);
   const name = segments.at(-1);
   if (name === undefined) return false;
+  if (!onAllowlist(win, segments)) return false;
   if (segments.some((segment) => EXCLUDED_SEGMENTS.has(segment.toLowerCase()))) return false;
   if (EXCLUDED_NAMES.has(name.toLowerCase())) return false;
   if (EXCLUDED_NAME_PATTERNS.some((pattern) => pattern.test(name))) return false;
   const posixRelative = segments.join('/');
   return !EXCLUDED_RELATIVE_PATHS.some((pattern) => pattern.test(posixRelative));
+}
+
+/** Whether repo-relative `segments` fall under the allowlist (#147). */
+function onAllowlist(win: boolean, segments: readonly string[]): boolean {
+  const same = (a: string, b: string): boolean =>
+    win ? a.toLowerCase() === b.toLowerCase() : a === b;
+  const [first] = segments;
+  if (first === undefined) return false;
+  if (segments.length === 1) return APPROVABLE_ROOT_FILES.some((file) => same(file, first));
+  return APPROVABLE_FOLDERS.some((folder) => same(folder, first));
 }
 
 /**

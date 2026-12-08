@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
@@ -176,8 +177,118 @@ describe('isRepoEdit', () => {
   });
 
   it('refuses a link into an excluded folder', () => {
-    const realpath = (p: string): string => p.replace(/^\/repo\/hooks/, '/repo/.husky');
-    expect(isRepoEdit('/repo/hooks/pre-commit', '/repo', realpath)).toBe(false);
+    const realpath = (p: string): string => p.replace(/^\/repo\/src\/hooks/, '/repo/.husky');
+    expect(isRepoEdit('/repo/src/hooks/pre-commit', '/repo', realpath)).toBe(false);
+  });
+
+  // Allowlist (#147): one allow and one refuse per entry.
+  it.each([
+    ['/repo/src/a.ts', '/repo'],
+    ['/repo/tests/a.test.ts', '/repo'],
+    ['/repo/docs/design.md', '/repo'],
+    ['/repo/README.md', '/repo'],
+    ['/repo/CHANGELOG.md', '/repo'],
+    ['/repo/CONTRIBUTING.md', '/repo'],
+    ['C:\\repo\\SRC\\a.ts', 'C:\\repo'],
+    ['C:\\repo\\Tests\\a.test.ts', 'C:\\repo'],
+    ['C:\\repo\\DOCS\\design.md', 'C:\\repo'],
+    ['C:\\repo\\readme.md', 'C:\\repo'],
+    ['C:\\repo\\changelog.md', 'C:\\repo'],
+    ['C:\\repo\\Contributing.md', 'C:\\repo'],
+  ])('allows the allowlisted %s', (file, root) => {
+    expect(isRepoEdit(file, root, identity)).toBe(true);
+  });
+
+  it.each([
+    // A root file name only counts at the root; a folder name only as a folder.
+    '/repo/lib/a.ts',
+    '/repo/src',
+    '/repo/tests',
+    '/repo/docs',
+    '/repo/tools/src/a.ts',
+    '/repo/other/tests/a.test.ts',
+    '/repo/packages/docs/a.md',
+    '/repo/sub/README.md',
+    '/repo/sub/CHANGELOG.md',
+    '/repo/sub/CONTRIBUTING.md',
+    '/repo/LICENSE',
+    '/repo/SECURITY.md',
+    '/repo/index.ts',
+    // Exact case off Windows.
+    '/repo/SRC/a.ts',
+    '/repo/readme.md',
+  ])('refuses the path off the allowlist %s', (file) => {
+    expect(isRepoEdit(file, '/repo', identity)).toBe(false);
+  });
+
+  it.each([
+    'C:\\repo\\lib\\a.ts',
+    'C:\\repo\\SRC',
+    'C:\\repo\\Docs',
+    'C:\\repo\\tools\\tests\\a.test.ts',
+    'C:\\repo\\sub\\README.md',
+    'C:\\repo\\sub\\changelog.md',
+    'C:\\repo\\sub\\Contributing.md',
+    'C:\\repo\\LICENSE',
+  ])('refuses the Windows path off the allowlist %s', (file) => {
+    expect(isRepoEdit(file, 'C:\\repo', identity)).toBe(false);
+  });
+
+  it.each([
+    // Off Windows `\` is a file-name character, not a separator: each is one root file.
+    '/repo/src\\..\\evil.yml',
+    '/repo/docs\\x.md',
+    '/repo/tests\\a.test.ts',
+  ])('refuses a POSIX path with a backslash %s', (file) => {
+    expect(isRepoEdit(file, '/repo', identity)).toBe(false);
+  });
+
+  it('refuses a POSIX path that resolves to a name with a backslash', () => {
+    const realpath = (p: string): string => p.replace(/^\/repo\/src\/a\.ts$/, '/repo/src\\a.ts');
+    expect(isRepoEdit('/repo/src/a.ts', '/repo', realpath)).toBe(false);
+  });
+
+  it.each([
+    ['/repo/package.json', false],
+    ['/repo/.github/workflows/ci.yml', false],
+    ['/repo/notes.md', false],
+    ['/repo/docs/README.md', true],
+  ])('checks an allowlisted root file linked to %s', (target, allowed) => {
+    const realpath = (p: string): string => (p === '/repo/README.md' ? target : p);
+    expect(isRepoEdit('/repo/README.md', '/repo', realpath)).toBe(allowed);
+  });
+
+  it('refuses every file the instruction files import', () => {
+    const root = process.cwd();
+    let seen = 0;
+    for (const file of ['CLAUDE.md', 'AGENTS.md']) {
+      const text = readFileSync(path.join(root, file), 'utf8');
+      const imports = [...text.matchAll(/^@(\S+)/gm)].map((match) => match[1] ?? '');
+      seen += imports.length;
+      for (const imported of imports) {
+        expect(isRepoEdit(path.join(root, imported), root), `${file} imports ${imported}`).toBe(
+          false,
+        );
+      }
+    }
+    expect(seen).toBeGreaterThan(0);
+  });
+
+  it('refuses a link from an allowlisted folder to one off the allowlist', () => {
+    const realpath = (p: string): string => p.replace(/^C:\\repo\\docs\\link/i, 'C:\\repo\\tools');
+    expect(isRepoEdit('C:\\repo\\docs\\link\\a.ts', 'C:\\repo', realpath)).toBe(false);
+  });
+
+  it.each([
+    'src/memory/a.md',
+    'docs/CLAUDE.md',
+    'docs/AGENTS.md',
+    'tests/.env',
+    'tests/vitest.config.ts',
+    'src/tsconfig.json',
+    'docs/scripts/a.ts',
+  ])('still applies the exclusions inside the allowlist: %s', (file) => {
+    expect(isRepoEdit(`/repo/${file}`, '/repo', identity)).toBe(false);
   });
 
   it.each([

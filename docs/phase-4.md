@@ -57,6 +57,13 @@ the app; I can still deny them from Slack.
     filesystem root or at or above the home folder, means `deny_only`;
   - the path is absolute, resolves inside the repo root with no `..`
     escape, and still does after resolving links and junctions on disk;
+  - the path is on the allowlist
+    ([#147](https://github.com/nickmagruder/agent-bus/issues/147), decided
+    2026-12-07): under a top-level `src/`, `tests/` or `docs/` folder, or
+    the root file `README.md`, `CHANGELOG.md` or `CONTRIBUTING.md`
+    (case-insensitive on Windows, exact elsewhere), checked before and
+    after resolving links; every other path is `deny_only`, and the
+    exclusions below still apply inside the allowlist;
   - Windows forms are refused outright: a `:` after the drive prefix
     (streams), a segment ending in `.` or a space, a segment with `~` and a
     digit (8.3 short names), Windows device names (`CON`, `PRN`, `AUX`,
