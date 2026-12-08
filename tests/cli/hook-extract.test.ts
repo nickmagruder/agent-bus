@@ -6,6 +6,7 @@ import {
   computerAction,
   extractHookRequest,
   findRepo,
+  isSubagentPayload,
   renderHookOutput,
   renderPermissionDecision,
   summarizeToolInput,
@@ -441,6 +442,117 @@ describe('summarizeToolInput', () => {
   });
 });
 
+describe('extractHookRequest with a dialect', () => {
+  it.each([
+    ['a record', { command: 'git status' }],
+    ['a JSON string', '{"command":"git status"}'],
+  ])('normalizes a Copilot CLI preToolUse with toolArgs as %s', (_, toolArgs) => {
+    expect(
+      extractHookRequest(
+        { sessionId: 'cp-1', cwd: 'C:/repo', toolName: 'powershell', toolArgs },
+        { platform: 'copilot', event: 'preToolUse' },
+      ),
+    ).toEqual({
+      event: 'PreToolUse',
+      appSessionId: 'cp-1',
+      cwd: 'C:/repo',
+      toolName: 'powershell',
+      toolSummary: 'git status',
+    });
+  });
+
+  it('reads toolInput and snake_case stop_hook_active from Copilot CLI payloads', () => {
+    expect(
+      extractHookRequest(
+        { sessionId: 'cp-1', toolName: 'powershell', toolInput: { command: 'ls' } },
+        { platform: 'copilot', event: 'permissionRequest' },
+      ),
+    ).toMatchObject({ event: 'PermissionRequest', toolSummary: 'ls' });
+    expect(
+      extractHookRequest(
+        { sessionId: 'cp-1', stop_hook_active: true },
+        { platform: 'copilot', event: 'agentStop' },
+      ),
+    ).toEqual({ event: 'Stop', appSessionId: 'cp-1', stopHookActive: true });
+  });
+
+  it('drops Copilot CLI subagent payloads in either key style', () => {
+    expect(
+      extractHookRequest(
+        { hook_event_name: 'SessionStart', session_id: 'cp-sub', parent_agent_id: 'cp-1' },
+        { platform: 'copilot' },
+      ),
+    ).toBeUndefined();
+    expect(
+      extractHookRequest(
+        { sessionId: 'cp-sub', parentAgentId: 'cp-1' },
+        { platform: 'copilot', event: 'agentStop' },
+      ),
+    ).toBeUndefined();
+    expect(isSubagentPayload({ sessionId: 'cp-sub', parentAgentId: 'cp-1' }, 'copilot')).toBe(true);
+    expect(isSubagentPayload({ sessionId: 'cp-1' }, 'copilot')).toBe(false);
+    expect(isSubagentPayload('nope', 'copilot')).toBe(false);
+  });
+
+  it('keeps a top-level Copilot event whose parent key is empty or null', () => {
+    for (const parentAgentId of ['', null]) {
+      expect(
+        extractHookRequest(
+          { sessionId: 'cp-1', parentAgentId },
+          { platform: 'copilot', event: 'agentStop' },
+        ),
+      ).toEqual({ event: 'Stop', appSessionId: 'cp-1' });
+    }
+  });
+
+  it('adds surface only when given', () => {
+    expect(
+      extractHookRequest(
+        { sessionId: 'cp-1' },
+        { platform: 'copilot', event: 'sessionStart', surface: 'cli' },
+      ),
+    ).toEqual({ event: 'SessionStart', appSessionId: 'cp-1', surface: 'cli' });
+    expect(extractHookRequest({ session_id: 'a', hook_event_name: 'Stop' })).toEqual({
+      event: 'Stop',
+      appSessionId: 'a',
+    });
+  });
+
+  it('parses agy payloads with the keys S1.1 recorded', () => {
+    const start = { conversationId: 'c-1', rootConversationId: 'c-1', workspacePaths: ['C:/repo'] };
+    expect(
+      extractHookRequest(start, { platform: 'antigravity', event: 'SessionStart' }),
+    ).toMatchObject({ event: 'SessionStart', appSessionId: 'c-1', cwd: 'C:/repo' });
+    expect(
+      extractHookRequest(
+        { ...start, invocationNum: 0 },
+        { platform: 'antigravity', event: 'PreInvocation' },
+      ),
+    ).toMatchObject({ event: 'PreInvocation', invocationNum: 0 });
+    expect(
+      extractHookRequest(
+        { ...start, continuationActive: false, executionNum: 1 },
+        { platform: 'antigravity', event: 'Stop' },
+      ),
+    ).toMatchObject({ event: 'Stop', stopHookActive: true });
+    expect(
+      extractHookRequest(
+        { conversationId: 'c-sub', rootConversationId: 'c-1' },
+        { platform: 'antigravity', event: 'Stop' },
+      ),
+    ).toBeUndefined();
+  });
+
+  it("reads each platform's own session key", () => {
+    expect(
+      extractHookRequest({ conversationId: 'c-1' }, { platform: 'claude', event: 'Stop' }),
+    ).toBeUndefined();
+    expect(
+      extractHookRequest({ session_id: 'a' }, { platform: 'antigravity', event: 'Stop' }),
+    ).toMatchObject({ appSessionId: 'a' });
+  });
+});
+
 describe('renderHookOutput', () => {
   const response = { session: 'claude/x/abcd', action: 'context', context: 'bus ID is X' };
 
@@ -514,6 +626,12 @@ describe('renderHookOutput', () => {
       decision: 'block',
       reason: 'Nick: use plan B',
     });
+  });
+
+  it('prints nothing for Copilot even with context or a block, until #173 turns them on', () => {
+    expect(renderHookOutput('copilot', 'SessionStart', response)).toBe('');
+    const blocked = { session: 's', action: 'blocked', reason: 'r' };
+    expect(renderHookOutput('copilot', 'Stop', blocked)).toBe('');
   });
 
   it.each([

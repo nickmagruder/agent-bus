@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Leases } from '../../src/broker/leases.ts';
 import { silentLogger } from '../../src/broker/log.ts';
 import {
@@ -1076,6 +1076,67 @@ describe('Antigravity PreInvocation (AG5)', () => {
         invocationNum: 0,
       }).action,
     ).toBe('ignored');
+  });
+});
+
+describe('session surface and hook verification (P5-3)', () => {
+  it('leaves an MCP-registered Copilot session desktop and unverified', () => {
+    const reg = service.register({
+      platform: 'copilot',
+      purpose: 'desktop chat',
+      project: 'agent-bus',
+    });
+    expect(store.getSession(reg.session.id)).toMatchObject({
+      surface: 'desktop',
+      hookVerified: false,
+    });
+  });
+
+  it('makes a Copilot CLI SessionStart a verified cli session', () => {
+    const { session } = hook(
+      { event: 'SessionStart', appSessionId: 'cp-1', surface: 'cli' },
+      'copilot',
+    );
+    expect(store.getSession(session)).toMatchObject({ surface: 'cli', hookVerified: true });
+  });
+
+  it('makes a hook without a surface a verified desktop session, and keeps a known surface', () => {
+    const { session } = hook({ event: 'SessionStart', appSessionId: 'cp-2' }, 'copilot');
+    expect(store.getSession(session)).toMatchObject({ surface: 'desktop', hookVerified: true });
+    hook({ event: 'UserPromptSubmit', appSessionId: 'cp-2', surface: 'cli' }, 'copilot');
+    hook({ event: 'Stop', appSessionId: 'cp-2' }, 'copilot');
+    expect(store.getSession(session)).toMatchObject({ surface: 'cli', hookVerified: true });
+  });
+
+  it('verifies a session an MCP register made once a hook reaches it', () => {
+    const reg = service.register({ platform: 'claude', purpose: 'x', project: 'agent-bus' });
+    store.db
+      .prepare('UPDATE sessions SET app_session_id = ? WHERE id = ?')
+      .run('app-9', reg.session.id);
+    hook({ event: 'UserPromptSubmit', appSessionId: 'app-9' }, 'claude');
+    expect(store.getSession(reg.session.id)).toMatchObject({ hookVerified: true });
+  });
+
+  it('verifies an existing hook session in the same transaction as its touch', () => {
+    const { session } = hook({ event: 'SessionStart', appSessionId: 'cp-3' }, 'copilot');
+    store.db.prepare('UPDATE sessions SET hook_verified = 0 WHERE id = ?').run(session);
+    const verify = vi.spyOn(store, 'markHookVerified').mockImplementation(() => {
+      throw new Error('disk full');
+    });
+    advance(60_000);
+    expect(() =>
+      hook({ event: 'UserPromptSubmit', appSessionId: 'cp-3', surface: 'cli' }, 'copilot'),
+    ).toThrow();
+    expect(store.getSession(session)).toMatchObject({
+      lastSeenAt: '2026-11-17T10:00:00.000Z',
+      hookVerified: false,
+    });
+    verify.mockRestore();
+  });
+
+  it('does not create a session for a SessionEnd it never saw', () => {
+    hook({ event: 'SessionEnd', appSessionId: 'never-seen', surface: 'cli' }, 'copilot');
+    expect(store.findByAppSession('copilot', 'never-seen')).toBeUndefined();
   });
 });
 

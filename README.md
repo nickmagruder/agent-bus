@@ -599,6 +599,26 @@ are made.
 
 ## Changelog
 
+### 0.29.7 (2026-12-07)
+
+- **Declarative hook dialects and per-session surface** ([#172](https://github.com/nickmagruder/agent-bus/issues/172)):
+  `src/cli/hook-dialect.ts` holds one `HookDialect` per platform (event
+  names, session ID keys, tool fields, `stop_hook_active`, subagent
+  predicate, and the context, Stop-block and permission output), replacing
+  the platform branches in `hook-extract.ts`. Claude Code, Codex and
+  Antigravity behave as before. Copilot CLI payloads (camelCase events such
+  as `agentStop`, `toolArgs`, `parentAgentId` / `parent_agent_id`) are now
+  read, and its subagent events are dropped before any repo walk or `/hook`
+  call, as Antigravity's already were. Copilot still prints nothing: its
+  context and Stop block stay off until #173. The hook command takes an
+  optional `--surface desktop|cli` (or `AGENT_BUS_HOOK_SURFACE`) and exits 0
+  silently, with no HTTP call, when `AGENT_BUS_WORKER_HOOK_SKIP=1` is set.
+  Migration v14 adds `sessions.surface` and `sessions.hook_verified`
+  (existing hook-made sessions backfilled as verified); an authenticated
+  `/hook` event marks its session verified and records the surface when
+  given. An MCP `register` alone never verifies a session, and neither value
+  appears in `list_agents`.
+
 ### 0.29.6 (2026-12-07)
 
 - **`create_tasks`: one approval DM for several tasks** ([#188](https://github.com/nickmagruder/agent-bus/issues/188)):
