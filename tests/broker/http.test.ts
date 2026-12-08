@@ -158,6 +158,7 @@ describe('MCP tools end to end', () => {
       'claim_lease',
       'claim_task',
       'create_task',
+      'create_tasks',
       'list_agents',
       'list_tasks',
       'notify_human',

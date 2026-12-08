@@ -331,18 +331,9 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
           .max(20)
           .optional()
           .describe('When you are working on more than one task: which one this is a sub-task of.'),
-        batch: z
-          .string()
-          .max(TASK_LIMITS.batchKeyMax)
-          .optional()
-          .describe(
-            'Optional. Tasks you create with the same batch key while one still waits share one ' +
-              'approval message for Nick, with Approve all and Cancel all. Each task is still approved on its own; ' +
-              'a batch decides nothing for him. Letters, digits, dots, dashes and underscores.',
-          ),
       },
     },
-    async ({ session, key, title, brief, to_session, to_platform, to_project, for_task, batch }) =>
+    async ({ session, key, title, brief, to_session, to_platform, to_project, for_task }) =>
       run(() => {
         const to = taskTarget(to_session, to_platform, to_project);
         const task = deps.tasks.createTask({
@@ -353,7 +344,6 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
           brief,
           to,
           forTask: for_task,
-          batch,
         });
         const parent = task.parentId ? ` as a sub-task of ${task.parentId}` : '';
         return {
@@ -372,6 +362,87 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
             approvalExpiresAt: task.approvalExpiresAt,
             parent: task.parentId,
             hops: task.hops,
+          },
+        };
+      }),
+  );
+
+  server.registerTool(
+    'create_tasks',
+    {
+      title: 'Hand several tasks to other platforms at once',
+      description:
+        `Open 1 to ${TASK_LIMITS.batchMax} tasks in one call, each as create_task would. Nick gets one ` +
+        'approval message for the set: a row per task with its own Approve and Cancel, plus Approve all ' +
+        'and Cancel all. Use it when you dispatch more than one task in a round, so he taps once. ' +
+        'Each task is still its own record with its own expiry. If any task is refused, none is created. ' +
+        'The briefs must stand alone. Never put tokens, keys or passwords in a task. Needs your session key.',
+      inputSchema: {
+        session: sessionArg,
+        key: keyArg.optional().describe('Your secret session key. Required.'),
+        tasks: z
+          .array(
+            z.object({
+              title: z.string().min(1).max(TASK_LIMITS.titleMax),
+              brief: z
+                .string()
+                .min(1)
+                .max(TASK_LIMITS.textMax)
+                .describe('What to do, where (repo, branch, files), and what done looks like.'),
+              to_session: z.string().max(80).optional().describe('A session ID from list_agents.'),
+              to_platform: z
+                .enum(PLATFORMS)
+                .optional()
+                .describe('With to_project: any session of this platform.'),
+              to_project: z
+                .string()
+                .max(60)
+                .optional()
+                .describe('With to_platform: the project (repo name).'),
+              for_task: z
+                .string()
+                .max(20)
+                .optional()
+                .describe('Which held task this is a sub-task of, if you hold more than one.'),
+            }),
+          )
+          .min(1)
+          .max(TASK_LIMITS.batchMax),
+      },
+    },
+    async ({ session, key, tasks }) =>
+      run(() => {
+        const created = deps.tasks.createTasks({
+          platform,
+          session,
+          key,
+          tasks: tasks.map((task) => ({
+            title: task.title,
+            brief: task.brief,
+            to: taskTarget(task.to_session, task.to_platform, task.to_project),
+            forTask: task.for_task,
+          })),
+        });
+        const lines = created.map((task) => `${task.id} for ${targetText(task)}`);
+        return {
+          content: [
+            {
+              type: 'text',
+              text:
+                `Created ${created.length} tasks: ${lines.join('; ')}. They wait for Nick's approval ` +
+                `(until ${created[0]?.approvalExpiresAt ?? ''}) in one message; each is approved on its own. ` +
+                'Check them with list_tasks.',
+            },
+          ],
+          structuredContent: {
+            tasks: created.map((task) => ({
+              task: task.id,
+              state: task.state,
+              approval: task.approval,
+              approvalExpiresAt: task.approvalExpiresAt,
+              parent: task.parentId,
+              hops: task.hops,
+            })),
           },
         };
       }),

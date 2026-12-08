@@ -98,7 +98,7 @@ into tracked files.
 - `docs/phase-1.md`: Phase 1 plan, decisions, checklist and build notes
 - `src/broker/main.ts`: broker entry (`npm run broker`); wires store, Slack, queue, HTTP
 - `src/broker/service.ts`: register/notify/hook rules, routing, ownership checks, caps and throttles
-- `src/broker/mcp.ts`: MCP tools (`register`, `notify_human`, `check_inbox`, `ask_human`, `wait_for_reply`, `list_agents`, `report_usage`, `create_task`, `list_tasks`, `claim_task`, `update_task`, `send_message`, `claim_lease`, `release_lease`)
+- `src/broker/mcp.ts`: MCP tools (`register`, `notify_human`, `check_inbox`, `ask_human`, `wait_for_reply`, `list_agents`, `report_usage`, `create_task`, `create_tasks`, `list_tasks`, `claim_task`, `update_task`, `send_message`, `claim_lease`, `release_lease`)
 - `src/broker/inbox.ts`: my Slack replies → session inboxes, or both sides of a task when in its thread (sender gating, routing, reactions, DM hint)
 - `src/broker/slack/inbound.ts`: Bolt `message` listener feeding the inbox; question, task (Approve/Cancel) and approval (Approve/Deny) button handlers
 - `src/broker/digest.ts`: daily digest in `#agents` (questions, tasks, merged PRs, `fyi` items, sessions seen; catch-up at start)
@@ -128,7 +128,7 @@ into tracked files.
 - `src/broker/copilot-billing.ts`: reads Copilot's AI-credit usage from GitHub's billing API (opt-in token with Plan: read; #121)
 - `src/broker/budget-poller.ts`: reads a platform's quota every 30 min and on a task for it (Codex, Copilot)
 - `src/broker/leases.ts`: repo leases: claim at SessionStart, keep while active, lapse after 2 h idle; contention DM with Break; broken notice on the next prompt (#31)
-- `src/broker/task-slack.ts`: tasks in Slack: approval DM with Approve/Cancel (one DM for a `batch` key, with Approve all/Cancel all, #188), reminder and expiry, task threads in `#agents`, mirrored moves, stuck and unclaimed flags with Cancel/Release DMs (#61)
+- `src/broker/task-slack.ts`: tasks in Slack: approval DM with Approve/Cancel (one DM for a `create_tasks` call, with Approve all/Cancel all, #188), reminder and expiry, task threads in `#agents`, mirrored moves, stuck and unclaimed flags with Cancel/Release DMs (#61)
 - `src/broker/tasks.ts`: Phase 3 task rules: create, list, claim and update; targets, hops, loops, caps, secrets, visibility, roles (#59)
 - `src/shared/task-states.ts`: task states, allowed moves and the A2A v1.0 mapping (D8)
 - `src/shared/config.ts`: zod-validated environment

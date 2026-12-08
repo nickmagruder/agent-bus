@@ -301,12 +301,6 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX approvals_by_session ON approvals (session_id, state);
   CREATE INDEX approvals_due ON approvals (state, deadline_at);
   `,
-  // v14: a task's batch key (#188): tasks one session creates with the same
-  // key share one approval DM. Display only: each task keeps its own approval.
-  `
-  ALTER TABLE tasks ADD COLUMN batch_key TEXT;
-  CREATE INDEX tasks_by_approval_post ON tasks (approval_post_id);
-  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

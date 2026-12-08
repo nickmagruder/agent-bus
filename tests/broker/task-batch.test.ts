@@ -3,9 +3,14 @@ import { silentLogger } from '../../src/broker/log.ts';
 import { BusService } from '../../src/broker/service.ts';
 import { toBatchClick } from '../../src/broker/slack/inbound.ts';
 import { DM_TARGET, Store, type OutboxRecord } from '../../src/broker/store.ts';
-import { batchClickReply, TaskSlack } from '../../src/broker/task-slack.ts';
+import { batchClickReply, TASK_SLACK, TaskSlack } from '../../src/broker/task-slack.ts';
 import { TaskStore, type TaskRecord } from '../../src/broker/task-store.ts';
-import { TASK_LIMITS, TaskService, type TaskTarget } from '../../src/broker/tasks.ts';
+import {
+  TASK_LIMITS,
+  TaskService,
+  type TaskDraft,
+  type TaskTarget,
+} from '../../src/broker/tasks.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { USER_ID } from './fakes.ts';
 
@@ -53,15 +58,31 @@ function agent(platform: Platform, project = 'clankers'): Agent {
 }
 
 /** A pool task for `codex` in `project` (a different project per task keeps the per-target cap out of the way). */
-function create(from: Agent, project: string, batch?: string): TaskRecord {
+function draft(project: string, extra: Partial<TaskDraft> = {}): TaskDraft {
+  return {
+    title: `Work on ${project}`,
+    brief: `Do ${project}.`,
+    to: { platform: 'codex', project } satisfies TaskTarget,
+    ...extra,
+  };
+}
+
+function create(from: Agent, project: string): TaskRecord {
   return tasks.createTask({
     platform: from.platform,
     session: from.id,
     key: from.key,
-    title: `Work on ${project}`,
-    brief: `Do ${project}.`,
-    to: { platform: 'codex', project } satisfies TaskTarget,
-    batch,
+    ...draft(project),
+  });
+}
+
+/** One create_tasks call: a task per project. */
+function createMany(from: Agent, projects: string[]): TaskRecord[] {
+  return tasks.createTasks({
+    platform: from.platform,
+    session: from.id,
+    key: from.key,
+    tasks: projects.map((project) => draft(project)),
   });
 }
 
@@ -118,18 +139,19 @@ function batchBlockId(task: TaskRecord): string {
   return `batch-${fresh(task).approvalPostId ?? -1}`;
 }
 
-describe('opting in with a batch key', () => {
-  it('puts a session’s tasks with one key in one DM, a row each with its own buttons', () => {
+describe('create_tasks', () => {
+  it('puts the tasks in one DM, written once, a row each with its own buttons', () => {
     const claude = agent('claude');
-    const a = create(claude, 'alpha', 'round-1');
-    const b = create(claude, 'beta', 'round-1');
-    const c = create(claude, 'gamma', 'round-1');
+    const [a, b, c] = createMany(claude, ['alpha', 'beta', 'gamma']);
+    if (!a || !b || !c) throw new Error('no tasks');
 
     expect(dmPosts()).toHaveLength(1);
     expect(fresh(b).approvalPostId).toBe(fresh(a).approvalPostId);
     expect(fresh(c).approvalPostId).toBe(fresh(a).approvalPostId);
     // Each task still has its own thread and its own record.
     expect(new Set([a, b, c].map((t) => fresh(t).threadPostId)).size).toBe(3);
+    // The DM was never edited to add a task.
+    expect(edits).toEqual([]);
 
     const actions = actionBlocks(a);
     expect(actions.map((block) => block.block_id)).toEqual([a.id, b.id, c.id, batchBlockId(a)]);
@@ -144,89 +166,163 @@ describe('opting in with a batch key', () => {
       'agentbus_batch_cancel',
     ]);
     expect(actions[3]?.elements?.map((e) => e.text?.text)).toEqual(['Approve all', 'Cancel all']);
+    // The creator hears about each one.
+    const lines = store.db
+      .prepare("SELECT text FROM outbox WHERE session_id = ? AND text LIKE '%Opened task%'")
+      .all(claude.id) as { text: string }[];
+    expect(lines).toHaveLength(3);
   });
 
-  it('changes nothing without a key: one DM per task, in the usual shape', () => {
+  it('keeps one task in the usual shape, and create_task as it was', () => {
     const claude = agent('claude');
-    const a = create(claude, 'alpha');
-    const b = create(claude, 'beta');
-    expect(dmPosts()).toHaveLength(2);
-    expect(fresh(a).approvalPostId).not.toBe(fresh(b).approvalPostId);
-    expect(actionBlocks(a)).toHaveLength(1);
-    expect(actionBlocks(a)[0]?.block_id).toBe(a.id);
-  });
-
-  it('keeps a lone keyed task in the usual shape', () => {
-    const claude = agent('claude');
-    const a = create(claude, 'alpha', 'round-1');
-    expect(actionBlocks(a)).toHaveLength(1);
-    expect(actionBlocks(a)[0]?.block_id).toBe(a.id);
-  });
-
-  it('does not mix keys, or sessions that share a key', () => {
-    const claude = agent('claude');
-    const other = agent('claude', 'other');
-    const a = create(claude, 'alpha', 'round-1');
-    const b = create(claude, 'beta', 'round-2');
-    const c = create(other, 'gamma', 'round-1');
+    const [only] = createMany(claude, ['alpha']);
+    const a = create(claude, 'beta');
+    const b = create(claude, 'gamma');
+    if (!only) throw new Error('no task');
     expect(dmPosts()).toHaveLength(3);
-    expect(new Set([a, b, c].map((t) => fresh(t).approvalPostId)).size).toBe(3);
-  });
-
-  it('starts a new DM once the earlier one is decided or expired', () => {
-    const claude = agent('claude');
-    const a = create(claude, 'alpha', 'round-1');
-    slackTasks.decideByButton(a.id, 'approve', USER_ID);
-    const b = create(claude, 'beta', 'round-1');
-    expect(fresh(b).approvalPostId).not.toBe(fresh(a).approvalPostId);
-
-    now = new Date(now.getTime() + TASK_LIMITS.approvalTtlMs + 1);
-    const c = create(claude, 'gamma', 'round-1');
-    expect(fresh(c).approvalPostId).not.toBe(fresh(b).approvalPostId);
-  });
-
-  it('edits the sent DM in Slack when a task joins it', () => {
-    const claude = agent('claude');
-    const a = create(claude, 'alpha', 'round-1');
-    store.markSent(fresh(a).approvalPostId ?? -1, 'D_NICK', '1800000000.000001');
-    const b = create(claude, 'beta', 'round-1');
-    expect(dmPosts()).toHaveLength(1);
-    expect(edits).toHaveLength(1);
-    expect(edits[0]).toMatchObject({ channel: 'D_NICK', ts: '1800000000.000001' });
-    expect(JSON.stringify(edits[0]?.blocks)).toContain(b.id);
-  });
-
-  it('refuses a malformed key and creates nothing', () => {
-    const claude = agent('claude');
-    for (const batch of ['', 'has space', 'x'.repeat(TASK_LIMITS.batchKeyMax + 1), '<!channel>']) {
-      expect(() => create(claude, 'alpha', batch)).toThrow();
+    expect(fresh(a).approvalPostId).not.toBe(fresh(b).approvalPostId);
+    for (const task of [only, a, b]) {
+      expect(actionBlocks(task)).toHaveLength(1);
+      expect(actionBlocks(task)[0]?.block_id).toBe(task.id);
     }
+  });
+
+  it('does not share a DM between calls', () => {
+    const claude = agent('claude');
+    const [a] = createMany(claude, ['alpha', 'beta']);
+    const [b] = createMany(claude, ['gamma', 'delta']);
+    if (!a || !b) throw new Error('no tasks');
+    expect(fresh(a).approvalPostId).not.toBe(fresh(b).approvalPostId);
+    expect(dmPosts()).toHaveLength(2);
+  });
+
+  it('shows the quota and a no-session hint on each row', () => {
+    const claude = agent('claude');
+    const [a] = createMany(claude, ['alpha', 'beta']);
+    if (!a) throw new Error('no task');
+    const text = JSON.stringify(blocksOf(a));
+    expect(text).toContain('No Codex session in `alpha` was seen');
+    expect(text).toContain('No Codex session in `beta` was seen');
+  });
+
+  it('refuses all of them when one is refused, creating nothing', () => {
+    const claude = agent('claude');
+    const base = { platform: claude.platform, session: claude.id, key: claude.key };
+    const bad: TaskDraft[][] = [
+      [draft('alpha'), draft('beta', { title: 'x'.repeat(TASK_LIMITS.titleMax + 1) })],
+      [draft('alpha'), draft('beta', { brief: 'token ghp_abcdefghijklmnopqrstuvwxyz0123456789' })],
+      [draft('alpha'), draft('beta', { to: { platform: 'claude', project: 'beta' } })],
+      [draft('alpha'), draft('beta', { to: { session: 'codex/none/0000' } })],
+      [],
+      Array.from({ length: TASK_LIMITS.batchMax + 1 }, (_, i) => draft(`p${i}`)),
+    ];
+    for (const list of bad) {
+      expect(() => tasks.createTasks({ ...base, tasks: list })).toThrow();
+    }
+    expect(store.db.prepare('SELECT id FROM tasks').all()).toHaveLength(0);
+    expect(dmPosts()).toHaveLength(0);
+  });
+
+  it('counts the tasks before it against the caps', () => {
+    const claude = agent('claude');
+    const base = { platform: claude.platform, session: claude.id, key: claude.key };
+    // The per-target cap: one more than fits for one pool.
+    const same = Array.from({ length: TASK_LIMITS.openPerTarget + 1 }, () => draft('alpha'));
+    expect(() => tasks.createTasks({ ...base, tasks: same })).toThrow(/open tasks for that target/);
+    expect(store.db.prepare('SELECT id FROM tasks').all()).toHaveLength(0);
+    // The waiting cap: two already wait, so four more would pass 5.
+    createMany(claude, ['one', 'two']);
+    expect(() =>
+      tasks.createTasks({ ...base, tasks: ['a', 'b', 'c', 'd'].map((p) => draft(p)) }),
+    ).toThrow(/wait for Nick's approval/);
+    expect(store.db.prepare('SELECT id FROM tasks').all()).toHaveLength(2);
+    // Exactly what fits is created.
+    expect(createMany(claude, ['a', 'b', 'c'])).toHaveLength(3);
+  });
+
+  it('counts the call against the hourly cap', () => {
+    const claude = agent('claude');
+    for (let i = 0; i < TASK_LIMITS.createdPerSessionPerHour - 1; i += 1) {
+      const task = create(claude, `p${i}`);
+      slackTasks.decideByButton(task.id, 'cancel', USER_ID);
+    }
+    expect(() => createMany(claude, ['x', 'y'])).toThrow(/this hour/);
+    expect(createMany(claude, ['x'])).toHaveLength(1);
+  });
+
+  it('needs the session key', () => {
+    const claude = agent('claude');
+    expect(() =>
+      tasks.createTasks({
+        platform: 'claude',
+        session: claude.id,
+        key: 'abk_wrong',
+        tasks: [draft('alpha')],
+      }),
+    ).toThrow();
     expect(store.db.prepare('SELECT id FROM tasks').all()).toHaveLength(0);
   });
 
   it('escapes agent text in the rows (T9)', () => {
     const claude = agent('claude');
-    create(claude, 'alpha', 'round-1');
-    const b = tasks.createTask({
+    const [, b] = tasks.createTasks({
       platform: 'claude',
       session: claude.id,
       key: claude.key,
-      title: '<!channel> *bold*',
-      brief: '<@U999> <https://evil.example|click>',
-      to: { platform: 'codex', project: 'beta' },
-      batch: 'round-1',
+      tasks: [
+        draft('alpha'),
+        draft('beta', {
+          title: '<!channel> *bold*',
+          brief: '<@U999> <https://evil.example|click>',
+        }),
+      ],
     });
+    if (!b) throw new Error('no task');
     const text = JSON.stringify(blocksOf(b));
     expect(text).not.toMatch(/<!channel>|<@U999>|<https:/);
     expect(text).toContain('&lt;!channel&gt;');
+  });
+
+  it('sends one reminder for the DM, not one per task', () => {
+    const claude = agent('claude');
+    const [a] = createMany(claude, ['alpha', 'beta', 'gamma']);
+    if (!a) throw new Error('no task');
+    now = new Date(now.getTime() + TASK_SLACK.remindAfterMs + 1);
+    slackTasks.tick();
+    const reminders = dmPosts().filter((post) => post.text.includes('Reminder'));
+    expect(reminders).toHaveLength(1);
+    expect(reminders[0]?.text).toContain('3 tasks');
+    expect(reminders[0]?.replyTo).toBe(fresh(a).approvalPostId);
+    slackTasks.tick();
+    expect(dmPosts().filter((post) => post.text.includes('Reminder'))).toHaveLength(1);
+  });
+});
+
+describe('a task’s own buttons', () => {
+  it('do not approve a task past its expiry, before the tick marks it (also unbatched)', () => {
+    const claude = agent('claude');
+    const [a, b] = createMany(claude, ['alpha', 'beta']);
+    const alone = create(claude, 'gamma');
+    if (!a || !b) throw new Error('no tasks');
+    now = new Date(now.getTime() + TASK_LIMITS.approvalTtlMs + 1);
+    expect(slackTasks.decideByButton(a.id, 'approve', USER_ID)).toBe('closed');
+    expect(slackTasks.decideByButton(alone.id, 'approve', USER_ID)).toBe('closed');
+    expect(slackTasks.decideBatchByButton(batchBlockId(b), 'approve', USER_ID)).toEqual({
+      outcome: 'done',
+      approved: 0,
+      canceled: 0,
+      skipped: 2,
+    });
+    slackTasks.tick();
+    for (const task of [a, b, alone]) expect(fresh(task).approval).toBe('expired');
   });
 });
 
 describe('each task in a batch on its own', () => {
   it('approves one task from its own button and leaves the rest waiting', () => {
     const claude = agent('claude');
-    const a = create(claude, 'alpha', 'round-1');
-    const b = create(claude, 'beta', 'round-1');
+    const [a, b] = createMany(claude, ['alpha', 'beta']);
+    if (!a || !b) throw new Error('no tasks');
     expect(slackTasks.decideByButton(a.id, 'approve', USER_ID)).toBe('approved');
     expect(fresh(a).approval).toBe('approved');
     expect(fresh(b).approval).toBe('pending');
@@ -237,8 +333,8 @@ describe('each task in a batch on its own', () => {
 
   it('shows no footer once every task is decided', () => {
     const claude = agent('claude');
-    const a = create(claude, 'alpha', 'round-1');
-    const b = create(claude, 'beta', 'round-1');
+    const [a, b] = createMany(claude, ['alpha', 'beta']);
+    if (!a || !b) throw new Error('no tasks');
     slackTasks.decideByButton(a.id, 'approve', USER_ID);
     slackTasks.decideByButton(b.id, 'cancel', USER_ID);
     expect(actionBlocks(a)).toEqual([]);
@@ -249,8 +345,8 @@ describe('each task in a batch on its own', () => {
 describe('Approve all and Cancel all', () => {
   it('approve every task still waiting, each on its own approval record and audit', () => {
     const claude = agent('claude');
-    const a = create(claude, 'alpha', 'round-1');
-    const b = create(claude, 'beta', 'round-1');
+    const [a, b] = createMany(claude, ['alpha', 'beta']);
+    if (!a || !b) throw new Error('no tasks');
     const result = slackTasks.decideBatchByButton(batchBlockId(a), 'approve', USER_ID);
     expect(result).toEqual({ outcome: 'done', approved: 2, canceled: 0, skipped: 0 });
     for (const task of [a, b]) {
@@ -265,8 +361,8 @@ describe('Approve all and Cancel all', () => {
 
   it('cancel every task still waiting, and tell each creator', () => {
     const claude = agent('claude');
-    const a = create(claude, 'alpha', 'round-1');
-    const b = create(claude, 'beta', 'round-1');
+    const [a, b] = createMany(claude, ['alpha', 'beta']);
+    if (!a || !b) throw new Error('no tasks');
     const result = slackTasks.decideBatchByButton(batchBlockId(a), 'cancel', USER_ID);
     expect(result).toEqual({ outcome: 'done', approved: 0, canceled: 2, skipped: 0 });
     for (const task of [a, b]) {
@@ -276,10 +372,13 @@ describe('Approve all and Cancel all', () => {
 
   it('handle mixed outcomes: approved, canceled and expired', () => {
     const claude = agent('claude');
-    const approvedAlone = create(claude, 'alpha', 'round-1');
-    const canceledAlone = create(claude, 'beta', 'round-1');
-    const expiring = create(claude, 'gamma', 'round-1');
-    const waiting = create(claude, 'delta', 'round-1');
+    const [approvedAlone, canceledAlone, expiring, waiting] = createMany(claude, [
+      'alpha',
+      'beta',
+      'gamma',
+      'delta',
+    ]);
+    if (!approvedAlone || !canceledAlone || !expiring || !waiting) throw new Error('no tasks');
 
     slackTasks.decideByButton(approvedAlone.id, 'approve', USER_ID);
     slackTasks.decideByButton(canceledAlone.id, 'cancel', USER_ID);
@@ -303,8 +402,8 @@ describe('Approve all and Cancel all', () => {
 
   it('do nothing the second time', () => {
     const claude = agent('claude');
-    const a = create(claude, 'alpha', 'round-1');
-    create(claude, 'beta', 'round-1');
+    const [a] = createMany(claude, ['alpha', 'beta']);
+    if (!a) throw new Error('no task');
     slackTasks.decideBatchByButton(batchBlockId(a), 'approve', USER_ID);
     const again = slackTasks.decideBatchByButton(batchBlockId(a), 'cancel', USER_ID);
     expect(again).toEqual({ outcome: 'done', approved: 0, canceled: 0, skipped: 2 });
@@ -314,8 +413,8 @@ describe('Approve all and Cancel all', () => {
 
   it('count only my clicks: anyone else’s or a bot’s is dropped and audited (T5)', () => {
     const claude = agent('claude');
-    const a = create(claude, 'alpha', 'round-1');
-    const b = create(claude, 'beta', 'round-1');
+    const [a, b] = createMany(claude, ['alpha', 'beta']);
+    if (!a || !b) throw new Error('no tasks');
     for (const user of ['U_SOMEONE_ELSE', 'B_A_BOT']) {
       expect(slackTasks.decideBatchByButton(batchBlockId(a), 'approve', user).outcome).toBe(
         'not_human',
@@ -344,7 +443,8 @@ describe('Approve all and Cancel all', () => {
 
   it('take the tasks from the broker’s records, not from the click', () => {
     const claude = agent('claude');
-    const a = create(claude, 'alpha', 'round-1');
+    const [a] = createMany(claude, ['alpha', 'beta']);
+    if (!a) throw new Error('no task');
     const loner = create(claude, 'beta');
     for (const blockId of ['batch-999999', 'nonsense', 'batch-1; DROP', loner.id, '']) {
       expect(slackTasks.decideBatchByButton(blockId, 'approve', USER_ID).outcome).toBe('unknown');
@@ -373,8 +473,8 @@ describe('Approve all and Cancel all', () => {
 
   it('give each approved task without a live session its own paste-ready line (#192)', () => {
     const claude = agent('claude');
-    const a = create(claude, 'alpha', 'round-1');
-    const b = create(claude, 'beta', 'round-1');
+    const [a, b] = createMany(claude, ['alpha', 'beta']);
+    if (!a || !b) throw new Error('no tasks');
     slackTasks.decideBatchByButton(batchBlockId(a), 'approve', USER_ID);
     for (const task of [a, b]) {
       const lines = threadLines(task).filter((line) => line.includes('no live session'));
@@ -397,18 +497,17 @@ describe('Approve all and Cancel all', () => {
       wake: (id) => woken.push(id),
     });
     const wakingTasks = new TaskService(store, service, () => now, wakingSlack);
-    const make = (title: string) =>
-      wakingTasks.createTask({
-        platform: 'claude',
-        session: claude.id,
-        key: claude.key,
+    const [a] = wakingTasks.createTasks({
+      platform: 'claude',
+      session: claude.id,
+      key: claude.key,
+      tasks: ['One', 'Two'].map((title) => ({
         title,
         brief: 'Do it.',
         to: { session: codex.id },
-        batch: 'round-1',
-      });
-    const a = make('One');
-    make('Two');
+      })),
+    });
+    if (!a) throw new Error('no task');
     const result = wakingSlack.decideBatchByButton(
       `batch-${fresh(a).approvalPostId ?? -1}`,
       'approve',
