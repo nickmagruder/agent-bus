@@ -225,10 +225,11 @@ const WINDOWS_DRIVE = /^[A-Za-z]:[\\/]/;
  * Whether `filePath` is a file inside `repoRoot` that an approvable edit may
  * write: absolute, no `..` escape, on the allowlist (`src/`, `tests/`,
  * `docs/` or a root README, CHANGELOG or CONTRIBUTING), not an excluded
- * folder or file, and still
- * so after resolving links and junctions on disk. Windows forms that name a
- * file other than they seem (streams, trailing dots or spaces, 8.3 short
- * names, UNC) are refused outright.
+ * folder or file, and still so after resolving links and junctions on disk.
+ * Windows forms that name a file other than they seem (streams, trailing dots
+ * or spaces, 8.3 short names, UNC) are refused outright, and so is a `\`
+ * off Windows, where it is an ordinary file-name character that the segment
+ * split would read as a separator.
  */
 export function isRepoEdit(
   filePath: string,
@@ -238,6 +239,7 @@ export function isRepoEdit(
   const win = WINDOWS_DRIVE.test(repoRoot);
   const mod = win ? path.win32 : path.posix;
   if (hasTrickyForm(filePath) || hasTrickyForm(repoRoot)) return false;
+  if (!win && (filePath.includes('\\') || repoRoot.includes('\\'))) return false;
   if (win ? !WINDOWS_DRIVE.test(filePath) : !mod.isAbsolute(filePath)) return false;
   if (!allowedInside(mod, win, filePath, repoRoot)) return false;
   let realFile: string;
@@ -248,6 +250,7 @@ export function isRepoEdit(
   } catch {
     return false;
   }
+  if (!win && (realFile.includes('\\') || realRoot.includes('\\'))) return false;
   return !hasTrickyForm(realFile) && allowedInside(mod, win, realFile, realRoot);
 }
 
