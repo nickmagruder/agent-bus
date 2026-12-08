@@ -158,14 +158,18 @@ describe('approval DMs in Slack', () => {
     async (_cap, count, urgency) => {
       const broker = await start();
       const { approvalId, session } = broker.service.hook('claude', permission());
-      for (let i = 0; i < count; i++) {
-        broker.store.appendEvent({
-          kind: 'notify',
-          platform: 'claude',
-          sessionId: session,
-          data: { urgency, route: 'digest' },
-        });
-      }
+      // One transaction: up to 60 separate commits each wait on the disk,
+      // which under a loaded full run pushed this test past its 5 s limit (#187).
+      broker.store.transaction(() => {
+        for (let i = 0; i < count; i++) {
+          broker.store.appendEvent({
+            kind: 'notify',
+            platform: 'claude',
+            sessionId: session,
+            data: { urgency, route: 'digest' },
+          });
+        }
+      });
       const waiting = broker.approvals.wait(
         approvalId ?? '',
         'claude',
