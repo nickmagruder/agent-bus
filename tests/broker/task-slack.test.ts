@@ -224,6 +224,79 @@ describe('approving from Slack', () => {
     expect(JSON.stringify(dm(task).blocks)).not.toContain('agentbus_task_approve');
   });
 
+  describe('when no live session can take an approved task (#192)', () => {
+    const paste = (id: string) =>
+      `\`\`\`Check agent-bus for task ${id} and claim it, then follow its brief.\`\`\``;
+    const followUps = (task: TaskRecord) =>
+      threadLines(task).filter((line) => line.includes('no live session'));
+
+    it('says nothing when a named target was seen recently', () => {
+      const claude = agent('claude');
+      const codex = agent('codex');
+      const task = create(claude, { session: codex.id });
+      slackTasks.decideByButton(task.id, 'approve', USER_ID);
+      expect(followUps(task)).toEqual([]);
+    });
+
+    it('says nothing when a pool session of the platform and project is live', () => {
+      const claude = agent('claude');
+      agent('codex');
+      const task = create(claude, { platform: 'codex', project: 'clankers' });
+      slackTasks.decideByButton(task.id, 'approve', USER_ID);
+      expect(followUps(task)).toEqual([]);
+    });
+
+    it('tells me, with a paste-ready line, when the named target is idle', () => {
+      const claude = agent('claude');
+      const codex = agent('codex');
+      const task = create(claude, { session: codex.id });
+      now = new Date(now.getTime() + 3 * 60 * 60_000);
+      slackTasks.decideByButton(task.id, 'approve', USER_ID);
+      const [line] = followUps(task);
+      expect(line).toContain(`\`${codex.id}\` hasn't been seen in 2 hours`);
+      expect(line).toContain(paste(task.id));
+      expect(line).toContain('cancel the task and have it re-issued to the pool');
+    });
+
+    it('tells me, with a paste-ready line, when a pool task has no live session', () => {
+      const claude = agent('claude');
+      const task = create(claude, { platform: 'copilot', project: 'clankers' });
+      slackTasks.decideByButton(task.id, 'approve', USER_ID);
+      const [line] = followUps(task);
+      expect(line).toContain('No Copilot session in `clankers` was seen in 2 hours');
+      expect(line).toContain(paste(task.id));
+      expect(line).not.toContain('re-issued');
+    });
+
+    it('holds only the task ID: no brief, key or token', () => {
+      const claude = agent('claude');
+      const task = create(
+        claude,
+        { platform: 'copilot', project: 'clankers' },
+        'SECRET-BRIEF-TEXT do the thing',
+      );
+      slackTasks.decideByButton(task.id, 'approve', USER_ID);
+      const [line] = followUps(task);
+      expect(line).not.toContain('SECRET-BRIEF-TEXT');
+      expect(line).not.toContain(claude.key);
+    });
+
+    it('posts once: a retried click or a rebuilt broker adds no second follow-up', () => {
+      const claude = agent('claude');
+      const task = create(claude, { platform: 'copilot', project: 'clankers' });
+      expect(slackTasks.decideByButton(task.id, 'approve', USER_ID)).toBe('approved');
+      expect(slackTasks.decideByButton(task.id, 'approve', USER_ID)).toBe('closed');
+      expect(followUps(task)).toHaveLength(1);
+    });
+
+    it('posts nothing for a canceled task', () => {
+      const claude = agent('claude');
+      const task = create(claude, { platform: 'copilot', project: 'clankers' });
+      slackTasks.decideByButton(task.id, 'cancel', USER_ID);
+      expect(followUps(task)).toEqual([]);
+    });
+  });
+
   it('sends no notice for a pool task: there is no one session to tell', () => {
     const claude = agent('claude');
     const task = create(claude, { platform: 'codex', project: 'clankers' });

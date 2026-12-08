@@ -109,6 +109,13 @@ creator, and the session working on it (or its named target, once
 approved). It reaches them labelled as mine, and gets ✅ once both have read
 it.
 
+When I approve a task and no live session can take it (a named target not
+seen in 2 hours, or no session of the platform in the project seen in that
+time), the task's thread gets one line saying why, with the prompt to paste
+into a session of the right platform and repo: `Check agent-bus for task <id>
+and claim it, then follow its brief.` It holds only the task ID. A live
+recipient gets no extra line.
+
 ### Remote approvals
 
 With `AGENT_BUS_REMOTE_APPROVALS` set (step 3) and the 720 s
@@ -590,6 +597,17 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.29.5 (2026-12-07)
+
+- **Approved tasks nobody can take say so** ([#192](https://github.com/nickmagruder/agent-bus/issues/192)):
+  on my Approve click, when no live session can take the task (a named target
+  or any session of the platform in the project not seen in 2 hours), the
+  task's thread gets one follow-up with the reason and a paste-ready prompt
+  (`Check agent-bus for task <id> and claim it, then follow its brief.`; the
+  task ID only). A named task also notes it can be canceled and re-issued to
+  the pool. Posted only by the click that wins the approval, so a retry or
+  restart adds no second one.
 
 ### 0.29.4 (2026-12-07)
 
