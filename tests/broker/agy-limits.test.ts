@@ -154,45 +154,60 @@ describe('readFromAgy', () => {
     return readFromAgy(process.execPath, { args: [file, 'usage', '--json'], ...options });
   }
 
-  it('parses what the command prints', async () => {
+  // Cold-starting Node per fake agy can exceed 5 s under worker oversubscription (#197).
+  const PROCESS_TIMEOUT_MS = 15_000;
+
+  it('parses what the command prints', { timeout: PROCESS_TIMEOUT_MS }, async () => {
     const out = JSON.stringify(usage());
     const windows = await run(`process.stdout.write(${out});`);
     expect(windows).toHaveLength(4);
   });
 
-  it('runs with the stripped environment, not the broker tokens', async () => {
-    process.env.SLACK_BOT_TOKEN = 'xoxb-test-secret';
-    process.env.AGENT_BUS_TOKEN_CLAUDE = 'test-secret';
-    try {
-      const script = `
+  it(
+    'runs with the stripped environment, not the broker tokens',
+    { timeout: PROCESS_TIMEOUT_MS },
+    async () => {
+      process.env.SLACK_BOT_TOKEN = 'xoxb-test-secret';
+      process.env.AGENT_BUS_TOKEN_CLAUDE = 'test-secret';
+      try {
+        const script = `
         const leaked = Object.keys(process.env).filter((k) => /SLACK|AGENT_BUS/i.test(k));
         if (leaked.length > 0) { process.stderr.write('leaked ' + leaked.join()); process.exit(3); }
         process.stdout.write(${JSON.stringify(usage())});`;
-      await expect(run(script)).resolves.toHaveLength(4);
-    } finally {
-      delete process.env.SLACK_BOT_TOKEN;
-      delete process.env.AGENT_BUS_TOKEN_CLAUDE;
-    }
-  });
+        await expect(run(script)).resolves.toHaveLength(4);
+      } finally {
+        delete process.env.SLACK_BOT_TOKEN;
+        delete process.env.AGENT_BUS_TOKEN_CLAUDE;
+      }
+    },
+  );
 
-  it('rejects on malformed output without echoing it', async () => {
-    const error = await run(`process.stdout.write('secret-account@example.com');`).catch(
-      (e: unknown) => e as Error,
-    );
-    expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toMatch(/didn't parse/);
-    expect((error as Error).message).not.toContain('secret');
-    expect((error as Error).message).toContain('not JSON');
-  });
+  it(
+    'rejects on malformed output without echoing it',
+    { timeout: PROCESS_TIMEOUT_MS },
+    async () => {
+      const error = await run(`process.stdout.write('secret-account@example.com');`).catch(
+        (e: unknown) => e as Error,
+      );
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toMatch(/didn't parse/);
+      expect((error as Error).message).not.toContain('secret');
+      expect((error as Error).message).toContain('not JSON');
+    },
+  );
 
-  it('does not echo what a failing agy wrote to stderr', async () => {
-    const error = await run(
-      `process.stderr.write('acct=secret@example.com'); process.exit(2);`,
-    ).catch((e: unknown) => e as Error);
-    expect((error as Error).message).toBe('agy usage failed: exit 2');
-  });
+  it(
+    'does not echo what a failing agy wrote to stderr',
+    { timeout: PROCESS_TIMEOUT_MS },
+    async () => {
+      const error = await run(
+        `process.stderr.write('acct=secret@example.com'); process.exit(2);`,
+      ).catch((e: unknown) => e as Error);
+      expect((error as Error).message).toBe('agy usage failed: exit 2');
+    },
+  );
 
-  it('does not echo values in schema errors', async () => {
+  it('does not echo values in schema errors', { timeout: PROCESS_TIMEOUT_MS }, async () => {
     const raw = JSON.stringify({ command: { data: { groups: 'secret@example.com' } } });
     const error = await run(`process.stdout.write(${JSON.stringify(raw)});`).catch(
       (e: unknown) => e as Error,
@@ -201,22 +216,22 @@ describe('readFromAgy', () => {
     expect((error as Error).message).not.toContain('secret');
   });
 
-  it('rejects on a non-zero exit', async () => {
+  it('rejects on a non-zero exit', { timeout: PROCESS_TIMEOUT_MS }, async () => {
     await expect(run('process.exit(2);')).rejects.toThrow('agy usage failed: exit 2');
   });
 
-  it('rejects on oversized output', async () => {
+  it('rejects on oversized output', { timeout: PROCESS_TIMEOUT_MS }, async () => {
     const script = `process.stdout.write('x'.repeat(${String(AGY_LIMITS.maxOutputBytes + 10)}));`;
     await expect(run(script)).rejects.toThrow(/too much/);
   });
 
-  it('rejects on a timeout', async () => {
+  it('rejects on a timeout', { timeout: PROCESS_TIMEOUT_MS }, async () => {
     await expect(run('setTimeout(() => {}, 60000);', { timeoutMs: 300 })).rejects.toThrow(
       'agy usage failed: timed out',
     );
   });
 
-  it('rejects when the signal aborts', async () => {
+  it('rejects when the signal aborts', { timeout: PROCESS_TIMEOUT_MS }, async () => {
     const controller = new AbortController();
     const pending = run('setTimeout(() => {}, 60000);', { signal: controller.signal });
     controller.abort();

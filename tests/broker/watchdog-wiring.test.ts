@@ -1,22 +1,9 @@
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
 import type { App } from '@slack/bolt';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { silentLogger } from '../../src/broker/log.ts';
 import { startBroker } from '../../src/broker/main.ts';
 import type { ConnectionState, SlackConnection } from '../../src/broker/slack/connection.ts';
 import { FakeSlack, TOKENS, USER_ID } from './fakes.ts';
-
-let dir: string;
-
-beforeEach(async () => {
-  dir = await mkdtemp(path.join(tmpdir(), 'agent-bus-watchdog-'));
-});
-
-afterEach(async () => {
-  await rm(dir, { recursive: true, force: true });
-});
 
 /** A Socket Mode connection that never gets past `state`; handlers are accepted and ignored. */
 function fakeConnection(state: ConnectionState): SlackConnection {
@@ -33,7 +20,7 @@ const start = (connection: SlackConnection | null, onSlackStuck: () => void) =>
   startBroker(
     {
       port: 0,
-      dataDir: dir,
+      dataDir: ':memory:',
       tokens: TOKENS,
       slack: { botToken: 'xoxb-test', appToken: 'xapp-test', userId: USER_ID },
     },

@@ -535,12 +535,14 @@ export class Store {
         `Database schema v${current} is newer than this broker (v${SCHEMA_VERSION}); update agent-bus.`,
       );
     }
-    for (let version = current; version < SCHEMA_VERSION; version++) {
-      this.transaction(() => {
+    if (current === SCHEMA_VERSION) return;
+    // Batch all pending migrations in one transaction so a new DB commits once.
+    this.transaction(() => {
+      for (let version = current; version < SCHEMA_VERSION; version++) {
         this.db.exec(found(MIGRATIONS[version], `migration ${version + 1}`));
         this.db.exec(`PRAGMA user_version = ${version + 1}`);
-      });
-    }
+      }
+    });
   }
 
   /** Runs `work` in one transaction; a nested call joins the outer transaction. */

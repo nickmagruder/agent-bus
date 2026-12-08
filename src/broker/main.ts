@@ -125,7 +125,8 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     log('info', 'hold limit set by AGENT_BUS_HOLD_SECONDS', { seconds: config.holdSeconds });
   }
   const now = deps.now ?? (() => new Date());
-  const store = new Store(path.join(config.dataDir, 'bus.db'), { now });
+  const dbFile = config.dataDir === ':memory:' ? ':memory:' : path.join(config.dataDir, 'bus.db');
+  const store = new Store(dbFile, { now });
   const slackApi = deps.slackApi ?? createWebSlackApi(config.slack.botToken);
   const directory = new ChannelDirectory(slackApi, config.slack.userId);
   const queue = new PostQueue(store, slackApi, directory, { log, ...deps.queueOptions });
