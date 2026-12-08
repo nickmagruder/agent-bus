@@ -59,7 +59,7 @@ Branch `docs/171-wave-1-spikes`. Nothing here may reach the live broker, its SQL
 - Modify: `docs/spikes/cli-orchestration.md` (§9 status notes for `1.2`, `2.2`, `2.3`, `2.5`)
 - Scratch only, never committed: the spike logger script, its log file, config backups (all under `$env:TEMP\agent-bus-spike\`)
 
-- [ ] **Step 0: Isolate the spike shell from the live broker, Slack and live configs**
+- [x] **Step 0: Isolate the spike shell from the live broker, Slack and live configs**
 
   1. Create the scratch folder `$env:TEMP\agent-bus-spike\` and write the logger there (not in the repo): a Node script listening on `127.0.0.1:<spike port>` (any free port other than the broker's) that answers `POST /hook` with `{"session":"spike","action":"ignored"}`, `GET /health` with 200, and acts as a minimal MCP echo server on `/mcp`. It appends one JSON line per request to `$env:TEMP\agent-bus-spike\log.jsonl` with **only**:
      - the path and, for MCP, the JSON-RPC `method`;
@@ -81,11 +81,11 @@ Branch `docs/171-wave-1-spikes`. Nothing here may reach the live broker, its SQL
   4. If a shared file must change (`~/.gemini/config/` for `agy`, `~/.copilot/hooks/` for the Desktop check), first copy it to `$env:TEMP\agent-bus-spike\backup\` and record `Get-FileHash`; add only log-only entries that call the logger's script, never `node src/cli/hook.ts` (a Desktop app doesn't inherit the spike shell's `AGENT_BUS_PORT`). Afterwards restore the copy and check `(Get-FileHash <live>).Hash -eq (Get-FileHash <backup>).Hash` (or, where the file didn't exist before, that it's gone and the folder listing matches). The step isn't done until every hash matches.
   5. Check isolation before Step 1: one manual `node src/cli/hook.ts copilot --event sessionStart` with `{"sessionId":"spike"}` on stdin shows a line in `log.jsonl` with `authIsDummy: true`.
 
-- [ ] **Step 1: Verify `agy` CLI hook & MCP parity with Antigravity App (S1.1)**
+- [x] **Step 1: Verify `agy` CLI hook & MCP parity with Antigravity App (S1.1; partial, quota-limited)**
 
   Run an interactive `agy` CLI turn and a subagent call against the logger and `src/cli/mcp-bridge.ts antigravity` pointed at the logger's `/mcp`. Record, per event, the key names and types, and confirm `SessionStart`, `PreInvocation` (`invocationNum === 0` reset per turn), `Stop` (`decision: "continue"` incrementing `executionNum > 0`), and AG8 (`sameConversation === false` on subagents) match `docs/antigravity.md`. Keep the recorded key names: Task 1's `agy` fixture test is built from them.
 
-- [ ] **Step 2: Verify Copilot CLI hooks, MCP, heartbeats, context, `--resume`, and Desktop coexistence (S1.2)**
+- [x] **Step 2: Verify Copilot CLI hooks, MCP, heartbeats, context, and `--resume` (S1.2; Desktop coexistence not run)**
 
   With hooks in the scratch `COPILOT_HOME` (both camelCase `sessionStart`/`userPromptSubmitted`/`agentStop`/`sessionEnd`/`permissionRequest` and Claude-compat names), run a session, a `--resume` and a subagent in `copilot`. Record:
   - whether **every** event, `sessionStart` included, carries `sessionId` (without it `extractHookRequest` returns `undefined`), and whether `--resume` keeps the same `sessionIdTag`;
@@ -96,11 +96,11 @@ Branch `docs/171-wave-1-spikes`. Nothing here may reach the live broker, its SQL
   - whether `agentStop`/`Stop` honors `{"decision":"block","reason":"…"}`, and the re-entry flag's key (`stop_hook_active` or equivalent);
   - **Desktop coexistence:** with log-only entries in the live `~/.copilot/hooks/` (Step 0.4 backup/restore), open Copilot Desktop: does it fire them, and does it show any error?
 
-- [ ] **Step 3: Check Copilot CLI `permissionRequest` timeout behavior (S1.3, optional)**
+- [x] **Step 3: Check Copilot CLI `permissionRequest` timeout behavior (S1.3, optional)**
 
   Sleep past `timeoutSec` in a log-only `permissionRequest` hook on a harmless `git status` call. Record whether timeout falls back to the CLI prompt/denies (fail-closed) or auto-allows like `preToolUse` (fail-open → permanently excluded from `AGENT_BUS_REMOTE_APPROVALS`).
 
-- [ ] **Step 4: Record results, set the capability values, and clean up**
+- [x] **Step 4: Record results, set capability values, and clean up**
 
   Update `docs/phase-5.md` and `docs/spikes/cli-orchestration.md` (stranger-checked: no personal paths, raw transcripts or log lines). Then fix the values later tasks consume:
   - `COPILOT_CLI.context` (Task 3) = whether S1.2's marker reached the model; `COPILOT_CLI.stopBlocks` (Task 3) = whether `agentStop` honored `decision: block`.
