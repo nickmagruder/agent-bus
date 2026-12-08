@@ -226,7 +226,9 @@ describe('approving from Slack', () => {
 
   describe('when no live session can take an approved task (#192)', () => {
     const paste = (id: string) =>
-      `\`\`\`Check agent-bus for task ${id} and claim it, then follow its brief.\`\`\``;
+      `\`\`\`
+Check agent-bus for task ${id} and claim it, then follow its brief.
+\`\`\``;
     const followUps = (task: TaskRecord) =>
       threadLines(task).filter((line) => line.includes('no live session'));
 
@@ -268,6 +270,17 @@ describe('approving from Slack', () => {
       expect(line).not.toContain('re-issued');
     });
 
+    it('tells me when a pool session of the platform was last seen over 2 hours ago', () => {
+      const claude = agent('claude');
+      agent('codex');
+      now = new Date(now.getTime() + 3 * 60 * 60_000);
+      const later = agent('claude', 'other');
+      const task = create(later, { platform: 'codex', project: 'clankers' });
+      slackTasks.decideByButton(task.id, 'approve', USER_ID);
+      expect(followUps(task)[0]).toContain('No Codex session in `clankers` was seen in 2 hours');
+      expect(claude.id).not.toBe(later.id);
+    });
+
     it('holds only the task ID: no brief, key or token', () => {
       const claude = agent('claude');
       const task = create(
@@ -281,7 +294,7 @@ describe('approving from Slack', () => {
       expect(line).not.toContain(claude.key);
     });
 
-    it('posts once: a retried click or a rebuilt broker adds no second follow-up', () => {
+    it('posts once: a retried click adds no second follow-up', () => {
       const claude = agent('claude');
       const task = create(claude, { platform: 'copilot', project: 'clankers' });
       expect(slackTasks.decideByButton(task.id, 'approve', USER_ID)).toBe('approved');

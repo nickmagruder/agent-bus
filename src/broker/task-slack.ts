@@ -623,7 +623,9 @@ export function noRecipientFollowUp(task: TaskRecord, gap: string): string {
   return (
     `:warning: Approved, but no live session can take it yet: ${gap}\n` +
     `Paste this into a ${app} session in \`${task.targetProject}\`:\n` +
-    `\`\`\`Check agent-bus for task ${task.id} and claim it, then follow its brief.\`\`\`` +
+    `\`\`\`
+Check agent-bus for task ${task.id} and claim it, then follow its brief.
+\`\`\`` +
     stale
   );
 }
