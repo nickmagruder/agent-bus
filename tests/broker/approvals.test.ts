@@ -28,17 +28,18 @@ describe('approvals through the broker', () => {
   async function start(
     remoteApprovals: Platform[] | null = ['claude'],
     port = 0,
-    dataDir = ':memory:',
+    dataDir?: string,
   ): Promise<Broker> {
     const broker = await startBroker(
       {
         port,
-        dataDir,
+        dataDir: dataDir ?? 'unused',
         tokens: TOKENS,
         slack: { botToken: 'xoxb-test', appToken: 'xapp-test', userId: USER_ID },
         ...(remoteApprovals ? { remoteApprovals } : {}),
       },
       {
+        ...(dataDir ? {} : { dbFile: ':memory:' }),
         log: silentLogger,
         slackApi: new FakeSlack(),
         connection: null,

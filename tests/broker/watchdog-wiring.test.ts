@@ -20,11 +20,12 @@ const start = (connection: SlackConnection | null, onSlackStuck: () => void) =>
   startBroker(
     {
       port: 0,
-      dataDir: ':memory:',
+      dataDir: 'unused',
       tokens: TOKENS,
       slack: { botToken: 'xoxb-test', appToken: 'xapp-test', userId: USER_ID },
     },
     {
+      dbFile: ':memory:',
       log: silentLogger,
       slackApi: new FakeSlack(),
       connection,
