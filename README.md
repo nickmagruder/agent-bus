@@ -123,8 +123,10 @@ With `AGENT_BUS_REMOTE_APPROVALS` set (step 3) and the 720 s
 `PermissionRequest` timeout (step 5), a permission prompt I haven't answered
 in the app within 60 s reaches me as a DM with buttons:
 
-- **Approve** shows only for lower-risk prompts: file edits inside the
-  session's repo (not config, hooks, scripts, secrets or agent rules), a
+- **Approve** shows only for lower-risk prompts: file edits under the
+  session's repo's `src/`, `tests/` or `docs/`, or its root `README.md`,
+  `CHANGELOG.md` or `CONTRIBUTING.md` (still not config, secrets or agent
+  rules there), a
   short allowlist of shell commands (`git status`, `git diff`, `npm test`,
   `npm run check`, `gh pr view` and the like; no chaining or redirection),
   and agent-bus's own tools that only read, report or ask me. On Codex only
@@ -212,7 +214,9 @@ broker enforces its rules itself rather than trusting agent instructions:
   "completed", …), never another agent's text.
 - **Remote approvals are narrow.** Off unless `AGENT_BUS_REMOTE_APPROVALS`
   names the platform (Claude Code and Codex only). Approve works only for
-  lower-risk prompts: edits to ordinary files inside the session's repo,
+  lower-risk prompts: edits to ordinary files under the session's repo's
+  `src/`, `tests/` or `docs/` (or its root README, CHANGELOG or
+  CONTRIBUTING),
   a short allowlist of shell commands that read or run the project's
   checks, and agent-bus's own tools that only read, report or ask me;
   everything else can only be denied from Slack. A click counts only
@@ -598,6 +602,18 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.29.8 (2026-12-07)
+
+- **Approvable edits use an allowlist** ([#147](https://github.com/nickmagruder/agent-bus/issues/147)):
+  a file edit can be approved from Slack only under the repo's `src/`,
+  `tests/` or `docs/`, or as its root `README.md`, `CHANGELOG.md` or
+  `CONTRIBUTING.md` (case-insensitive on Windows, exact elsewhere). Every
+  other path is `deny_only`, so a new config or script folder no longer
+  becomes approvable by being missed from a list. The existing exclusions
+  (agent rules, `memory/`, config, secrets, self-protection) still apply
+  inside the allowlist, and links are checked again after resolving.
+  Unblocks Phase 5 Wave 3.
 
 ### 0.29.7 (2026-12-07)
 
