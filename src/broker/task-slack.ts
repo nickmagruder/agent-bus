@@ -283,7 +283,8 @@ export class TaskSlack implements TaskEvents {
    * DM, never from the click: each one still waiting and not yet expired is
    * decided on its own approval record, exactly as its own button would; a
    * task already decided, expired (the tick marks it) or lost to a racing
-   * click is left alone.
+   * click is left alone. Each task is its own transaction: if one throws, the
+   * ones before it stay decided and the DM is redrawn from the records.
    */
   decideBatchByButton(
     blockId: string,
@@ -307,7 +308,7 @@ export class TaskSlack implements TaskEvents {
       return { ...result, outcome: 'not_human' };
     }
     if (members.length === 0) return { ...result, outcome: 'unknown' };
-    const woken: string[] = [];
+    const woken = new Set<string>();
     try {
       for (const member of members) {
         const decided = this.applyDecision(member, action);
@@ -315,7 +316,7 @@ export class TaskSlack implements TaskEvents {
           result.skipped += 1;
         } else if (decided.approval === 'approved') {
           result.approved += 1;
-          if (decided.targetSession) woken.push(decided.targetSession);
+          if (decided.targetSession) woken.add(decided.targetSession);
         } else {
           result.canceled += 1;
         }
@@ -326,9 +327,9 @@ export class TaskSlack implements TaskEvents {
         sessionId: members[0]?.createdBy ?? null,
         data: { post: Number(postId), action, ...result },
       });
-      for (const sessionId of woken) this.wake?.(sessionId);
       this.store.transaction(() => this.showApprovalPost(members[0]?.approvalPostId ?? null));
       this.queue.kick();
+      for (const sessionId of woken) this.wake?.(sessionId);
     }
     return result;
   }

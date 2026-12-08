@@ -514,6 +514,6 @@ describe('Approve all and Cancel all', () => {
       USER_ID,
     );
     expect(result.approved).toBe(2);
-    expect(woken).toEqual([codex.id, codex.id]);
+    expect(woken).toEqual([codex.id]);
   });
 });
