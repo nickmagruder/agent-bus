@@ -33,6 +33,10 @@ export const TASK_SLACK = {
   mirrorPerTask: 40,
   /** Of those, the last ones are kept for state changes: notes and messages stop earlier. */
   reservedForStates: 4,
+  /** Tasks one batched approval DM holds (#188): 2 blocks each, so well under Slack's 50. */
+  batchMax: 10,
+  /** The brief shown on each row of a batched approval DM; the thread has it whole. */
+  batchRowChars: 600,
   /** How often reminders, expiries and flags are checked. */
   tickMs: 30_000,
   /** A holder silent this long flags its task as stuck (Q8). */
@@ -43,6 +47,22 @@ export const TASK_SLACK = {
 
 /** Button `action_id`s on the approval DM; the block ID is the task ID. */
 export const TASK_ACTION = /^agentbus_task_(approve|cancel)$/;
+
+/**
+ * Button `action_id`s on the footer of a batched approval DM (#188); the
+ * block ID is `batch-<approval post ID>`. They name no task: the tasks come
+ * from the broker's own records of that DM, and only those still waiting.
+ */
+export const BATCH_ACTION = /^agentbus_batch_(approve|cancel)$/;
+const BATCH_BLOCK = /^batch-(\d{1,12})$/;
+
+export interface BatchClickResult {
+  outcome: 'done' | 'not_human' | 'unknown';
+  approved: number;
+  canceled: number;
+  /** Already decided, expired, or changed by another click meanwhile: left as they are. */
+  skipped: number;
+}
 
 export type TaskClickOutcome = 'approved' | 'canceled' | 'closed' | 'not_human' | 'unknown';
 
@@ -56,7 +76,8 @@ export type FlagClickOutcome = 'canceled' | 'released' | 'unflagged' | 'not_huma
 
 /** What the task rules tell Slack about, inside the same transaction as the change. */
 export interface TaskEvents {
-  created(task: TaskRecord): void;
+  /** `batchKey`: the creator's opt-in key (#188); same-key tasks share one approval DM. */
+  created(task: TaskRecord, batchKey?: string): void;
   /** `note`: the note given with this move, if any (the task keeps older ones). */
   moved(task: TaskRecord, from: TaskState, by: string, note?: string): void;
   noted(task: TaskRecord, by: string): void;
@@ -118,20 +139,29 @@ export class TaskSlack implements TaskEvents {
   }
 
   /** A new task: its thread root in #agents, my approval DM, and a line in the creator's thread. */
-  created(task: TaskRecord): void {
+  created(task: TaskRecord, batchKey?: string): void {
     this.store.transaction(() => {
       const root = this.store.enqueue({ target: FALLBACK_CHANNEL, text: threadRootText(task) });
-      const message = approvalMessage(task, this.noSessionHint(task), this.budgetLine(task));
-      const dm = this.store.enqueue({
-        target: DM_TARGET,
-        text: message.text,
-        blocks: message.blocks,
-      });
+      // A task with a batch key joins its creator's pending DM for that key
+      // (#188); the DM is only a display, so it takes no authority from it.
+      const peer = batchKey
+        ? this.tasks.findBatchPeer(task.createdBy, batchKey, this.now(), TASK_SLACK.batchMax)
+        : undefined;
+      let approvalPostId = peer?.approvalPostId ?? null;
+      if (approvalPostId === null) {
+        const message = approvalMessage(task, this.noSessionHint(task), this.budgetLine(task));
+        approvalPostId = this.store.enqueue({
+          target: DM_TARGET,
+          text: message.text,
+          blocks: message.blocks,
+        }).id;
+      }
       this.tasks.setSlackPosts(task.id, {
         threadPostId: root.id,
-        approvalPostId: dm.id,
+        approvalPostId,
         approvalRemindAt: new Date(new Date(task.createdAt).getTime() + TASK_SLACK.remindAfterMs),
       });
+      if (peer) this.showApprovalPost(approvalPostId);
       this.sessionLine(
         task.createdBy,
         `:outbox_tray: Opened task \`${task.id}\` for \`${targetName(task)}\`: ` +
@@ -196,7 +226,23 @@ export class TaskSlack implements TaskEvents {
       return 'not_human';
     }
     if (!task) return 'unknown';
-    const decided = this.store.transaction(() => {
+    const decided = this.applyDecision(task, action);
+    if (!decided) return 'closed';
+    if (decided.approval === 'approved' && decided.targetSession)
+      this.wake?.(decided.targetSession);
+    this.refreshApproval(decided);
+    this.queue.kick();
+    return decided.approval === 'approved' ? 'approved' : 'canceled';
+  }
+
+  /**
+   * The one place an approval is decided by a click, for a single task's
+   * buttons and a batch's alike: the compare and swap on the task's own
+   * approval record (a task already decided or expired changes nothing), its
+   * notices and thread lines, in one transaction. Undefined when it lost.
+   */
+  private applyDecision(task: TaskRecord, action: 'approve' | 'cancel'): TaskRecord | undefined {
+    return this.store.transaction(() => {
       const after = this.tasks.decideApproval(
         task.id,
         action === 'approve' ? 'approved' : 'canceled',
@@ -223,12 +269,67 @@ export class TaskSlack implements TaskEvents {
       }
       return after;
     });
-    if (!decided) return 'closed';
-    if (decided.approval === 'approved' && decided.targetSession)
-      this.wake?.(decided.targetSession);
-    this.refreshApproval(decided);
-    this.queue.kick();
-    return decided.approval === 'approved' ? 'approved' : 'canceled';
+  }
+
+  /**
+   * An Approve all or Cancel all click on a batched approval DM (#188). Only
+   * my clicks count (T5). The tasks come from the broker's records of that
+   * DM, never from the click: each one still waiting and not yet expired is
+   * decided on its own approval record, exactly as its own button would; a
+   * task already decided, expired (the tick marks it) or lost to a racing
+   * click is left alone.
+   */
+  decideBatchByButton(
+    blockId: string,
+    action: 'approve' | 'cancel',
+    userId: string,
+  ): BatchClickResult {
+    const result: BatchClickResult = { outcome: 'done', approved: 0, canceled: 0, skipped: 0 };
+    const postId = BATCH_BLOCK.exec(blockId)?.[1];
+    const members = postId ? this.tasks.tasksOnApprovalPost(Number(postId)) : [];
+    if (userId !== this.humanUserId) {
+      this.store.appendEvent({
+        kind: 'inbound.dropped',
+        sessionId: members[0]?.createdBy ?? null,
+        data: {
+          reason: 'not_human',
+          user: userId.slice(0, 40),
+          post: postId ?? 'none',
+          via: 'batch_button',
+        },
+      });
+      return { ...result, outcome: 'not_human' };
+    }
+    if (members.length === 0) return { ...result, outcome: 'unknown' };
+    const nowIso = this.now().toISOString();
+    const woken: string[] = [];
+    try {
+      for (const member of members) {
+        const open =
+          member.approval === 'pending' &&
+          member.state === 'submitted' &&
+          member.approvalExpiresAt > nowIso;
+        const decided = open ? this.applyDecision(member, action) : undefined;
+        if (!decided) {
+          result.skipped += 1;
+        } else if (decided.approval === 'approved') {
+          result.approved += 1;
+          if (decided.targetSession) woken.push(decided.targetSession);
+        } else {
+          result.canceled += 1;
+        }
+      }
+    } finally {
+      this.store.appendEvent({
+        kind: 'task.batch_decided',
+        sessionId: members[0]?.createdBy ?? null,
+        data: { post: Number(postId), action, ...result },
+      });
+      for (const sessionId of woken) this.wake?.(sessionId);
+      this.store.transaction(() => this.showApprovalPost(members[0]?.approvalPostId ?? null));
+      this.queue.kick();
+    }
+    return result;
   }
 
   tick(): void {
@@ -523,12 +624,7 @@ export class TaskSlack implements TaskEvents {
         if (!changed) return;
         const current = this.tasks.getTask(task.id);
         if (current?.approval !== 'pending') return;
-        this.store.transaction(() => {
-          this.showApproval(
-            current,
-            approvalMessage(current, this.noSessionHint(current), this.budgetLine(current)),
-          );
-        });
+        this.store.transaction(() => this.showApprovalPost(current.approvalPostId));
         this.kickAfterCommit();
       })
       .catch((error: unknown) => {
@@ -541,13 +637,32 @@ export class TaskSlack implements TaskEvents {
 
   /** Shows the decision on the approval DM: rewrites it if still queued, or edits it in Slack. */
   private refreshApproval(task: TaskRecord): void {
-    this.showApproval(task, approvalMessage(task, undefined, undefined));
+    this.showApprovalPost(task.approvalPostId);
   }
 
-  private showApproval(task: TaskRecord, message: { text: string; blocks: unknown[] }): void {
-    if (task.approvalPostId === null) return;
-    if (this.store.updateQueuedPost(task.approvalPostId, message.text, message.blocks)) return;
-    const post = this.store.getPost(task.approvalPostId);
+  /**
+   * Renders an approval DM from the broker's records of the tasks on it (one,
+   * or a batch's), so every task's row shows its own state: rewrites it if
+   * still queued, or edits it in Slack.
+   */
+  private showApprovalPost(postId: number | null): void {
+    if (postId === null) return;
+    const members = this.tasks.tasksOnApprovalPost(postId);
+    const [only] = members;
+    if (!only) return;
+    const hints = (task: TaskRecord) => ({
+      hint: task.approval === 'pending' ? this.noSessionHint(task) : undefined,
+      budget: task.approval === 'pending' ? this.budgetLine(task) : undefined,
+    });
+    const message =
+      members.length === 1
+        ? approvalMessage(only, hints(only).hint, hints(only).budget)
+        : batchApprovalMessage(
+            postId,
+            members.map((task) => ({ task, ...hints(task) })),
+          );
+    if (this.store.updateQueuedPost(postId, message.text, message.blocks)) return;
+    const post = this.store.getPost(postId);
     if (post?.state === 'sent' && post.slackChannelId && post.slackTs) {
       this.editor.update(post.slackChannelId, post.slackTs, message.text, message.blocks);
     }
@@ -701,26 +816,7 @@ export function approvalMessage(
       text: fallback,
       blocks: [
         section,
-        {
-          type: 'actions',
-          block_id: task.id,
-          elements: [
-            {
-              type: 'button',
-              action_id: 'agentbus_task_approve',
-              style: 'primary',
-              text: { type: 'plain_text', text: 'Approve', emoji: false },
-              value: task.id,
-            },
-            {
-              type: 'button',
-              action_id: 'agentbus_task_cancel',
-              style: 'danger',
-              text: { type: 'plain_text', text: 'Cancel', emoji: false },
-              value: task.id,
-            },
-          ],
-        },
+        approvalButtons(task),
         { type: 'context', elements: [{ type: 'mrkdwn', text: context }] },
       ],
     };
@@ -733,6 +829,118 @@ export function approvalMessage(
   return {
     text: `${fallback} (${task.approval})`,
     blocks: [section, { type: 'context', elements: [{ type: 'mrkdwn', text: outcome }] }],
+  };
+}
+
+function approvalButtons(task: TaskRecord): unknown {
+  return {
+    type: 'actions',
+    block_id: task.id,
+    elements: [
+      {
+        type: 'button',
+        action_id: 'agentbus_task_approve',
+        style: 'primary',
+        text: { type: 'plain_text', text: 'Approve', emoji: false },
+        value: task.id,
+      },
+      {
+        type: 'button',
+        action_id: 'agentbus_task_cancel',
+        style: 'danger',
+        text: { type: 'plain_text', text: 'Cancel', emoji: false },
+        value: task.id,
+      },
+    ],
+  };
+}
+
+/**
+ * A batched approval DM (#188): one row per task with its own Approve and
+ * Cancel (the same buttons, and block ID, as an unbatched DM), then Approve
+ * all and Cancel all while any task waits. Display only: each task keeps its
+ * own approval record, and every button decides through its own action ID.
+ */
+export function batchApprovalMessage(
+  postId: number,
+  rows: { task: TaskRecord; hint: string | undefined; budget: string | undefined }[],
+): { text: string; blocks: unknown[] } {
+  const creator = rows[0]?.task.createdBy ?? '';
+  const waiting = rows.filter(({ task }) => task.approval === 'pending').length;
+  const blocks: unknown[] = [
+    {
+      type: 'section',
+      text: {
+        type: 'mrkdwn',
+        text:
+          `:inbox_tray: ${rows.length} tasks from \`${creator}\`: ` +
+          `${waiting === 0 ? 'all decided' : `${waiting} wait for your approval`}.`,
+      },
+    },
+  ];
+  for (const { task, hint, budget } of rows) {
+    const head =
+      `\`${task.id}\` to \`${targetName(task)}\`` +
+      `${task.parentId ? ` (sub-task of \`${task.parentId}\`)` : ''}:\n*${title(task)}*`;
+    const room = TASK_SLACK.batchRowChars - head.length - 1;
+    blocks.push({
+      type: 'section',
+      text: { type: 'mrkdwn', text: `${head}${agentText(task.brief, room)}` },
+    });
+    if (task.approval === 'pending') {
+      blocks.push(approvalButtons(task));
+      const lines = [...(hint ? [hint] : []), ...(budget ? [budget] : [])];
+      if (lines.length > 0) {
+        blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: lines.join('\n') }] });
+      }
+    } else {
+      const outcome = {
+        approved: ':white_check_mark: Approved: the target can see it now.',
+        canceled: ':no_entry_sign: Canceled.',
+        expired: `:hourglass: Expired ${localTime(task.approvalExpiresAt)}.`,
+      }[task.approval];
+      blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: outcome }] });
+    }
+  }
+  if (waiting > 0) {
+    blocks.push(
+      {
+        type: 'actions',
+        block_id: `batch-${postId}`,
+        elements: [
+          {
+            type: 'button',
+            action_id: 'agentbus_batch_approve',
+            style: 'primary',
+            text: { type: 'plain_text', text: 'Approve all', emoji: false },
+            value: `batch-${postId}`,
+          },
+          {
+            type: 'button',
+            action_id: 'agentbus_batch_cancel',
+            style: 'danger',
+            text: { type: 'plain_text', text: 'Cancel all', emoji: false },
+            value: `batch-${postId}`,
+          },
+        ],
+      },
+      {
+        type: 'context',
+        elements: [
+          {
+            type: 'mrkdwn',
+            text:
+              "Approve delivers a task to its target; it doesn't mean you endorse it. " +
+              'Approve all and Cancel all act only on the tasks still waiting here; each ' +
+              'expires on its own, 8 hours after it was created.',
+          },
+        ],
+      },
+    );
+  }
+  return {
+    text: `:inbox_tray: ${rows.length} tasks from ${creator} (${waiting} waiting for your approval)`,
+    blocks,
   };
 }
 
@@ -841,6 +1049,18 @@ function flagOutcome(task: TaskRecord): string {
 }
 
 /** Feedback for a click that didn't decide anything, shown only to the clicker. */
+/** The reply to a batch click, shown only to the clicker. */
+export function batchClickReply(result: BatchClickResult): string {
+  if (result.outcome === 'not_human') return 'Only Nick can approve or cancel agent tasks.';
+  if (result.outcome === 'unknown') return 'agent-bus no longer knows these tasks.';
+  const parts = [
+    `${result.approved} approved`,
+    `${result.canceled} canceled`,
+    `${result.skipped} left as they were (already decided or expired)`,
+  ];
+  return `Done: ${parts.join(', ')}.`;
+}
+
 export const TASK_CLICK_REPLIES: Partial<Record<TaskClickOutcome, string>> = {
   closed: 'This task was already decided or has expired.',
   not_human: 'Only Nick can approve or cancel agent tasks.',

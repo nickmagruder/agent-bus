@@ -37,11 +37,16 @@ export const TASK_LIMITS = {
   /** Links in one result, each at most `linkMax` characters, `https:` only (T12). */
   resultLinks: 10,
   linkMax: 500,
+  /** Characters in a batch key (#188). */
+  batchKeyMax: 40,
   /** Messages on one task, both sides together (Q17). */
   messagesPerTask: 20,
 } as const;
 
 const HOUR_MS = 60 * 60_000;
+
+/** A batch key (#188): short and plain, so it is safe to store and compare. */
+const BATCH_KEY = /^[A-Za-z0-9._-]{1,40}$/;
 
 /**
  * Token-shaped strings a task must never carry (T10): agent-bus platform
@@ -83,6 +88,11 @@ export interface CreateTaskInput {
    * than one; with exactly one held task, that one is the parent (Q4).
    */
   forTask?: string | undefined;
+  /**
+   * Opt-in (#188): tasks from this session with the same key share one
+   * approval DM. Display only; each task is still approved on its own.
+   */
+  batch?: string | undefined;
 }
 
 export interface ClaimTaskInput {
@@ -175,6 +185,13 @@ export class TaskService {
       );
     }
 
+    if (input.batch !== undefined && !BATCH_KEY.test(input.batch)) {
+      refuse(
+        'too_long',
+        `A batch key is 1 to ${TASK_LIMITS.batchKeyMax} letters, digits, dots, dashes or underscores.`,
+      );
+    }
+
     const target = this.resolveTarget(caller, input.to, refuse);
 
     const parent = this.parentFor(caller, input.forTask, refuse);
@@ -225,8 +242,9 @@ export class TaskService {
         targetProject: target.project,
         parentId: parent?.id ?? null,
         approvalExpiresAt: new Date(this.now().getTime() + TASK_LIMITS.approvalTtlMs),
+        batchKey: input.batch ?? null,
       });
-      this.events?.created(task);
+      this.events?.created(task, input.batch);
       return task;
     });
   }

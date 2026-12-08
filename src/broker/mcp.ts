@@ -24,7 +24,7 @@ import {
 import type { TaskNotice, TaskRecord } from './task-store.ts';
 import { TASK_LIMITS, type TaskService, type TaskTarget } from './tasks.ts';
 
-export const SERVER_INFO = { name: 'agent-bus', version: '0.29.5' } as const;
+export const SERVER_INFO = { name: 'agent-bus', version: '0.29.6' } as const;
 
 export interface McpDeps {
   service: BusService;
@@ -331,9 +331,18 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
           .max(20)
           .optional()
           .describe('When you are working on more than one task: which one this is a sub-task of.'),
+        batch: z
+          .string()
+          .max(TASK_LIMITS.batchKeyMax)
+          .optional()
+          .describe(
+            'Optional. Tasks you create with the same batch key while one still waits share one ' +
+              'approval message for Nick, with Approve all and Cancel all. Each task is still approved on its own; ' +
+              'a batch decides nothing for him. Letters, digits, dots, dashes and underscores.',
+          ),
       },
     },
-    async ({ session, key, title, brief, to_session, to_platform, to_project, for_task }) =>
+    async ({ session, key, title, brief, to_session, to_platform, to_project, for_task, batch }) =>
       run(() => {
         const to = taskTarget(to_session, to_platform, to_project);
         const task = deps.tasks.createTask({
@@ -344,6 +353,7 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
           brief,
           to,
           forTask: for_task,
+          batch,
         });
         const parent = task.parentId ? ` as a sub-task of ${task.parentId}` : '';
         return {

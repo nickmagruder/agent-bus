@@ -5,6 +5,8 @@ import { BREAK_REPLIES, LEASE_ACTION, type Leases } from '../leases.ts';
 import { errorMessage, type Logger } from '../log.ts';
 import { ANSWER_ACTION, type ButtonOutcome, type Questions } from '../questions.ts';
 import {
+  BATCH_ACTION,
+  batchClickReply,
   FLAG_ACTION,
   FLAG_CLICK_REPLIES,
   TASK_ACTION,
@@ -127,6 +129,7 @@ export function toTaskClick(body: unknown, action: unknown): TaskClick | undefin
  * Nick's clicks count (T5). Acks first, then decides.
  */
 export function registerTaskActions(app: App, taskSlack: TaskSlack, log: Logger): void {
+  registerBatchActions(app, taskSlack, log);
   app.action(TASK_ACTION, async ({ ack, body, action, respond }) => {
     await ack();
     const click = toTaskClick(body, action);
@@ -143,6 +146,49 @@ export function registerTaskActions(app: App, taskSlack: TaskSlack, log: Logger)
         response_type: 'ephemeral',
         replace_original: false,
         text: 'Something went wrong; the task is unchanged. Try again, or see the broker log.',
+      }).catch(() => undefined);
+    }
+  });
+}
+
+export interface BatchClick {
+  /** The click's block ID, `batch-<post>`; the tasks come from the broker's records of it. */
+  blockId: string;
+  action: 'approve' | 'cancel';
+  userId: string;
+}
+
+/** Reads an Approve all or Cancel all click from a `block_actions` payload (#188). */
+export function toBatchClick(body: unknown, action: unknown): BatchClick | undefined {
+  if (typeof action !== 'object' || action === null) return undefined;
+  const a = action as Record<string, unknown>;
+  const match = BATCH_ACTION.exec(str(a.action_id) ?? '');
+  const blockId = str(a.block_id);
+  const user = (body as { user?: { id?: unknown } } | null)?.user?.id;
+  if (a.type !== 'button' || !match || !blockId || typeof user !== 'string') return undefined;
+  return { blockId, action: match[1] === 'approve' ? 'approve' : 'cancel', userId: user };
+}
+
+/** Handles Approve all and Cancel all on batched approval DMs (#188). Acks first, then decides. */
+function registerBatchActions(app: App, taskSlack: TaskSlack, log: Logger): void {
+  app.action(BATCH_ACTION, async ({ ack, body, action, respond }) => {
+    await ack();
+    const click = toBatchClick(body, action);
+    if (!click) return;
+    try {
+      const result = taskSlack.decideBatchByButton(click.blockId, click.action, click.userId);
+      await respond({
+        response_type: 'ephemeral',
+        replace_original: false,
+        text: batchClickReply(result),
+      });
+      log('info', 'task batch decided by button', { outcome: result.outcome });
+    } catch (error) {
+      log('error', 'Slack batch button handling failed', { error: errorMessage(error) });
+      await respond({
+        response_type: 'ephemeral',
+        replace_original: false,
+        text: 'Something went wrong; check each task below. Try again, or see the broker log.',
       }).catch(() => undefined);
     }
   });

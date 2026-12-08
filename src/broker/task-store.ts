@@ -87,6 +87,8 @@ export interface NewTask {
   /** The task the creator holds, set by the broker (Q4), never by the agent. */
   parentId?: string | null;
   approvalExpiresAt: Date;
+  /** Display only (#188): tasks of one creator with the same key share one approval DM. */
+  batchKey?: string | null;
 }
 
 /** Who made a change: a session ID, me, or the broker (expiry, stuck flags). */
@@ -184,8 +186,9 @@ export class TaskStore {
         .prepare(
           `INSERT INTO tasks
              (id, context_id, parent_id, hops, created_by, title, brief, target_session,
-              target_platform, target_project, approval_expires_at, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              target_platform, target_project, approval_expires_at, created_at, updated_at,
+              batch_key)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -201,6 +204,7 @@ export class TaskStore {
           task.approvalExpiresAt.toISOString(),
           at,
           at,
+          task.batchKey ?? null,
         );
       this.store.appendEvent({
         kind: 'task.created',
@@ -468,6 +472,38 @@ export class TaskStore {
          WHERE id = ?`,
       )
       .run(posts.threadPostId, posts.approvalPostId, posts.approvalRemindAt.toISOString(), id);
+  }
+
+  /**
+   * A task of `createdBy` with this batch key whose approval DM a new task
+   * can join (#188): still pending and unexpired, its DM recorded, and the
+   * DM holding fewer than `max` tasks. The earliest such task, or undefined.
+   */
+  findBatchPeer(
+    createdBy: string,
+    batchKey: string,
+    now: Date,
+    max: number,
+  ): TaskRecord | undefined {
+    const row = this.store.db
+      .prepare(
+        `SELECT * FROM tasks t
+         WHERE t.created_by = ? AND t.batch_key = ? AND t.approval = 'pending'
+           AND t.state = 'submitted' AND t.approval_expires_at > ?
+           AND t.approval_post_id IS NOT NULL
+           AND (SELECT COUNT(*) FROM tasks m WHERE m.approval_post_id = t.approval_post_id) < ?
+         ORDER BY t.rowid LIMIT 1`,
+      )
+      .get(createdBy, batchKey, now.toISOString(), max) as Row | undefined;
+    return row && toTask(row);
+  }
+
+  /** Every task shown on one approval DM (one, unless batched), in creation order. */
+  tasksOnApprovalPost(postId: number): TaskRecord[] {
+    const rows = this.store.db
+      .prepare('SELECT * FROM tasks WHERE approval_post_id = ? ORDER BY rowid')
+      .all(postId) as Row[];
+    return rows.map(toTask);
   }
 
   /** Tasks still awaiting my approval whose one reminder is due. */
