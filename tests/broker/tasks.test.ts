@@ -567,6 +567,53 @@ describe('over MCP', () => {
     await client.close();
   });
 
+  it('create_tasks opens the tasks together, and none when one is refused (#188)', async () => {
+    const codex = agent('codex');
+    const client = await connect('claude');
+    const reg = await client.callTool({
+      name: 'register',
+      arguments: { purpose: 'Planning', project: 'clankers' },
+    });
+    const { session, key } = reg.structuredContent as { session: string; key: string };
+    const refused = await client.callTool({
+      name: 'create_tasks',
+      arguments: {
+        session,
+        key,
+        tasks: [
+          { title: 'One', brief: 'Do one.', to_session: codex.id },
+          { title: 'Two', brief: 'Do two.' },
+        ],
+      },
+    });
+    expect(refused.isError).toBe(true);
+    expect(textOf(refused)).toContain('to_session, or to_platform and to_project');
+    const none = await client.callTool({ name: 'list_tasks', arguments: { session, key } });
+    expect((none.structuredContent as { tasks: unknown[] }).tasks).toEqual([]);
+
+    const created = await client.callTool({
+      name: 'create_tasks',
+      arguments: {
+        session,
+        key,
+        tasks: [
+          { title: 'One', brief: 'Do one.', to_session: codex.id },
+          { title: 'Two', brief: 'Do two.', to_platform: 'codex', to_project: 'other' },
+        ],
+      },
+    });
+    expect(created.isError).toBeFalsy();
+    const { tasks: made } = created.structuredContent as {
+      tasks: { task: string; approval: string }[];
+    };
+    expect(made.map((task) => task.approval)).toEqual(['pending', 'pending']);
+    expect(textOf(created)).toContain('Created 2 tasks');
+    const listed = await client.callTool({ name: 'list_tasks', arguments: { session, key } });
+    const ids = (listed.structuredContent as { tasks: { id: string }[] }).tasks.map((t) => t.id);
+    expect(ids.sort()).toEqual(made.map((task) => task.task).sort());
+    await client.close();
+  });
+
   it('needs exactly one kind of target, and the key', async () => {
     const client = await connect('claude');
     const reg = await client.callTool({

@@ -470,6 +470,14 @@ export class TaskStore {
       .run(posts.threadPostId, posts.approvalPostId, posts.approvalRemindAt.toISOString(), id);
   }
 
+  /** Every task shown on one approval DM (one, unless batched), in creation order. */
+  tasksOnApprovalPost(postId: number): TaskRecord[] {
+    const rows = this.store.db
+      .prepare('SELECT * FROM tasks WHERE approval_post_id = ? ORDER BY rowid')
+      .all(postId) as Row[];
+    return rows.map(toTask);
+  }
+
   /** Tasks still awaiting my approval whose one reminder is due. */
   dueApprovalReminders(now: Date): TaskRecord[] {
     const rows = this.store.db

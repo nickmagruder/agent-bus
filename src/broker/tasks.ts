@@ -37,6 +37,8 @@ export const TASK_LIMITS = {
   /** Links in one result, each at most `linkMax` characters, `https:` only (T12). */
   resultLinks: 10,
   linkMax: 500,
+  /** Tasks in one `create_tasks` call (#188): the cap on waiting tasks, so one call can fill it. */
+  batchMax: 5,
   /** Messages on one task, both sides together (Q17). */
   messagesPerTask: 20,
 } as const;
@@ -83,6 +85,32 @@ export interface CreateTaskInput {
    * than one; with exactly one held task, that one is the parent (Q4).
    */
   forTask?: string | undefined;
+}
+
+/** One task of a `create_tasks` call (#188): what `create_task` takes, bar the caller. */
+export type TaskDraft = Pick<CreateTaskInput, 'title' | 'brief' | 'to' | 'forTask'>;
+
+type ResolvedTarget =
+  | { session: string; platform: Platform; project: string }
+  | { platform: Platform; project: string };
+
+/** A task that passed every check, not yet stored. */
+interface PreparedTask {
+  title: string;
+  brief: string;
+  target: ResolvedTarget;
+  parentId: string | null;
+}
+
+function targetKey(target: ResolvedTarget): string {
+  return 'session' in target ? target.session : `${target.platform}/${target.project}`;
+}
+
+export interface CreateTasksInput {
+  platform: Platform;
+  session: string;
+  key: string | undefined;
+  tasks: TaskDraft[];
 }
 
 export interface ClaimTaskInput {
@@ -160,7 +188,55 @@ export class TaskService {
       this.deny(caller, code, 'create_task');
       throw new BusError(code, message);
     };
+    const draft = this.prepare(caller, input, refuse, []);
+    return this.store.transaction(() => {
+      const task = this.insert(caller, draft);
+      this.events?.created(task);
+      return task;
+    });
+  }
 
+  /**
+   * Opens several tasks at once (#188), so Nick gets one approval DM for the
+   * set (display only: each task has its own approval record, expiry and
+   * audit). Every task passes the checks `create_task` runs, counting the
+   * ones before it in the call against the caps; if any fails, none is
+   * created.
+   */
+  createTasks(input: CreateTasksInput): TaskRecord[] {
+    const caller = this.service.requireKeyedSession(
+      input.platform,
+      input.session,
+      input.key,
+      'create_tasks',
+    );
+    const refuse = (code: BusErrorCode, message: string): never => {
+      this.deny(caller, code, 'create_tasks');
+      throw new BusError(code, message);
+    };
+    if (input.tasks.length < 1 || input.tasks.length > TASK_LIMITS.batchMax) {
+      refuse('too_many_tasks', `Send 1 to ${TASK_LIMITS.batchMax} tasks in one create_tasks call.`);
+    }
+    const drafts: PreparedTask[] = [];
+    for (const task of input.tasks) drafts.push(this.prepare(caller, task, refuse, drafts));
+    return this.store.transaction(() => {
+      const created = drafts.map((draft) => this.insert(caller, draft));
+      this.events?.createdMany(created);
+      return created;
+    });
+  }
+
+  /**
+   * The checks every new task passes, for `create_task` and each task of
+   * `create_tasks`. `earlier`: the call's tasks already checked, which count
+   * against the per-hour, per-target and awaiting-approval caps like created ones.
+   */
+  private prepare(
+    caller: SessionRecord,
+    input: TaskDraft,
+    refuse: (code: BusErrorCode, message: string) => never,
+    earlier: readonly PreparedTask[],
+  ): PreparedTask {
     if (input.title.length > TASK_LIMITS.titleMax || input.brief.length > TASK_LIMITS.textMax) {
       refuse(
         'too_long',
@@ -197,16 +273,22 @@ export class TaskService {
 
     const since = new Date(this.now().getTime() - HOUR_MS);
     if (
-      this.store.countEvents({ kind: 'task.created', sessionId: caller.id, since }) >=
+      this.store.countEvents({ kind: 'task.created', sessionId: caller.id, since }) +
+        earlier.length >=
       TASK_LIMITS.createdPerSessionPerHour
     ) {
       refuse('too_many_tasks', 'Too many new tasks from this session this hour; try again later.');
     }
-    if (this.tasks.countOpenForTarget(target, caller.platform) >= TASK_LIMITS.openPerTarget) {
+    const sameTarget = earlier.filter((other) => targetKey(other.target) === targetKey(target));
+    if (
+      this.tasks.countOpenForTarget(target, caller.platform) + sameTarget.length >=
+      TASK_LIMITS.openPerTarget
+    ) {
       refuse('too_many_tasks', 'Too many open tasks for that target; wait for some to finish.');
     }
     if (
-      this.tasks.countAwaitingApproval(caller.platform) >= TASK_LIMITS.awaitingApprovalPerPlatform
+      this.tasks.countAwaitingApproval(caller.platform) + earlier.length >=
+      TASK_LIMITS.awaitingApprovalPerPlatform
     ) {
       refuse(
         'too_many_tasks',
@@ -214,20 +296,20 @@ export class TaskService {
           'try again once he has answered some.',
       );
     }
+    return { title: input.title, brief: input.brief, target, parentId: parent?.id ?? null };
+  }
 
-    return this.store.transaction(() => {
-      const task = this.tasks.insertTask({
-        createdBy: caller.id,
-        title: input.title,
-        brief: input.brief,
-        targetSession: 'session' in target ? target.session : null,
-        targetPlatform: target.platform,
-        targetProject: target.project,
-        parentId: parent?.id ?? null,
-        approvalExpiresAt: new Date(this.now().getTime() + TASK_LIMITS.approvalTtlMs),
-      });
-      this.events?.created(task);
-      return task;
+  private insert(caller: SessionRecord, draft: PreparedTask): TaskRecord {
+    const { target } = draft;
+    return this.tasks.insertTask({
+      createdBy: caller.id,
+      title: draft.title,
+      brief: draft.brief,
+      targetSession: 'session' in target ? target.session : null,
+      targetPlatform: target.platform,
+      targetProject: target.project,
+      parentId: draft.parentId,
+      approvalExpiresAt: new Date(this.now().getTime() + TASK_LIMITS.approvalTtlMs),
     });
   }
 

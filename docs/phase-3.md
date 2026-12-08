@@ -57,6 +57,7 @@ All in SQLite migrations, every state change in the audit log.
 | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `list_agents(project?, platform?)`                    | Agent cards of sessions seen recently, so an agent can pick a target.                                                                                |
 | `create_task(session, title, brief, to, parent?)`     | Opens a task for a target session, or for any session of a platform + project. Returns the task ID. Counts against caps; refused past the hop limit. |
+| `create_tasks(session, tasks)`                        | Up to 5 `create_task`s in one call, all or none, sharing one approval DM (display only; #188).                                                       |
 | `list_tasks(session, filter?)`                        | Tasks I can see: ones I created, ones assigned to me, open ones I could claim.                                                                       |
 | `claim_task(session, task)`                           | Atomic (compare-and-swap on `submitted`); the loser is told who has it.                                                                              |
 | `update_task(session, task, state, note?, result?)`   | Only the holder moves a task forward; only the creator (or I) cancel it. `input-required` pings the creator, and me if the creator is me.            |
