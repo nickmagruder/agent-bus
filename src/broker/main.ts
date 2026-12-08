@@ -5,6 +5,7 @@
 import path from 'node:path';
 import { defaultDataDir, loadBrokerConfig, type BrokerConfig } from '../shared/config.ts';
 import { startHttpServer, type RunningHttpServer } from './http.ts';
+import { createAgyLimitsReader } from './agy-limits.ts';
 import { Budget } from './budget.ts';
 import { BudgetPoller, type BudgetReader } from './budget-poller.ts';
 import { createCodexLimitsReader, type CodexLimitsReader } from './codex-limits.ts';
@@ -102,6 +103,8 @@ export interface BrokerDeps {
    * `config.copilotBilling` when it's there, else not read.
    */
   copilotBilling?: BudgetReader;
+  /** Reads Antigravity's quota left (#180). Unset: not read (the entry point passes the real one). */
+  agyLimits?: BudgetReader;
   /** Daily digest settings (tests); `null` turns the scheduler off. */
   digest?: {
     timeZone?: string;
@@ -163,7 +166,18 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
         now: service.clock,
       })
     : undefined;
-  const pollers = { codex: codexPoller, copilot: copilotPoller } as const;
+  const agyPoller = deps.agyLimits
+    ? new BudgetPoller({
+        platform: 'antigravity',
+        source: 'agy-usage',
+        what: 'Antigravity usage',
+        budget,
+        reader: deps.agyLimits,
+        log,
+        now: service.clock,
+      })
+    : undefined;
+  const pollers = { codex: codexPoller, copilot: copilotPoller, antigravity: agyPoller } as const;
   /**
    * Edits a message the bot sent (a question, task, flag or lease DM's
    * outcome) through the outbox, so it's retried and survives a restart
@@ -207,7 +221,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     budget: {
       headroom: (platform) => budget.headroom(platform),
       refresh: (platform) =>
-        platform === 'claude' || platform === 'antigravity'
+        platform === 'claude'
           ? Promise.resolve(false)
           : (pollers[platform]?.refresh() ?? Promise.resolve(false)),
     },
@@ -348,6 +362,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
   watchdog?.start(deps.watchdog?.tickMs);
   codexPoller?.start(deps.codexLimitsIntervalMs);
   copilotPoller?.start();
+  agyPoller?.start();
   log('info', 'agent-bus broker listening', { url: `http://127.0.0.1:${http.port}/mcp` });
 
   const server = http;
@@ -370,6 +385,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
       watchdog?.stop();
       codexPoller?.stop();
       copilotPoller?.stop();
+      agyPoller?.stop();
       // Held calls answer "pending" before their connections close, so an
       // agent isn't left waiting out its tool timeout (it calls
       // wait_for_reply again once the broker is back).
@@ -423,6 +439,7 @@ if (import.meta.main) {
     running.broker = await startBroker(config, {
       log,
       codexLimits: createCodexLimitsReader(),
+      agyLimits: createAgyLimitsReader(),
       onSlackStuck: () => {
         shutdown('Slack link stuck', 1);
       },

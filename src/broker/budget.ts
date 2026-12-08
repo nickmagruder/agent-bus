@@ -12,11 +12,13 @@ import type { Store } from './store.ts';
  * Sources: Codex from its own app-server (the broker asks, `codex-limits.ts`);
  * Claude Code from what its sessions report (self-reported, #70 part 2);
  * Copilot from GitHub's billing API when a token is set (`copilot-billing.ts`,
- * #121), else unknown.
+ * #121), else unknown; Antigravity from `agy usage --json` (`agy-limits.ts`,
+ * #180).
  */
 export const BUDGET = {
   /** A reading older than this is shown as stale. */
   staleMs: {
+    'agy-usage': 2 * 60 * 60_000,
     'codex-app-server': 2 * 60 * 60_000,
     'github-billing': 2 * 60 * 60_000,
     'self-reported': 6 * 60 * 60_000,

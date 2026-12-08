@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.29.4 · [MIT license](LICENSE)
+**Version:** 0.29.9 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -231,7 +231,8 @@ broker enforces its rules itself rather than trusting agent instructions:
   starts the Codex app's own `codex app-server` every 30 minutes and when a
   task for Codex waits for my approval (no shell, fixed arguments, none of
   the broker's tokens in its environment, killed after its answer or 20 s)
-  and keeps only the rate-limit window fields of its answer.
+  and keeps only the rate-limit window fields of its answer. Antigravity's
+  works the same way: `agy usage --json`, same limits, only window fields kept.
 - **Who wrote it travels with it.** Every message and question outcome
   carries `from` and `trust` in both text and the structured result, because
   Codex and VS Code Copilot show the model only the structured part while
@@ -602,6 +603,21 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.29.9 (2026-12-08)
+
+- **Antigravity's quota left, from `agy usage --json`**
+  ([#180](https://github.com/nickmagruder/agent-bus/issues/180)): the broker
+  now reads Antigravity's two meters (Gemini models, and Claude and GPT
+  models), each with a weekly and a 5-hour window, at start, every 30
+  minutes, and when a task for Antigravity waits for my approval. Cards and
+  approval DMs show, for example, "Antigravity: 25% left in its Gemini weekly
+  window" instead of "quota left unknown". `agy` runs with no shell, fixed
+  arguments, none of the broker's tokens in its environment, a 20 s timeout
+  and a 1 MB output cap; only the window fields are kept. A 1970 reset time
+  (an unused 5-hour window) means no reset is known. With `agy` missing,
+  signed out or failing, the quota stays unknown. Quota is still only
+  informational.
 
 ### 0.29.8 (2026-12-07)
 
