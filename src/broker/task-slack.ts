@@ -210,6 +210,10 @@ export class TaskSlack implements TaskEvents {
           ':white_check_mark: Approved by Nick: the target can see it now.',
           'state',
         );
+        // Only the click that wins the approval gets here, so a retried
+        // click or a restart posts nothing twice (#192).
+        const gap = this.noRecipientGap(after);
+        if (gap) this.mirror(after, noRecipientFollowUp(after, gap), 'state');
       } else {
         this.mirror(after, ':no_entry_sign: Canceled by Nick before approval.', 'state');
         this.sessionLine(
@@ -465,15 +469,27 @@ export class TaskSlack implements TaskEvents {
    * 2 hours, the approval DM says so and how to start one.
    */
   private noSessionHint(task: TaskRecord): string | undefined {
-    const since = new Date(this.now().getTime() - AGENT_CARDS.seenWithinMs);
+    const gap = this.noRecipientGap(task);
+    if (!gap) return undefined;
     const app = PLATFORM_STYLE[task.targetPlatform].label;
-    const start =
-      `Start ${app} in \`${task.targetProject}\` and ask it to call \`list_tasks\` ` +
-      'with its session key.';
+    return (
+      `:warning: ${gap} Start ${app} in \`${task.targetProject}\` and ask it to call ` +
+      '`list_tasks` with its session key.'
+    );
+  }
+
+  /**
+   * Why no live session can take the task now, or undefined when one can: a
+   * named target seen in the last 2 hours, or any session of the target
+   * platform and project seen in that time (the window `list_agents` uses).
+   */
+  private noRecipientGap(task: TaskRecord): string | undefined {
+    const since = new Date(this.now().getTime() - AGENT_CARDS.seenWithinMs);
+    const hours = AGENT_CARDS.seenWithinMs / 3_600_000;
     if (task.targetSession) {
       const target = this.store.getSession(task.targetSession);
       if (target && target.lastSeenAt >= since.toISOString()) return undefined;
-      return `:warning: \`${task.targetSession}\` hasn't been seen in 2 hours. ${start}`;
+      return `\`${task.targetSession}\` hasn't been seen in ${hours} hours.`;
     }
     const pool = this.store.sessionsSeenFiltered({
       since,
@@ -483,7 +499,8 @@ export class TaskSlack implements TaskEvents {
       limit: 1,
     });
     if (pool.length > 0) return undefined;
-    return `:warning: No ${app} session in \`${task.targetProject}\` was seen in 2 hours. ${start}`;
+    const app = PLATFORM_STYLE[task.targetPlatform].label;
+    return `No ${app} session in \`${task.targetProject}\` was seen in ${hours} hours.`;
   }
 
   /** The target platform's quota left, for the approval DM. */
@@ -591,6 +608,26 @@ function localTime(iso: string): string {
     hour: 'numeric',
     minute: '2-digit',
   })}`;
+}
+
+/**
+ * The thread line after an approval nobody can pick up yet (#192): why it
+ * waits and the line to paste into a live session. It holds only the task
+ * ID, never the brief, a key or a token.
+ */
+export function noRecipientFollowUp(task: TaskRecord, gap: string): string {
+  const app = PLATFORM_STYLE[task.targetPlatform].label;
+  const stale = task.targetSession
+    ? ` If \`${task.targetSession}\` is gone, cancel the task and have it re-issued to the pool.`
+    : '';
+  return (
+    `:warning: Approved, but no live session can take it yet: ${gap}\n` +
+    `Paste this into a ${app} session in \`${task.targetProject}\`:\n` +
+    `\`\`\`
+Check agent-bus for task ${task.id} and claim it, then follow its brief.
+\`\`\`` +
+    stale
+  );
 }
 
 function targetName(task: TaskRecord): string {
