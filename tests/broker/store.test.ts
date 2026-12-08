@@ -72,6 +72,24 @@ describe('Store migrations', () => {
     ).toMatchObject({ surface: 'worker', hookVerified: true });
   });
 
+  it('never relabels a worker session when a hook names a surface', () => {
+    const store = memoryStore();
+    store.insertSession({
+      id: 'copilot/x/0009',
+      platform: 'copilot',
+      project: 'x',
+      branch: null,
+      purpose: null,
+      channel: 'agents',
+      surface: 'worker',
+    });
+    store.markHookVerified('copilot/x/0009', 'cli');
+    expect(store.getSession('copilot/x/0009')).toMatchObject({
+      surface: 'worker',
+      hookVerified: true,
+    });
+  });
+
   it('refuses a surface or hook_verified value outside its CHECK', () => {
     const store = memoryStore();
     store.insertSession({

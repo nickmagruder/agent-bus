@@ -623,11 +623,16 @@ export class Store {
 
   /**
    * Records that an authenticated hook event arrived for the session, and
-   * where it runs when the hook said (otherwise the known surface stays).
+   * where it runs when the hook said (otherwise the known surface stays; a
+   * `worker` is never relabelled).
    */
   markHookVerified(id: string, surface?: HookSurface): void {
     this.db
-      .prepare('UPDATE sessions SET hook_verified = 1, surface = COALESCE(?, surface) WHERE id = ?')
+      .prepare(
+        `UPDATE sessions SET hook_verified = 1,
+           surface = CASE WHEN surface = 'worker' THEN surface ELSE COALESCE(?, surface) END
+         WHERE id = ?`,
+      )
       .run(surface ?? null, id);
   }
 

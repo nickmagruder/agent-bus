@@ -17,12 +17,6 @@ describe('HOOK_DIALECTS', () => {
     expect(dialectFor('codex')).toBe(HOOK_DIALECTS.codex);
   });
 
-  it('assumes desktop for every dialect until a hook says otherwise', () => {
-    for (const platform of PLATFORMS) {
-      expect(HOOK_DIALECTS[platform].defaultSurface).toBe('desktop');
-    }
-  });
-
   it.each([
     ['claude', 'SessionStart', 'SessionStart'],
     ['claude', 'UserPromptSubmit', 'UserPromptSubmit'],

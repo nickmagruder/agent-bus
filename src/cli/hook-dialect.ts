@@ -1,4 +1,4 @@
-import type { ApprovalOutcome, HookSurface } from '../shared/hook-protocol.ts';
+import type { ApprovalOutcome } from '../shared/hook-protocol.ts';
 import type { Platform } from '../shared/platform.ts';
 
 export type Payload = Record<string, unknown>;
@@ -12,8 +12,6 @@ export type Payload = Record<string, unknown>;
  */
 export interface HookDialect {
   readonly platform: Platform;
-  /** The surface the broker assumes when a hook doesn't say (never sent on the wire). */
-  readonly defaultSurface: HookSurface;
   /** Payload keys holding the app's own session ID, first match wins. */
   readonly sessionIdKeys: readonly string[];
   /**
@@ -148,7 +146,6 @@ function claudePermission(outcome: ApprovalOutcome | undefined): string {
 const noPermission = (): string => '';
 
 const CLAUDE_STYLE = {
-  defaultSurface: 'desktop',
   sessionIdKeys: ['session_id', 'sessionId'],
   context: true,
   stopBlocks: true,
@@ -167,7 +164,6 @@ export const HOOK_DIALECTS: Readonly<Record<Platform, HookDialect>> = {
   codex: { platform: 'codex', ...CLAUDE_STYLE },
   antigravity: {
     platform: 'antigravity',
-    defaultSurface: 'desktop',
     sessionIdKeys: ['conversationId', 'session_id', 'sessionId'],
     context: true,
     stopBlocks: true,
@@ -185,7 +181,6 @@ export const HOOK_DIALECTS: Readonly<Record<Platform, HookDialect>> = {
   },
   copilot: {
     platform: 'copilot',
-    defaultSurface: 'desktop',
     sessionIdKeys: ['sessionId', 'session_id'],
     // Off until the broker can use them (#173).
     context: false,
@@ -200,6 +195,7 @@ export const HOOK_DIALECTS: Readonly<Record<Platform, HookDialect>> = {
     extractStopActive: (payload) =>
       snakeStopActive(payload) ??
       (typeof payload.stopHookActive === 'boolean' ? payload.stopHookActive : undefined),
+    // #173 must verify these top-level shapes live before switching them on.
     // Top-level shapes (S1.2): no `hookSpecificOutput` wrapper, and
     // userPromptSubmitted output is dropped by Copilot, so only SessionStart.
     renderContext: (event, context) =>
@@ -211,7 +207,8 @@ export const HOOK_DIALECTS: Readonly<Record<Platform, HookDialect>> = {
 
 /**
  * What a call with no platform reads: the union of today's keys, so callers
- * outside `runHook` (and older tests) keep their behavior.
+ * outside `runHook` (and older tests) keep their behavior. The `platform` field
+ * is a placeholder (the Claude-style reading), not a claim about the payload.
  */
 export const GENERIC_DIALECT: HookDialect = {
   ...CLAUDE_STYLE,
