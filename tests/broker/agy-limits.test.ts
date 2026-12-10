@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -165,7 +165,16 @@ describe('readFromAgy', () => {
       const runs = (fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) : 0) + 1;
       fs.writeFileSync(f, String(runs)); ${body}`;
   }
-  const runCount = () => Number(readFileSync(path.join(dir, 'runs.txt'), 'utf8'));
+  /** Runs so far; 0 if the child was killed before it wrote the counter. */
+  const runCount = () => {
+    const file = path.join(dir, 'runs.txt');
+    return existsSync(file) ? Number(readFileSync(file, 'utf8')) : 0;
+  };
+  /** A `sleep` that counts its calls, to show a failure wasn't retried. */
+  function sleepSpy() {
+    const spy = { calls: 0, sleep: () => (spy.calls++, Promise.resolve()) };
+    return spy;
+  }
 
   // Cold-starting Node per fake agy can exceed 5 s under worker oversubscription (#197).
   const PROCESS_TIMEOUT_MS = 15_000;
@@ -276,23 +285,62 @@ describe('readFromAgy', () => {
   );
 
   it('does not retry a timeout', { timeout: PROCESS_TIMEOUT_MS }, async () => {
+    const spy = sleepSpy();
     const script = counting('setTimeout(() => {}, 60000);');
-    await expect(run(script, { timeoutMs: 1_500 })).rejects.toThrow('timed out');
-    expect(runCount()).toBe(1);
+    await expect(run(script, { timeoutMs: 1_500, sleep: spy.sleep })).rejects.toThrow('timed out');
+    expect(spy.calls).toBe(0);
+    expect(runCount()).toBeLessThanOrEqual(1);
   });
 
   it('does not retry oversized output', { timeout: PROCESS_TIMEOUT_MS }, async () => {
     const script = counting(
       `process.stdout.write('x'.repeat(${String(AGY_LIMITS.maxOutputBytes + 10)}));`,
     );
-    await expect(run(script)).rejects.toThrow(/too much/);
-    expect(runCount()).toBe(1);
+    const spy = sleepSpy();
+    await expect(run(script, { sleep: spy.sleep })).rejects.toThrow(/too much/);
+    expect(spy.calls).toBe(0);
+    expect(runCount()).toBeLessThanOrEqual(1);
   });
 
   it('does not retry unparseable output', { timeout: PROCESS_TIMEOUT_MS }, async () => {
-    await expect(run(counting(`process.stdout.write('nope');`))).rejects.toThrow(/didn't parse/);
-    expect(runCount()).toBe(1);
+    const spy = sleepSpy();
+    await expect(
+      run(counting(`process.stdout.write('nope');`), { sleep: spy.sleep }),
+    ).rejects.toThrow(/didn't parse/);
+    expect(spy.calls).toBe(0);
+    expect(runCount()).toBeLessThanOrEqual(1);
   });
+
+  it('does not retry a missing binary', async () => {
+    const spy = sleepSpy();
+    await expect(readFromAgy(path.join(dir, 'no-such-agy'), { sleep: spy.sleep })).rejects.toThrow(
+      /agy not found/,
+    );
+    expect(spy.calls).toBe(0);
+  });
+
+  it(
+    'stops waiting between attempts when the signal aborts',
+    { timeout: PROCESS_TIMEOUT_MS },
+    async () => {
+      const controller = new AbortController();
+      // Real sleep, aborted once the first run has failed and the delay has begun.
+      const script = counting(`process.stderr.write('x'); process.exit(1);`);
+      const pending = run(script, {
+        sleep: undefined,
+        retryDelayMs: 60_000,
+        signal: controller.signal,
+      });
+      const file = path.join(dir, 'runs.txt');
+      const deadline = Date.now() + 10_000;
+      while (!existsSync(file) && Date.now() < deadline)
+        await new Promise((r) => setTimeout(r, 20));
+      await new Promise((r) => setTimeout(r, 500));
+      controller.abort();
+      await expect(pending).rejects.toThrow('agy usage failed: stopped');
+      expect(runCount()).toBe(1);
+    },
+  );
 
   it('rejects on oversized output', { timeout: PROCESS_TIMEOUT_MS }, async () => {
     const script = `process.stdout.write('x'.repeat(${String(AGY_LIMITS.maxOutputBytes + 10)}));`;
