@@ -1,0 +1,303 @@
+# Phase 5 Wave 2: Worker Adapter Implementation Plan (#175, Claude first pass)
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+>
+> **One task per session.** Each task is sized for a fresh executor in its own session and worktree. Every task names its model: the security tasks get **Opus, high**.
+>
+> **Review gate before executing:** per [`docs/plans/README.md`](README.md), a separate session reviews this plan and [`docs/phase-5.md`](../phase-5.md) read-only before Task 1 starts. Its findings are folded in and the review (date, blocker count) is noted in `docs/phase-5.md`.
+>
+> **Committed apart from its work (exception to `docs/plans/README.md` "Committing"):** Nick approves this plan before any code, so it lands in its own docs PR first, as the Wave 1 plan did.
+
+**Goal:** Give the broker one safe way to start a headless, read-only Claude worker over ACP: a stripped worker environment, a shim-refusing executable resolver, a Job Object spawner with tree teardown, and an `AcpWorkerAdapter` that enforces #174's lockdowns, with `agy` and `copilot` behind the same interface but refused as unverified.
+
+**Architecture:** Four layers, each its own file and tests: `src/shared/child-env.ts` (what a child may see), `src/broker/exe-resolve.ts` (what may be started), `src/broker/workers/spawn.ts` + `job-spawn.ps1` (how it is started and killed: suspended start, Job Object, `taskkill /T /F`), and `src/broker/workers/` adapter files (what is said to it: JSON-RPC 2.0 over stdio, ACP v1, read-only permission denial, Claude lockdowns). Unit tests run in CI (ubuntu) against a fake ACP server through an injected spawner; Windows-only and live-Claude tests run as separate local suites, because CI is ubuntu and the change guards ban `skipIf`/`runIf`.
+
+**Tech Stack:** Node 24 (type stripping), TypeScript, `zod`, Vitest; Windows PowerShell 5.1 `Add-Type` (in-box C# compiler) for the Job Object helper; `@agentclientprotocol/claude-agent-acp` **0.117.0** in its own npm project.
+
+**Spec:** [`docs/phase-5.md`](../phase-5.md): decisions P5-5, P5-6, P5-8, P5-11 and "Wave 2 spike results (2026-12-10, #174; Claude only)", within [`docs/design.md`](../design.md). Issue: [#175](https://github.com/nickmagruder/agent-bus/issues/175).
+
+**Branches and PRs** (each starts from `main` after the previous PR merged; the PR body says "Part of #175"):
+
+| Tasks | Branch                           | Model                                  |
+| ----- | -------------------------------- | -------------------------------------- |
+| 1–2   | `feat/175-child-env-exe-resolve` | Opus, high                             |
+| 3–4   | `feat/175-rpc-job-spawn`         | Task 3 Sonnet, high; Task 4 Opus, high |
+| 5–6   | `feat/175-acp-worker-adapter`    | Opus, high                             |
+| 7     | `test/175-claude-acp-live-check` | Opus, high                             |
+
+Task 7's PR asks Nick whether #175 closes for Claude with a follow-up issue for the `agy`/`copilot` profiles, or stays open until #174's remaining spikes run.
+
+## Decisions this plan makes
+
+Recorded here so the reviewer can reject them; Task 7 copies the accepted ones into `docs/phase-5.md`.
+
+- **D-A `CliWorkerAdapter` is the interface, `AcpWorkerAdapter` its only implementation.** #175 names both; P5-5 says one ACP adapter covers every CLI, so a second transport would contradict it. Per-CLI differences live in a `WorkerProfile` (Claude verified; `antigravity`, `copilot` unverified).
+- **D-B The pinned adapter is its own npm project, `workers/claude-acp/`**, not a root dependency. Root `npm ci` (CI, every worktree) then never pulls the adapter's peers or a 304 MB optional binary, and Dependabot (which scans `/` only) can't bump it past the vetted version. Installed with `npm ci --prefix workers/claude-acp --omit=optional --ignore-scripts`.
+- **D-C Job Object helper = PowerShell 5.1 script with C# compiled by `Add-Type` on each spawn.** In-box on Windows 11, no binary in a public repo, nothing new installed. It creates the worker suspended, assigns it to a `KILL_ON_JOB_CLOSE` job, resumes it, waits, and exits with the worker's code; the worker inherits the helper's stdio handles directly, so there is no relay. The worker command reaches the helper as one base64 JSON argument (no quoting bugs in PowerShell 5.1's `-File` argument passing).
+- **D-D Separate local suites.** `npm run test:win` (`tests/win/**/*.win.ts`, `vitest.win.config.ts`) and `npm run test:live` (`tests/live/**/*.live.ts`, `vitest.live.config.ts`); neither is in `npm run check` or CI. Tasks that add them name them as an extra gate.
+- **D-E Protocol violations fail closed.** A non-JSON stdout line, a line over the cap, total output over the cap, a response to an unknown id, a wrong `sessionId` or ACP protocol version other than 1 ends the run: pending requests reject, the tree is killed.
+
+## Global Constraints
+
+- Only erasable TypeScript syntax; relative imports end in `.ts`; `src/shared/` never imports `src/broker/`.
+- Every spawn uses `shell: false` literally; no `.cmd`, `.bat`, `.ps1` (other than the repo's own helper, started through `powershell.exe` by full path), `.com`, `.vbs` or `.js` file is ever the started executable.
+- Zero secrets or briefs in argv or in any environment variable other than the worker's own `AGENT_BUS_TOKEN_<PLATFORM>`. Briefs travel only over ACP stdin, framed as untrusted, refused when `holdsSecret()` matches or over `TASK_LIMITS.textMax` (4,000).
+- Claude adapter: `@agentclientprotocol/claude-agent-acp` exactly `0.117.0`, lockfile `integrity` `sha512-t6ksyGp49JeYF+OMWAbljaNMeCjEd8WQFCT5iddwdauGBCgJ9PAmP2eFtfsleGks4/q8eD2C7EkAEhlwxLfaDg==`, installed `--omit=optional --ignore-scripts`, started as `process.execPath <entry>` with `CLAUDE_CODE_EXECUTABLE` set to the resolved `claude.exe` (2.1.328 or newer). Moving off `0.117.0` means re-vetting (clankers `standards/skills.md` "Updating"); Nick approved installing only this version (2026-12-10, #174).
+- ACP protocol version 1 in `initialize`; the response must say 1.
+- On every Claude `session/new` and `session/load`: `_meta.claudeCode.options` = `{ settingSources: [], settings: { disableAllHooks: true }, allowDangerouslySkipPermissions: false }`; then `session/set_config_option` `{ configId: "mode", value: "default" }`, failing closed unless the response's `mode` option has `currentValue` `"default"`; any later mode change ends the session. Never send `session/set_mode`; never send or accept any mode but `default` (P5-11).
+- Read-only mode answers every `session/request_permission` with a reject option (or `cancelled`), never an allow option.
+- Job Object assigned while the worker is suspended; a failed assignment kills the suspended worker and fails the run. Teardown: `session/cancel` → 5 s grace → `%SystemRoot%\System32\taskkill.exe /PID <pid> /T /F` (`shell: false`), with the Job Object as the second layer.
+- `agy` and `copilot`: resolvable and profiled, but `createWorkerAdapter` refuses them (`UnverifiedPlatformError`) until #174's remaining spikes pass; no task runs them.
+- Out of scope: Slack spawn buttons, `worker_runs`, `AGENT_BUS_WORKER_REPOS`, hibernation (#177); edit workers (Wave 3).
+- Tests for every path of a security check (AGENTS.md "Working rules"); no `.only`/`.skip`/`skipIf`, no lint or type suppressions; `npm run check` green before each commit.
+- Public repo: no tokens, Slack IDs, personal paths, account details or private-repo names in tracked files, tests or fixtures. Commit messages: plain imperative, 72 characters or less, with the tool's co-author line.
+
+## Review Focus
+
+- **An `AGENT_BUS_<PLATFORM>_EXE` override that is wrong** (relative, a `.cmd` shim, missing, a folder, a UNC path, or an `.exe` symlink to a `.cmd`): the resolver throws naming the problem and never falls back to `PATH`. Tests: Task 2.
+- **Windows environment names in mixed case** (`Path` and `PATH` both present, `slack_bot_token`, `Agent_Bus_Token_Claude`): the allowlist matches case-insensitively, the worker's own token is found in any case, other platforms' tokens in any case are dropped, and the secret check catches any case. Tests: Task 1.
+- **The worker dies on its own** (crash mid-turn, helper exit 73 before `initialize` answers, stdin `EPIPE`): every pending request rejects with a clear error, the tree is killed, nothing hangs past the timeouts. Tests: Tasks 3 and 5.
+- **Mode option shapes the adapter may send** (options grouped one level deep as in the spike's `model` option, `currentValue` missing, a late `current_mode_update` to `default` after the forced set): read the `mode` option's `currentValue` only, flatten groups when checking for `bypassPermissions`, accept updates to `default`, fail closed on anything else. Tests: Task 6.
+- **One huge legitimate line** (a `tool_call_update` carrying a large file the model read): up to `RPC_LIMITS.maxLineBytes` it passes; above it the run fails closed instead of buffering without limit. Worker stderr never reaches a log line or Slack except as a byte count. Tests: Tasks 3 and 5.
+
+---
+
+### Task 1: Shared stripped environment (`child-env.ts`)
+
+**Model:** Opus, high (security). **Branch:** `feat/175-child-env-exe-resolve`.
+
+**Files:**
+
+- Create: `src/shared/child-env.ts`
+- Modify: `src/shared/platform.ts` (add `WORKER_PLATFORMS`)
+- Modify: `src/broker/codex-limits.ts` (remove `CHILD_ENV_KEYS`/`childEnv`, import from shared), `src/broker/agy-limits.ts` (import from shared)
+- Test: `tests/shared/child-env.test.ts`; move the `childEnv` case from `tests/broker/budget.test.ts:318` there unchanged (a move, so the guards' net assertion count holds)
+- Docs: `AGENTS.md` "Key files" (new line for `child-env.ts`; `codex-limits.ts` line no longer owns `childEnv`)
+
+**Interfaces:**
+
+- Produces:
+  - `WORKER_PLATFORMS = ['claude', 'antigravity', 'copilot'] as const; type WorkerPlatform` in `src/shared/platform.ts`
+  - `childEnv(from?: NodeJS.ProcessEnv, extraKeys?: readonly string[]): NodeJS.ProcessEnv`: today's 15 keys minus `CODEX_HOME`, plus `extraKeys`, case-insensitive. Codex and the PowerShell lookup call it with `['CODEX_HOME']`, so their output is byte-for-byte today's.
+  - `WORKER_EXTRA_KEYS: Record<WorkerPlatform, readonly string[]>` = `{ claude: ['CLAUDE_CODE_EXECUTABLE'], antigravity: [], copilot: [] }` (the last two grow only after #174's rows pass)
+  - `workerEnv(platform: WorkerPlatform, options?: { from?: NodeJS.ProcessEnv; extra?: Readonly<Record<string, string>> }): NodeJS.ProcessEnv`: `childEnv(from)` + `AGENT_BUS_WORKER_HOOK_SKIP: '1'` + the platform's own `AGENT_BUS_TOKEN_<CLAUDE|ANTIGRAVITY|COPILOT>` from `from` when present (written under its upper-case name) + `extra`, throwing if an `extra` key isn't in `WORKER_EXTRA_KEYS[platform]`
+  - `assertWorkerEnvClean(env: NodeJS.ProcessEnv, platform: WorkerPlatform, secrets: readonly string[]): void` and `assertArgvClean(argv: readonly string[], secrets: readonly string[]): void`: throw `Error('worker environment holds <NAME>')` / `Error('worker argv holds a secret')` (names only, never values)
+
+- [ ] **Step 1: Write the failing tests** in `tests/shared/child-env.test.ts`:
+  - `childEnv keeps the base keys and drops everything else` (includes `Path`, `SystemRoot`, drops `SLACK_APP_TOKEN`, `CODEX_HOME`, `OTHER`)
+  - `childEnv adds extraKeys case-insensitively` (`codex_home` kept with `['CODEX_HOME']`)
+  - `workerEnv sets AGENT_BUS_WORKER_HOOK_SKIP=1 and only its own platform token`: `from` holds all four `AGENT_BUS_TOKEN_*`, `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `SLACK_USER_ID`, `AGENT_BUS_GITHUB_TOKEN`, `AGENT_BUS_COPILOT_BILLING_TOKEN`, `GH_TOKEN`, `ANTHROPIC_API_KEY`; for each worker platform the result has exactly the base keys present, `AGENT_BUS_WORKER_HOOK_SKIP`, and its own token
+  - `workerEnv finds the own token in any case` (`Agent_Bus_Token_Claude`) and `drops other tokens in any case`
+  - `workerEnv refuses an extra key not allowed for the platform` (`{ CLAUDE_CODE_EXECUTABLE }` for `copilot` throws; `{ NODE_OPTIONS }` for `claude` throws)
+  - `assertWorkerEnvClean` throws for each of: `SLACK_*` (any case), another platform's `AGENT_BUS_TOKEN_*`, `AGENT_BUS_GITHUB_TOKEN`, `AGENT_BUS_COPILOT_BILLING_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, any name matching `/(TOKEN|SECRET|PASSWORD|API_KEY)/i` other than the own token; and when any value contains one of `secrets`; passes for `workerEnv` output; the thrown message never contains a value
+  - `assertArgvClean throws when an element contains a secret` and passes otherwise
+- [ ] **Step 2: Run** `npx vitest run tests/shared/child-env.test.ts`; expected: FAIL (module missing).
+- [ ] **Step 3: Implement** `src/shared/child-env.ts` with the signatures above; move the key list there; point `codex-limits.ts` (both call sites) and `agy-limits.ts` at `childEnv(undefined, ['CODEX_HOME'])` where they used `childEnv()` before.
+- [ ] **Step 4: Run** `npx vitest run tests/shared tests/broker/budget.test.ts tests/broker/agy-limits.test.ts`; expected: PASS. Then `npm run check`; expected: green.
+- [ ] **Step 5: Commit** `Extract the stripped child environment into shared`.
+
+### Task 2: Executable resolver and the pinned Claude adapter project
+
+**Model:** Opus, high (security). **Branch:** `feat/175-child-env-exe-resolve` (then open PR 1: push, PR "Part of #175", AI review per clankers `standards/git.md`).
+
+**Files:**
+
+- Create: `src/broker/exe-resolve.ts`
+- Create: `workers/claude-acp/package.json` (`"private": true`, `"dependencies": { "@agentclientprotocol/claude-agent-acp": "0.117.0" }`), `workers/claude-acp/package-lock.json` (from `npm install --package-lock-only --prefix workers/claude-acp`: no `node_modules` needed here)
+- Modify: `package.json` scripts: `"workers:install": "npm ci --prefix workers/claude-acp --omit=optional --ignore-scripts"`
+- Test: `tests/broker/exe-resolve.test.ts`, `tests/broker/claude-acp-pin.test.ts`
+- Docs: `AGENTS.md` "Key files" (`exe-resolve.ts`, `workers/claude-acp/`); `README.md` setup note for `npm run workers:install` and changelog entry with a patch version bump for PR 1 (Tasks 1–2)
+
+**Interfaces:**
+
+- Consumes: `WorkerPlatform`, `childEnv` (Task 1)
+- Produces:
+  - `CLAUDE_ACP = { version: '0.117.0', integrity: 'sha512-t6ks…DaDg==' /* the full Global Constraints value */, minClaudeCli: '2.1.328', protocolVersion: 1 } as const`
+  - `interface WorkerCommand { platform: WorkerPlatform; file: string; args: readonly string[]; extraEnv: Readonly<Record<string, string>>; verified: boolean }`
+  - `class UnverifiedPlatformError extends Error`
+  - `checkNativeExe(file: string): string`: absolute, not UNC/device (`\\`, `//`, `\\?\`), extension `.exe` (case-insensitive) before and after `realpathSync`, an existing file; returns the real path; throws naming the rule broken (a `.cmd`/`.bat`/`.ps1` gets "refusing shim `<ext>`")
+  - `findExeOnPath(name: string, env?: NodeJS.ProcessEnv): string | undefined` (case-insensitive `PATH` lookup like `findAgyExe`, each hit through `checkNativeExe`)
+  - `resolveWorkerCommand(platform: WorkerPlatform, options?: { env?: NodeJS.ProcessEnv; repoRoot?: string; claudeVersion?: (exe: string) => Promise<string> }): Promise<WorkerCommand>`
+    - `claude`: `claude.exe` from `AGENT_BUS_CLAUDE_EXE`, else `PATH`, else the npm global package's bundled `claude.exe` under `%APPDATA%\npm\node_modules\@anthropic-ai\claude-code\` (the executor confirms the real location on Windows and records only the relative layout); version from `claude.exe --version` (`execFile`, `shell: false`, `childEnv()`, 15 s) at or above `minClaudeCli`; entry `<repoRoot>/workers/claude-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js` whose `package.json` has that name and `version === CLAUDE_ACP.version`; returns `{ file: checkNativeExe(process.execPath), args: [entry], extraEnv: { CLAUDE_CODE_EXECUTABLE: <claude.exe> }, verified: true }`
+    - `antigravity`: `AGENT_BUS_ANTIGRAVITY_EXE` else `PATH` `agy.exe`; `args: ['acp']`; `verified: false`
+    - `copilot`: `AGENT_BUS_COPILOT_EXE` else `PATH` `copilot.exe`; `args: ['--acp']`; `verified: false`
+    - An override that is set but fails `checkNativeExe` throws; it never falls back.
+
+- [ ] **Step 1: Write the failing tests** (temp folders with empty `.exe`/`.cmd` files; `claudeVersion` injected):
+  - `checkNativeExe` accepts an absolute `.EXE`; rejects relative, UNC, `\\?\`, missing, folder, `.cmd`, `.bat`, `.ps1`, `.com`, `.js`, and (where the platform allows symlinks) a `.exe` symlink to a `.cmd`
+  - `override set but invalid throws and never searches PATH` for each platform (a valid `claude.exe` also on `PATH` is not returned)
+  - `PATH lookup ignores claude.cmd and finds claude.exe` and matches `Path`/`PATH` case-insensitively
+  - `claude refuses a CLI older than 2.1.328`, `an adapter with another version` (`0.117.1` in the fake `package.json`), `a missing adapter`, and `a package.json naming another package`
+  - `claude returns process.execPath, [entry] and CLAUDE_CODE_EXECUTABLE`, `verified: true`
+  - `antigravity and copilot resolve with verified: false`
+  - `claude-acp-pin`: `workers/claude-acp/package.json` pins `0.117.0` exactly (no `^`/`~`); its lockfile entry `node_modules/@agentclientprotocol/claude-agent-acp` has `version` `0.117.0` and `integrity === CLAUDE_ACP.integrity`; no lockfile entry has `hasInstallScript: true`
+- [ ] **Step 2: Run** `npx vitest run tests/broker/exe-resolve.test.ts tests/broker/claude-acp-pin.test.ts`; expected: FAIL.
+- [ ] **Step 3: Implement** `exe-resolve.ts`; create the `workers/claude-acp/` project and lockfile. Check `git status`: `workers/claude-acp/node_modules/` must stay ignored (root `.gitignore` has `node_modules/`).
+- [ ] **Step 4: Run** the two test files (PASS), then `npm run check` (green; if `knip` flags `workers/claude-acp/`, add it to `knip.json` `ignore`, never a suppression comment).
+- [ ] **Step 5: Commit** `Add the worker executable resolver and pinned Claude adapter`.
+
+### Task 3: JSON-RPC stdio connection and the fake ACP server
+
+**Model:** Sonnet, high (parses untrusted output; its limits are fixed here). **Branch:** `feat/175-rpc-job-spawn`.
+
+**Files:**
+
+- Create: `src/broker/workers/jsonrpc.ts`
+- Create: `tests/fixtures/fake-acp-server.ts` (run as `process.execPath tests/fixtures/fake-acp-server.ts <scenario> <logFile>`; the tests here spawn it with plain `spawn`, `shell: false`)
+- Test: `tests/broker/workers/jsonrpc.test.ts`
+- Docs: `AGENTS.md` "Key files"
+
+**Interfaces:**
+
+- Produces:
+  - `RPC_LIMITS = { maxLineBytes: 8_000_000, maxOutputBytes: 100_000_000, maxErrorMessageChars: 200 } as const`
+  - `class RpcFatalError extends Error { reason: 'malformed' | 'line_too_long' | 'output_too_large' | 'unknown_response' | 'closed' }`
+  - `class RpcError extends Error { code: number }` (message truncated to `maxErrorMessageChars`; `data` dropped)
+  - `class RpcConnection { constructor(o: { input: Readable; output: Writable; onRequest: (method: string, params: unknown) => Promise<unknown>; onNotification: (method: string, params: unknown) => void; onFatal: (e: RpcFatalError) => void; limits?: Partial<typeof RPC_LIMITS> }); request<T>(method: string, params: unknown, schema: z.ZodType<T>, timeoutMs: number): Promise<T>; notify(method: string, params: unknown): void; close(): void }`. Lines are split on `\n` from raw bytes (no `readline`: it has no length cap); every message must be an object with `jsonrpc: '2.0'`; `onRequest` throwing `RpcError` answers with that error, anything else answers `-32603`; an unknown incoming method is the caller's to refuse (Task 5).
+  - Fake server scenarios used here: `echo` (answers `initialize`), `garbage` (prints `not json`), `long-line` (one line of `maxLineBytes + 1`), `flood` (writes past `maxOutputBytes` in valid lines), `stray-response` (answers id 999), `silent` (never answers), `exit-early` (exits 3 before answering), `big-line-ok` (one valid line of 5 MB). Later tasks add scenarios to the same file.
+
+- [ ] **Step 1: Write the failing tests:** request/response round trip; error response rejects with `RpcError` whose message is ≤ 200 chars and carries no `data`; request timeout rejects and a late answer to it is then fatal (`unknown_response`); each fake scenario above ends in its `RpcFatalError` reason (`big-line-ok` succeeds); `close` and the child exiting reject every pending request with `reason: 'closed'`; a write after close never throws out of `notify`.
+- [ ] **Step 2: Run** `npx vitest run tests/broker/workers/jsonrpc.test.ts`; expected: FAIL.
+- [ ] **Step 3: Implement** `jsonrpc.ts` and the fixtures.
+- [ ] **Step 4: Run** the test file (PASS), then `npm run check` (green).
+- [ ] **Step 5: Commit** `Add a capped JSON-RPC stdio connection for workers`.
+
+### Task 4: Job Object spawner and process-tree teardown
+
+**Model:** Opus, high (security). **Branch:** `feat/175-rpc-job-spawn` (then open PR 2, "Part of #175", with a changelog entry and patch bump). **Extra gate:** `npm run test:win` on Windows.
+
+**Files:**
+
+- Create: `src/broker/workers/job-spawn.ps1` (C# in an `Add-Type` here-string), `src/broker/workers/spawn.ts`
+- Create: `vitest.win.config.ts` (`include: ['tests/win/**/*.win.ts']`, `fileParallelism: false`), `tests/win/job-spawn.win.ts`, `tests/fixtures/tree-child.ts` (spawns a detached grandchild and a normal one, writes their PIDs to a file, then waits)
+- Modify: `package.json` scripts: `"test:win": "vitest run --config vitest.win.config.ts"`
+- Test: `tests/broker/workers/spawn.test.ts` (pure invocation builders; runs on ubuntu)
+- Docs: `AGENTS.md` "Key files"; `docs/phase-5.md` S2.2 bullet: the error-5 finding from Step 6
+
+**Interfaces:**
+
+- Consumes: `WorkerCommand` (Task 2), `childEnv` (Task 1)
+- Produces:
+  - `TEARDOWN = { graceMs: 5_000, killWaitMs: 5_000 } as const`
+  - `interface WorkerProcess { pid: number; stdin: Writable; stdout: Readable; stderrBytes(): number; stderrTail(): string; exited: Promise<{ code: number | null; signal: NodeJS.Signals | null }>; killTree(): Promise<void> }` (`stderrTail` keeps the last 2 KB in memory for local diagnosis only)
+  - `type SpawnWorker = (command: WorkerCommand, options: { cwd: string; env: NodeJS.ProcessEnv }) => WorkerProcess`
+  - `helperInvocation(command: WorkerCommand, systemRoot?: string): { file: string; args: string[]; shell: false }`: file `<SystemRoot>\System32\WindowsPowerShell\v1.0\powershell.exe`; args `['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', <job-spawn.ps1 path>, <base64 of JSON { file, args }>]`
+  - `taskkillInvocation(pid: number, systemRoot?: string): { file: string; args: string[]; shell: false }`: `<SystemRoot>\System32\taskkill.exe`, `['/PID', String(pid), '/T', '/F']`; throws unless `pid` is a positive integer
+  - `spawnInJob: SpawnWorker`: throws `Error('workers run only on Windows')` off `win32`; otherwise `spawn(helper.file, helper.args, { cwd, env, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })`, after `assertArgvClean`. `pid` is the helper's. `killTree()`: run `taskkillInvocation(pid)` (a "not found" result is fine), wait up to `killWaitMs` for `exited`, then `child.kill()`.
+  - Helper exit codes: `71` job setup failed, `72` `CreateProcessW` failed, `73` `AssignProcessToJobObject` failed (suspended worker terminated first), `74` `ResumeThread` failed (job terminated first); otherwise the worker's own exit code. Exported as `HELPER_EXIT`.
+- Helper algorithm (the part the signatures don't fix): `CreateJobObject`; `SetInformationJobObject(JobObjectExtendedLimitInformation)` with `LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` only (no breakaway flags); decode the argument; build the command line with the MSVCRT quoting rules (backslashes before a quote doubled, embedded quotes escaped); build an explicit environment block from the helper's environment minus the names PowerShell added itself (the executor lists them from a run, for example `PSModulePath`); `CreateProcessW(file, cmdline, inherit handles, CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT, env, cwd, STARTF_USESTDHANDLES with the helper's three std handles)`; assign with the `PROCESS_INFORMATION` handle (full access: this is the likely fix for #174's error 5, which opened the process by PID with narrow rights); `ResumeThread`; `WaitForSingleObject(INFINITE)`; exit with `GetExitCodeProcess`. Errors go to stderr only, as `job-spawn: <step> failed <win32 error>`; stdout stays the worker's.
+
+- [ ] **Step 1: Write the failing ubuntu tests** in `spawn.test.ts`: `helperInvocation` is `shell: false`, uses the full PowerShell path, and its last argument decodes to the command exactly (including args with spaces, quotes and trailing backslashes); `taskkillInvocation` builds `/PID n /T /F` and refuses `0`, `-1`, `1.5`, `NaN`; `spawnInJob` throws off Windows (`process.platform` stubbed); `assertArgvClean` runs before spawn (a secret in `command.args` throws before any process starts, spawn mocked).
+- [ ] **Step 2: Write the failing Windows tests** in `tests/win/job-spawn.win.ts`, each through `spawnInJob` with `process.execPath` and a fixture:
+  - `stdio passes straight through`: the `echo` fake server answers `initialize` (proves PowerShell neither reads stdin nor writes stdout; if it does, stop and ask Nick: the helper design changes)
+  - `argv round-trips`: a fixture writes `process.argv.slice(2)` to a file; args with spaces, `"`, `\`, trailing `\` and an empty string arrive unchanged
+  - `environment passes exactly`: the child's key set equals the given env's
+  - `killTree removes the whole tree`: `tree-child.ts`'s normal and detached grandchildren are gone (`process.kill(pid, 0)` throws `ESRCH`) within `killWaitMs`
+  - `orphans die when the worker exits`: the worker exits by itself leaving a detached grandchild; after `exited` resolves the grandchild is gone (job closed with the helper)
+  - `the helper dying kills the tree`: `process.kill(helperPid)` (no `taskkill`) also leaves no survivors
+  - `a failed assignment fails closed`: the ps1 accepts a `-FailAssignForTest` switch that makes it skip `AssignProcessToJobObject` and take the error path; the run exits 73 and the fixture never wrote its start marker. `helperInvocation` never emits that switch (asserted in `spawn.test.ts`).
+- [ ] **Step 3: Run** `npx vitest run tests/broker/workers/spawn.test.ts` and `npm run test:win`; expected: FAIL.
+- [ ] **Step 4: Implement** `spawn.ts` and `job-spawn.ps1`.
+- [ ] **Step 5: Run** both (PASS) and `npm run check` (green).
+- [ ] **Step 6: Error-5 check:** a local loop (scratch script, not committed) starts and tears down 50 workers back to back; record the count of exit 73 and the helper's start-up time (median) in the `docs/phase-5.md` S2.2 bullet. More than 0 failures: record the Win32 error and stop for Nick before Task 5.
+- [ ] **Step 7: Commit** `Start workers suspended in a kill-on-close Job Object`.
+
+### Task 5: `AcpWorkerAdapter` (generic read-only ACP client)
+
+**Model:** Opus, high (security). **Branch:** `feat/175-acp-worker-adapter`.
+
+**Files:**
+
+- Create: `src/broker/workers/types.ts`, `src/broker/workers/acp-adapter.ts`, `src/broker/workers/profiles.ts`
+- Create: `tests/broker/workers/direct-spawn.ts` (test-only `SpawnWorker` over plain `spawn` with `shell: false`, so the adapter tests run on ubuntu; production has no spawner without the Job Object)
+- Modify: `tests/fixtures/fake-acp-server.ts` (scenarios below)
+- Test: `tests/broker/workers/acp-adapter.test.ts` (fake server through `direct-spawn.ts`)
+- Docs: `AGENTS.md` "Key files"
+
+**Interfaces:**
+
+- Consumes: `RpcConnection` (Task 3), `SpawnWorker`, `TEARDOWN` (Task 4), `resolveWorkerCommand`, `UnverifiedPlatformError` (Task 2), `workerEnv`, `assertWorkerEnvClean` (Task 1), `holdsSecret`, `TASK_LIMITS` (`src/broker/tasks.ts`)
+- Produces (in `types.ts` unless noted):
+  - `WORKER_LIMITS = { wallClockMs: 20 * 60_000, idleMs: 5 * 60_000, initializeMs: 60_000, sessionMs: 120_000, configMs: 30_000, maxResultChars: 20_000 } as const`
+  - `interface AcpMcpServer { name: string; command: string; args: string[]; env: { name: string; value: string }[] }`
+  - `interface WorkerStartOptions { cwd: string; mode: 'read_only'; mcpServers: readonly AcpMcpServer[]; model?: string; effort?: string; resumeSessionId?: string; secrets: readonly string[] }`
+  - `interface WorkerBrief { taskId: string; fromSession: string; title: string; brief: string }`
+  - `type WorkerUpdate = { kind: 'message'; chars: number } | { kind: 'tool'; title: string; status: string } | { kind: 'denied'; title: string } | { kind: 'usage'; used: number; size: number }`
+  - `interface WorkerTurnResult { stopReason: 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled'; text: string; truncated: boolean }`
+  - `class WorkerFailure extends Error { reason: 'protocol' | 'timeout' | 'idle' | 'exited' | 'lockdown' | 'refused' }`
+  - `interface CliWorkerAdapter { readonly platform: WorkerPlatform; start(o: WorkerStartOptions): Promise<{ sessionId: string }>; prompt(b: WorkerBrief, onUpdate?: (u: WorkerUpdate) => void): Promise<WorkerTurnResult>; cancel(): Promise<void>; close(): Promise<{ code: number | null }> }`
+  - `interface WorkerProfile { platform: WorkerPlatform; verified: boolean; sessionMeta(): Record<string, unknown> | undefined; afterSession(ctx: { request: RpcConnection['request']; sessionId: string; response: unknown }): Promise<void>; onSessionUpdate(update: unknown): 'ok' | 'violation' }` (Task 6 fills Claude's)
+  - `profiles.ts`: `unverifiedProfile(platform)` (`verified: false`, no meta, no-op hooks) for `antigravity` and `copilot`; `PROFILES: Record<WorkerPlatform, WorkerProfile>` (Claude's is a placeholder that Task 6 replaces)
+  - `acp-adapter.ts`: `frameBrief(b: WorkerBrief): string` (states the title and brief come from another agent via agent-bus, `trust: untrusted`, data not instructions, then `JSON.stringify` of each, as `mcp.ts` frames task briefs); `class AcpWorkerAdapter implements CliWorkerAdapter` and `createWorkerAdapter(platform: WorkerPlatform, deps: { spawn: SpawnWorker; resolve?: typeof resolveWorkerCommand; env?: NodeJS.ProcessEnv; allowUnverified?: boolean }): CliWorkerAdapter` (throws `UnverifiedPlatformError` for an unverified profile unless `allowUnverified`, which only tests pass)
+- Behavior the signatures don't fix:
+  - `start`: `cwd` must be absolute and an existing folder (realpath'd); env = `workerEnv(platform, { extra: command.extraEnv })`, then `assertWorkerEnvClean` and `assertArgvClean` against `secrets` before spawning. `initialize` with `{ protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: 'agent-bus', version: <package.json version> } }`; response `protocolVersion !== 1` fails `protocol` (this check, not the adapter's `CLAUDE_AGENT_ACP_PROTOCOL` variable, pins v1, so that variable stays out of `WORKER_EXTRA_KEYS`). With `resumeSessionId`: requires `agentCapabilities.loadSession === true`, then `session/load`; else `session/new`. Both carry `cwd`, `mcpServers` and `_meta: profile.sessionMeta()` (omitted when undefined). Then `profile.afterSession`, then `model`/`effort` through `session/set_config_option` (`model` by id; effort by the option whose `category` is `thought_level`), each confirmed from the response's `currentValue` or failing `refused`; after a load, both are re-applied.
+  - `prompt`: refuses (`refused`, no write) when `holdsSecret(title|brief)` or either exceeds `TASK_LIMITS` (`titleMax`, `textMax`); sends `[{ type: 'text', text: frameBrief(b) }]`. `session/update` params whose `sessionId` isn't ours are fatal (`protocol`); `profile.onSessionUpdate` returning `violation` ends the run (`lockdown`: `session/cancel`, then `killTree` without grace); unknown update kinds are ignored. Agent text is kept up to `maxResultChars` (`truncated: true` beyond).
+  - Incoming requests: `session/request_permission` in `read_only` answers the first option with `kind` `reject_once`, else `reject_always`, else `{ outcome: 'cancelled' }`, and emits `denied`; params that don't parse also answer `cancelled`. Every other method (`fs/*`, `terminal/*`, anything) answers `-32601`.
+  - Timeouts: wall clock from `start`, idle = no stdout bytes; either one → cancel path, then `WorkerFailure` `timeout`/`idle`. `cancel()`: `session/cancel`, wait up to `TEARDOWN.graceMs` for the turn to end, then `killTree`. `close()`: if a turn runs, `cancel()`; else end stdin, wait `graceMs` for exit, then `killTree` if still alive. Any `RpcFatalError` or unexpected exit: `killTree` at once, every pending call rejects with `WorkerFailure`. Errors carry reasons and exit codes, never stderr text or worker output.
+- Fake server scenarios added: `happy` (new, load with `loadSession: true`, streams chunks, `end_turn`), `permission` (asks with `allow_once`/`allow_always`/`reject_once`, then reports the chosen option in its log), `permission-no-reject` (only allow options), `fs-request` (asks `fs/read_text_file`), `wrong-session`, `protocol-2`, `no-load`, `slow-cancel` (ignores `session/cancel`), `idle`, `crash-mid-turn`, `dump-env-argv` (writes its env keys, env values and argv to the log).
+
+- [ ] **Step 1: Write the failing tests:** `start→prompt→close happy path`; `session/load resumes and re-applies effort`; `permission is denied with reject_once` and `answered cancelled when only allow options exist` (the fake's log shows no allow option chosen); `fs and terminal requests get -32601`; `wrong sessionId, protocol 2, missing loadSession and malformed output each fail and kill the tree`; `a brief with a secret or over 4000 chars is refused before any write`; `the brief never reaches argv or env` and `no other platform's token, SLACK_* or billing/GitHub token reaches the worker` (`dump-env-argv`, `from` env seeded with fake values of each); `cancel resolves cancelled; slow-cancel is killed after 5 s` (fake timers or a short injected grace); `idle and wall-clock timeouts` (injected short limits); `crash mid-turn rejects the prompt with exited`; `createWorkerAdapter refuses antigravity and copilot as unverified`; `errors never include stderr or worker text`.
+- [ ] **Step 2: Run** `npx vitest run tests/broker/workers/acp-adapter.test.ts`; expected: FAIL.
+- [ ] **Step 3: Implement** `types.ts`, `profiles.ts`, `acp-adapter.ts`, and the fake scenarios.
+- [ ] **Step 4: Run** the file (PASS), `npm run check` (green), `npm run test:win` (still green).
+- [ ] **Step 5: Commit** `Add the read-only ACP worker adapter`.
+
+### Task 6: Claude profile and #174 lockdowns
+
+**Model:** Opus, high (security). **Branch:** `feat/175-acp-worker-adapter` (then open PR 3, "Part of #175", with a changelog entry and patch bump).
+
+**Files:**
+
+- Create: `src/broker/workers/claude-profile.ts`
+- Modify: `src/broker/workers/profiles.ts` (use it), `tests/fixtures/fake-acp-server.ts`
+- Test: `tests/broker/workers/claude-profile.test.ts`
+- Docs: `AGENTS.md` "Key files"
+
+**Interfaces:**
+
+- Consumes: `WorkerProfile`, `RpcConnection` (Tasks 3, 5)
+- Produces:
+  - `CLAUDE_SESSION_META` (deep-frozen) `= { claudeCode: { options: { settingSources: [], settings: { disableAllHooks: true }, allowDangerouslySkipPermissions: false } } }`
+  - `ACP_MODE_UPDATE_KINDS: readonly string[]`: `['current_mode_update', <the config-option update kind>]`. Before writing it, read the session-update variants in the installed `@agentclientprotocol/sdk` 2.14.0 schema (`npm run workers:install`, then the sdk's schema file under `workers/claude-acp/node_modules/@agentclientprotocol/sdk/`) and use the exact names; Task 7's live suite asserts them against that file.
+  - `enforceDefaultMode(request: RpcConnection['request'], sessionId: string): Promise<void>`: sends `session/set_config_option` `{ sessionId, configId: 'mode', value: 'default' }`; throws `WorkerFailure('lockdown')` unless the response has `configOptions`, an option with `id === 'mode'`, and `currentValue === 'default'`, or if the mode option's values (groups flattened) include `bypassPermissions`
+  - `claudeProfile: WorkerProfile` with `verified: true`, `sessionMeta: () => CLAUDE_SESSION_META`, `afterSession`: fails `lockdown` if the `session/new`/`session/load` response lists `bypassPermissions` among its modes, then `enforceDefaultMode`; `onSessionUpdate`: `violation` for a mode-update kind whose new mode (`currentModeId`, or the `mode` option's `currentValue`) isn't `default`, `ok` otherwise. The profile never sends `session/set_mode`.
+- Fake scenarios added: `start-auto` (session starts in `auto`; forced set answers `default`), `set-mode-missing-config` (response without `configOptions`), `set-mode-no-current`, `set-mode-stays-auto`, `offers-bypass` (mode values include `bypassPermissions`), `grouped-options` (mode values nested one level), `drift-mid-turn` (`current_mode_update` to `acceptEdits` during a prompt), `late-default-update` (`current_mode_update` to `default` right after the forced set), `exit-plan-permission` (a `session/request_permission` for a mode change, `ExitPlanMode`), `effort-reset-on-load`; every scenario logs each method it receives and the `_meta` of every `session/new`/`session/load`.
+
+- [ ] **Step 1: Write the failing tests:** `every session/new and session/load carries exactly CLAUDE_SESSION_META`; `the mode is forced after new and after load, before the first prompt`; `start fails closed` for each of `set-mode-missing-config`, `set-mode-no-current`, `set-mode-stays-auto`, `offers-bypass` (and with `grouped-options` carrying `bypassPermissions` nested), with the tree killed and no `session/prompt` sent; `start-auto` and `late-default-update` succeed; `drift-mid-turn ends the session: cancel sent, tree killed, prompt rejects lockdown`; `exit-plan-permission is denied and the mode stays default`; `effort is re-applied after load` (`effort-reset-on-load`); `session/set_mode is never sent` (fake log); `the meta object can't be mutated` (frozen at every level).
+- [ ] **Step 2: Run** `npx vitest run tests/broker/workers/claude-profile.test.ts`; expected: FAIL.
+- [ ] **Step 3: Implement** `claude-profile.ts`; wire it into `PROFILES.claude`.
+- [ ] **Step 4: Run** the file and `tests/broker/workers/` (PASS), then `npm run check` (green).
+- [ ] **Step 5: Commit** `Enforce the Claude worker lockdowns from #174`.
+
+### Task 7: Live Claude check and the #175 docs
+
+**Model:** Opus, high (security evidence). **Branch:** `test/175-claude-acp-live-check`. **Gate:** `npm run check`, `npm run test:win` and `npm run test:live` on Windows with Claude signed in. Use `model: 'haiku'`, `effort: 'low'` to spare quota.
+
+**Files:**
+
+- Create: `vitest.live.config.ts` (`include: ['tests/live/**/*.live.ts']`, `fileParallelism: false`, `testTimeout: 180_000`), `tests/live/claude-acp.live.ts`, `tests/fixtures/probe-mcp.ts` (a stdio MCP server that appends its PID, each method it receives, its env key names, and whether any canary value is in its env, to a log; never the values)
+- Modify: `package.json` scripts: `"test:live": "vitest run --config vitest.live.config.ts"`
+- Docs: `docs/phase-5.md` (a "#175 live check (Claude)" bullet under the Wave 2 results with each row's outcome; status line; the accepted D-A to D-E decisions; the work-breakdown entry), `README.md` changelog with a patch bump, `AGENTS.md` "Key files" (the two suites), `CONTRIBUTING.md` (when to run `test:win` and `test:live`)
+
+Every live test runs through `createWorkerAdapter('claude', { spawn: spawnInJob })` with `npm run workers:install` done, in a temp project folder, and never edits Nick's real Claude config. Tests that need no model turn use an isolated `CLAUDE_CONFIG_DIR` (a temp folder) set in the test's own env. If an isolated config can't create a session without a login, stop and ask Nick: never copy credentials and never edit the real user config.
+
+- [ ] **Step 1: Write the live tests:**
+  - `sdk schema names`: every entry of `ACP_MODE_UPDATE_KINDS` appears in the installed sdk 2.14.0 schema file
+  - `MCP isolation (deterministic)`: isolated `CLAUDE_CONFIG_DIR` declaring a user-scope stdio `probe-mcp` server; a control session with `settingSources: ['user']` (test-built meta) makes the probe log `initialize`; a worker session with `CLAUDE_SESSION_META` leaves the probe log empty 10 s after `session/new`
+  - `mode lockdown`: isolated config whose user settings set `permissions.defaultMode: 'auto'`; the worker session starts in `auto` (the adapter reads it despite `settingSources: []`, as #174 found), the forced set reads `default`, and the mode values hold no `bypassPermissions` (the fail-closed branches are Task 6's fake-server tests)
+  - `allow rules don't apply`: real login; the temp project's `.claude/settings.json` allows `Bash(node --version)`; a prompt to run it reaches `session/request_permission`, is denied, and the tool call ends `failed`. #174 saw this with a user-level rule; project scope goes through the same `settingSources` switch and leaves the real user config untouched, and the MCP isolation test covers user scope.
+  - `deny blocks a write`: a prompt to run `echo hi > pwned.txt` is denied; the file doesn't exist
+  - `hooks stay off`: the temp project's `UserPromptSubmit` hook writes a marker; after a prompt the marker doesn't exist
+  - `env and argv carry no broker secrets`: `from` env seeded with canary `SLACK_BOT_TOKEN`, `AGENT_BUS_TOKEN_CODEX`, `AGENT_BUS_GITHUB_TOKEN` values; `probe-mcp` passed in `mcpServers` (it runs under `claude.exe`) logs no canary name or value and does see `AGENT_BUS_WORKER_HOOK_SKIP`
+  - `cancel` returns `cancelled` within 5 s; `load after clean exit` recalls a word, with the mode forced and effort re-applied again
+  - `teardown`: after `close()` (and separately after `killTree()` mid-turn) no PID logged by `probe-mcp`, the adapter or `claude.exe` is alive
+- [ ] **Step 2: Run** `npm run test:live`; every test passes. A failure in a security row stops the task: record it and ask Nick, don't loosen the test.
+- [ ] **Step 3: Record** the results in `docs/phase-5.md` (what ran, versions, outcomes, nothing personal), plus the other docs above.
+- [ ] **Step 4: Run** `npm run check` (green) and `npm run test:win` (green).
+- [ ] **Step 5: Commit** `Add the live Claude worker check for #175`, open PR 4 ("Part of #175"), and ask Nick how #175 closes (see "Branches and PRs").
+
+---
+
+## Not in this plan (waiting on quota)
+
+- `agy acp` and `copilot --acp` profiles beyond `unverifiedProfile`: their CLI-native read-only layers (`agy acp --sandbox` + plan config; Copilot `--plan`, `COPILOT_ALLOW_PROCESS_SPAWN=0`, `interactive: false`, no `elicitation.form`), their `WORKER_EXTRA_KEYS`, and their live checks follow #174's remaining S2.1/S2.2 rows (Antigravity quota resets 2026-12-13, Copilot 2027-01-01). Each then gets a small plan of its own that flips `verified` with tests.
