@@ -18,6 +18,10 @@ export const AGY_LIMITS = {
   timeoutMs: 20_000,
   /** More output than this is treated as a failure. */
   maxOutputBytes: 1_000_000,
+  /** A non-zero exit is retried this many more times (#201). */
+  retries: 2,
+  /** Wait between attempts. */
+  retryDelayMs: 3_000,
 } as const;
 
 /** Reads Antigravity's windows; `BudgetPoller` records them. */
@@ -100,20 +104,40 @@ function resetTime(value: string | null | undefined): string | null {
   return Number.isFinite(time) && time > 0 ? new Date(time).toISOString() : null;
 }
 
-/**
- * Runs `agy usage --json` (no shell, stripped environment) and parses it.
- * Rejects on a missing binary, a non-zero exit, too much output, bad JSON,
- * the timeout or `signal` (the broker stopping).
- */
-export function readFromAgy(
-  file: string,
-  options: {
-    args?: readonly string[];
-    timeoutMs?: number;
-    signal?: AbortSignal;
-    env?: NodeJS.ProcessEnv;
-  } = {},
-): Promise<BudgetWindow[]> {
+/** A non-zero exit: the only failure `readFromAgy` retries. */
+class AgyExitError extends Error {}
+
+type AgyReadOptions = {
+  args?: readonly string[];
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  env?: NodeJS.ProcessEnv;
+  /** Wait between attempts, in ms; tests pass 0 or their own `sleep`. */
+  retryDelayMs?: number;
+  /** Waits `ms`; rejects early when `signal` aborts. Injectable for tests. */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+};
+
+function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error('agy usage failed: stopped'));
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error('agy usage failed: stopped'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/** One run of `agy usage --json` (no shell, stripped environment), parsed. */
+function readOnce(file: string, options: AgyReadOptions): Promise<BudgetWindow[]> {
   return new Promise((resolve, reject) => {
     execFile(
       file,
@@ -129,7 +153,11 @@ export function readFromAgy(
       },
       (error, stdout) => {
         if (error) {
-          reject(new Error(describeFailure(error)));
+          const message = describeFailure(error);
+          // Retry on the exit code alone: a timeout also sets `killed`, and
+          // its code is null, so only a real non-zero exit counts.
+          const exited = typeof error.code === 'number' && !error.killed;
+          reject(exited ? new AgyExitError(message) : new Error(message));
           return;
         }
         try {
@@ -140,6 +168,29 @@ export function readFromAgy(
       },
     );
   });
+}
+
+/**
+ * Runs `agy usage --json` and parses it. `agy` fails intermittently with a
+ * non-zero exit (#201), so that, and only that, is retried up to
+ * `AGY_LIMITS.retries` more times, `retryDelayMs` apart; a timeout, too much
+ * output, bad output, a missing binary or `signal` fail at once. The retry
+ * decision never reads `agy`'s output, and the error is the last attempt's.
+ * Rejects when every attempt fails.
+ */
+export async function readFromAgy(
+  file: string,
+  options: AgyReadOptions = {},
+): Promise<BudgetWindow[]> {
+  const sleep = options.sleep ?? abortableSleep;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await readOnce(file, options);
+    } catch (error) {
+      if (!(error instanceof AgyExitError) || attempt >= AGY_LIMITS.retries) throw error;
+    }
+    await sleep(options.retryDelayMs ?? AGY_LIMITS.retryDelayMs, options.signal);
+  }
 }
 
 /** `agy` (`agy.exe` on Windows) in the first PATH folder that has it. */
