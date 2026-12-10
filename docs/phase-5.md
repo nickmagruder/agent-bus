@@ -4,7 +4,7 @@ Status (2026-12-07): **specified** ([#170](https://github.com/nickmagruder/agent
 
 Status (2026-12-10): Wave 2's Claude spikes passed and Claude stays on `AcpWorkerAdapter` ([Wave 2 spike results](#wave-2-spike-results-2026-12-10-174-claude-only)); the `agy` and `copilot` rows wait for quota.
 
-Status (2026-12-10): #175's Claude-first plan is in [`plans/2026-12-10-phase-5-wave-2-worker-adapter.md`](plans/2026-12-10-phase-5-wave-2-worker-adapter.md), waiting for its review and Nick's approval; `agy` and `copilot` stay behind the same adapter interface, refused as unverified, until #174's remaining spikes run.
+Status (2026-12-10): #175's Claude-first plan is in [`plans/2026-12-10-phase-5-wave-2-worker-adapter.md`](plans/2026-12-10-phase-5-wave-2-worker-adapter.md), reviewed 2026-12-10 by a separate Claude session (0 blockers, 6 should-fix findings, all folded into the plan) and waiting for Nick's approval; `agy` and `copilot` stay behind the same adapter interface, refused as unverified, until #174's remaining spikes run.
 
 ## Goals & rollout waves
 
