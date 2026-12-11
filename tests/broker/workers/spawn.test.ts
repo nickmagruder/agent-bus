@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkerCommand } from '../../../src/broker/exe-resolve.ts';
+import { childEnv } from '../../../src/shared/child-env.ts';
 import {
   HELPER_EXIT,
   JOB_SPAWN_SCRIPT,
@@ -110,6 +111,21 @@ describe('taskkillInvocation', () => {
     });
   });
 
+  it('refuses a SystemRoot that is not an absolute drive path', () => {
+    expect(() => taskkillInvocation(1234, 'Windows')).toThrow(
+      'SystemRoot is not an absolute drive path',
+    );
+  });
+
+  it('takes SystemRoot from the environment by default', () => {
+    vi.stubEnv('SystemRoot', 'D:\\Win');
+    try {
+      expect(taskkillInvocation(1234).file).toBe('D:\\Win\\System32\\taskkill.exe');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('refuses a pid that is not a positive integer', () => {
     for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
       expect(() => taskkillInvocation(bad, ROOT)).toThrow('not a valid pid');
@@ -147,6 +163,12 @@ describe('spawnInJob', () => {
     expect(() => spawnInJob(command(), { ...options, cwd: 'C:\\s3cret-value' })).toThrow(
       'worker argv holds a secret',
     );
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses a secret in an environment name, which is encoded too', () => {
+    const env = { ...options.env, 's3cret-value': 'x' };
+    expect(() => spawnInJob(command(), { ...options, env })).toThrow('worker argv holds a secret');
     expect(spawnMock).not.toHaveBeenCalled();
   });
 
@@ -214,6 +236,7 @@ describe('spawnInJob', () => {
     const tk = taskkillInvocation(4242);
     expect(spawnMock).toHaveBeenLastCalledWith(tk.file, tk.args, {
       shell: false,
+      env: childEnv(),
       windowsHide: true,
       stdio: 'ignore',
     });

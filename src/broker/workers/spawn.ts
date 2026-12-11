@@ -10,7 +10,7 @@ import { spawn } from 'node:child_process';
 import { win32 } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { assertArgvClean, assertWorkerEnvClean } from '../../shared/child-env.ts';
+import { assertArgvClean, assertWorkerEnvClean, childEnv } from '../../shared/child-env.ts';
 import type { WorkerCommand } from '../exe-resolve.ts';
 
 /** Teardown timings: `session/cancel` grace, then how long `killTree` waits. */
@@ -110,7 +110,7 @@ export function taskkillInvocation(pid: number, systemRoot?: string): Invocation
 export const spawnInJob: SpawnWorker = (command, { cwd, env, secrets }) => {
   if (process.platform !== 'win32') throw new Error('workers run only on Windows');
   // Checked before encoding: inside the base64 argument a secret is invisible.
-  assertArgvClean([command.file, ...command.args, cwd], secrets);
+  assertArgvClean([command.file, ...command.args, cwd, ...Object.keys(env)], secrets);
   assertWorkerEnvClean(env, secrets);
   const helper = helperInvocation(command, { cwd, env });
   const child = spawn(helper.file, helper.args, {
@@ -129,7 +129,7 @@ export const spawnInJob: SpawnWorker = (command, { cwd, env, secrets }) => {
   let tail = Buffer.alloc(0);
   child.stderr.on('data', (chunk: Buffer) => {
     stderrBytes += chunk.length;
-    tail = Buffer.concat([tail, chunk]);
+    tail = Buffer.concat([tail, chunk.subarray(-STDERR_TAIL_BYTES)]);
     if (tail.length > STDERR_TAIL_BYTES) tail = tail.subarray(tail.length - STDERR_TAIL_BYTES);
   });
 
@@ -147,6 +147,7 @@ export const spawnInJob: SpawnWorker = (command, { cwd, env, secrets }) => {
     // "Not found" (the tree already gone) is fine, so its result is ignored.
     spawn(taskkill.file, taskkill.args, {
       shell: false,
+      env: childEnv(),
       windowsHide: true,
       stdio: 'ignore',
     }).on('error', () => undefined);
