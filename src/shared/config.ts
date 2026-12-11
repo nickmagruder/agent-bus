@@ -169,6 +169,21 @@ export interface BrokerConfig {
   copilotBilling?: { token: string; credits: number } | undefined;
 }
 
+/**
+ * Every secret in the config: the Slack bot and app tokens, each platform's
+ * bus token, the digest's GitHub token and the Copilot billing token, when
+ * set. Worker checks (#175) refuse an environment or argv holding any of them.
+ */
+export function brokerSecrets(config: BrokerConfig): string[] {
+  return [
+    config.slack.botToken,
+    config.slack.appToken,
+    ...Object.values(config.tokens),
+    config.github?.token,
+    config.copilotBilling?.token,
+  ].filter((secret): secret is string => secret !== undefined && secret.length > 0);
+}
+
 export function defaultDataDir(localAppData: string | undefined): string {
   return path.join(localAppData ?? path.join(os.homedir(), '.local', 'share'), 'agent-bus');
 }

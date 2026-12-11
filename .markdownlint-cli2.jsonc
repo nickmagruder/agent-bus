@@ -12,6 +12,8 @@
   // Vendored upstream skills stay verbatim (see each folder's UPSTREAM.md).
   "ignores": [
     "**/node_modules/**",
+    // The executing-plans skill's scratch workspace (git-ignored; generated briefs and ledgers).
+    ".superpowers/**",
     ".github/skills/writing-plans/SKILL.md",
     ".github/skills/executing-plans/SKILL.md",
     ".github/skills/using-git-worktrees/SKILL.md",

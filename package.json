@@ -1,6 +1,6 @@
 {
   "name": "agent-bus",
-  "version": "0.29.10",
+  "version": "0.29.11",
   "private": true,
   "license": "MIT",
   "description": "Local broker connecting Claude Code, Codex, GitHub Copilot and Google Antigravity sessions to Slack and to each other.",
@@ -20,6 +20,7 @@
     "guards": "node scripts/change-guards.ts",
     "check": "npm run typecheck && npm run lint && npm run knip && npm run lint:md && npm run format:check && npm test",
     "broker": "node --disable-warning=ExperimentalWarning src/broker/main.ts",
+    "workers:install": "npm ci --prefix workers/claude-acp --omit=optional --ignore-scripts",
     "prepare": "husky"
   },
   "dependencies": {

@@ -1,0 +1,12 @@
+{
+  "name": "agent-bus-claude-acp",
+  "private": true,
+  "description": "The pinned Claude ACP adapter for agent-bus workers (#175); install with npm run workers:install.",
+  "license": "MIT",
+  "dependencies": {
+    "@agentclientprotocol/claude-agent-acp": "0.117.0"
+  },
+  "overrides": {
+    "@anthropic-ai/sdk": "1.19.0"
+  }
+}

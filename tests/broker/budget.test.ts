@@ -2,13 +2,13 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BUDGET, Budget, headroomLine, type BudgetWindow } from '../../src/broker/budget.ts';
 import { BUDGET_POLL, BudgetPoller } from '../../src/broker/budget-poller.ts';
 import {
-  childEnv,
   parseRateLimits,
   readFromAppServer,
   windowName,
   type CodexLimitsReader,
 } from '../../src/broker/codex-limits.ts';
 import type { Logger } from '../../src/broker/log.ts';
+import { childEnv } from '../../src/shared/child-env.ts';
 import { silentLogger } from '../../src/broker/log.ts';
 import { BusService } from '../../src/broker/service.ts';
 import { Store } from '../../src/broker/store.ts';

@@ -86,7 +86,7 @@ D-A to D-E accepted by the 2026-12-10 review (D-C with the stdio, env and handle
   - `assertWorkerEnvClean(env: NodeJS.ProcessEnv, secrets: readonly string[]): void` and `assertArgvClean(argv: readonly string[], secrets: readonly string[]): void`: throw `Error('worker environment holds <NAME>')` / `Error('worker argv holds a secret')` (names only, never values). `secrets` is every broker secret, the worker's own token included, and no name or value is exempt.
   - `brokerSecrets(config: BrokerConfig): string[]` in `src/shared/config.ts`: the Slack bot and app tokens, every configured `AGENT_BUS_TOKEN_*`, the GitHub token and the Copilot billing token, when set. Callers (#177) build `WorkerStartOptions.secrets` from it.
 
-- [ ] **Step 1: Write the failing tests** in `tests/shared/child-env.test.ts`:
+- [x] **Step 1: Write the failing tests** in `tests/shared/child-env.test.ts`:
   - `childEnv keeps the base keys and drops everything else` (includes `Path`, `SystemRoot`, drops `SLACK_APP_TOKEN`, `CODEX_HOME`, `OTHER`)
   - `childEnv adds extraKeys case-insensitively` (`codex_home` kept with `['CODEX_HOME']`)
   - `workerEnv sets AGENT_BUS_WORKER_HOOK_SKIP=1 and passes no AGENT_BUS_TOKEN_*`: `from` holds all four `AGENT_BUS_TOKEN_*`, `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `SLACK_USER_ID`, `AGENT_BUS_GITHUB_TOKEN`, `AGENT_BUS_COPILOT_BILLING_TOKEN`, `GH_TOKEN`, `ANTHROPIC_API_KEY`; for each worker platform the result has exactly the base keys present and `AGENT_BUS_WORKER_HOOK_SKIP`, and no `AGENT_BUS_TOKEN_*`, its own included
@@ -95,10 +95,10 @@ D-A to D-E accepted by the 2026-12-10 review (D-C with the stdio, env and handle
   - `assertWorkerEnvClean` throws for each of: `SLACK_*` (any case), any `AGENT_BUS_TOKEN_*` (the worker's own included), `AGENT_BUS_GITHUB_TOKEN`, `AGENT_BUS_COPILOT_BILLING_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_AGENT_LOGS` (it makes the adapter write every logged argument, ACP params included, to a file; D-F), any name matching `/(TOKEN|SECRET|PASSWORD|API_KEY)/i`; and when any value contains one of `secrets`; passes for `workerEnv` output checked against a `secrets` list that holds the worker's own token; throws when the own token's value sits under any name; the thrown message never contains a value
   - `assertArgvClean throws when an element contains a secret` (the own token included) and passes otherwise
   - `brokerSecrets lists every secret in the config and nothing else` (a parsed test config with each set, and with the optional ones unset)
-- [ ] **Step 2: Run** `npx vitest run tests/shared/child-env.test.ts`; expected: FAIL (module missing).
-- [ ] **Step 3: Implement** `src/shared/child-env.ts` with the signatures above; move the key list there; point `codex-limits.ts` (both call sites) and `agy-limits.ts` at `childEnv(undefined, ['CODEX_HOME'])` where they used `childEnv()` before.
-- [ ] **Step 4: Run** `npx vitest run tests/shared tests/broker/budget.test.ts tests/broker/agy-limits.test.ts`; expected: PASS. Then `npm run check` and `npm run guards`; expected: green.
-- [ ] **Step 5: Commit** `Extract the stripped child environment into shared`.
+- [x] **Step 2: Run** `npx vitest run tests/shared/child-env.test.ts`; expected: FAIL (module missing).
+- [x] **Step 3: Implement** `src/shared/child-env.ts` with the signatures above; move the key list there; point `codex-limits.ts` (both call sites) and `agy-limits.ts` at `childEnv(undefined, ['CODEX_HOME'])` where they used `childEnv()` before.
+- [x] **Step 4: Run** `npx vitest run tests/shared tests/broker/budget.test.ts tests/broker/agy-limits.test.ts`; expected: PASS. Then `npm run check` and `npm run guards`; expected: green.
+- [x] **Step 5: Commit** `Extract the stripped child environment into shared`.
 
 ### Task 2: Executable resolver and the pinned Claude adapter project
 
@@ -127,7 +127,7 @@ D-A to D-E accepted by the 2026-12-10 review (D-C with the stdio, env and handle
     - `copilot`: `AGENT_BUS_COPILOT_EXE` else `PATH` `copilot.exe`; `args: ['--acp']`; `verified: false`
     - An override that is set but fails `checkNativeExe` throws; it never falls back.
 
-- [ ] **Step 1: Write the failing tests** (temp folders with empty `.exe`/`.cmd` files; `claudeVersion` injected):
+- [x] **Step 1: Write the failing tests** (temp folders with empty `.exe`/`.cmd` files; `claudeVersion` injected):
   - `checkNativeExe` accepts an absolute `.EXE`; rejects relative, UNC, `\\?\`, missing, folder, `.cmd`, `.bat`, `.ps1`, `.com`, `.js`, and (where the platform allows symlinks) a `.exe` symlink to a `.cmd`
   - `override set but invalid throws and never searches PATH` for each platform (a valid `claude.exe` also on `PATH` is not returned)
   - `PATH lookup ignores claude.cmd and finds claude.exe`, matches `Path`/`PATH` case-insensitively, and skips empty and relative entries (`;;.;bin;`) without throwing
@@ -135,11 +135,11 @@ D-A to D-E accepted by the 2026-12-10 review (D-C with the stdio, env and handle
   - `claude returns process.execPath, [entry] and CLAUDE_CODE_EXECUTABLE`, `verified: true`
   - `antigravity and copilot resolve with verified: false`
   - `claude-acp-pin`: `workers/claude-acp/package.json` pins `0.117.0` exactly (no `^`/`~`); its lockfile entry `node_modules/@agentclientprotocol/claude-agent-acp` has `version` `0.117.0` and `integrity === CLAUDE_ACP.integrity`; no lockfile entry has `hasInstallScript: true`
-- [ ] **Step 2: Run** `npx vitest run tests/broker/exe-resolve.test.ts tests/broker/claude-acp-pin.test.ts`; expected: FAIL.
-- [ ] **Step 3: Implement** `exe-resolve.ts`; create the `workers/claude-acp/` project and lockfile. Check `git status`: `workers/claude-acp/node_modules/` must stay ignored (root `.gitignore` has `node_modules/`).
-- [ ] **Step 4: Run** the two test files (PASS), then `npm run check` and `npm run guards` (green; if `knip` flags `workers/claude-acp/`, add it to `knip.json` `ignore`, never a suppression comment).
-- [ ] **Step 4b: Scan the resolved peers.** The lockfile resolves the unpinned peers (`@anthropic-ai/sdk`, `@modelcontextprotocol/sdk`) to versions #174 may not have scanned: run Socket `depscore` on the exact versions in the lockfile and record the scores in the PR body. A vulnerability score under 100 or a supply-chain score under 90 stops the task for Nick.
-- [ ] **Step 5: Commit** `Add the worker executable resolver and pinned Claude adapter`.
+- [x] **Step 2: Run** `npx vitest run tests/broker/exe-resolve.test.ts tests/broker/claude-acp-pin.test.ts`; expected: FAIL.
+- [x] **Step 3: Implement** `exe-resolve.ts`; create the `workers/claude-acp/` project and lockfile. Check `git status`: `workers/claude-acp/node_modules/` must stay ignored (root `.gitignore` has `node_modules/`).
+- [x] **Step 4: Run** the two test files (PASS), then `npm run check` and `npm run guards` (green; if `knip` flags `workers/claude-acp/`, add it to `knip.json` `ignore`, never a suppression comment).
+- [x] **Step 4b: Scan the resolved peers.** The lockfile resolves the unpinned peers (`@anthropic-ai/sdk`, `@modelcontextprotocol/sdk`) to versions #174 may not have scanned: run Socket `depscore` on the exact versions in the lockfile and record the scores in the PR body. A vulnerability score under 100 or a supply-chain score under 90 stops the task for Nick.
+- [x] **Step 5: Commit** `Add the worker executable resolver and pinned Claude adapter`.
 
 ### Task 3: JSON-RPC stdio connection and the fake ACP server
 
