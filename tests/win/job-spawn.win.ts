@@ -106,9 +106,9 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  await Promise.all(running.map((worker) => worker.killTree()));
-  // Only PIDs seen alive moments ago: a PID that died earlier may be reused already.
+  // Only PIDs seen alive moments ago, before killTree's wait gives a PID time to be reused.
   for (const pid of leftRunning.filter(alive)) process.kill(pid);
+  await Promise.all(running.map((worker) => worker.killTree()));
   rmSync(dir, { recursive: true, force: true });
 });
 
