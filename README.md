@@ -272,6 +272,10 @@ cd agent-bus
 npm install   # also installs the git hooks (husky)
 ```
 
+Phase 5 workers (in progress, #175) also need the pinned Claude ACP adapter,
+in its own project so the broker's install never pulls it:
+`npm run workers:install` (`npm ci --prefix workers/claude-acp --omit=optional --ignore-scripts`).
+
 ### 2. Create the Slack app
 
 - Turn on **Socket Mode** and **Interactivity**.
@@ -547,13 +551,14 @@ Held tools (`ask_human`, `wait_for_reply`) wait as they would for an agent.
 
 ## Development
 
-| Command           | What it does                                              |
-| ----------------- | --------------------------------------------------------- |
-| `npm run broker`  | Start the broker in this terminal                         |
-| `npm run check`   | Typecheck, ESLint, markdownlint, Prettier check and tests |
-| `npm test`        | Vitest                                                    |
-| `npm run lint:md` | markdownlint                                              |
-| `npm run format`  | Prettier                                                  |
+| Command                   | What it does                                                   |
+| ------------------------- | -------------------------------------------------------------- |
+| `npm run broker`          | Start the broker in this terminal                              |
+| `npm run workers:install` | Install the pinned Claude ACP adapter in `workers/claude-acp/` |
+| `npm run check`           | Typecheck, ESLint, markdownlint, Prettier check and tests      |
+| `npm test`                | Vitest                                                         |
+| `npm run lint:md`         | markdownlint                                                   |
+| `npm run format`          | Prettier                                                       |
 
 Git hooks (husky, installed by `npm install`):
 
@@ -603,6 +608,30 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.29.11 (2026-12-10)
+
+- **Groundwork for headless workers: a stripped environment and an
+  executable resolver** ([#175](https://github.com/nickmagruder/agent-bus/issues/175),
+  Tasks 1–2 of the Wave 2 plan; nothing starts a worker yet).
+  `src/shared/child-env.ts` now owns the stripped child environment (the
+  Codex, PowerShell and `agy` readers get exactly what they did) and adds a
+  worker's environment with no `AGENT_BUS_TOKEN_*` at all, the worker's own
+  included, plus checks that refuse a worker environment or argv holding any
+  broker secret. `src/broker/exe-resolve.ts` finds each worker CLI from
+  `AGENT_BUS_<PLATFORM>_EXE` or `PATH`, accepts only an absolute native
+  `.exe` (no `.cmd`/`.bat`/`.ps1` shims, UNC or relative paths, and no
+  fallback from a bad override), and checks Claude Code is 2.1.328 or newer.
+- **New: `workers/claude-acp/`**, its own npm project pinning
+  `@agentclientprotocol/claude-agent-acp` 0.117.0 (installed only by
+  `npm run workers:install`, never by the root install). Its unpinned peer
+  `@anthropic-ai/sdk` is held at 1.19.0 by `overrides`. Socket scores for
+  every installed package are recorded in `socket-scores.json`; a test fails
+  if the lockfile changes without a re-score or anything new falls under the
+  supply-chain floor of 90. Nine packages are accepted exceptions (see
+  `docs/phase-5.md`).
+- `.superpowers/` (the plan executor's scratch folder) is skipped by
+  markdownlint.
 
 ### 0.29.10 (2026-12-10)
 
