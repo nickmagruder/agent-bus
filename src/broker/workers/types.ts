@@ -56,3 +56,24 @@ export interface WorkerProfile {
   }): Promise<void>;
   onSessionUpdate(update: unknown): 'ok' | 'violation';
 }
+
+/** What a worker run starts with. `ownToken` may appear only in the `agent-bus` item (D-F). */
+export interface WorkerStartOptions {
+  /** An absolute path to an existing folder. */
+  cwd: string;
+  mode: 'read_only';
+  mcpServers: readonly AcpMcpServer[];
+  model?: string;
+  effort?: string;
+  resumeSessionId?: string;
+  ownToken: string;
+  /** Every broker secret (`brokerSecrets`), the worker's own token included. */
+  secrets: readonly string[];
+}
+
+/** One headless worker CLI (D-A). Task 5c adds `prompt` and `cancel`. */
+export interface CliWorkerAdapter {
+  readonly platform: WorkerPlatform;
+  start(o: WorkerStartOptions): Promise<{ sessionId: string }>;
+  close(): Promise<{ code: number | null }>;
+}

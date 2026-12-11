@@ -609,6 +609,21 @@ are made.
 
 ## Changelog
 
+### 0.29.18 (2026-12-11)
+
+- **Groundwork for headless workers: starting a session**
+  ([#175](https://github.com/nickmagruder/agent-bus/issues/175), Task 5b;
+  nothing starts a worker yet, since every platform is still unverified).
+  `AcpWorkerAdapter` now starts a worker and opens or resumes its ACP
+  session read-only. Every check runs before anything is spawned or
+  written: the folder, the worker's environment and the `mcpServers` list,
+  which is checked again just before `session/new` or `session/load`. A
+  wrong session ID, a protocol other than 1, a resume the worker can't load,
+  unreadable output or a refused model or effort ends the run and kills
+  the tree, with an error that never repeats stderr or anything the worker
+  wrote. `createWorkerAdapter`, the only way production gets one, refuses
+  an unverified platform before resolving anything.
+
 ### 0.29.17 (2026-12-11)
 
 - **Groundwork for headless workers: the gates before a start**
