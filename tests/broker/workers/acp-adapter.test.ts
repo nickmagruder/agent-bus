@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UnverifiedPlatformError, type WorkerCommand } from '../../../src/broker/exe-resolve.ts';
 import {
   AcpWorkerAdapter,
+  type AdapterTimings,
   MCP_BRIDGE_ENTRY,
   agentBusMcpServer,
   assertMcpServersClean,
@@ -536,16 +537,20 @@ const FAKE = fileURLToPath(new URL('../../fixtures/fake-acp-server.ts', import.m
 
 type Logged = { method?: string; params?: Record<string, unknown>; env?: object; argv?: string[] };
 
-/** An adapter over the fake server, counting spawns and tree kills. */
+/**
+ * An adapter over the fake server, counting spawns and tree kills. `start`
+ * records whether the tree was already dead when the start rejected.
+ */
 function fakeWorker(
   scenario: string,
-  o: { profile?: WorkerProfile; env?: NodeJS.ProcessEnv } = {},
+  o: { profile?: WorkerProfile; env?: NodeJS.ProcessEnv; timings?: Partial<AdapterTimings> } = {},
 ) {
   const log = path.join(dir, 'log.jsonl');
-  const calls = { spawned: 0, killed: 0 };
+  const calls = { spawned: 0, killed: 0, dead: false, deadAtReject: false };
   const spawn: SpawnWorker = (command, options) => {
     calls.spawned++;
     const proc = directSpawn(command, options);
+    void proc.exited.then(() => (calls.dead = true));
     return { ...proc, killTree: () => (calls.killed++, proc.killTree()) };
   };
   const command: WorkerCommand = {
@@ -561,7 +566,13 @@ function fakeWorker(
     command,
     env,
     spawn,
+    ...(o.timings ? { timings: o.timings } : {}),
   });
+  const start = (opts: WorkerStartOptions) =>
+    adapter.start(opts).catch((e: unknown) => {
+      calls.deadAtReject = calls.dead;
+      throw e;
+    });
   const lines = (): Logged[] =>
     existsSync(log)
       ? readFileSync(log, 'utf8')
@@ -570,7 +581,7 @@ function fakeWorker(
           .map((line) => JSON.parse(line) as Logged)
       : [];
   const methods = () => lines().flatMap((l) => (l.method ? [l.method] : []));
-  return { adapter, calls, lines, methods, log };
+  return { adapter, calls, start, lines, methods, log };
 }
 
 describe('AcpWorkerAdapter session', () => {
@@ -633,15 +644,26 @@ describe('AcpWorkerAdapter session', () => {
 
   it.each([
     ['wrong-session', {}],
+    ['wrong-session', { resumeSessionId: 'sess-old' }],
     ['protocol-2', {}],
     ['no-load', { resumeSessionId: 'sess-old' }],
     ['garbage', {}],
-  ])('%s fails as a protocol break and kills the tree', async (scenario, patch) => {
+    // `echo` answers `initialize`, then refuses `session/new` with an error.
+    ['echo', {}],
+  ])('%s %o fails as a protocol break with the tree dead first', async (scenario, patch) => {
     const h = fakeWorker(scenario);
-    const failure = await failureOf(h.adapter.start(options(patch)));
+    const failure = await failureOf(h.start(options(patch)));
     expect(failure.reason).toBe('protocol');
     expect(h.calls.killed).toBe(1);
+    expect(h.calls.deadAtReject).toBe(true);
     expect(h.methods()).not.toContain('session/load');
+  });
+
+  it('a worker that never answers times out with the tree dead first', async () => {
+    const h = fakeWorker('silent', { timings: { initializeMs: 200 } });
+    const failure = await failureOf(h.start(options()));
+    expect(failure).toMatchObject({ reason: 'timeout', message: 'worker did not answer in time' });
+    expect(h.calls.deadAtReject).toBe(true);
   });
 
   it('checks mcpServers again before session/load is written', async () => {

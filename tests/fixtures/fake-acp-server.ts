@@ -84,6 +84,9 @@ function adapter(m: Message): void {
   const params = (m.params ?? {}) as Record<string, unknown>;
   switch (m.method) {
     case 'initialize':
+      if (scenario === 'wrong-session') {
+        send({ method: 'session/update', params: { sessionId: 'someone-else', update: {} } });
+      }
       if (scenario === 'dump-env-argv' && logFile) {
         appendFileSync(logFile, `${JSON.stringify({ env: process.env, argv: process.argv })}\n`);
       }
@@ -96,9 +99,6 @@ function adapter(m: Message): void {
         },
       });
     case 'session/new':
-      if (scenario === 'wrong-session') {
-        send({ method: 'session/update', params: { sessionId: 'someone-else', update: {} } });
-      }
       return send({ id: m.id, result: { sessionId: 'sess-1', configOptions: configOptions() } });
     case 'session/load': {
       // History replay first, as a real agent does, then the answer.

@@ -198,6 +198,9 @@ const CLIENT_VERSION = z
 
 const HELPER_CODES: ReadonlySet<number> = new Set(Object.values(HELPER_EXIT));
 
+/** `RpcConnection.request`'s own timeout message (`jsonrpc.ts`), never worker text. */
+const RPC_TIMEOUT = /^worker request \S+ timed out after \d+ ms$/;
+
 /** The adapter's waits; tests inject short ones. */
 export type AdapterTimings = Record<
   'initializeMs' | 'sessionMs' | 'configMs' | 'graceMs' | 'killWaitMs',
@@ -301,6 +304,8 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
       onFatal: (e) => this.onFatal(e),
     });
     this.conn = conn;
+    // A resume knows its id up front, so even updates during `initialize` are checked.
+    this.sessionId = o.resumeSessionId;
     void this.proc.exited.then(() => this.onGone());
     try {
       return await this.open(conn, o, cwd);
@@ -389,7 +394,7 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
       if (init.agentCapabilities?.loadSession !== true) {
         throw new WorkerFailure('protocol', 'worker cannot load a session');
       }
-      sessionId = this.sessionId = o.resumeSessionId;
+      sessionId = o.resumeSessionId;
       this.checkServers(o);
       response = await conn.request(
         'session/load',
@@ -402,9 +407,13 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
     await this.profile.afterSession({ request: conn.request.bind(conn), sessionId, response });
     this.profileSees = true;
     // After a load too: a resumed session gets the model and effort again.
-    if (o.model !== undefined) await this.setOption(conn, sessionId, 'model', 'model', o.model);
+    let latest = response?.configOptions;
+    if (o.model !== undefined) {
+      latest = await this.setOption(conn, sessionId, 'model', 'model', o.model);
+    }
     if (o.effort !== undefined) {
-      const id = response?.configOptions?.find((x) => x.category === 'thought_level')?.id;
+      // From the newest list: setting the model can change the effort option.
+      const id = latest?.find((x) => x.category === 'thought_level')?.id;
       if (id === undefined) throw new WorkerFailure('refused', 'worker offers no effort option');
       await this.setOption(conn, sessionId, id, 'effort', o.effort);
     }
@@ -419,7 +428,7 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
     configId: string,
     label: 'model' | 'effort',
     value: string,
-  ): Promise<void> {
+  ): Promise<z.infer<typeof configOptions>> {
     let result: z.infer<typeof setConfigResult>;
     try {
       result = await conn.request(
@@ -435,6 +444,7 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
     if (result.configOptions.find((x) => x.id === configId)?.currentValue !== value) {
       throw new WorkerFailure('refused', `worker did not set the ${label}`);
     }
+    return result.configOptions;
   }
 
   private onNotification(method: string, params: unknown): void {
@@ -500,11 +510,13 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
       else if (e instanceof RpcFatalError && e.reason === 'closed') await this.onGone();
       else if (e instanceof RpcError) {
         this.fail(new WorkerFailure('protocol', `worker answered with error ${e.code}`));
-      } else if (/ timed out after /.test(errorMessage(e))) {
+      } else if (RPC_TIMEOUT.test(errorMessage(e))) {
         this.fail(new WorkerFailure('timeout', 'worker did not answer in time'));
       } else this.fail(new WorkerFailure('protocol', 'worker start failed'));
     }
     await this.killing;
+    // `close()` during a start: reject only once its teardown has finished.
+    if (this.closing) await this.closing;
     return this.failure ?? new WorkerFailure('exited', 'worker closed during start');
   }
 
