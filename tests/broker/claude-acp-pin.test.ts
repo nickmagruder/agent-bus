@@ -7,6 +7,7 @@ const project = new URL('../../workers/claude-acp/', import.meta.url);
 interface LockEntry {
   version?: string;
   integrity?: string;
+  resolved?: string;
   hasInstallScript?: boolean;
   optional?: boolean;
 }
@@ -63,6 +64,27 @@ describe('claude-acp pin', () => {
     expect(entry?.integrity).toBe(CLAUDE_ACP.integrity);
     expect(CLAUDE_ACP.integrity).toBe(
       'sha512-t6ksyGp49JeYF+OMWAbljaNMeCjEd8WQFCT5iddwdauGBCgJ9PAmP2eFtfsleGks4/q8eD2C7EkAEhlwxLfaDg==',
+    );
+  });
+
+  it('fetches every package from the npm registry with a sha512 integrity', () => {
+    const lock = readJson('package-lock.json') as { packages: Record<string, LockEntry> };
+    const bad = Object.entries(lock.packages)
+      .filter(([key]) => key !== '')
+      .filter(
+        ([key, entry]) =>
+          !entry.resolved?.startsWith(
+            `https://registry.npmjs.org/${key.replace(/^.*node_modules\//, '')}/-/`,
+          ) || !entry.integrity?.startsWith('sha512-'),
+      )
+      .map(([key]) => key);
+    expect(bad).toEqual([]);
+  });
+
+  it('locks @anthropic-ai/sdk to the integrity recorded in docs/phase-5.md', () => {
+    const lock = readJson('package-lock.json') as { packages: Record<string, LockEntry> };
+    expect(lock.packages['node_modules/@anthropic-ai/sdk']?.integrity).toBe(
+      'sha512-k+5pHVjumxh3IXSOjs9CK50q5S2CESgFyKkB+XtHegXMtdjh8Z3CsgYjZ3kOz6U93e5albZyRk4e7pgUqtoibw==',
     );
   });
 
