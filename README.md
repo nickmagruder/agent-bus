@@ -609,6 +609,19 @@ are made.
 
 ## Changelog
 
+### 0.29.18 (2026-12-11)
+
+- **Groundwork for headless workers: the start gates**
+  ([#175](https://github.com/nickmagruder/agent-bus/issues/175), Task 5b-1;
+  nothing starts a worker yet, since every platform is still unverified).
+  `AcpWorkerAdapter.start` runs every check before anything is spawned: a
+  read-only mode, an absolute existing folder, a worker environment that
+  holds no broker secret (the worker's own token included) and a clean
+  `mcpServers` list. `createWorkerAdapter`, the only way production gets an
+  adapter, refuses an unverified platform before resolving anything, and a
+  test keeps any other `new AcpWorkerAdapter` out of `src/`. Opening the
+  session comes in Task 5b-2.
+
 ### 0.29.17 (2026-12-11)
 
 - **Groundwork for headless workers: the gates before a start**

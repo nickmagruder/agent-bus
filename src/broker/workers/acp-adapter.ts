@@ -1,6 +1,25 @@
+import { realpathSync, statSync } from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { assertWorkerEnvClean, workerEnv } from '../../shared/child-env.ts';
 import type { WorkerPlatform } from '../../shared/platform.ts';
-import { AGENT_BUS_MCP_NAME, type AcpMcpServer, type WorkerBrief } from './types.ts';
+import {
+  UnverifiedPlatformError,
+  resolveWorkerCommand,
+  type WorkerCommand,
+} from '../exe-resolve.ts';
+import { errorMessage } from '../log.ts';
+import { PROFILES } from './profiles.ts';
+import type { SpawnWorker } from './spawn.ts';
+import {
+  AGENT_BUS_MCP_NAME,
+  type AcpMcpServer,
+  type CliWorkerAdapter,
+  type WorkerBrief,
+  WorkerFailure,
+  type WorkerProfile,
+  type WorkerStartOptions,
+} from './types.ts';
 
 const PORT_NAME = 'AGENT_BUS_PORT';
 /**
@@ -165,4 +184,114 @@ function jsonLine(value: string): string {
     /[\u0085\u2028\u2029]/g,
     (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
   );
+}
+
+/**
+ * A read-only ACP client for one worker run (D-A). Every check runs before
+ * anything is spawned or written. Build it through `createWorkerAdapter`,
+ * which refuses unverified platforms; the constructor itself doesn't check
+ * `verified`, so tests can use fakes.
+ */
+export class AcpWorkerAdapter implements CliWorkerAdapter {
+  readonly platform: WorkerPlatform;
+  private readonly profile: WorkerProfile;
+  private readonly command: WorkerCommand;
+  private readonly env: NodeJS.ProcessEnv;
+  private readonly spawnWorker: SpawnWorker;
+  private spawned = false;
+
+  constructor(o: {
+    profile: WorkerProfile;
+    command: WorkerCommand;
+    env: NodeJS.ProcessEnv;
+    spawn: SpawnWorker;
+  }) {
+    if (o.profile.platform !== o.command.platform) {
+      throw new Error('worker profile and command name different platforms');
+    }
+    // Names here; values are checked against the secrets in `start`.
+    assertWorkerEnvClean(o.env, []);
+    this.platform = o.profile.platform;
+    this.profile = o.profile;
+    this.command = o.command;
+    this.env = { ...o.env };
+    this.spawnWorker = o.spawn;
+  }
+
+  async start(o: WorkerStartOptions): Promise<{ sessionId: string }> {
+    if (this.spawned) throw new Error('worker adapter already used');
+    const cwd = this.checkStart(o);
+    this.spawned = true;
+    let proc;
+    try {
+      proc = this.spawnWorker(this.command, {
+        cwd,
+        env: this.env,
+        secrets: [...o.secrets, o.ownToken],
+      });
+    } catch {
+      throw new WorkerFailure('exited', 'worker did not start');
+    }
+    // Opening the session (`initialize`, `session/new` or `session/load`)
+    // lands in Task 5b-2; until then a start that passes every gate ends here.
+    await proc.killTree().catch(() => undefined);
+    throw new WorkerFailure(
+      'refused',
+      `${this.profile.platform} worker sessions come in Task 5b-2`,
+    );
+  }
+
+  /** The start checks: nothing is spawned unless all pass. Returns the real cwd. */
+  private checkStart(o: WorkerStartOptions): string {
+    if (o.mode !== 'read_only') throw new WorkerFailure('refused', 'worker mode must be read_only');
+    if (typeof o.cwd !== 'string' || !path.isAbsolute(o.cwd)) {
+      throw new WorkerFailure('refused', 'worker cwd is not an absolute path');
+    }
+    let cwd: string;
+    try {
+      cwd = realpathSync(o.cwd);
+    } catch {
+      throw new WorkerFailure('refused', 'worker cwd is not an existing folder');
+    }
+    if (!statSync(cwd).isDirectory()) {
+      throw new WorkerFailure('refused', 'worker cwd is not an existing folder');
+    }
+    try {
+      // The own token too: D-F keeps it out of the worker's environment.
+      assertWorkerEnvClean(this.env, [...o.secrets, o.ownToken]);
+    } catch (e) {
+      throw new WorkerFailure('refused', errorMessage(e));
+    }
+    this.checkServers(o);
+    return cwd;
+  }
+
+  /** `assertMcpServersClean` as a refusal; its messages name fields, never values. */
+  private checkServers(o: WorkerStartOptions): void {
+    try {
+      assertMcpServersClean(o.mcpServers, this.platform, o.ownToken, o.secrets);
+    } catch (e) {
+      throw new WorkerFailure('refused', errorMessage(e));
+    }
+  }
+}
+
+/**
+ * The only production way to get a worker: refuses an unverified platform
+ * before resolving anything (#174; there is no override), then builds the
+ * stripped worker environment (D-F) and the adapter.
+ */
+export async function createWorkerAdapter(
+  platform: WorkerPlatform,
+  deps: { spawn: SpawnWorker; resolve?: typeof resolveWorkerCommand; from?: NodeJS.ProcessEnv },
+): Promise<CliWorkerAdapter> {
+  const profile = PROFILES[platform];
+  if (!profile.verified) throw new UnverifiedPlatformError(platform);
+  const resolve = deps.resolve ?? resolveWorkerCommand;
+  const command = await resolve(platform, deps.from === undefined ? {} : { env: deps.from });
+  if (!command.verified || command.platform !== platform) {
+    throw new UnverifiedPlatformError(platform);
+  }
+  const env = workerEnv(platform, { from: deps.from, extra: command.extraEnv });
+  return new AcpWorkerAdapter({ profile, command, env, spawn: deps.spawn });
 }

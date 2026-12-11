@@ -29,7 +29,8 @@
 | 4b   | `feat/175-job-spawn-helper`      | ~550 (one PR)               | Opus, high |
 | 4c   | `feat/175-job-teardown`          | ~300                        | Opus, high |
 | 5a   | `feat/175-worker-gates`          | ~450 (one PR)               | Opus, high |
-| 5b   | `feat/175-adapter-start`         | ~550 (one PR)               | Opus, high |
+| 5b-1 | `feat/175-adapter-start-gates`   | ~350 (5b split at 858)      | Opus, high |
+| 5b-2 | `feat/175-adapter-start`         | ~550                        | Opus, high |
 | 5c   | `feat/175-adapter-turns`         | ~550 (one PR)               | Opus, high |
 | 6a   | `feat/175-claude-start-lockdown` | ~400 (one PR)               | Opus, high |
 | 6b   | `feat/175-claude-mode-drift`     | ~350                        | Opus, high |
@@ -247,7 +248,7 @@ D-A to D-E accepted by the 2026-12-10 review (D-C with the stdio, env and handle
 **Split into PRs** (the whole task is about 1,550 lines):
 
 - **5a, gates (~450, one PR):** `types.ts`; `profiles.ts` with `unverifiedProfile`, and `PROFILES.claude` pinned to `unverifiedProfile('claude')` until 6b wires the lockdowns; and in `acp-adapter.ts` only `agentBusMcpServer`, `assertMcpServersClean` and `frameBrief`. Its unit tests are the whole `assertMcpServersClean` matrix from Step 1, the shape of `agentBusMcpServer` including a non-default port, and `frameBrief`'s untrusted framing, plus `PROFILES.claude.verified === false`. Done in #215: knip refuses exports nothing uses yet, so `CliWorkerAdapter`, `WorkerStartOptions`, `WorkerUpdate` and `WorkerTurnResult` move to 5b (and 5c), which add them to `types.ts` with their first use.
-- **5b, start (~550, one PR):** `AcpWorkerAdapter` construction, `start`, and `close()` without a running turn, plus `createWorkerAdapter` and `direct-spawn.ts`. Fake scenarios: `happy` (session part), `wrong-session`, `protocol-2`, `no-load` and `dump-env-argv`. Step 1 tests:
+- **5b, start (~550, one PR; came to 858, so Nick split it on 2026-12-11):** 5b-1, gates: `start`'s checks before spawn, the constructor's env check, `createWorkerAdapter` and the `src/` scan, with `start` ending the run after spawn. 5b-2, session: `initialize`, `session/new` or `session/load`, model and effort, `close`, `direct-spawn.ts`, the fake scenarios and the rest of the tests below. `AcpWorkerAdapter` construction, `start`, and `close()` without a running turn, plus `createWorkerAdapter` and `direct-spawn.ts`. Fake scenarios: `happy` (session part), `wrong-session`, `protocol-2`, `no-load` and `dump-env-argv`. Step 1 tests:
   - `session/load resumes and re-applies effort`;
   - wrong `sessionId`, protocol 2, missing `loadSession` and malformed output each fail and kill the tree (the `wrong-session` scenario sends its stray `session/update` during `start`, before any prompt exists, so the test is here and not in 5c);
   - `assertMcpServersClean` runs before `spawn` and before `session/load`: a bad `mcpServers` fails with the spawner never called, and on resume no `session/load` is written;
