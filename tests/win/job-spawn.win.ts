@@ -1,0 +1,204 @@
+/**
+ * The Job Object helper on real Windows (#175, Task 4b). Run with
+ * `npm run test:win`; not part of `npm run check` or CI (ubuntu). Every
+ * worker gets the stripped worker environment, which is also what the
+ * helper itself runs with.
+ */
+import { execFileSync, spawn, type StdioOptions } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { WorkerCommand } from '../../src/broker/exe-resolve.ts';
+import {
+  HELPER_EXIT,
+  helperInvocation,
+  spawnInJob,
+  type Invocation,
+  type WorkerProcess,
+} from '../../src/broker/workers/spawn.ts';
+import { workerEnv } from '../../src/shared/child-env.ts';
+
+const ROOT = fileURLToPath(new URL('../..', import.meta.url));
+const FAKE_ACP = fileURLToPath(new URL('../fixtures/fake-acp-server.ts', import.meta.url));
+const DUMP = fileURLToPath(new URL('../fixtures/dump-argv-env.ts', import.meta.url));
+const HANDLES = fileURLToPath(new URL('../fixtures/inherited-handles.ps1', import.meta.url));
+const POWERSHELL = join(
+  process.env.SystemRoot ?? 'C:\\Windows',
+  'System32',
+  'WindowsPowerShell',
+  'v1.0',
+  'powershell.exe',
+);
+
+const command = (file: string, args: readonly string[]): WorkerCommand => ({
+  platform: 'claude',
+  file,
+  args,
+  extraEnv: {},
+  verified: true,
+});
+
+/** A Node worker running `fixture` with `args`. */
+const node = (fixture: string, args: readonly string[]): WorkerCommand =>
+  command(process.execPath, [fixture, ...args]);
+
+/** Everything a stream writes, as text, once it ends. */
+function collect(stream: NodeJS.ReadableStream): () => string {
+  const chunks: Buffer[] = [];
+  stream.on('data', (chunk: Buffer) => chunks.push(chunk));
+  return () => Buffer.concat(chunks).toString('utf8');
+}
+
+let dir: string;
+let env: NodeJS.ProcessEnv;
+let running: WorkerProcess[];
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'job-spawn-'));
+  // Exactly what a worker gets, and so what the helper runs with (#212 review).
+  env = workerEnv('claude');
+  running = [];
+});
+
+afterEach(async () => {
+  await Promise.all(running.map((worker) => worker.killTree()));
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function start(cmd: WorkerCommand): WorkerProcess {
+  const worker = spawnInJob(cmd, { cwd: ROOT, env, secrets: [] });
+  running.push(worker);
+  return worker;
+}
+
+describe('job-spawn.ps1', () => {
+  it('stdio passes straight through', async () => {
+    const worker = start(node(FAKE_ACP, ['echo']));
+    const stdout = collect(worker.stdout);
+    const send = (message: object): void => {
+      worker.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
+    };
+    // Written while PowerShell is still starting and compiling the helper.
+    send({ id: 0, method: 'initialize', params: { protocolVersion: 1 } });
+    const expected: object[] = [{ jsonrpc: '2.0', id: 0, result: { protocolVersion: 1 } }];
+    for (let id = 1; id <= 4; id += 1) {
+      await sleep(750);
+      send({ id, method: 'echo', params: { n: id } });
+      expected.push({ jsonrpc: '2.0', id, result: { n: id } });
+    }
+    await sleep(500);
+    worker.stdin.end();
+
+    expect((await worker.exited).code).toBe(0);
+    // Zero bytes beyond the worker's answers: PowerShell wrote nothing to stdout.
+    expect(stdout()).toBe(expected.map((line) => `${JSON.stringify(line)}\n`).join(''));
+  });
+
+  it('argv round-trips', async () => {
+    const out = join(dir, 'dump.json');
+    const args = [
+      'plain',
+      'has space',
+      'a"quote',
+      '"',
+      'back\\slash',
+      'trailing\\',
+      'trailing space\\',
+      '\\\\server\\share\\',
+      'quote\\"after backslash',
+      '',
+      'tab\there',
+    ];
+    const worker = start(node(DUMP, [out, ...args]));
+
+    expect((await worker.exited).code).toBe(0);
+    expect((JSON.parse(readFileSync(out, 'utf8')) as { args: string[] }).args).toEqual(args);
+  });
+
+  it('environment passes exactly', async () => {
+    const out = join(dir, 'dump.json');
+    const worker = start(node(DUMP, [out]));
+
+    expect((await worker.exited).code).toBe(0);
+    const { envNames } = JSON.parse(readFileSync(out, 'utf8')) as { envNames: string[] };
+    // No PSModulePath or anything else PowerShell adds to its own environment.
+    expect([...envNames].sort()).toEqual(Object.keys(env).sort());
+  });
+
+  it('no stray handles', async () => {
+    interface Probe {
+      std: number[];
+      inheritable: { value: number; type: string }[];
+    }
+    const stray = (out: string): string[] => {
+      const probe = JSON.parse(readFileSync(out, 'utf8')) as Probe;
+      return probe.inheritable
+        .filter(({ value }) => !probe.std.includes(value))
+        .map(({ type }) => type)
+        .sort();
+    };
+    // Its own program: PowerShell makes inheritable handles of its own.
+    const probe = join(dir, 'inherited-handles.exe');
+    execFileSync(POWERSHELL, ['-NoProfile', '-NonInteractive', '-File', HANDLES, probe], {
+      env,
+      windowsHide: true,
+    });
+    const SIX: StdioOptions = ['pipe', 'pipe', 'pipe', 'pipe', 'pipe', 'pipe'];
+    /** The probe's stray handle types, started by `run` with three extra pipes. */
+    const withExtraPipes = async (name: string, run: (out: string) => Invocation) => {
+      const out = join(dir, name);
+      const { file, args, shell } = run(out);
+      const child = spawn(file, args, { cwd: ROOT, env, shell, windowsHide: true, stdio: SIX });
+      expect(await new Promise((resolve) => child.once('exit', resolve))).toBe(0);
+      return stray(out);
+    };
+
+    const plainOut = join(dir, 'plain.json');
+    const worker = start(command(probe, [plainOut]));
+    expect((await worker.exited).code).toBe(0);
+    const plain = stray(plainOut);
+    // What the .NET runtime marks inheritable itself: never a process, thread,
+    // job or section, which could only have come from the helper.
+    expect(plain.filter((type) => !['Event', 'File'].includes(type))).toEqual([]);
+
+    // The helper holds three more inheritable pipes, and none reaches the worker...
+    const helped = await withExtraPipes('helped.json', (out) =>
+      helperInvocation(command(probe, [out]), { cwd: ROOT, env }),
+    );
+    expect(helped).toEqual(plain);
+    // ...while the probe does see them, and more, when Node starts it directly.
+    const direct = await withExtraPipes('direct.json', (out) => ({
+      file: probe,
+      args: [out],
+      shell: false,
+    }));
+    expect(direct.length).toBeGreaterThanOrEqual(plain.length + 3);
+  });
+
+  it('a failed assignment fails closed', async () => {
+    const marker = join(dir, 'dump.json');
+    const helper = helperInvocation(node(DUMP, [marker]), { cwd: ROOT, env });
+    const spec = helper.args.at(-1) ?? '';
+    // The test-only switch: skip AssignProcessToJobObject and take its error path.
+    const child = spawn(helper.file, [...helper.args.slice(0, -1), '-FailAssignForTest', spec], {
+      cwd: ROOT,
+      env,
+      shell: helper.shell,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const stdout = collect(child.stdout);
+    const stderr = collect(child.stderr);
+    const code = await new Promise((resolve) => child.once('exit', resolve));
+
+    expect(code).toBe(HELPER_EXIT.assign);
+    expect(stderr()).toMatch(/^job-spawn: AssignProcessToJobObject failed/);
+    expect(stdout()).toBe('');
+    // The suspended worker was terminated before it ran a single line.
+    await sleep(1_000);
+    expect(existsSync(marker)).toBe(false);
+  });
+});
