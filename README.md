@@ -609,6 +609,19 @@ are made.
 
 ## Changelog
 
+### 0.29.17 (2026-12-11)
+
+- **Groundwork for headless workers: the gates before a start**
+  ([#175](https://github.com/nickmagruder/agent-bus/issues/175), Task 5a;
+  nothing starts a worker yet). `assertMcpServersClean` refuses any
+  `mcpServers` list that could leak a broker secret to a worker: the
+  worker's own bus token may sit only in the one `agent-bus` item's
+  `AGENT_BUS_TOKEN_<PLATFORM>` entry, next to a valid `AGENT_BUS_PORT`, and
+  no other secret may appear anywhere. `agentBusMcpServer` builds that item,
+  and `frameBrief` hands a task brief to a worker as untrusted data from
+  another agent. Worker profiles exist for Claude, Antigravity and Copilot,
+  all unverified, so none can run yet.
+
 ### 0.29.16 (2026-12-11)
 
 - **Groundwork for headless workers: tree teardown, tested**
