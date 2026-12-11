@@ -609,6 +609,16 @@ are made.
 
 ## Changelog
 
+### 0.29.13 (2026-12-10)
+
+- **Groundwork for headless workers: the JSON-RPC connection**
+  ([#175](https://github.com/nickmagruder/agent-bus/issues/175), Task 3b;
+  nothing starts a worker yet). `RpcConnection` in
+  `src/broker/workers/jsonrpc.ts` matches a worker's answers to requests
+  (schema-checked, with timeouts) and answers its requests without leaking
+  handler errors. Any protocol break, or the worker exiting, ends the run
+  and rejects every pending request. Tested against a fake ACP worker.
+
 ### 0.29.12 (2026-12-10)
 
 - **Groundwork for headless workers: JSON-RPC framing**

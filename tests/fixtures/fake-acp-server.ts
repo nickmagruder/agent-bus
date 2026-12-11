@@ -1,0 +1,105 @@
+/**
+ * A fake ACP worker for the JSON-RPC tests (#175). Run as
+ * `process.execPath tests/fixtures/fake-acp-server.ts <scenario> [logFile]`;
+ * every line it receives is appended to `logFile` before it answers. Later
+ * tasks add scenarios here.
+ */
+import { appendFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+import { RPC_LIMITS } from '../../src/broker/workers/jsonrpc.ts';
+
+type Message = { id?: string | number; method?: string; params?: unknown } & Record<
+  string,
+  unknown
+>;
+
+const [scenario, logFile] = process.argv.slice(2);
+
+const send = (message: object): void => {
+  process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
+};
+
+/** A valid JSON-RPC line of exactly `size` bytes, `\n` not counted. */
+const lineOfSize = (size: number): string => {
+  const head = '{"jsonrpc":"2.0","method":"';
+  return `${head}${'a'.repeat(size - head.length - 2)}"}`;
+};
+
+/** Requests this server sent to the client, by id: the client request to answer. */
+const relayed = new Map<string, Message>();
+
+/** `echo`: answers like a well-behaved worker, with a few test-only methods. */
+function echo(m: Message): void {
+  if (m.method === undefined) {
+    // The client's answer to a request this server sent: pass it back.
+    const asked = relayed.get(String(m.id));
+    if (asked) send({ id: asked.id, result: { answer: m } });
+    return;
+  }
+  if (m.id === undefined) return;
+  switch (m.method) {
+    case 'initialize':
+      return send({ id: m.id, result: { protocolVersion: 1 } });
+    case 'echo':
+      return send({ id: m.id, result: m.params });
+    case 'fail':
+      return send({
+        id: m.id,
+        error: { code: -32000, message: `boom ${'x'.repeat(500)}`, data: { leak: 'DATA-LEAK' } },
+      });
+    case 'notify-me':
+      send({ method: 'session/update', params: m.params });
+      return send({ id: m.id, result: null });
+    case 'ask':
+      relayed.set(`srv-${m.id}`, m);
+      return send({ id: `srv-${m.id}`, method: 'session/request_permission', params: m.params });
+    case 'slow':
+      setTimeout(() => send({ id: m.id, result: 'late' }), Number(m.params));
+      return;
+    default:
+      return send({ id: m.id, error: { code: -32601, message: 'Method not found' } });
+  }
+}
+
+/** Writes valid lines past `RPC_LIMITS.maxOutputBytes`, waiting for the pipe. */
+function flood(): void {
+  const line = `${lineOfSize(64 * 1024)}\n`;
+  let written = 0;
+  const more = (): void => {
+    while (written <= RPC_LIMITS.maxOutputBytes) {
+      written += line.length;
+      if (!process.stdout.write(line)) return void process.stdout.once('drain', more);
+    }
+  };
+  more();
+}
+
+function onMessage(m: Message): void {
+  switch (scenario) {
+    case 'echo':
+      return echo(m);
+    case 'garbage':
+      return void process.stdout.write('not json\n');
+    case 'long-line':
+      return void process.stdout.write(`${lineOfSize(RPC_LIMITS.maxLineBytes + 1)}\n`);
+    case 'flood':
+      return flood();
+    case 'stray-response':
+      return send({ id: 999, result: {} });
+    case 'exit-early':
+      return process.exit(3);
+    case 'big-line-ok':
+      return send({ id: m.id, result: { text: 'b'.repeat(5_000_000) } });
+    case 'silent':
+      return;
+    default:
+      throw new Error(`unknown scenario ${scenario}`);
+  }
+}
+
+// Writes to a closed stdin pipe end the process quietly.
+process.stdout.on('error', () => process.exit(0));
+createInterface({ input: process.stdin }).on('line', (line) => {
+  if (logFile) appendFileSync(logFile, `${line}\n`);
+  onMessage(JSON.parse(line) as Message);
+});

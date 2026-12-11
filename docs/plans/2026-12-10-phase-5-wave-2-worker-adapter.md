@@ -184,14 +184,14 @@ D-A to D-E accepted by the 2026-12-10 review (D-C with the stdio, env and handle
   - `RPC_LIMITS = { maxLineBytes: 8_000_000, maxOutputBytes: 100_000_000, maxErrorMessageChars: 200 } as const`
   - `class RpcFatalError extends Error { reason: 'malformed' | 'line_too_long' | 'output_too_large' | 'unknown_response' | 'closed' }`
   - `class RpcError extends Error { code: number }` (message truncated to `maxErrorMessageChars`; `data` dropped)
-  - `class RpcConnection { constructor(o: { input: Readable; output: Writable; onRequest: (method: string, params: unknown) => Promise<unknown>; onNotification: (method: string, params: unknown) => void; onFatal: (e: RpcFatalError) => void; limits?: Partial<typeof RPC_LIMITS> }); request<T>(method: string, params: unknown, schema: z.ZodType<T>, timeoutMs: number): Promise<T>; notify(method: string, params: unknown): void; close(): void }`. Lines are split on `\n` from raw bytes (no `readline`: it has no length cap); every message must be an object with `jsonrpc: '2.0'`; `onRequest` throwing `RpcError` answers with that error, anything else answers `-32603`; an unknown incoming method is the caller's to refuse (Task 5).
+  - `class RpcConnection { constructor(o: { input: Readable; output: Writable; onRequest: (method: string, params: unknown) => Promise<unknown>; onNotification: (method: string, params: unknown) => void; onFatal: (e: RpcFatalError) => void; limits?: Partial<RpcLimits> }); request<T>(method: string, params: unknown, schema: z.ZodType<T>, timeoutMs: number): Promise<T>; notify(method: string, params: unknown): void; close(): void }`. Lines are split on `\n` from raw bytes (no `readline`: it has no length cap); every message must be an object with `jsonrpc: '2.0'`; `onRequest` throwing `RpcError` answers with that error, anything else answers `-32603`; an unknown incoming method is the caller's to refuse (Task 5).
   - Fake server scenarios used here: `echo` (answers `initialize`), `garbage` (prints `not json`), `long-line` (one line of `maxLineBytes + 1`), `flood` (writes past `maxOutputBytes` in valid lines), `stray-response` (answers id 999), `silent` (never answers), `exit-early` (exits 3 before answering), `big-line-ok` (one valid line of 5 MB). Later tasks add scenarios to the same file.
 
-- [ ] **Step 1: Write the failing tests:** request/response round trip; error response rejects with `RpcError` whose message is ≤ 200 chars and carries no `data`; request timeout rejects and a late answer to it is then fatal (`unknown_response`); each fake scenario above ends in its `RpcFatalError` reason (`big-line-ok` succeeds); `close` and the child exiting reject every pending request with `reason: 'closed'`; a write after close never throws out of `notify`.
-- [ ] **Step 2: Run** `npx vitest run tests/broker/workers/jsonrpc.test.ts`; expected: FAIL.
-- [ ] **Step 3: Implement** `jsonrpc.ts` and the fixtures.
-- [ ] **Step 4: Run** the test file (PASS), then `npm run check` and `npm run guards` (green).
-- [ ] **Step 5: Commit** `Add a capped JSON-RPC stdio connection for workers`.
+- [x] **Step 1: Write the failing tests:** request/response round trip; error response rejects with `RpcError` whose message is ≤ 200 chars and carries no `data`; request timeout rejects and a late answer to it is then fatal (`unknown_response`); each fake scenario above ends in its `RpcFatalError` reason (`big-line-ok` succeeds); `close` and the child exiting reject every pending request with `reason: 'closed'`; a write after close never throws out of `notify`.
+- [x] **Step 2: Run** `npx vitest run tests/broker/workers/jsonrpc.test.ts`; expected: FAIL.
+- [x] **Step 3: Implement** `jsonrpc.ts` and the fixtures.
+- [x] **Step 4: Run** the test file (PASS), then `npm run check` and `npm run guards` (green).
+- [x] **Step 5: Commit** `Add a capped JSON-RPC stdio connection for workers`.
 
 ### Task 4: Job Object spawner and process-tree teardown
 
