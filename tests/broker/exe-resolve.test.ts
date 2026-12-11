@@ -13,7 +13,7 @@ import {
 let dir: string;
 
 beforeEach(() => {
-  dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'exe-resolve-')));
+  dir = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'exe-resolve-')));
 });
 
 afterEach(() => {
@@ -56,15 +56,20 @@ const okVersion = () => Promise.resolve(`${CLAUDE_ACP.minClaudeCli} (Claude Code
 describe('checkNativeExe', () => {
   it('accepts an absolute .exe in any case and returns its real path', () => {
     const exe = touch('bin', 'Tool.EXE');
-    expect(checkNativeExe(exe)).toBe(realpathSync(exe));
+    expect(checkNativeExe(exe)).toBe(realpathSync.native(exe));
     expect(checkNativeExe(touch('bin', 'tool.exe'))).toBe(
-      realpathSync(path.join(dir, 'bin', 'tool.exe')),
+      realpathSync.native(path.join(dir, 'bin', 'tool.exe')),
     );
   });
 
   it('rejects a relative path', () => {
     expect(() => checkNativeExe('claude.exe')).toThrow('not an absolute path');
     expect(() => checkNativeExe(path.join('bin', 'claude.exe'))).toThrow('not an absolute path');
+  });
+
+  it('rejects an alternate data stream or any other colon past the drive', () => {
+    expect(() => checkNativeExe(`${touch('evil.cmd')}:s.exe`)).toThrow('alternate data stream');
+    expect(() => checkNativeExe('C:\\bin\\a:b.exe')).toThrow('alternate data stream');
   });
 
   it('rejects UNC and device paths', () => {
@@ -159,6 +164,24 @@ describe('resolveWorkerCommand', () => {
       const onPath = touch('path', exeNames[platform]);
       const repoRoot = fakeAdapter();
       const nodeExe = touch('node', 'node.exe');
+      mkdirSync(path.join(dir, 'folder.exe'));
+      const cases: [string, RegExp][] = [
+        ['relative.exe', /is not usable: not an absolute path/],
+        [touch('shim', 'x.cmd'), /is not usable: refusing shim \.cmd/],
+        [path.join(dir, 'missing.exe'), /is not usable: does not exist/],
+        [path.join(dir, 'folder.exe'), /is not usable: not a file/],
+        ['\\\\server\\share\\x.exe', /is not usable: UNC or device path/],
+      ];
+      for (const [bad, reason] of cases) {
+        await expect(
+          resolveWorkerCommand(platform, {
+            env: { ...pathEnv(path.dirname(onPath)), [overrides[platform]]: bad },
+            repoRoot,
+            nodeExe,
+            claudeVersion: okVersion,
+          }),
+        ).rejects.toThrow(reason);
+      }
       for (const bad of ['relative.exe', touch('shim', 'x.cmd'), path.join(dir, 'missing.exe')]) {
         await expect(
           resolveWorkerCommand(platform, {
@@ -169,6 +192,32 @@ describe('resolveWorkerCommand', () => {
           }),
         ).rejects.toThrow(overrides[platform]);
       }
+    });
+
+    it(`${platform}: reads the override name in any case and never falls back`, async () => {
+      const onPath = touch('path', exeNames[platform]);
+      const mixed = overrides[platform].toLowerCase().replace(/^a/, 'A');
+      await expect(
+        resolveWorkerCommand(platform, {
+          env: { ...pathEnv(path.dirname(onPath)), [mixed]: 'relative.exe' },
+          repoRoot: fakeAdapter(),
+          nodeExe: touch('node', 'node.exe'),
+          claudeVersion: okVersion,
+        }),
+      ).rejects.toThrow(`${overrides[platform]} is not usable`);
+    });
+
+    it(`${platform}: refuses the override set twice with different values`, async () => {
+      const a = touch('a', exeNames[platform]);
+      const b = touch('b', exeNames[platform]);
+      await expect(
+        resolveWorkerCommand(platform, {
+          env: { [overrides[platform]]: a, [overrides[platform].toLowerCase()]: b },
+          repoRoot: fakeAdapter(),
+          nodeExe: touch('node', 'node.exe'),
+          claudeVersion: okVersion,
+        }),
+      ).rejects.toThrow(`${overrides[platform]} is set more than once`);
     });
 
     it(`${platform}: uses a valid override over PATH`, async () => {

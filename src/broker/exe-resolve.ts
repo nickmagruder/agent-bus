@@ -56,9 +56,15 @@ function checkExtension(file: string): void {
 export function checkNativeExe(file: string): string {
   if (/^[\\/]{2}/.test(file)) throw new Error(`UNC or device path: ${file}`);
   if (!path.isAbsolute(file)) throw new Error(`not an absolute path: ${file}`);
+  // A colon past `C:` names an NTFS alternate data stream (`evil.cmd:s.exe`).
+  if (file.indexOf(':', /^[A-Za-z]:/.test(file) ? 2 : 0) !== -1) {
+    throw new Error(`alternate data stream: ${file}`);
+  }
   checkExtension(file);
   if (!existsSync(file)) throw new Error(`does not exist: ${file}`);
-  const real = realpathSync(file);
+  // The native call expands 8.3 short names (`TOOL~1.EXE` for `tool.exex`)
+  // and shows a mapped network drive as a UNC path, which the JS one doesn't.
+  const real = realpathSync.native(file);
   if (/^[\\/]{2}/.test(real)) throw new Error(`UNC or device path: ${real}`);
   checkExtension(real);
   if (!statSync(real).isFile()) throw new Error(`not a file: ${file}`);
@@ -95,8 +101,15 @@ const PLATFORM_EXE: Record<WorkerPlatform, { variable: string; name: string; arg
 /** The platform's CLI: its override if set (never falling back), else `PATH`. */
 function findPlatformExe(platform: WorkerPlatform, env: NodeJS.ProcessEnv): string {
   const { variable, name } = PLATFORM_EXE[platform];
-  const override = env[variable];
-  if (override !== undefined && override !== '') {
+  // Windows environment names are case-insensitive; a copied env object isn't.
+  const values = new Set(
+    Object.entries(env)
+      .filter(([key, value]) => key.toLowerCase() === variable.toLowerCase() && value)
+      .map(([, value]) => value),
+  );
+  if (values.size > 1) throw new Error(`${variable} is set more than once, with different values`);
+  const [override] = values;
+  if (override !== undefined) {
     try {
       return checkNativeExe(override);
     } catch (error) {
