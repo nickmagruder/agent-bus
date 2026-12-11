@@ -276,6 +276,11 @@ describe('RpcError', () => {
     expect(e.code).toBe(-32000);
     expect(e.message).toHaveLength(RPC_LIMITS.maxErrorMessageChars);
   });
+
+  it('never cuts a surrogate pair in half', () => {
+    expect(new RpcError(1, `ab😀`, 3).message).toBe('ab');
+    expect(new RpcError(1, `ab😀`, 4).message).toBe('ab😀');
+  });
 });
 
 describe('RpcConnection with the fake ACP server', () => {
@@ -405,7 +410,7 @@ describe('RpcConnection with the fake ACP server', () => {
 });
 
 describe('RpcConnection on in-memory streams', () => {
-  function local() {
+  function local(callbacks: Partial<ConstructorParameters<typeof RpcConnection>[0]> = {}) {
     const input = new PassThrough();
     const output = new PassThrough();
     const fatals: RpcFatalError[] = [];
@@ -415,6 +420,7 @@ describe('RpcConnection on in-memory streams', () => {
       onRequest: () => Promise.resolve(null),
       onNotification: () => {},
       onFatal: (e) => fatals.push(e),
+      ...callbacks,
     });
     const reply = (message: object) => input.write(`${JSON.stringify(message)}\n`);
     return { conn, input, output, fatals, reply };
@@ -427,6 +433,7 @@ describe('RpcConnection on in-memory streams', () => {
     ['a request with a null id', { jsonrpc: '2.0', id: null, method: 'm' }],
     ['a message with a non-string method', { jsonrpc: '2.0', method: 7 }],
     ['a message with neither id nor method', { jsonrpc: '2.0' }],
+    ['a response with both result and error', { jsonrpc: '2.0', id: 1, result: 1, error: {} }],
   ])('treats %s as malformed', async (_name, message) => {
     const { conn, reply, fatals } = local();
     const pending = conn.request('m', {}, any, 5000);
@@ -455,6 +462,64 @@ describe('RpcConnection on in-memory streams', () => {
     const pending = conn.request('m', {}, any, 5000);
     output.destroy(new Error('EPIPE'));
     expect((await rejectionOf(pending)).reason).toBe('closed');
+    expect(fatals.map((e) => e.reason)).toEqual(['closed']);
+  });
+
+  it('a read error on the worker’s stdout ends the run as closed', async () => {
+    const { conn, input, fatals } = local();
+    const pending = conn.request('m', {}, any, 5000);
+    input.destroy(new Error('read failed'));
+    expect((await rejectionOf(pending)).reason).toBe('closed');
+    expect(fatals.map((e) => e.reason)).toEqual(['closed']);
+  });
+
+  it('a throwing callback ends the run instead of escaping the stream listener', async () => {
+    const { conn, reply, fatals } = local({
+      onNotification: () => {
+        throw new Error('handler bug');
+      },
+    });
+    const pending = conn.request('m', {}, any, 5000);
+    reply({ jsonrpc: '2.0', method: 'session/update', params: {} });
+    expect((await rejectionOf(pending)).reason).toBe('malformed');
+    expect(fatals.map((e) => e.reason)).toEqual(['malformed']);
+  });
+
+  it('a throwing onFatal is dropped once the run has ended', async () => {
+    const { conn, reply } = local({
+      onFatal: () => {
+        throw new Error('caller bug');
+      },
+    });
+    const pending = conn.request('m', {}, any, 5000);
+    reply({ jsonrpc: '2.0' });
+    expect((await rejectionOf(pending)).reason).toBe('malformed');
+  });
+
+  it('answers -32603 when a handler’s result can’t be serialised', async () => {
+    const { output, reply } = local({ onRequest: () => Promise.resolve({ n: 1n }) });
+    const answered = new Promise<string>((resolve) => output.once('data', (b) => resolve(`${b}`)));
+    reply({ jsonrpc: '2.0', id: 'w1', method: 'session/request_permission', params: {} });
+    expect(JSON.parse(await answered)).toEqual({
+      jsonrpc: '2.0',
+      id: 'w1',
+      error: { code: -32603, message: 'Internal error' },
+    });
+  });
+
+  it('rejects a request whose params can’t be serialised and keeps no pending entry', async () => {
+    const { conn, reply, fatals } = local();
+    await expect(conn.request('m', { n: 1n }, any, 5000)).rejects.toThrow(TypeError);
+    // Its id (1) is forgotten, so an answer to it is an unknown response.
+    reply({ jsonrpc: '2.0', id: 1, result: null });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(fatals.map((e) => e.reason)).toEqual(['unknown_response']);
+  });
+
+  it('fails a request at once when the worker’s stdin has already ended', async () => {
+    const { conn, output, fatals } = local();
+    output.end();
+    expect((await rejectionOf(conn.request('m', {}, any, 5000))).reason).toBe('closed');
     expect(fatals.map((e) => e.reason)).toEqual(['closed']);
   });
 });

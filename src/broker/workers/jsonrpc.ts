@@ -183,9 +183,12 @@ export type RpcConnectionOptions = {
   output: Writable;
   /** Answers a request from the worker; throw `RpcError` to answer with that error. */
   onRequest: (method: string, params: unknown) => Promise<unknown>;
-  /** Must not throw. */
+  /** A throw here ends the run as `malformed` rather than escaping the stream listener. */
   onNotification: (method: string, params: unknown) => void;
-  /** Called once, when the worker breaks the protocol or goes away (not after `close`). */
+  /**
+   * Called once, when the worker breaks the protocol or goes away (not after
+   * `close`). A throw here is dropped: the run has already ended.
+   */
   onFatal: (e: RpcFatalError) => void;
   limits?: Partial<RpcLimits>;
 };
@@ -244,7 +247,13 @@ export class RpcConnection {
         reject(new Error(`worker request ${method} timed out after ${timeoutMs} ms`));
       }, timeoutMs);
       this.pending.set(id, { schema, resolve: resolve as (v: unknown) => void, reject, timer });
-      this.send({ jsonrpc: '2.0', id, method, params });
+      try {
+        this.send({ jsonrpc: '2.0', id, method, params });
+      } catch (e) {
+        // Params that can't be serialised (a BigInt, a cycle): nothing was sent.
+        this.forget(id);
+        reject(e as Error);
+      }
     });
   }
 
@@ -259,7 +268,9 @@ export class RpcConnection {
   }
 
   private send(message: object): void {
-    if (this.ended || !this.options.output.writable) return;
+    if (this.ended) return;
+    // Stdin ended under us: fail now rather than let requests wait out their timeouts.
+    if (!this.options.output.writable) return this.fail(new RpcFatalError('closed'));
     this.options.output.write(`${JSON.stringify(message)}\n`);
   }
 
@@ -271,8 +282,9 @@ export class RpcConnection {
         this.dispatch(message);
       }
     } catch (e) {
-      if (!(e instanceof RpcFatalError)) throw e;
-      this.fail(e);
+      // Anything else came from a callback or a schema: end the run rather
+      // than throw out of the stream listener and take the broker down.
+      this.fail(e instanceof RpcFatalError ? e : new RpcFatalError('malformed'));
     }
   }
 
@@ -306,17 +318,16 @@ export class RpcConnection {
   private answer(id: RequestId, method: string, params: unknown): void {
     Promise.resolve()
       .then(() => this.options.onRequest(method, params))
-      .then(
-        (result) => this.send({ jsonrpc: '2.0', id, result: result ?? null }),
-        (e: unknown) => {
-          // Never pass a handler's own message to the worker: only an RpcError's.
-          const error =
-            e instanceof RpcError
-              ? { code: e.code, message: e.message }
-              : { code: -32603, message: 'Internal error' };
-          this.send({ jsonrpc: '2.0', id, error });
-        },
-      );
+      // A result that can't be serialised lands in the catch too.
+      .then((result) => this.send({ jsonrpc: '2.0', id, result: result ?? null }))
+      .catch((e: unknown) => {
+        // Never pass a handler's own message to the worker: only an RpcError's.
+        const error =
+          e instanceof RpcError
+            ? { code: e.code, message: e.message }
+            : { code: -32603, message: 'Internal error' };
+        this.send({ jsonrpc: '2.0', id, error });
+      });
   }
 
   private forget(id: number): void {
@@ -326,13 +337,20 @@ export class RpcConnection {
   }
 
   private fail(e: RpcFatalError): void {
-    if (this.end(e)) this.options.onFatal(e);
+    if (!this.end(e)) return;
+    try {
+      this.options.onFatal(e);
+    } catch {
+      // The run has ended and every request rejected; a caller bug must not crash the broker.
+    }
   }
 
   /** Rejects every pending request with `e`; false if already ended. */
   private end(e: RpcFatalError): boolean {
     if (this.ended) return false;
     this.ended = e;
+    // Stop reading: what the worker writes now is ignored, and teardown is the spawner's.
+    this.options.input.pause();
     for (const [id, entry] of this.pending) {
       this.forget(id);
       entry.reject(e);
