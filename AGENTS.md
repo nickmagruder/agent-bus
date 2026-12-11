@@ -127,6 +127,8 @@ into tracked files.
 - `src/shared/session-key.ts`: per-session secret keys (mint, hash, constant-time match; #65)
 - `src/broker/task-store.ts`: Phase 3 tasks and task messages (compare-and-swap moves, audited; #57)
 - `src/broker/budget.ts`: each platform's quota left (#70): readings in `platform_budget`, the tightest window, stale marks, the one-line summary
+- `src/broker/exe-resolve.ts`: worker CLI resolver (#175): `AGENT_BUS_<PLATFORM>_EXE` or `PATH`, native `.exe` only (no shims, UNC or relative paths, no fallback from a bad override); Claude runs the pinned adapter (`CLAUDE_ACP`) with `CLAUDE_CODE_EXECUTABLE`; `agy`/`copilot` resolve as unverified
+- `workers/claude-acp/`: its own npm project pinning `@agentclientprotocol/claude-agent-acp` 0.117.0 (and `@anthropic-ai/sdk` 1.19.0 by `overrides`), installed by `npm run workers:install`; `socket-scores.json` records each installed package's Socket scores and the floor's exceptions, checked by `tests/broker/claude-acp-pin.test.ts`
 - `src/broker/codex-limits.ts`: reads Codex's rate limits from the Codex app's `codex app-server` (JSON-RPC, zod)
 - `src/broker/agy-limits.ts`: reads Antigravity's quota from `agy usage --json` (no shell, stripped env, zod; #180)
 - `src/broker/copilot-billing.ts`: reads Copilot's AI-credit usage from GitHub's billing API (opt-in token with Plan: read; #121)
