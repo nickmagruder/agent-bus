@@ -5,7 +5,10 @@
  * a normal and a detached great-grandchild. That is the nested-libuv-job
  * shape of adapter → `claude.exe` → MCP server, plus detached processes no
  * libuv job holds. Once every PID is known the worker writes them to
- * `outFile` as JSON, then waits forever, or exits with `exit`.
+ * `outFile` as JSON, then waits forever, or with `exit` exits once its
+ * stdin ends (so the test checks the tree before the worker goes). The
+ * `sleep` and `child` roles exit by themselves after two minutes, so a
+ * failed run can't leave them running for long.
  */
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -31,19 +34,26 @@ function publish(file: string, value: object): void {
   renameSync(`${file}.tmp`, file);
 }
 
+const BACKSTOP_MS = 120_000;
+
 const forever = (): void => {
   setInterval(() => undefined, 60_000);
 };
 
+/** Waits like `forever`, but exits after `BACKSTOP_MS` whatever happens. */
+const untilBackstop = (): void => {
+  setTimeout(() => process.exit(0), BACKSTOP_MS);
+};
+
 if (role === 'sleep') {
-  forever();
+  untilBackstop();
 } else if (role === 'child' && outFile !== undefined) {
   publish(outFile, {
     child: process.pid,
     greatGrandchild: start('sleep', false),
     detachedGreatGrandchild: start('sleep', true),
   });
-  forever();
+  untilBackstop();
 } else if (role === 'worker' && outFile !== undefined) {
   const detachedGrandchild = start('sleep', true);
   const childFile = `${outFile}.child`;
@@ -53,8 +63,11 @@ if (role === 'sleep') {
     clearInterval(poll);
     const child = JSON.parse(readFileSync(childFile, 'utf8')) as Record<string, number>;
     publish(outFile, { worker: process.pid, detachedGrandchild, ...child });
-    if (mode === 'exit') process.exit(0);
-    forever();
+    if (mode === 'exit') {
+      process.stdin.on('end', () => process.exit(0)).resume();
+    } else {
+      forever();
+    }
   }, 50);
 } else {
   process.exit(2);

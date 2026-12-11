@@ -238,7 +238,7 @@ D-A to D-E accepted by the 2026-12-10 review (D-C with the stdio, env and handle
 - [x] **Step 4: Implement** `spawn.ts` and `job-spawn.ps1`.
 - [x] **Step 5: Run** both (PASS), then `npm run check` and `npm run guards` (green).
 - [x] **Step 6: Error-5 check:** a local loop (scratch script, not committed) starts and tears down 50 workers back to back; record the count of exit 73 and the helper's start-up time (median) in the `docs/phase-5.md` S2.2 bullet. More than 0 failures: record the Win32 error and stop for Nick before Task 5.
-- [x] **Step 7: Commit** `Start workers suspended in a kill-on-close Job Object`.
+- [x] **Step 7: Commit** `Start workers suspended in a kill-on-close Job Object` (landed as #212–#214).
 
 ### Task 5: `AcpWorkerAdapter` (generic read-only ACP client)
 

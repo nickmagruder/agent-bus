@@ -55,7 +55,6 @@ const TREE_ROLES = [
   'greatGrandchild',
   'worker',
 ];
-const DETACHED_ROLES = ['detachedGrandchild', 'detachedGreatGrandchild'];
 
 /** Whether `pid` still runs: `process.kill(pid, 0)` throws `ESRCH` once it's gone. */
 function alive(pid: number): boolean {
@@ -68,12 +67,19 @@ function alive(pid: number): boolean {
   }
 }
 
-/** The roles in `pids` still running after up to `withinMs`. */
+/**
+ * The roles in `pids` still running after up to `withinMs`. Their PIDs go to
+ * `leftRunning`, so `afterEach` ends them once the failed test is reported.
+ */
 async function survivors(pids: Record<string, number>, withinMs: number): Promise<string[]> {
   const deadline = Date.now() + withinMs;
   for (;;) {
-    const left = Object.keys(pids).filter((role) => alive(pids[role] ?? 0));
-    if (left.length === 0 || Date.now() > deadline) return left.sort();
+    // -1 never names a process, so a missing role can't look alive.
+    const left = Object.keys(pids).filter((role) => alive(pids[role] ?? -1));
+    if (left.length === 0 || Date.now() > deadline) {
+      leftRunning.push(...left.map((role) => pids[role] ?? -1));
+      return left.sort();
+    }
     await sleep(100);
   }
 }
@@ -88,20 +94,21 @@ function collect(stream: NodeJS.ReadableStream): () => string {
 let dir: string;
 let env: NodeJS.ProcessEnv;
 let running: WorkerProcess[];
-/** Every tree-child PID, killed after the test if a failure left it running. */
-let treePids: number[];
+/** The tree-child PIDs a failed check just reported running, killed after the test. */
+let leftRunning: number[];
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'job-spawn-'));
   // Exactly what a worker gets, and so what the helper runs with (#212 review).
   env = workerEnv('claude');
   running = [];
-  treePids = [];
+  leftRunning = [];
 });
 
 afterEach(async () => {
   await Promise.all(running.map((worker) => worker.killTree()));
-  for (const pid of treePids.filter(alive)) process.kill(pid);
+  // Only PIDs seen alive moments ago: a PID that died earlier may be reused already.
+  for (const pid of leftRunning.filter(alive)) process.kill(pid);
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -225,12 +232,10 @@ describe('job-spawn.ps1', () => {
       await sleep(50);
     }
     const pids = JSON.parse(readFileSync(out, 'utf8')) as Record<string, number>;
-    treePids.push(...Object.values(pids));
     expect(Object.keys(pids).sort()).toEqual(TREE_ROLES);
-    // The tree is complete before anything is torn down. An exiting worker takes its
-    // libuv job (child, great-grandchild) with it, so only the detached ones are checked.
-    const roles = mode === 'wait' ? TREE_ROLES : DETACHED_ROLES;
-    expect(roles.filter((role) => !alive(pids[role] ?? 0))).toEqual([]);
+    // The tree is complete before anything is torn down (an `exit` worker waits for
+    // its stdin to end, so nothing has gone yet).
+    expect(TREE_ROLES.filter((role) => !alive(pids[role] ?? -1))).toEqual([]);
     return { worker, pids };
   }
 
@@ -245,6 +250,7 @@ describe('job-spawn.ps1', () => {
 
   it('orphans die when the worker exits', async () => {
     const { worker, pids } = await startTree('exit');
+    worker.stdin.end();
 
     expect((await worker.exited).code).toBe(0);
     // The detached processes outlive the worker but not the job, closed with the helper.
