@@ -250,10 +250,9 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
     let cwd: string;
     try {
       cwd = realpathSync(o.cwd);
+      if (!statSync(cwd).isDirectory()) throw new Error('not a folder');
     } catch {
-      throw new WorkerFailure('refused', 'worker cwd is not an existing folder');
-    }
-    if (!statSync(cwd).isDirectory()) {
+      // A missing path, a file, or one that vanished between the two calls.
       throw new WorkerFailure('refused', 'worker cwd is not an existing folder');
     }
     try {
@@ -285,8 +284,9 @@ export async function createWorkerAdapter(
   platform: WorkerPlatform,
   deps: { spawn: SpawnWorker; resolve?: typeof resolveWorkerCommand; from?: NodeJS.ProcessEnv },
 ): Promise<CliWorkerAdapter> {
-  const profile = PROFILES[platform];
-  if (!profile.verified) throw new UnverifiedPlatformError(platform);
+  // An unknown name (`codex`, `__proto__`) has no profile, so it's refused too.
+  const profile = Object.hasOwn(PROFILES, platform) ? PROFILES[platform] : undefined;
+  if (profile?.verified !== true) throw new UnverifiedPlatformError(platform);
   const resolve = deps.resolve ?? resolveWorkerCommand;
   const command = await resolve(platform, deps.from === undefined ? {} : { env: deps.from });
   if (!command.verified || command.platform !== platform) {

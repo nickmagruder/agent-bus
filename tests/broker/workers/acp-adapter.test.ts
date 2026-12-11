@@ -369,6 +369,9 @@ const SEEDED: Record<string, string> = {
   AGENT_BUS_COPILOT_BILLING_TOKEN: 'github_pat_fake-billing-token',
 };
 const ALL_SECRETS = Object.values(SEEDED);
+/** Building the adapter: `new`, a subclass or `Reflect.construct`. */
+const BUILDS_ADAPTER =
+  /new\s+AcpWorkerAdapter\b|extends\s+AcpWorkerAdapter\b|Reflect\s*\.\s*construct\s*\(\s*AcpWorkerAdapter\b/g;
 const COMMAND: WorkerCommand = {
   platform: 'claude',
   file: process.execPath,
@@ -538,13 +541,22 @@ describe('createWorkerAdapter', () => {
     },
   );
 
+  it.each(['codex', '__proto__', 'toString'])('refuses an unknown platform %s', async (name) => {
+    const resolve = vi.fn();
+    const spawn = vi.fn<SpawnWorker>();
+    const platform = name as (typeof WORKER_PLATFORMS)[number];
+    await expect(createWorkerAdapter(platform, { spawn, resolve })).rejects.toBeInstanceOf(
+      UnverifiedPlatformError,
+    );
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
   it('src/ has no new AcpWorkerAdapter outside createWorkerAdapter', () => {
     const src = fileURLToPath(new URL('../../../src/', import.meta.url));
     const found: string[] = [];
     for (const file of readdirSync(src, { recursive: true, encoding: 'utf8' })) {
       if (!file.endsWith('.ts')) continue;
-      const count =
-        readFileSync(path.join(src, file), 'utf8').match(/new\s+AcpWorkerAdapter\b/g)?.length ?? 0;
+      const count = readFileSync(path.join(src, file), 'utf8').match(BUILDS_ADAPTER)?.length ?? 0;
       found.push(...Array<string>(count).fill(file.replaceAll('\\', '/')));
     }
     expect(found).toEqual(['broker/workers/acp-adapter.ts']);
