@@ -168,7 +168,7 @@ D-A to D-E accepted by the 2026-12-10 review (D-C with the stdio, env and handle
 
 **Split into PRs** (the whole task is about 750 lines):
 
-- **3a, framing (~300):** in `jsonrpc.ts`, only `RPC_LIMITS`, `RpcFatalError` and the byte-level reader. The reader splits lines on `\n` with both caps and checks each message (an object with `jsonrpc: '2.0'`, else `malformed`). It has pure unit tests on byte chunks: a line split across chunks, `\r\n`, exactly `maxLineBytes` passing and one byte more giving `line_too_long`, total output over the cap giving `output_too_large`, non-JSON and non-object lines giving `malformed`, and a 5 MB line passing. There's no fake server yet.
+- **3a, framing (~300; done, `feat/175-rpc-framing`):** in `jsonrpc.ts`, only `RPC_LIMITS`, `RpcFatalError` and the byte-level reader. The reader splits lines on `\n` with both caps and checks each message (an object with `jsonrpc: '2.0'`, else `malformed`). It has pure unit tests on byte chunks: a line split across chunks, `\r\n`, exactly `maxLineBytes` passing and one byte more giving `line_too_long`, total output over the cap giving `output_too_large`, non-JSON and non-object lines giving `malformed`, and a 5 MB line passing. There's no fake server yet.
 - **3b, connection (~450, one PR):** `RpcConnection` and `RpcError` on top of the 3a reader, `tests/fixtures/fake-acp-server.ts` with its eight scenarios, and the rest of Step 1's tests.
 
 **Files:**

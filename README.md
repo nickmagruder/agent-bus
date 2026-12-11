@@ -609,6 +609,16 @@ are made.
 
 ## Changelog
 
+### 0.29.12 (2026-12-10)
+
+- **Groundwork for headless workers: JSON-RPC framing**
+  ([#175](https://github.com/nickmagruder/agent-bus/issues/175), Task 3a of
+  the Wave 2 plan; nothing starts a worker yet). `src/broker/workers/jsonrpc.ts`
+  reads a worker's stdout from raw bytes, one JSON-RPC message per line, and
+  fails closed: a line that isn't a JSON object with `jsonrpc: "2.0"`, a line
+  over 8 MB, or more than 100 MB of output in all ends the run with an
+  `RpcFatalError` naming the reason, never the worker's output.
+
 ### 0.29.11 (2026-12-10)
 
 - **Groundwork for headless workers: a stripped environment and an
