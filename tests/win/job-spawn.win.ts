@@ -160,9 +160,9 @@ describe('job-spawn.ps1', () => {
     const worker = start(command(probe, [plainOut]));
     expect((await worker.exited).code).toBe(0);
     const plain = stray(plainOut);
-    // What the .NET runtime marks inheritable itself: never a process, thread,
-    // job or section, which could only have come from the helper.
-    expect(plain.filter((type) => !['Event', 'File'].includes(type))).toEqual([]);
+    // Only what the .NET runtime marks inheritable itself (measured): never a
+    // process, thread, job or section, nor a pipe of the helper's.
+    expect(plain).toEqual(['Event', 'File']);
 
     // The helper holds three more inheritable pipes, and none reaches the worker...
     const helped = await withExtraPipes('helped.json', (out) =>
@@ -178,12 +178,11 @@ describe('job-spawn.ps1', () => {
     expect(direct.length).toBeGreaterThanOrEqual(plain.length + 3);
   });
 
-  it('a failed assignment fails closed', async () => {
-    const marker = join(dir, 'dump.json');
-    const helper = helperInvocation(node(DUMP, [marker]), { cwd: ROOT, env });
+  /** Runs the helper by hand with `args` in place of its spec argument. */
+  async function runHelper(cmd: WorkerCommand, args: (spec: string) => string[]) {
+    const helper = helperInvocation(cmd, { cwd: ROOT, env });
     const spec = helper.args.at(-1) ?? '';
-    // The test-only switch: skip AssignProcessToJobObject and take its error path.
-    const child = spawn(helper.file, [...helper.args.slice(0, -1), '-FailAssignForTest', spec], {
+    const child = spawn(helper.file, [...helper.args.slice(0, -1), ...args(spec)], {
       cwd: ROOT,
       env,
       shell: helper.shell,
@@ -193,12 +192,35 @@ describe('job-spawn.ps1', () => {
     const stdout = collect(child.stdout);
     const stderr = collect(child.stderr);
     const code = await new Promise((resolve) => child.once('exit', resolve));
+    return { code, stdout: stdout(), stderr: stderr() };
+  }
 
-    expect(code).toBe(HELPER_EXIT.assign);
-    expect(stderr()).toMatch(/^job-spawn: AssignProcessToJobObject failed/);
-    expect(stdout()).toBe('');
+  it('a failed assignment fails closed', async () => {
+    const marker = join(dir, 'dump.json');
+    // The test-only switch: skip AssignProcessToJobObject and take its error path.
+    const run = await runHelper(node(DUMP, [marker]), (spec) => ['-FailAssignForTest', spec]);
+
+    expect(run.code).toBe(HELPER_EXIT.assign);
+    expect(run.stderr).toMatch(/^job-spawn: AssignProcessToJobObject failed/);
+    expect(run.stdout).toBe('');
     // The suspended worker was terminated before it ran a single line.
     await sleep(1_000);
     expect(existsSync(marker)).toBe(false);
+  });
+
+  it('a spec that does not decode exits 71', async () => {
+    const run = await runHelper(node(DUMP, [join(dir, 'dump.json')]), () => ['not-base64!']);
+
+    expect(run.code).toBe(HELPER_EXIT.jobSetup);
+    expect(run.stderr).toMatch(/^job-spawn: spec failed/);
+    expect(run.stdout).toBe('');
+  });
+
+  it('a worker that cannot start exits 72', async () => {
+    const run = await runHelper(command(join(dir, 'missing.exe'), []), (spec) => [spec]);
+
+    expect(run.code).toBe(HELPER_EXIT.createProcess);
+    expect(run.stderr).toMatch(/^job-spawn: CreateProcess failed 2\b/);
+    expect(run.stdout).toBe('');
   });
 });

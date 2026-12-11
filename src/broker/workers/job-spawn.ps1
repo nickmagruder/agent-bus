@@ -47,6 +47,8 @@ namespace AgentBus {
     public readonly int Code;
     public readonly string Step;
     public readonly int Win32Error;
+    /** A second `job-spawn:` line, when cleaning up after the failure failed too. */
+    public string Also;
 
     public HelperFailure(int code, string step, int win32Error) : base(step) {
       Code = code;
@@ -303,19 +305,28 @@ namespace AgentBus {
           HelperFailure failure = failAssign
             ? new HelperFailure(AssignFailed, "AssignProcessToJobObject", 0)
             : Fail(AssignFailed, "AssignProcessToJobObject");
-          TerminateProcess(worker.hProcess, (uint)AssignFailed);
+          if (!TerminateProcess(worker.hProcess, (uint)AssignFailed)) {
+            failure.Also = "TerminateProcess failed " + Marshal.GetLastWin32Error();
+          }
           WaitForSingleObject(worker.hProcess, 5000);
+          CloseHandle(worker.hThread);
+          CloseHandle(worker.hProcess);
           throw failure;
         }
         if (ResumeThread(worker.hThread) == 0xFFFFFFFF) {
           HelperFailure failure = Fail(ResumeFailed, "ResumeThread");
-          TerminateJobObject(job, (uint)ResumeFailed);
+          if (!TerminateJobObject(job, (uint)ResumeFailed)) {
+            failure.Also = "TerminateJobObject failed " + Marshal.GetLastWin32Error();
+          }
+          CloseHandle(worker.hThread);
+          CloseHandle(worker.hProcess);
           throw failure;
         }
         CloseHandle(worker.hThread);
         WaitForSingleObject(worker.hProcess, INFINITE);
         uint code;
         if (!GetExitCodeProcess(worker.hProcess, out code)) code = 1;
+        CloseHandle(worker.hProcess);
         // The job handle stays open until this process exits: closing it then
         // kills whatever the worker left behind.
         return unchecked((int)code);
@@ -345,13 +356,21 @@ try {
     [Console]::Error.WriteLine('job-spawn: spec failed 0')
     [Environment]::Exit(71)
   }
-  Add-Type -TypeDefinition $source -Language CSharp
+  try {
+    Add-Type -TypeDefinition $source -Language CSharp
+  } catch {
+    # The helper's types never loaded, so the catch below can't name them.
+    [Console]::Error.WriteLine('job-spawn: Add-Type failed 0')
+    [Environment]::Exit(71)
+  }
   $code = [AgentBus.JobSpawn]::Run($file, [string[]]$workerArgs, $cwd, [string[]]$envNames, $FailAssignForTest.IsPresent)
 } catch {
   $failure = $_.Exception
-  while ($null -ne $failure -and -not ($failure -is [AgentBus.HelperFailure])) { $failure = $failure.InnerException }
+  # Matched by name, which needs no loaded type.
+  while ($null -ne $failure -and $failure.GetType().FullName -ne 'AgentBus.HelperFailure') { $failure = $failure.InnerException }
   if ($null -ne $failure) {
     [Console]::Error.WriteLine("job-spawn: $($failure.Step) failed $($failure.Win32Error)")
+    if ($null -ne $failure.Also) { [Console]::Error.WriteLine("job-spawn: $($failure.Also)") }
     $code = $failure.Code
   } else {
     [Console]::Error.WriteLine("job-spawn: setup failed $($_.Exception.GetType().Name)")
