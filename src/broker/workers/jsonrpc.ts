@@ -1,9 +1,12 @@
 /**
  * JSON-RPC 2.0 framing for a worker's stdio (Phase 5 Wave 2, #175). A
  * worker's stdout is untrusted, so it is read from raw bytes with hard caps
- * and fails closed (D-E): one bad line ends the run. `RpcConnection` (Task
- * 3b) sits on top of `RpcLineReader`.
+ * and fails closed (D-E): one bad line ends the run. `RpcConnection` sits on
+ * top of `RpcLineReader`.
  */
+
+import type { Readable, Writable } from 'node:stream';
+import type { ZodType } from 'zod';
 
 /** Caps on what a worker may send. */
 export const RPC_LIMITS = {
@@ -114,7 +117,7 @@ export class RpcLineReader {
 }
 
 /** A cap that is missing takes the default; one that isn't a positive integer is refused. */
-function checkLimit(name: 'maxLineBytes' | 'maxOutputBytes', value: number | undefined): number {
+function checkLimit(name: keyof RpcLimits, value: number | undefined): number {
   if (value === undefined) return RPC_LIMITS[name];
   // NaN or a negative cap would turn every `>` check off.
   if (!Number.isSafeInteger(value) || value < 1) throw new RangeError(`bad ${name}: ${value}`);
@@ -150,4 +153,204 @@ function isRpcMessage(value: unknown): value is RpcMessage {
     !Array.isArray(value) &&
     (value as Record<string, unknown>).jsonrpc === '2.0'
   );
+}
+
+/**
+ * A JSON-RPC error response, or the error a request handler answers with.
+ * The message is cut to `maxErrorMessageChars`; `data` is never kept.
+ */
+export class RpcError extends Error {
+  readonly code: number;
+
+  constructor(code: number, message: string, maxChars: number = RPC_LIMITS.maxErrorMessageChars) {
+    super(cut(message, maxChars));
+    this.name = 'RpcError';
+    this.code = code;
+  }
+}
+
+/** Cuts to `max` UTF-16 units without leaving half a surrogate pair. */
+function cut(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const head = text.slice(0, max);
+  return /[\uD800-\uDBFF]$/.test(head) ? head.slice(0, -1) : head;
+}
+
+export type RpcConnectionOptions = {
+  /** The worker's stdout. */
+  input: Readable;
+  /** The worker's stdin. */
+  output: Writable;
+  /** Answers a request from the worker; throw `RpcError` to answer with that error. */
+  onRequest: (method: string, params: unknown) => Promise<unknown>;
+  /** Must not throw. */
+  onNotification: (method: string, params: unknown) => void;
+  /** Called once, when the worker breaks the protocol or goes away (not after `close`). */
+  onFatal: (e: RpcFatalError) => void;
+  limits?: Partial<RpcLimits>;
+};
+
+type Pending = {
+  schema: ZodType<unknown>;
+  resolve: (value: unknown) => void;
+  reject: (e: Error) => void;
+  timer: NodeJS.Timeout;
+};
+
+type RequestId = string | number;
+
+/**
+ * JSON-RPC 2.0 over a worker's stdio. Anything the worker sends that breaks
+ * the protocol (D-E) ends the connection: every pending request rejects with
+ * the `RpcFatalError`, `onFatal` hears it once, and later requests reject at
+ * once. An unknown incoming method is `onRequest`'s to refuse.
+ */
+export class RpcConnection {
+  private readonly options: RpcConnectionOptions;
+  private readonly reader: RpcLineReader;
+  private readonly maxErrorMessageChars: number;
+  private readonly pending = new Map<number, Pending>();
+  private nextId = 1;
+  /** Set once the connection has ended, by `close` or a fatal error. */
+  private ended: RpcFatalError | undefined;
+
+  constructor(options: RpcConnectionOptions) {
+    this.options = options;
+    this.reader = new RpcLineReader(options.limits);
+    this.maxErrorMessageChars = checkLimit(
+      'maxErrorMessageChars',
+      options.limits?.maxErrorMessageChars,
+    );
+    const closed = () => this.fail(new RpcFatalError('closed'));
+    options.input.on('data', (chunk: Buffer) => this.receive(chunk));
+    options.input.on('end', closed);
+    options.input.on('close', closed);
+    options.input.on('error', closed);
+    // Stays attached: a write to a dead worker (EPIPE) must never throw.
+    options.output.on('error', closed);
+  }
+
+  /** Sends a request; its result must pass `schema`, or the connection fails closed. */
+  request<T>(method: string, params: unknown, schema: ZodType<T>, timeoutMs: number): Promise<T> {
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+      throw new RangeError(`bad timeoutMs: ${timeoutMs}`);
+    }
+    if (this.ended) return Promise.reject(this.ended);
+    const id = this.nextId++;
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        // A late answer to this id is then an unknown response, so fatal.
+        this.pending.delete(id);
+        reject(new Error(`worker request ${method} timed out after ${timeoutMs} ms`));
+      }, timeoutMs);
+      this.pending.set(id, { schema, resolve: resolve as (v: unknown) => void, reject, timer });
+      this.send({ jsonrpc: '2.0', id, method, params });
+    });
+  }
+
+  /** Sends a notification; does nothing once the connection has ended. */
+  notify(method: string, params: unknown): void {
+    this.send({ jsonrpc: '2.0', method, params });
+  }
+
+  /** Ends the connection: pending requests reject with `closed`; `onFatal` isn't called. */
+  close(): void {
+    if (this.end(new RpcFatalError('closed'))) this.options.output.end();
+  }
+
+  private send(message: object): void {
+    if (this.ended || !this.options.output.writable) return;
+    this.options.output.write(`${JSON.stringify(message)}\n`);
+  }
+
+  private receive(chunk: Buffer): void {
+    if (this.ended) return;
+    try {
+      for (const message of this.reader.push(chunk)) {
+        if (this.ended) return;
+        this.dispatch(message);
+      }
+    } catch (e) {
+      if (!(e instanceof RpcFatalError)) throw e;
+      this.fail(e);
+    }
+  }
+
+  private dispatch(m: RpcMessage): void {
+    if (typeof m.method === 'string') {
+      if (!('id' in m)) return this.options.onNotification(m.method, m.params);
+      if (!isRequestId(m.id)) throw new RpcFatalError('malformed');
+      return this.answer(m.id, m.method, m.params);
+    }
+    if ('method' in m || !('id' in m)) throw new RpcFatalError('malformed');
+    this.settle(m);
+  }
+
+  private settle(m: RpcMessage): void {
+    const hasResult = 'result' in m;
+    if (hasResult === 'error' in m) throw new RpcFatalError('malformed');
+    const error = hasResult ? undefined : parseError(m.error, this.maxErrorMessageChars);
+    const entry = typeof m.id === 'number' ? this.pending.get(m.id) : undefined;
+    if (!entry) throw new RpcFatalError('unknown_response');
+    if (hasResult) {
+      const parsed = entry.schema.safeParse(m.result);
+      if (!parsed.success) throw new RpcFatalError('malformed');
+      this.forget(m.id as number);
+      entry.resolve(parsed.data);
+      return;
+    }
+    this.forget(m.id as number);
+    entry.reject(error as RpcError);
+  }
+
+  private answer(id: RequestId, method: string, params: unknown): void {
+    Promise.resolve()
+      .then(() => this.options.onRequest(method, params))
+      .then(
+        (result) => this.send({ jsonrpc: '2.0', id, result: result ?? null }),
+        (e: unknown) => {
+          // Never pass a handler's own message to the worker: only an RpcError's.
+          const error =
+            e instanceof RpcError
+              ? { code: e.code, message: e.message }
+              : { code: -32603, message: 'Internal error' };
+          this.send({ jsonrpc: '2.0', id, error });
+        },
+      );
+  }
+
+  private forget(id: number): void {
+    const entry = this.pending.get(id);
+    if (entry) clearTimeout(entry.timer);
+    this.pending.delete(id);
+  }
+
+  private fail(e: RpcFatalError): void {
+    if (this.end(e)) this.options.onFatal(e);
+  }
+
+  /** Rejects every pending request with `e`; false if already ended. */
+  private end(e: RpcFatalError): boolean {
+    if (this.ended) return false;
+    this.ended = e;
+    for (const [id, entry] of this.pending) {
+      this.forget(id);
+      entry.reject(e);
+    }
+    return true;
+  }
+}
+
+function isRequestId(id: unknown): id is RequestId {
+  return typeof id === 'string' || (typeof id === 'number' && Number.isFinite(id));
+}
+
+/** An error response's `error`: a numeric code and a string message, or malformed. */
+function parseError(error: unknown, maxChars: number): RpcError {
+  if (typeof error !== 'object' || error === null) throw new RpcFatalError('malformed');
+  const { code, message } = error as Record<string, unknown>;
+  if (!Number.isInteger(code) || typeof message !== 'string') {
+    throw new RpcFatalError('malformed');
+  }
+  return new RpcError(code as number, message, maxChars);
 }
