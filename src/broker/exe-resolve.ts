@@ -98,13 +98,13 @@ const PLATFORM_EXE: Record<WorkerPlatform, { variable: string; name: string; arg
   copilot: { variable: 'AGENT_BUS_COPILOT_EXE', name: 'copilot.exe', args: ['--acp'] },
 };
 
-/** The platform's CLI: its override if set (never falling back), else `PATH`. */
+/** The platform's CLI: its override if set, even to "" (never falling back), else `PATH`. */
 function findPlatformExe(platform: WorkerPlatform, env: NodeJS.ProcessEnv): string {
   const { variable, name } = PLATFORM_EXE[platform];
   // Windows environment names are case-insensitive; a copied env object isn't.
   const values = new Set(
     Object.entries(env)
-      .filter(([key, value]) => key.toLowerCase() === variable.toLowerCase() && value)
+      .filter(([key, value]) => key.toLowerCase() === variable.toLowerCase() && value !== undefined)
       .map(([, value]) => value),
   );
   if (values.size > 1) throw new Error(`${variable} is set more than once, with different values`);

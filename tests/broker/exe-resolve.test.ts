@@ -93,6 +93,14 @@ describe('checkNativeExe', () => {
     });
   }
 
+  // Windows drops a trailing dot or space when it opens a path, so these
+  // would open the .cmd or reach a file the extension check never saw.
+  for (const ext of ['.cmd.', '.cmd ', '.exe.', '.exe ']) {
+    it(`refuses a name ending "${ext}"`, () => {
+      expect(() => checkNativeExe(path.join(dir, `claude${ext}`))).toThrow('not an .exe');
+    });
+  }
+
   for (const ext of ['.com', '.js', '.vbs', '']) {
     it(`refuses a file ending "${ext}"`, () => {
       expect(() => checkNativeExe(touch(`claude${ext}`))).toThrow('not an .exe');
@@ -231,6 +239,18 @@ describe('resolveWorkerCommand', () => {
       });
       const used = platform === 'claude' ? command.extraEnv.CLAUDE_CODE_EXECUTABLE : command.file;
       expect(used).toBe(override);
+    });
+
+    it(`${platform}: refuses an override set to an empty string`, async () => {
+      const onPath = touch('path', exeNames[platform]);
+      await expect(
+        resolveWorkerCommand(platform, {
+          env: { ...pathEnv(path.dirname(onPath)), [overrides[platform]]: '' },
+          repoRoot: fakeAdapter(),
+          nodeExe: touch('node', 'node.exe'),
+          claudeVersion: okVersion,
+        }),
+      ).rejects.toThrow(`${overrides[platform]} is not usable`);
     });
 
     it(`${platform}: says to set the override when nothing is found`, async () => {
