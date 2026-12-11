@@ -5,6 +5,7 @@ import { createInterface } from 'node:readline';
 import { z } from 'zod';
 import type { BudgetWindow } from './budget.ts';
 import type { BudgetReader } from './budget-poller.ts';
+import { childEnv } from '../shared/child-env.ts';
 import { errorMessage } from './log.ts';
 
 /**
@@ -72,40 +73,6 @@ export function windowName(minutes: number): string {
 }
 
 /**
- * The environment the app-server and the PowerShell lookup get: only what a
- * Windows program needs to find its profile and temp folders. Never the
- * broker's Slack or platform tokens (#120 review).
- */
-const CHILD_ENV_KEYS = [
-  'SystemRoot',
-  'SystemDrive',
-  'windir',
-  'ComSpec',
-  'PATH',
-  'PATHEXT',
-  'TEMP',
-  'TMP',
-  'USERPROFILE',
-  'USERNAME',
-  'HOMEDRIVE',
-  'HOMEPATH',
-  'HOME',
-  'APPDATA',
-  'LOCALAPPDATA',
-  'CODEX_HOME',
-] as const;
-
-export function childEnv(from: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const wanted = new Set(CHILD_ENV_KEYS.map((key) => key.toLowerCase()));
-  const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(from)) {
-    // Windows environment names are case-insensitive ("Path", "PATH").
-    if (value !== undefined && wanted.has(key.toLowerCase())) env[key] = value;
-  }
-  return env;
-}
-
-/**
  * Asks an app-server for its rate limits: starts it, runs the three calls,
  * and kills it. Rejects on a JSON-RPC error, a bad answer, too much output,
  * an early exit, the timeout or `signal` (the broker stopping).
@@ -123,7 +90,7 @@ export function readFromAppServer(
     const child = spawn(command.file, [...command.args], {
       stdio: ['pipe', 'pipe', 'ignore'],
       windowsHide: true,
-      env: options.env ?? childEnv(),
+      env: options.env ?? childEnv(undefined, ['CODEX_HOME']),
     });
     let settled = false;
     let bytes = 0;
@@ -224,7 +191,7 @@ export function findCodexExe(): Promise<string> {
         '-Command',
         '(Get-AppxPackage OpenAI.Codex).InstallLocation',
       ],
-      { timeout: 15_000, windowsHide: true, env: childEnv() },
+      { timeout: 15_000, windowsHide: true, env: childEnv(undefined, ['CODEX_HOME']) },
       (error, stdout) => {
         const folder = stdout.trim().split(/\r?\n/)[0] ?? '';
         const exe = path.join(folder, 'app', 'resources', 'codex.exe');

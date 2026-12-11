@@ -4,7 +4,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import type { BudgetWindow } from './budget.ts';
 import type { BudgetReader } from './budget-poller.ts';
-import { childEnv } from './codex-limits.ts';
+import { childEnv } from '../shared/child-env.ts';
 
 /**
  * Antigravity's quota left (#180), read from `agy usage --json`. It answers
@@ -148,7 +148,7 @@ function readOnce(file: string, options: AgyReadOptions): Promise<BudgetWindow[]
         timeout: options.timeoutMs ?? AGY_LIMITS.timeoutMs,
         maxBuffer: AGY_LIMITS.maxOutputBytes,
         encoding: 'utf8',
-        env: options.env ?? childEnv(),
+        env: options.env ?? childEnv(undefined, ['CODEX_HOME']),
         ...(options.signal ? { signal: options.signal } : {}),
       },
       (error, stdout) => {

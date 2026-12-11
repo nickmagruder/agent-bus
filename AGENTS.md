@@ -135,7 +135,8 @@ into tracked files.
 - `src/broker/task-slack.ts`: tasks in Slack: approval DM with Approve/Cancel (one DM for a `create_tasks` call, with Approve all/Cancel all, #188), reminder and expiry, task threads in `#agents`, mirrored moves, stuck and unclaimed flags with Cancel/Release DMs (#61)
 - `src/broker/tasks.ts`: Phase 3 task rules: create, list, claim and update; targets, hops, loops, caps, secrets, visibility, roles (#59)
 - `src/shared/task-states.ts`: task states, allowed moves and the A2A v1.0 mapping (D8)
-- `src/shared/config.ts`: zod-validated environment
+- `src/shared/config.ts`: zod-validated environment; `brokerSecrets` lists every secret in it
+- `src/shared/child-env.ts`: the stripped environment children get (`childEnv`, used by the Codex, PowerShell and `agy` readers) and a worker CLI's (`workerEnv`: no `AGENT_BUS_TOKEN_*`, D-F), with `assertWorkerEnvClean`/`assertArgvClean` (#175)
 - `src/shared/slack-text.ts`: escaping and Markdown → Slack mrkdwn for agent text
 - `src/broker/log.ts`: JSON-lines logger and daily log files (`--log-to-file`)
 - `scripts/install-task.ps1`: registers the "agent-bus broker" logon task
