@@ -58,18 +58,19 @@ export class RpcLineReader {
 
   constructor(limits: Partial<RpcLimits> = {}) {
     this.limits = {
-      maxLineBytes: limits.maxLineBytes ?? RPC_LIMITS.maxLineBytes,
-      maxOutputBytes: limits.maxOutputBytes ?? RPC_LIMITS.maxOutputBytes,
+      maxLineBytes: checkLimit('maxLineBytes', limits.maxLineBytes),
+      maxOutputBytes: checkLimit('maxOutputBytes', limits.maxOutputBytes),
     };
   }
 
+  /** Keeps references to `chunk` until its line ends: never reuse the buffer. */
   push(chunk: Uint8Array): RpcMessage[] {
     if (this.failed) throw this.failed;
     try {
       return this.read(chunk);
     } catch (e) {
-      // Only RpcFatalError is thrown below; anything else is a bug, kept as malformed.
-      this.failed = e instanceof RpcFatalError ? e : new RpcFatalError('malformed');
+      // `read` throws only RpcFatalError (decode and parse errors become malformed).
+      this.failed = e as RpcFatalError;
       this.parts = [];
       throw this.failed;
     }
@@ -109,6 +110,14 @@ export class RpcLineReader {
     if (line.byteLength === 0) return undefined;
     return parseMessage(line, this.decoder);
   }
+}
+
+/** A cap that is missing takes the default; one that isn't a positive integer is refused. */
+function checkLimit(name: 'maxLineBytes' | 'maxOutputBytes', value: number | undefined): number {
+  if (value === undefined) return RPC_LIMITS[name];
+  // NaN or a negative cap would turn every `>` check off.
+  if (!Number.isSafeInteger(value) || value < 1) throw new RangeError(`bad ${name}: ${value}`);
+  return value;
 }
 
 function concat(parts: Uint8Array[], size: number): Uint8Array | undefined {

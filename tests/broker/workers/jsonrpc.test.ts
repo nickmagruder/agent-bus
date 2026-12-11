@@ -94,6 +94,12 @@ describe('RpcLineReader', () => {
     expect(new RpcLineReader().push(bytes(`${line}\r\n`))).toHaveLength(1);
   });
 
+  it('passes a line of exactly maxLineBytes whose \\r and \\n arrive in separate chunks', () => {
+    const r = new RpcLineReader({ maxLineBytes: 40 });
+    expect(r.push(bytes(`${lineOfSize(40)}\r`))).toEqual([]);
+    expect(r.push(bytes('\n'))).toHaveLength(1);
+  });
+
   it('fails a line one byte over maxLineBytes with line_too_long', () => {
     const line = lineOfSize(RPC_LIMITS.maxLineBytes + 1);
     expect(fatalOf(() => new RpcLineReader().push(bytes(`${line}\n`))).reason).toBe(
@@ -173,4 +179,22 @@ describe('RpcLineReader', () => {
     const again = fatalOf(() => r.push(bytes('{"jsonrpc":"2.0","method":"m"}\n')));
     expect(again).toBe(first);
   });
+
+  it.each([
+    ['line_too_long', { maxLineBytes: 10 }, 'a'.repeat(12)],
+    ['output_too_large', { maxOutputBytes: 10 }, 'a'.repeat(11)],
+  ] as const)('stays failed after %s', (reason, limits, text) => {
+    const r = new RpcLineReader(limits);
+    const first = fatalOf(() => r.push(bytes(text)));
+    expect(first.reason).toBe(reason);
+    expect(fatalOf(() => r.push(bytes('\n')))).toBe(first);
+  });
+
+  it.each([Number.NaN, -1, 0, 1.5, Number.POSITIVE_INFINITY])(
+    'refuses a cap of %s instead of turning it off',
+    (bad) => {
+      expect(() => new RpcLineReader({ maxLineBytes: bad })).toThrow(RangeError);
+      expect(() => new RpcLineReader({ maxOutputBytes: bad })).toThrow(RangeError);
+    },
+  );
 });
