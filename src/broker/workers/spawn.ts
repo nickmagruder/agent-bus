@@ -19,7 +19,8 @@ export const TEARDOWN = { graceMs: 5_000, killWaitMs: 5_000 } as const;
 /**
  * The helper's own failure exits. A worker can exit with these too, so the
  * adapter reads one as a helper failure only before `initialize` answers and
- * when `stderrTail()` starts with `job-spawn:`.
+ * when `stderrTail()` has a line starting with `job-spawn:` (PowerShell can
+ * write to stderr before the script runs).
  */
 export const HELPER_EXIT = { jobSetup: 71, createProcess: 72, assign: 73, resume: 74 } as const;
 

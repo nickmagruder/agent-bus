@@ -609,6 +609,19 @@ are made.
 
 ## Changelog
 
+### 0.29.15 (2026-12-11)
+
+- **Groundwork for headless workers: the Job Object helper**
+  ([#175](https://github.com/nickmagruder/agent-bus/issues/175), Task 4b;
+  nothing starts a worker yet). `src/broker/workers/job-spawn.ps1` starts a
+  worker suspended, puts it in a Job Object that kills the whole tree when
+  the helper ends, then resumes it and exits with its code. A failed
+  assignment ends the suspended worker before it runs (exit 73). The worker
+  inherits only the helper's three std handles, and gets exactly the
+  environment names it was given, so nothing PowerShell adds passes on.
+  Windows-only tests run with `npm run test:win`, outside `npm run check`
+  and CI.
+
 ### 0.29.14 (2026-12-11)
 
 - **Groundwork for headless workers: how a worker starts**
