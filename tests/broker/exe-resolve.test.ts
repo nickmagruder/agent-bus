@@ -69,7 +69,7 @@ describe('checkNativeExe', () => {
 
   it('rejects an alternate data stream or any other colon past the drive', () => {
     expect(() => checkNativeExe(`${touch('evil.cmd')}:s.exe`)).toThrow('alternate data stream');
-    expect(() => checkNativeExe('C:\\bin\\a:b.exe')).toThrow('alternate data stream');
+    expect(() => checkNativeExe(path.join(dir, 'a:b.exe'))).toThrow('alternate data stream');
   });
 
   it('rejects UNC and device paths', () => {
