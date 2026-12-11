@@ -609,6 +609,18 @@ are made.
 
 ## Changelog
 
+### 0.29.16 (2026-12-11)
+
+- **Groundwork for headless workers: tree teardown, tested**
+  ([#175](https://github.com/nickmagruder/agent-bus/issues/175), Task 4c;
+  nothing starts a worker yet). Three Windows tests prove no process
+  outlives the Job Object: `killTree` removes a whole tree (normal and
+  detached grandchildren, and great-grandchildren in a nested libuv job),
+  detached orphans die when the worker exits by itself, and killing the
+  helper alone kills everything. The helper from 0.29.15 needed no fix. A
+  loop of 50 back-to-back workers saw no assignment failure (the error 5
+  from #174), with a median start-up of 1.3 s.
+
 ### 0.29.15 (2026-12-11)
 
 - **Groundwork for headless workers: the Job Object helper**

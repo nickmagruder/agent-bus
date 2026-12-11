@@ -16,6 +16,7 @@ import {
   HELPER_EXIT,
   helperInvocation,
   spawnInJob,
+  TEARDOWN,
   type Invocation,
   type WorkerProcess,
 } from '../../src/broker/workers/spawn.ts';
@@ -24,6 +25,7 @@ import { workerEnv } from '../../src/shared/child-env.ts';
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const FAKE_ACP = fileURLToPath(new URL('../fixtures/fake-acp-server.ts', import.meta.url));
 const DUMP = fileURLToPath(new URL('../fixtures/dump-argv-env.ts', import.meta.url));
+const TREE = fileURLToPath(new URL('../fixtures/tree-child.ts', import.meta.url));
 const HANDLES = fileURLToPath(new URL('../fixtures/inherited-handles.ps1', import.meta.url));
 const POWERSHELL = join(
   process.env.SystemRoot ?? 'C:\\Windows',
@@ -45,6 +47,37 @@ const command = (file: string, args: readonly string[]): WorkerCommand => ({
 const node = (fixture: string, args: readonly string[]): WorkerCommand =>
   command(process.execPath, [fixture, ...args]);
 
+/** Every process `tree-child.ts` reports. */
+const TREE_ROLES = [
+  'child',
+  'detachedGrandchild',
+  'detachedGreatGrandchild',
+  'greatGrandchild',
+  'worker',
+];
+const DETACHED_ROLES = ['detachedGrandchild', 'detachedGreatGrandchild'];
+
+/** Whether `pid` still runs: `process.kill(pid, 0)` throws `ESRCH` once it's gone. */
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
+    throw error;
+  }
+}
+
+/** The roles in `pids` still running after up to `withinMs`. */
+async function survivors(pids: Record<string, number>, withinMs: number): Promise<string[]> {
+  const deadline = Date.now() + withinMs;
+  for (;;) {
+    const left = Object.keys(pids).filter((role) => alive(pids[role] ?? 0));
+    if (left.length === 0 || Date.now() > deadline) return left.sort();
+    await sleep(100);
+  }
+}
+
 /** Everything a stream writes, as text, once it ends. */
 function collect(stream: NodeJS.ReadableStream): () => string {
   const chunks: Buffer[] = [];
@@ -55,16 +88,20 @@ function collect(stream: NodeJS.ReadableStream): () => string {
 let dir: string;
 let env: NodeJS.ProcessEnv;
 let running: WorkerProcess[];
+/** Every tree-child PID, killed after the test if a failure left it running. */
+let treePids: number[];
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'job-spawn-'));
   // Exactly what a worker gets, and so what the helper runs with (#212 review).
   env = workerEnv('claude');
   running = [];
+  treePids = [];
 });
 
 afterEach(async () => {
   await Promise.all(running.map((worker) => worker.killTree()));
+  for (const pid of treePids.filter(alive)) process.kill(pid);
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -176,6 +213,51 @@ describe('job-spawn.ps1', () => {
       shell: false,
     }));
     expect(direct.length).toBeGreaterThanOrEqual(plain.length + 3);
+  });
+
+  /** Starts `tree-child.ts` and waits until it has written every PID. */
+  async function startTree(mode: 'wait' | 'exit') {
+    const out = join(dir, 'tree.json');
+    const worker = start(node(TREE, ['worker', out, mode]));
+    const deadline = Date.now() + 30_000;
+    while (!existsSync(out)) {
+      if (Date.now() > deadline) throw new Error('tree-child never wrote its PIDs');
+      await sleep(50);
+    }
+    const pids = JSON.parse(readFileSync(out, 'utf8')) as Record<string, number>;
+    treePids.push(...Object.values(pids));
+    expect(Object.keys(pids).sort()).toEqual(TREE_ROLES);
+    // The tree is complete before anything is torn down. An exiting worker takes its
+    // libuv job (child, great-grandchild) with it, so only the detached ones are checked.
+    const roles = mode === 'wait' ? TREE_ROLES : DETACHED_ROLES;
+    expect(roles.filter((role) => !alive(pids[role] ?? 0))).toEqual([]);
+    return { worker, pids };
+  }
+
+  it('killTree removes the whole tree', async () => {
+    const { worker, pids } = await startTree('wait');
+
+    const started = Date.now();
+    await worker.killTree();
+    expect(await survivors(pids, TEARDOWN.killWaitMs)).toEqual([]);
+    expect(Date.now() - started).toBeLessThan(TEARDOWN.killWaitMs * 2);
+  });
+
+  it('orphans die when the worker exits', async () => {
+    const { worker, pids } = await startTree('exit');
+
+    expect((await worker.exited).code).toBe(0);
+    // The detached processes outlive the worker but not the job, closed with the helper.
+    expect(await survivors(pids, TEARDOWN.killWaitMs)).toEqual([]);
+  });
+
+  it('the helper dying kills the tree', async () => {
+    const { worker, pids } = await startTree('wait');
+
+    // No taskkill: only the job's handle closing with the helper can do this.
+    process.kill(worker.pid);
+    await worker.exited;
+    expect(await survivors(pids, TEARDOWN.killWaitMs)).toEqual([]);
   });
 
   /** Runs the helper by hand with `args` in place of its spec argument. */
