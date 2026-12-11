@@ -1,0 +1,153 @@
+/**
+ * JSON-RPC 2.0 framing for a worker's stdio (Phase 5 Wave 2, #175). A
+ * worker's stdout is untrusted, so it is read from raw bytes with hard caps
+ * and fails closed (D-E): one bad line ends the run. `RpcConnection` (Task
+ * 3b) sits on top of `RpcLineReader`.
+ */
+
+/** Caps on what a worker may send. */
+export const RPC_LIMITS = {
+  /** One line, its `\n` and any `\r` before it not counted. */
+  maxLineBytes: 8_000_000,
+  /** Everything the worker writes to stdout over its whole run. */
+  maxOutputBytes: 100_000_000,
+  /** An error response's message is cut to this; its `data` is dropped. */
+  maxErrorMessageChars: 200,
+} as const;
+
+export type RpcLimits = { [K in keyof typeof RPC_LIMITS]: number };
+
+export type RpcFatalReason =
+  'malformed' | 'line_too_long' | 'output_too_large' | 'unknown_response' | 'closed';
+
+/**
+ * The worker broke the protocol or went away; the run ends. Its message
+ * names the reason only, never the worker's output.
+ */
+export class RpcFatalError extends Error {
+  readonly reason: RpcFatalReason;
+
+  constructor(reason: RpcFatalReason) {
+    super(`worker JSON-RPC stream failed: ${reason}`);
+    this.name = 'RpcFatalError';
+    this.reason = reason;
+  }
+}
+
+/** A parsed line: a JSON object with `jsonrpc: '2.0'`; nothing else checked yet. */
+export type RpcMessage = { jsonrpc: '2.0' } & Record<string, unknown>;
+
+const LF = 0x0a;
+const CR = 0x0d;
+
+/**
+ * Splits a worker's stdout into JSON-RPC messages from raw bytes (no
+ * `readline`: it has no length cap). `push` each chunk as it arrives; it
+ * returns the messages whose lines it completed, or throws `RpcFatalError`.
+ * The first failure sticks: every later `push` throws the same error.
+ * A failing `push` returns nothing from its chunk, even lines before the bad one.
+ * Empty lines are skipped.
+ */
+export class RpcLineReader {
+  private readonly limits: Pick<RpcLimits, 'maxLineBytes' | 'maxOutputBytes'>;
+  private readonly decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  /** The current line's bytes so far, without its `\n`. */
+  private parts: Uint8Array[] = [];
+  private partBytes = 0;
+  private totalBytes = 0;
+  private failed: RpcFatalError | undefined;
+
+  constructor(limits: Partial<RpcLimits> = {}) {
+    this.limits = {
+      maxLineBytes: checkLimit('maxLineBytes', limits.maxLineBytes),
+      maxOutputBytes: checkLimit('maxOutputBytes', limits.maxOutputBytes),
+    };
+  }
+
+  /** Keeps references to `chunk` until its line ends: never reuse the buffer. */
+  push(chunk: Uint8Array): RpcMessage[] {
+    if (this.failed) throw this.failed;
+    try {
+      return this.read(chunk);
+    } catch (e) {
+      // `read` throws only RpcFatalError (decode and parse errors become malformed).
+      this.failed = e as RpcFatalError;
+      this.parts = [];
+      throw this.failed;
+    }
+  }
+
+  private read(chunk: Uint8Array): RpcMessage[] {
+    this.totalBytes += chunk.byteLength;
+    if (this.totalBytes > this.limits.maxOutputBytes) throw new RpcFatalError('output_too_large');
+    const out: RpcMessage[] = [];
+    let start = 0;
+    for (let nl = chunk.indexOf(LF); nl !== -1; nl = chunk.indexOf(LF, start)) {
+      this.hold(chunk.subarray(start, nl));
+      const message = this.finishLine();
+      if (message) out.push(message);
+      start = nl + 1;
+    }
+    this.hold(chunk.subarray(start));
+    return out;
+  }
+
+  /** Adds bytes to the current line, failing as soon as no `\r\n` could save it. */
+  private hold(bytes: Uint8Array): void {
+    if (bytes.byteLength === 0) return;
+    this.partBytes += bytes.byteLength;
+    // One byte of slack for a `\r` that the `\n` would strip.
+    if (this.partBytes > this.limits.maxLineBytes + 1) throw new RpcFatalError('line_too_long');
+    this.parts.push(bytes);
+  }
+
+  private finishLine(): RpcMessage | undefined {
+    let line = this.parts.length === 1 ? this.parts[0] : concat(this.parts, this.partBytes);
+    this.parts = [];
+    this.partBytes = 0;
+    if (line === undefined) return undefined;
+    if (line[line.byteLength - 1] === CR) line = line.subarray(0, -1);
+    if (line.byteLength > this.limits.maxLineBytes) throw new RpcFatalError('line_too_long');
+    if (line.byteLength === 0) return undefined;
+    return parseMessage(line, this.decoder);
+  }
+}
+
+/** A cap that is missing takes the default; one that isn't a positive integer is refused. */
+function checkLimit(name: 'maxLineBytes' | 'maxOutputBytes', value: number | undefined): number {
+  if (value === undefined) return RPC_LIMITS[name];
+  // NaN or a negative cap would turn every `>` check off.
+  if (!Number.isSafeInteger(value) || value < 1) throw new RangeError(`bad ${name}: ${value}`);
+  return value;
+}
+
+function concat(parts: Uint8Array[], size: number): Uint8Array | undefined {
+  if (parts.length === 0) return undefined;
+  const line = new Uint8Array(size);
+  let at = 0;
+  for (const part of parts) {
+    line.set(part, at);
+    at += part.byteLength;
+  }
+  return line;
+}
+
+function parseMessage(line: Uint8Array, decoder: TextDecoder): RpcMessage {
+  let value: unknown;
+  try {
+    value = JSON.parse(decoder.decode(line));
+  } catch {
+    throw new RpcFatalError('malformed');
+  }
+  if (!isRpcMessage(value)) throw new RpcFatalError('malformed');
+  return value;
+}
+
+function isRpcMessage(value: unknown): value is RpcMessage {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    (value as Record<string, unknown>).jsonrpc === '2.0'
+  );
+}
