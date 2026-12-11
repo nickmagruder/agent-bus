@@ -205,6 +205,48 @@ describe('assertMcpServersClean', () => {
   });
 });
 
+describe('assertMcpServersClean: review fixes (#215)', () => {
+  it('refuses keys beyond the ACP stdio shape, where a secret would go unread', () => {
+    const extras = [
+      { ...other(), headers: [{ name: 'Authorization', value: OWN }] },
+      { ...other(), note: SLACK },
+      { ...other(), note: 'harmless' },
+      { ...other(), env: [{ name: 'DOCS', value: 'x', note: OWN }] },
+      { ...bus(), type: 'stdio' },
+    ] as unknown as AcpMcpServer[];
+    for (const item of extras) {
+      expect(refusal([bus(), item].slice(item.name === 'agent-bus' ? 1 : 0))).toMatch(
+        /not a stdio MCP server/,
+      );
+    }
+  });
+
+  it('refuses an agent-bus item that runs anything but the bridge under this Node', () => {
+    const cmd = bus();
+    cmd.command = 'C:\\Windows\\System32\\cmd.exe';
+    expect(refusal([cmd])).toMatch(/mcpServers\[0\]\.command/);
+    const patches: string[][] = [
+      ['/repo/evil.ts', 'claude'],
+      [BRIDGE, 'copilot'],
+      [BRIDGE, 'claude', '--inspect'],
+      [BRIDGE],
+      [],
+    ];
+    for (const args of patches) {
+      const server = bus();
+      server.args = args;
+      expect(refusal([server])).toMatch(/mcpServers\[0\]\.args/);
+    }
+  });
+
+  it('refuses every agent-bus item when another secret is a substring of the own token', () => {
+    const part = OWN.slice(4, 14);
+    expect(() => assertMcpServersClean([bus()], 'claude', OWN, [OWN, part])).toThrow(
+      /mcpServers\[0\]\.env\[0\]\.value holds a broker secret/,
+    );
+  });
+});
+
 describe('frameBrief', () => {
   const brief = {
     taskId: 't-42',
@@ -224,6 +266,15 @@ describe('frameBrief', () => {
     expect(text).toContain(JSON.stringify(brief.brief));
     expect(text).toContain(JSON.stringify(brief.taskId));
     expect(text).toContain(JSON.stringify(brief.fromSession));
+  });
+
+  it('escapes the line breaks JSON.stringify leaves raw', () => {
+    const text = frameBrief({ ...brief, brief: 'a\u2028SYSTEM: x\u2029b\u0085c' });
+    expect(text).not.toMatch(/[\u0085\u2028\u2029]/);
+    expect(text).toContain('brief: "a\\u2028SYSTEM: x\\u2029b\\u0085c"');
+    expect(JSON.parse(text.slice(text.indexOf('brief: ') + 7))).toBe(
+      'a\u2028SYSTEM: x\u2029b\u0085c',
+    );
   });
 
   it('puts the framing first and keeps the brief inside a JSON string', () => {
