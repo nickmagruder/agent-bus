@@ -1,19 +1,28 @@
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { PassThrough } from 'node:stream';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { UnverifiedPlatformError, type WorkerCommand } from '../../../src/broker/exe-resolve.ts';
 import {
+  AcpWorkerAdapter,
   MCP_BRIDGE_ENTRY,
   agentBusMcpServer,
   assertMcpServersClean,
+  createWorkerAdapter,
   frameBrief,
 } from '../../../src/broker/workers/acp-adapter.ts';
 import { PROFILES, unverifiedProfile } from '../../../src/broker/workers/profiles.ts';
+import type { SpawnWorker, WorkerProcess } from '../../../src/broker/workers/spawn.ts';
 import {
   AGENT_BUS_MCP_NAME,
   type AcpMcpServer,
   WORKER_LIMITS,
   WorkerFailure,
+  type WorkerStartOptions,
 } from '../../../src/broker/workers/types.ts';
+import { workerEnv } from '../../../src/shared/child-env.ts';
 import { WORKER_PLATFORMS } from '../../../src/shared/platform.ts';
 
 // Fake values only: none of these is a real credential.
@@ -345,5 +354,214 @@ describe('types', () => {
     expect(failure.reason).toBe('lockdown');
     expect(failure.name).toBe('WorkerFailure');
     expect(failure.message).toBe('mode left default');
+  });
+});
+
+// --- Task 5b-1: the start gates ---------------------------------------------
+
+// Every broker secret a `from` environment may hold (fake values).
+const SEEDED: Record<string, string> = {
+  SLACK_BOT_TOKEN: SLACK,
+  SLACK_APP_TOKEN: 'xapp-fake-slack-app-token',
+  AGENT_BUS_TOKEN_CLAUDE: OWN,
+  AGENT_BUS_TOKEN_COPILOT: COPILOT_TOKEN,
+  AGENT_BUS_GITHUB_TOKEN: 'ghp_fake-github-token',
+  AGENT_BUS_COPILOT_BILLING_TOKEN: 'github_pat_fake-billing-token',
+};
+const ALL_SECRETS = Object.values(SEEDED);
+/** Building the adapter: `new`, a subclass or `Reflect.construct`. */
+const BUILDS_ADAPTER =
+  /new\s+AcpWorkerAdapter\b|extends\s+AcpWorkerAdapter\b|Reflect\s*\.\s*construct\s*\(\s*AcpWorkerAdapter\b/g;
+const COMMAND: WorkerCommand = {
+  platform: 'claude',
+  file: process.execPath,
+  args: ['worker.js'],
+  extraEnv: {},
+  verified: true,
+};
+
+let dir = '';
+beforeEach(() => {
+  dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'acp-adapter-')));
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+/** An adapter whose spawner records its calls and returns a stand-in process. */
+function harness(
+  env: NodeJS.ProcessEnv = workerEnv('claude', { from: { PATH: '/bin', ...SEEDED } }),
+) {
+  const calls = { killed: 0 };
+  const proc: WorkerProcess = {
+    pid: 4242,
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderrBytes: () => 0,
+    stderrTail: () => '',
+    exited: Promise.resolve({ code: null, signal: 'SIGKILL' }),
+    killTree: () => (calls.killed++, Promise.resolve()),
+  };
+  const spawn = vi.fn<SpawnWorker>(() => proc);
+  const adapter = new AcpWorkerAdapter({
+    profile: unverifiedProfile('claude'),
+    command: COMMAND,
+    env,
+    spawn,
+  });
+  return { adapter, spawn, calls };
+}
+
+const options = (patch: Partial<WorkerStartOptions> = {}): WorkerStartOptions => ({
+  cwd: dir,
+  mode: 'read_only',
+  mcpServers: [bus()],
+  ownToken: OWN,
+  secrets: ALL_SECRETS,
+  ...patch,
+});
+
+/** The `WorkerFailure` a start rejects with; its message never carries a secret. */
+async function failureOf(run: Promise<unknown>): Promise<WorkerFailure> {
+  const err = await run.then(
+    () => new Error('start did not fail'),
+    (e: unknown) => e as Error,
+  );
+  expect(err).toBeInstanceOf(WorkerFailure);
+  for (const secret of ALL_SECRETS) expect(err.message).not.toContain(secret);
+  return err as WorkerFailure;
+}
+
+describe('AcpWorkerAdapter start gates', () => {
+  it('spawns once every gate passes, with the real cwd and the own token among the secrets', async () => {
+    const h = harness();
+    const failure = await failureOf(h.adapter.start(options()));
+    // Opening the session is 5b-2's: for now the run ends, tree killed.
+    expect(failure).toMatchObject({
+      reason: 'refused',
+      message: 'claude worker sessions come in Task 5b-2',
+    });
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+    const [command, spawnOptions] = h.spawn.mock.calls[0] ?? [];
+    expect(command).toBe(COMMAND);
+    expect(spawnOptions?.cwd).toBe(dir);
+    expect(spawnOptions?.secrets).toEqual([...ALL_SECRETS, OWN]);
+    expect(Object.keys(spawnOptions?.env ?? {}).sort()).toEqual([
+      'AGENT_BUS_WORKER_HOOK_SKIP',
+      'PATH',
+    ]);
+    expect(h.calls.killed).toBe(1);
+    await expect(h.adapter.start(options())).rejects.toThrow('worker adapter already used');
+  });
+
+  it.each([undefined, 'sess-old'])(
+    'checks mcpServers before spawning (resume %s)',
+    async (resume) => {
+      const h = harness();
+      for (const bad of [
+        [bus(), other({ args: [OWN] })],
+        [bus(), other({ env: [{ name: 'AGENT_BUS_TOKEN_CLAUDE', value: SLACK }] })],
+        [bus(), bus()],
+      ]) {
+        const failure = await failureOf(
+          h.adapter.start(options({ mcpServers: bad, resumeSessionId: resume })),
+        );
+        expect(failure.reason).toBe('refused');
+      }
+      expect(h.spawn).not.toHaveBeenCalled();
+    },
+  );
+
+  it('refuses a mode other than read_only, a relative cwd, a missing folder or a file', async () => {
+    const h = harness();
+    const bad = [
+      { mode: 'edit' as 'read_only' },
+      { cwd: 'relative' },
+      { cwd: path.join(dir, 'gone') },
+      { cwd: fileURLToPath(import.meta.url) },
+    ];
+    for (const patch of bad) {
+      expect((await failureOf(h.adapter.start(options(patch)))).reason).toBe('refused');
+    }
+    expect(h.spawn).not.toHaveBeenCalled();
+  });
+
+  it('the constructor path still runs assertWorkerEnvClean', async () => {
+    expect(() => harness({ PATH: '/bin', SLACK_BOT_TOKEN: 'x' })).toThrow(
+      'worker environment holds SLACK_BOT_TOKEN',
+    );
+    // A clean name with a secret value fails at start, the own token included.
+    for (const value of [`has ${SLACK}`, OWN]) {
+      const h = harness({ PATH: '/bin', NOTE: value });
+      const failure = await failureOf(h.adapter.start(options({ secrets: [SLACK] })));
+      expect(failure).toMatchObject({
+        reason: 'refused',
+        message: 'worker environment holds NOTE',
+      });
+      expect(h.spawn).not.toHaveBeenCalled();
+    }
+  });
+
+  it('a spawner that throws fails exited without repeating its message', async () => {
+    const spawn: SpawnWorker = () => {
+      throw new Error(`spawn failed near ${SLACK}`);
+    };
+    const adapter = new AcpWorkerAdapter({
+      profile: unverifiedProfile('claude'),
+      command: COMMAND,
+      env: {},
+      spawn,
+    });
+    const failure = await failureOf(adapter.start(options()));
+    expect(failure).toMatchObject({ reason: 'exited', message: 'worker did not start' });
+  });
+
+  it('refuses a profile and command for different platforms', () => {
+    const spawn = vi.fn<SpawnWorker>();
+    const build = () =>
+      new AcpWorkerAdapter({
+        profile: unverifiedProfile('copilot'),
+        command: COMMAND,
+        env: {},
+        spawn,
+      });
+    expect(build).toThrow('worker profile and command name different platforms');
+  });
+});
+
+describe('createWorkerAdapter', () => {
+  it.each(WORKER_PLATFORMS)(
+    'refuses %s as unverified, before resolving or spawning',
+    async (platform) => {
+      const resolve = vi.fn((p: typeof platform) => Promise.resolve({ ...COMMAND, platform: p }));
+      const spawn = vi.fn<SpawnWorker>();
+      await expect(createWorkerAdapter(platform, { spawn, resolve })).rejects.toBeInstanceOf(
+        UnverifiedPlatformError,
+      );
+      expect(resolve).not.toHaveBeenCalled();
+      expect(spawn).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['codex', '__proto__', 'toString'])('refuses an unknown platform %s', async (name) => {
+    const resolve = vi.fn();
+    const spawn = vi.fn<SpawnWorker>();
+    const platform = name as (typeof WORKER_PLATFORMS)[number];
+    await expect(createWorkerAdapter(platform, { spawn, resolve })).rejects.toBeInstanceOf(
+      UnverifiedPlatformError,
+    );
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it('src/ has no new AcpWorkerAdapter outside createWorkerAdapter', () => {
+    const src = fileURLToPath(new URL('../../../src/', import.meta.url));
+    const found: string[] = [];
+    for (const file of readdirSync(src, { recursive: true, encoding: 'utf8' })) {
+      if (!file.endsWith('.ts')) continue;
+      const count = readFileSync(path.join(src, file), 'utf8').match(BUILDS_ADAPTER)?.length ?? 0;
+      found.push(...Array<string>(count).fill(file.replaceAll('\\', '/')));
+    }
+    expect(found).toEqual(['broker/workers/acp-adapter.ts']);
+    const adapter = readFileSync(path.join(src, 'broker/workers/acp-adapter.ts'), 'utf8');
+    const factory = adapter.slice(adapter.indexOf('export async function createWorkerAdapter'));
+    expect(factory).toMatch(/new\s+AcpWorkerAdapter\b/);
   });
 });
