@@ -1,6 +1,7 @@
-import { realpathSync, statSync } from 'node:fs';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { z } from 'zod';
 import { assertWorkerEnvClean, workerEnv } from '../../shared/child-env.ts';
 import type { WorkerPlatform } from '../../shared/platform.ts';
 import {
@@ -9,12 +10,14 @@ import {
   type WorkerCommand,
 } from '../exe-resolve.ts';
 import { errorMessage } from '../log.ts';
+import { RpcConnection, RpcError, RpcFatalError } from './jsonrpc.ts';
 import { PROFILES } from './profiles.ts';
-import type { SpawnWorker } from './spawn.ts';
+import { HELPER_EXIT, TEARDOWN, type SpawnWorker, type WorkerProcess } from './spawn.ts';
 import {
   AGENT_BUS_MCP_NAME,
   type AcpMcpServer,
   type CliWorkerAdapter,
+  WORKER_LIMITS,
   type WorkerBrief,
   WorkerFailure,
   type WorkerProfile,
@@ -186,11 +189,55 @@ function jsonLine(value: string): string {
   );
 }
 
+/** agent-bus's own version, sent as `clientInfo.version`. */
+const CLIENT_VERSION = z
+  .object({ version: z.string() })
+  .parse(
+    JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')),
+  ).version;
+
+const HELPER_CODES: ReadonlySet<number> = new Set(Object.values(HELPER_EXIT));
+
+/** The adapter's waits; tests inject short ones. */
+export type AdapterTimings = Record<
+  'initializeMs' | 'sessionMs' | 'configMs' | 'graceMs' | 'killWaitMs',
+  number
+>;
+
+const configOptions = z.array(
+  z.looseObject({ id: z.string(), category: z.string().nullish(), currentValue: z.unknown() }),
+);
+const initializeResult = z.looseObject({
+  protocolVersion: z.number(),
+  agentCapabilities: z.looseObject({ loadSession: z.boolean().optional() }).optional(),
+});
+const newSessionResult = z.looseObject({
+  sessionId: z.string().min(1),
+  configOptions: configOptions.nullish(),
+});
+const loadSessionResult = z.looseObject({ configOptions: configOptions.nullish() }).nullable();
+const setConfigResult = z.looseObject({ configOptions });
+const updateParams = z.looseObject({ sessionId: z.string(), update: z.unknown() });
+
+/** `p`'s value, or undefined once `ms` pass first. */
+async function within<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), ms);
+  });
+  try {
+    return await Promise.race([p, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * A read-only ACP client for one worker run (D-A). Every check runs before
- * anything is spawned or written. Build it through `createWorkerAdapter`,
- * which refuses unverified platforms; the constructor itself doesn't check
- * `verified`, so tests can use fakes.
+ * anything is spawned or written; any failure kills the tree. Errors carry
+ * reasons and exit codes, never stderr or anything the worker wrote. Build it
+ * through `createWorkerAdapter`, which refuses unverified platforms; the
+ * constructor itself doesn't check `verified`, so tests can use fakes.
  */
 export class AcpWorkerAdapter implements CliWorkerAdapter {
   readonly platform: WorkerPlatform;
@@ -198,13 +245,27 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
   private readonly command: WorkerCommand;
   private readonly env: NodeJS.ProcessEnv;
   private readonly spawnWorker: SpawnWorker;
-  private spawned = false;
+  private readonly timings: AdapterTimings;
+  private proc: WorkerProcess | undefined;
+  private conn: RpcConnection | undefined;
+  private failure: WorkerFailure | undefined;
+  private killing: Promise<void> | undefined;
+  private gone: Promise<void> | undefined;
+  private closing: Promise<{ code: number | null }> | undefined;
+  private initialized = false;
+  /** Ours once known (`session/load` knows it up front); updates must carry it. */
+  private sessionId: string | undefined;
+  /** The id updates carried before `session/new` answered, checked against its answer. */
+  private earlyId: string | undefined;
+  /** Updates reach the profile only once `afterSession` resolves. */
+  private profileSees = false;
 
   constructor(o: {
     profile: WorkerProfile;
     command: WorkerCommand;
     env: NodeJS.ProcessEnv;
     spawn: SpawnWorker;
+    timings?: Partial<AdapterTimings>;
   }) {
     if (o.profile.platform !== o.command.platform) {
       throw new Error('worker profile and command name different platforms');
@@ -216,15 +277,15 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
     this.command = o.command;
     this.env = { ...o.env };
     this.spawnWorker = o.spawn;
+    const { initializeMs, sessionMs, configMs } = WORKER_LIMITS;
+    this.timings = { initializeMs, sessionMs, configMs, ...TEARDOWN, ...o.timings };
   }
 
   async start(o: WorkerStartOptions): Promise<{ sessionId: string }> {
-    if (this.spawned) throw new Error('worker adapter already used');
+    if (this.proc || this.closing) throw new Error('worker adapter already used');
     const cwd = this.checkStart(o);
-    this.spawned = true;
-    let proc;
     try {
-      proc = this.spawnWorker(this.command, {
+      this.proc = this.spawnWorker(this.command, {
         cwd,
         env: this.env,
         secrets: [...o.secrets, o.ownToken],
@@ -232,13 +293,25 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
     } catch {
       throw new WorkerFailure('exited', 'worker did not start');
     }
-    // Opening the session (`initialize`, `session/new` or `session/load`)
-    // lands in Task 5b-2; until then a start that passes every gate ends here.
-    await proc.killTree().catch(() => undefined);
-    throw new WorkerFailure(
-      'refused',
-      `${this.profile.platform} worker sessions come in Task 5b-2`,
-    );
+    const conn = new RpcConnection({
+      input: this.proc.stdout,
+      output: this.proc.stdin,
+      onRequest: () => Promise.reject(new RpcError(-32601, 'Method not found')),
+      onNotification: (method, params) => this.onNotification(method, params),
+      onFatal: (e) => this.onFatal(e),
+    });
+    this.conn = conn;
+    void this.proc.exited.then(() => this.onGone());
+    try {
+      return await this.open(conn, o, cwd);
+    } catch (e) {
+      throw await this.startFailure(e);
+    }
+  }
+
+  close(): Promise<{ code: number | null }> {
+    this.closing ??= this.shutdown();
+    return this.closing;
   }
 
   /** The start checks: nothing is spawned unless all pass. Returns the real cwd. */
@@ -272,6 +345,180 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
     } catch (e) {
       throw new WorkerFailure('refused', errorMessage(e));
     }
+  }
+
+  private async open(
+    conn: RpcConnection,
+    o: WorkerStartOptions,
+    cwd: string,
+  ): Promise<{ sessionId: string }> {
+    const t = this.timings;
+    const init = await conn.request(
+      'initialize',
+      {
+        protocolVersion: 1,
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+        clientInfo: { name: 'agent-bus', version: CLIENT_VERSION },
+      },
+      initializeResult,
+      t.initializeMs,
+    );
+    this.initialized = true;
+    if (init.protocolVersion !== 1) {
+      throw new WorkerFailure('protocol', 'worker does not speak ACP protocol 1');
+    }
+    const meta = this.profile.sessionMeta();
+    const session = (): object => ({
+      cwd,
+      mcpServers: o.mcpServers,
+      ...(meta === undefined ? {} : { _meta: meta }),
+    });
+
+    let sessionId: string;
+    let response: z.infer<typeof loadSessionResult>;
+    if (o.resumeSessionId === undefined) {
+      // Checked again just before the write: the caller's list could have changed.
+      this.checkServers(o);
+      const created = await conn.request('session/new', session(), newSessionResult, t.sessionMs);
+      if (this.earlyId !== undefined && this.earlyId !== created.sessionId) {
+        throw new WorkerFailure('protocol', 'worker sent an update for another session');
+      }
+      sessionId = this.sessionId = created.sessionId;
+      response = created;
+    } else {
+      if (init.agentCapabilities?.loadSession !== true) {
+        throw new WorkerFailure('protocol', 'worker cannot load a session');
+      }
+      sessionId = this.sessionId = o.resumeSessionId;
+      this.checkServers(o);
+      response = await conn.request(
+        'session/load',
+        { sessionId, ...session() },
+        loadSessionResult,
+        t.sessionMs,
+      );
+    }
+
+    await this.profile.afterSession({ request: conn.request.bind(conn), sessionId, response });
+    this.profileSees = true;
+    // After a load too: a resumed session gets the model and effort again.
+    if (o.model !== undefined) await this.setOption(conn, sessionId, 'model', 'model', o.model);
+    if (o.effort !== undefined) {
+      const id = response?.configOptions?.find((x) => x.category === 'thought_level')?.id;
+      if (id === undefined) throw new WorkerFailure('refused', 'worker offers no effort option');
+      await this.setOption(conn, sessionId, id, 'effort', o.effort);
+    }
+    if (this.failure) throw this.failure;
+    return { sessionId };
+  }
+
+  /** Sets a config option, confirmed from the answer's `currentValue`. */
+  private async setOption(
+    conn: RpcConnection,
+    sessionId: string,
+    configId: string,
+    label: 'model' | 'effort',
+    value: string,
+  ): Promise<void> {
+    let result: z.infer<typeof setConfigResult>;
+    try {
+      result = await conn.request(
+        'session/set_config_option',
+        { sessionId, configId, value },
+        setConfigResult,
+        this.timings.configMs,
+      );
+    } catch (e) {
+      if (!(e instanceof RpcError)) throw e;
+      throw new WorkerFailure('refused', `worker refused the ${label} (error ${e.code})`);
+    }
+    if (result.configOptions.find((x) => x.id === configId)?.currentValue !== value) {
+      throw new WorkerFailure('refused', `worker did not set the ${label}`);
+    }
+  }
+
+  private onNotification(method: string, params: unknown): void {
+    if (method !== 'session/update') return;
+    const parsed = updateParams.safeParse(params);
+    if (!parsed.success) {
+      return this.fail(new WorkerFailure('protocol', 'worker sent a malformed session/update'));
+    }
+    const expected = this.sessionId ?? (this.earlyId ??= parsed.data.sessionId);
+    if (parsed.data.sessionId !== expected) {
+      return this.fail(new WorkerFailure('protocol', 'worker sent an update for another session'));
+    }
+    if (this.profileSees && this.profile.onSessionUpdate(parsed.data.update) === 'violation') {
+      this.fail(new WorkerFailure('lockdown', 'worker broke a profile lockdown'));
+    }
+  }
+
+  private onFatal(e: RpcFatalError): void {
+    if (e.reason === 'closed') return void this.onGone();
+    this.fail(new WorkerFailure('protocol', `worker broke the protocol (${e.reason})`));
+  }
+
+  /** The worker went away unasked: fail with its exit code once it is known. */
+  private onGone(): Promise<void> {
+    this.gone ??= (async () => {
+      const proc = this.proc;
+      if (this.closing || !proc) return;
+      const exit = await within(proc.exited, this.timings.killWaitMs);
+      this.fail(this.exitFailure(exit?.code ?? null));
+    })();
+    return this.gone;
+  }
+
+  /**
+   * A helper code (71–74) before `initialize` answered, with a `job-spawn:`
+   * line in stderr, is the helper's failure; anything else is the worker's
+   * exit. Stderr is read for that line only and never repeated.
+   */
+  private exitFailure(code: number | null): WorkerFailure {
+    const helper =
+      !this.initialized &&
+      code !== null &&
+      HELPER_CODES.has(code) &&
+      /^job-spawn:/m.test(this.proc?.stderrTail() ?? '');
+    return new WorkerFailure(
+      'exited',
+      helper ? `worker helper failed (exit ${code})` : `worker exited (code ${code ?? 'none'})`,
+    );
+  }
+
+  /** Records the first failure, ends the connection and kills the tree. */
+  private fail(failure: WorkerFailure): void {
+    if (this.failure) return;
+    this.failure = failure;
+    this.conn?.close();
+    this.killing ??= this.proc?.killTree().catch(() => undefined);
+  }
+
+  /** The `WorkerFailure` a failed start throws, once the tree is dead. */
+  private async startFailure(e: unknown): Promise<WorkerFailure> {
+    if (!this.failure) {
+      if (e instanceof WorkerFailure) this.fail(e);
+      else if (e instanceof RpcFatalError && e.reason === 'closed') await this.onGone();
+      else if (e instanceof RpcError) {
+        this.fail(new WorkerFailure('protocol', `worker answered with error ${e.code}`));
+      } else if (/ timed out after /.test(errorMessage(e))) {
+        this.fail(new WorkerFailure('timeout', 'worker did not answer in time'));
+      } else this.fail(new WorkerFailure('protocol', 'worker start failed'));
+    }
+    await this.killing;
+    return this.failure ?? new WorkerFailure('exited', 'worker closed during start');
+  }
+
+  /** Without a turn: end stdin, wait for the exit, then kill the tree. */
+  private async shutdown(): Promise<{ code: number | null }> {
+    const proc = this.proc;
+    if (!proc) return { code: null };
+    this.conn?.close();
+    let exit = await within(proc.exited, this.timings.graceMs);
+    if (!exit) {
+      await (this.killing ??= proc.killTree().catch(() => undefined));
+      exit = await within(proc.exited, this.timings.killWaitMs);
+    }
+    return { code: exit?.code ?? null };
   }
 }
 

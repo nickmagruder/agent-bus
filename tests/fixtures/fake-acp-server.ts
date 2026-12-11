@@ -1,5 +1,5 @@
 /**
- * A fake ACP worker for the JSON-RPC tests (#175). Run as
+ * A fake ACP worker for the JSON-RPC and adapter tests (#175). Run as
  * `process.execPath tests/fixtures/fake-acp-server.ts <scenario> [logFile]`;
  * every line it receives is appended to `logFile` before it answers. Later
  * tasks add scenarios here.
@@ -61,6 +61,64 @@ function echo(m: Message): void {
   }
 }
 
+/** The adapter scenarios (Task 5): stderr the adapter must never repeat. */
+const ADAPTER_SCENARIOS = new Set([
+  'happy',
+  'wrong-session',
+  'protocol-2',
+  'no-load',
+  'dump-env-argv',
+]);
+if (ADAPTER_SCENARIOS.has(scenario ?? '')) process.stderr.write('STDERR-LEAK from the worker\n');
+
+const CHOICES: Record<string, string[]> = { model: ['opus', 'sonnet'], effort: ['low', 'high'] };
+const current: Record<string, string> = { model: 'opus', effort: 'low' };
+const configOptions = (): object[] => [
+  { id: 'model', category: 'model', type: 'select', currentValue: current.model },
+  { id: 'effort', category: 'thought_level', type: 'select', currentValue: current.effort },
+];
+
+/** `happy` and its variants, up to the session (the prompt part is 5c's). */
+function adapter(m: Message): void {
+  if (m.id === undefined) return;
+  const params = (m.params ?? {}) as Record<string, unknown>;
+  switch (m.method) {
+    case 'initialize':
+      if (scenario === 'dump-env-argv' && logFile) {
+        appendFileSync(logFile, `${JSON.stringify({ env: process.env, argv: process.argv })}\n`);
+      }
+      return send({
+        id: m.id,
+        result: {
+          protocolVersion: scenario === 'protocol-2' ? 2 : 1,
+          agentCapabilities: { loadSession: scenario !== 'no-load' },
+          agentInfo: { name: 'WORKER-TEXT fake' },
+        },
+      });
+    case 'session/new':
+      if (scenario === 'wrong-session') {
+        send({ method: 'session/update', params: { sessionId: 'someone-else', update: {} } });
+      }
+      return send({ id: m.id, result: { sessionId: 'sess-1', configOptions: configOptions() } });
+    case 'session/load': {
+      // History replay first, as a real agent does, then the answer.
+      const update = { sessionUpdate: 'current_mode_update', currentModeId: 'auto' };
+      send({ method: 'session/update', params: { sessionId: params.sessionId, update } });
+      return send({ id: m.id, result: { configOptions: configOptions() } });
+    }
+    case 'session/set_config_option': {
+      const { configId, value } = params as { configId: string; value: string };
+      if (!CHOICES[configId]?.includes(value)) {
+        return send({ id: m.id, error: { code: -32602, message: 'WORKER-TEXT bad value' } });
+      }
+      current[configId] = value;
+      return send({ id: m.id, result: { configOptions: configOptions() } });
+    }
+    default:
+      return send({ id: m.id, error: { code: -32601, message: 'WORKER-TEXT unknown' } });
+  }
+}
+
 /** Writes valid lines past `RPC_LIMITS.maxOutputBytes`, waiting for the pipe. */
 function flood(): void {
   const line = `${lineOfSize(64 * 1024)}\n`;
@@ -75,6 +133,7 @@ function flood(): void {
 }
 
 function onMessage(m: Message): void {
+  if (ADAPTER_SCENARIOS.has(scenario ?? '')) return adapter(m);
   switch (scenario) {
     case 'echo':
       return echo(m);

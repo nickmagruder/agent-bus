@@ -20,10 +20,12 @@ import {
   type AcpMcpServer,
   WORKER_LIMITS,
   WorkerFailure,
+  type WorkerProfile,
   type WorkerStartOptions,
 } from '../../../src/broker/workers/types.ts';
 import { workerEnv } from '../../../src/shared/child-env.ts';
 import { WORKER_PLATFORMS } from '../../../src/shared/platform.ts';
+import { directSpawn } from './direct-spawn.ts';
 
 // Fake values only: none of these is a real credential.
 const OWN = 'abk_own-token-for-claude';
@@ -365,10 +367,14 @@ const SEEDED: Record<string, string> = {
   SLACK_APP_TOKEN: 'xapp-fake-slack-app-token',
   AGENT_BUS_TOKEN_CLAUDE: OWN,
   AGENT_BUS_TOKEN_COPILOT: COPILOT_TOKEN,
+  AGENT_BUS_TOKEN_CODEX: 'abk_codex-token-value',
+  AGENT_BUS_TOKEN_ANTIGRAVITY: 'abk_agy-token-value',
   AGENT_BUS_GITHUB_TOKEN: 'ghp_fake-github-token',
   AGENT_BUS_COPILOT_BILLING_TOKEN: 'github_pat_fake-billing-token',
 };
 const ALL_SECRETS = Object.values(SEEDED);
+// What no error may repeat: worker stderr and text (the fake's markers) and any secret.
+const LEAKS = ['STDERR-LEAK', 'WORKER-TEXT', 'job-spawn', ...ALL_SECRETS];
 /** Building the adapter: `new`, a subclass or `Reflect.construct`. */
 const BUILDS_ADAPTER =
   /new\s+AcpWorkerAdapter\b|extends\s+AcpWorkerAdapter\b|Reflect\s*\.\s*construct\s*\(\s*AcpWorkerAdapter\b/g;
@@ -419,14 +425,14 @@ const options = (patch: Partial<WorkerStartOptions> = {}): WorkerStartOptions =>
   ...patch,
 });
 
-/** The `WorkerFailure` a start rejects with; its message never carries a secret. */
+/** The `WorkerFailure` a start rejects with; its message never carries worker text or a secret. */
 async function failureOf(run: Promise<unknown>): Promise<WorkerFailure> {
   const err = await run.then(
     () => new Error('start did not fail'),
     (e: unknown) => e as Error,
   );
   expect(err).toBeInstanceOf(WorkerFailure);
-  for (const secret of ALL_SECRETS) expect(err.message).not.toContain(secret);
+  for (const leak of LEAKS) expect(err.message).not.toContain(leak);
   return err as WorkerFailure;
 }
 
@@ -434,11 +440,8 @@ describe('AcpWorkerAdapter start gates', () => {
   it('spawns once every gate passes, with the real cwd and the own token among the secrets', async () => {
     const h = harness();
     const failure = await failureOf(h.adapter.start(options()));
-    // Opening the session is 5b-2's: for now the run ends, tree killed.
-    expect(failure).toMatchObject({
-      reason: 'refused',
-      message: 'claude worker sessions come in Task 5b-2',
-    });
+    // The stand-in exits at once, so the run ends there, tree killed.
+    expect(failure).toMatchObject({ reason: 'exited', message: 'worker exited (code none)' });
     expect(h.spawn).toHaveBeenCalledTimes(1);
     const [command, spawnOptions] = h.spawn.mock.calls[0] ?? [];
     expect(command).toBe(COMMAND);
@@ -524,6 +527,203 @@ describe('AcpWorkerAdapter start gates', () => {
         spawn,
       });
     expect(build).toThrow('worker profile and command name different platforms');
+  });
+});
+
+// --- Task 5b-2: opening the session -----------------------------------------
+
+const FAKE = fileURLToPath(new URL('../../fixtures/fake-acp-server.ts', import.meta.url));
+
+type Logged = { method?: string; params?: Record<string, unknown>; env?: object; argv?: string[] };
+
+/** An adapter over the fake server, counting spawns and tree kills. */
+function fakeWorker(
+  scenario: string,
+  o: { profile?: WorkerProfile; env?: NodeJS.ProcessEnv } = {},
+) {
+  const log = path.join(dir, 'log.jsonl');
+  const calls = { spawned: 0, killed: 0 };
+  const spawn: SpawnWorker = (command, options) => {
+    calls.spawned++;
+    const proc = directSpawn(command, options);
+    return { ...proc, killTree: () => (calls.killed++, proc.killTree()) };
+  };
+  const command: WorkerCommand = {
+    platform: 'claude',
+    file: process.execPath,
+    args: [FAKE, scenario, log],
+    extraEnv: {},
+    verified: true,
+  };
+  const env = o.env ?? workerEnv('claude', { from: { ...process.env, ...SEEDED } });
+  const adapter = new AcpWorkerAdapter({
+    profile: o.profile ?? unverifiedProfile('claude'),
+    command,
+    env,
+    spawn,
+  });
+  const lines = (): Logged[] =>
+    existsSync(log)
+      ? readFileSync(log, 'utf8')
+          .split('\n')
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as Logged)
+      : [];
+  const methods = () => lines().flatMap((l) => (l.method ? [l.method] : []));
+  return { adapter, calls, lines, methods, log };
+}
+
+describe('AcpWorkerAdapter session', () => {
+  it('initializes, opens a session with the profile meta, and closes', async () => {
+    const seen: unknown[] = [];
+    const profile: WorkerProfile = {
+      ...unverifiedProfile('claude'),
+      sessionMeta: () => ({ probe: true }),
+      afterSession: (ctx) => (seen.push(ctx.sessionId, ctx.response), Promise.resolve()),
+    };
+    const h = fakeWorker('happy', { profile });
+    await expect(h.adapter.start(options())).resolves.toEqual({ sessionId: 'sess-1' });
+    expect(seen[0]).toBe('sess-1');
+    const [init, created] = h.lines();
+    expect(init?.params).toEqual({
+      protocolVersion: 1,
+      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+      clientInfo: { name: 'agent-bus', version: expect.any(String) as string },
+    });
+    expect(created?.method).toBe('session/new');
+    expect(created?.params).toEqual({ cwd: dir, mcpServers: [bus()], _meta: { probe: true } });
+    await expect(h.adapter.close()).resolves.toEqual({ code: 0 });
+    await expect(h.adapter.close()).resolves.toEqual({ code: 0 });
+    expect(h.calls.killed).toBe(0);
+  });
+
+  it('session/load resumes and re-applies model and effort', async () => {
+    const updates: unknown[] = [];
+    const profile = {
+      ...unverifiedProfile('claude'),
+      onSessionUpdate: (u: unknown) => (updates.push(u), 'ok' as const),
+    };
+    const h = fakeWorker('happy', { profile });
+    const started = h.adapter.start(
+      options({ resumeSessionId: 'sess-old', model: 'sonnet', effort: 'high' }),
+    );
+    await expect(started).resolves.toEqual({ sessionId: 'sess-old' });
+    expect(h.methods()).toEqual([
+      'initialize',
+      'session/load',
+      'session/set_config_option',
+      'session/set_config_option',
+    ]);
+    const [, load, model, effort] = h.lines();
+    expect(load?.params).toMatchObject({ sessionId: 'sess-old', cwd: dir });
+    expect(load?.params).not.toHaveProperty('_meta');
+    expect(model?.params).toEqual({ sessionId: 'sess-old', configId: 'model', value: 'sonnet' });
+    expect(effort?.params).toEqual({ sessionId: 'sess-old', configId: 'effort', value: 'high' });
+    // The history replay came before afterSession, so the profile never saw it.
+    expect(updates).toEqual([]);
+    await h.adapter.close();
+  });
+
+  it('a refused effort fails refused, kills the tree and repeats no worker text', async () => {
+    const h = fakeWorker('happy');
+    const failure = await failureOf(h.adapter.start(options({ effort: 'max' })));
+    expect(failure.reason).toBe('refused');
+    expect(h.calls.killed).toBe(1);
+  });
+
+  it.each([
+    ['wrong-session', {}],
+    ['protocol-2', {}],
+    ['no-load', { resumeSessionId: 'sess-old' }],
+    ['garbage', {}],
+  ])('%s fails as a protocol break and kills the tree', async (scenario, patch) => {
+    const h = fakeWorker(scenario);
+    const failure = await failureOf(h.adapter.start(options(patch)));
+    expect(failure.reason).toBe('protocol');
+    expect(h.calls.killed).toBe(1);
+    expect(h.methods()).not.toContain('session/load');
+  });
+
+  it('checks mcpServers again before session/load is written', async () => {
+    const h = fakeWorker('happy');
+    const servers = [bus()];
+    const started = h.adapter.start(options({ mcpServers: servers, resumeSessionId: 'sess-old' }));
+    servers.push(other({ env: [{ name: 'X', value: SLACK }] }));
+    const failure = await failureOf(started);
+    expect(failure.reason).toBe('refused');
+    expect(h.methods()).toEqual(['initialize']);
+    expect(h.calls.killed).toBe(1);
+  });
+
+  it('no AGENT_BUS_TOKEN_*, SLACK_* or billing/GitHub token reaches the env or argv', async () => {
+    const h = fakeWorker('dump-env-argv');
+    await h.adapter.start(options());
+    const dump = h.lines().find((l) => l.env !== undefined);
+    expect(dump).toBeDefined();
+    const names = Object.keys(dump?.env ?? {});
+    expect(names.filter((n) => /^(slack_|agent_bus_token_)|token/i.test(n))).toEqual([]);
+    for (const secret of ALL_SECRETS) expect(JSON.stringify(dump)).not.toContain(secret);
+    await h.adapter.close();
+  });
+
+  it.each([undefined, 'sess-old'])(
+    'the own token reaches the agent only in the agent-bus entry (resume %s)',
+    async (resume) => {
+      const h = fakeWorker('dump-env-argv');
+      await h.adapter.start(options({ resumeSessionId: resume }));
+      await h.adapter.close();
+      expect(readFileSync(h.log, 'utf8').split(OWN)).toHaveLength(2);
+      const session = h.lines().find((l) => l.method === (resume ? 'session/load' : 'session/new'));
+      const servers = session?.params?.mcpServers as AcpMcpServer[];
+      expect(servers[0]?.env[0]).toEqual(TOKEN_ENTRY);
+    },
+  );
+
+  it('agentBusMcpServer carries the configured port end to end', async () => {
+    const h = fakeWorker('happy');
+    await h.adapter.start(
+      options({ mcpServers: [agentBusMcpServer('claude', OWN, BRIDGE, 51_234)] }),
+    );
+    await h.adapter.close();
+    const servers = h.lines()[1]?.params?.mcpServers as AcpMcpServer[];
+    expect(servers[0]?.env).toContainEqual({ name: 'AGENT_BUS_PORT', value: '51234' });
+  });
+
+  it.each([
+    ['PS noise\njob-spawn: AssignProcessToJobObject failed 5\n', 'worker helper failed (exit 73)'],
+    ['the worker itself said this\n', 'worker exited (code 73)'],
+  ])('reads exit 73 before initialize by the helper line (%#)', async (stderr, message) => {
+    const stdout = new PassThrough();
+    let killed = 0;
+    const spawn: SpawnWorker = () => {
+      setTimeout(() => stdout.end(), 10);
+      return {
+        pid: 4242,
+        stdin: new PassThrough(),
+        stdout,
+        stderrBytes: () => stderr.length,
+        stderrTail: () => stderr,
+        exited: new Promise((resolve) => setTimeout(() => resolve({ code: 73, signal: null }), 20)),
+        killTree: () => (killed++, Promise.resolve()),
+      };
+    };
+    const command = {
+      platform: 'claude',
+      file: process.execPath,
+      args: [],
+      extraEnv: {},
+      verified: true,
+    } as const;
+    const adapter = new AcpWorkerAdapter({
+      profile: unverifiedProfile('claude'),
+      command,
+      env: {},
+      spawn,
+    });
+    const failure = await failureOf(adapter.start(options()));
+    expect(failure).toMatchObject({ reason: 'exited', message });
+    expect(failure.message).not.toContain('itself');
+    expect(killed).toBe(1);
   });
 });
 
