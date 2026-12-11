@@ -609,6 +609,18 @@ are made.
 
 ## Changelog
 
+### 0.29.14 (2026-12-11)
+
+- **Groundwork for headless workers: how a worker starts**
+  ([#175](https://github.com/nickmagruder/agent-bus/issues/175), Task 4a;
+  nothing starts a worker yet). `src/broker/workers/spawn.ts` builds the
+  invocations for the Job Object helper (PowerShell by full path, no shell,
+  the worker's command as one base64 JSON argument that names environment
+  variables but never carries their values) and for `taskkill /T /F`.
+  `spawnInJob` refuses to run off Windows, and refuses a secret in the
+  worker's argv or cwd before encoding it, or a bus token or secret in its
+  environment. The helper script itself lands in Task 4b.
+
 ### 0.29.13 (2026-12-10)
 
 - **Groundwork for headless workers: the JSON-RPC connection**
