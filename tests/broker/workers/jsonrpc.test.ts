@@ -153,6 +153,7 @@ describe('RpcLineReader', () => {
     ['an object with jsonrpc 1.0', '{"jsonrpc":"1.0","id":1,"result":{}}'],
     ['an object with jsonrpc as a number', '{"jsonrpc":2,"id":1,"result":{}}'],
     ['whitespace only', '   '],
+    ['a leading UTF-8 BOM', '\uFEFF{"jsonrpc":"2.0","method":"m"}'],
   ])('fails %s with malformed', (_name, line) => {
     expect(fatalOf(() => new RpcLineReader().push(bytes(`${line}\n`))).reason).toBe('malformed');
   });

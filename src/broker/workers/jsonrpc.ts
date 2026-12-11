@@ -45,6 +45,7 @@ const CR = 0x0d;
  * `readline`: it has no length cap). `push` each chunk as it arrives; it
  * returns the messages whose lines it completed, or throws `RpcFatalError`.
  * The first failure sticks: every later `push` throws the same error.
+ * A failing `push` returns nothing from its chunk, even lines before the bad one.
  * Empty lines are skipped.
  */
 export class RpcLineReader {
