@@ -1,5 +1,8 @@
+import { existsSync } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  MCP_BRIDGE_ENTRY,
   agentBusMcpServer,
   assertMcpServersClean,
   frameBrief,
@@ -18,7 +21,7 @@ const OWN = 'abk_own-token-for-claude';
 const COPILOT_TOKEN = 'abk_copilot-token-value';
 const SLACK = 'xoxb-fake-slack-bot-token';
 const SECRETS = [OWN, COPILOT_TOKEN, SLACK];
-const BRIDGE = '/repo/src/cli/mcp-bridge.ts';
+const BRIDGE = MCP_BRIDGE_ENTRY;
 const TOKEN_ENTRY = { name: 'AGENT_BUS_TOKEN_CLAUDE', value: OWN };
 const PORT_ENTRY = { name: 'AGENT_BUS_PORT', value: '47100' };
 
@@ -227,6 +230,9 @@ describe('assertMcpServersClean: review fixes (#215)', () => {
     expect(refusal([cmd])).toMatch(/mcpServers\[0\]\.command/);
     const patches: string[][] = [
       ['/repo/evil.ts', 'claude'],
+      ['mcp-bridge.ts', 'claude'],
+      ['src/cli/mcp-bridge.ts', 'claude'],
+      ['/x/mcp-bridge.ts', 'claude'],
       [BRIDGE, 'copilot'],
       [BRIDGE, 'claude', '--inspect'],
       [BRIDGE],
@@ -237,6 +243,12 @@ describe('assertMcpServersClean: review fixes (#215)', () => {
       server.args = args;
       expect(refusal([server])).toMatch(/mcpServers\[0\]\.args/);
     }
+  });
+
+  it('pins the bridge to the real file', () => {
+    expect(path.isAbsolute(MCP_BRIDGE_ENTRY)).toBe(true);
+    expect(existsSync(MCP_BRIDGE_ENTRY)).toBe(true);
+    expect(path.basename(MCP_BRIDGE_ENTRY)).toBe('mcp-bridge.ts');
   });
 
   it('refuses every agent-bus item when another secret is a substring of the own token', () => {

@@ -1,10 +1,13 @@
-import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { WorkerPlatform } from '../../shared/platform.ts';
 import { AGENT_BUS_MCP_NAME, type AcpMcpServer, type WorkerBrief } from './types.ts';
 
 const PORT_NAME = 'AGENT_BUS_PORT';
-/** The stdio bridge the `agent-bus` item must start (`src/cli/mcp-bridge.ts`). */
-const BRIDGE_FILE = 'mcp-bridge.ts';
+/**
+ * The real stdio bridge, by absolute path: the only entry the `agent-bus`
+ * item may start. A bare or relative name would resolve in the worker's cwd.
+ */
+export const MCP_BRIDGE_ENTRY = fileURLToPath(new URL('../../cli/mcp-bridge.ts', import.meta.url));
 
 function tokenNameFor(platform: WorkerPlatform): string {
   return `AGENT_BUS_TOKEN_${platform.toUpperCase()}`;
@@ -66,7 +69,7 @@ function isStdioServer(item: unknown): item is AcpMcpServer {
  * Throws unless `servers` keeps every broker secret off the worker (D-F): at
  * most one item is named `agent-bus`; its `env` holds exactly this platform's
  * `AGENT_BUS_TOKEN_<PLATFORM>`, whose value is `ownToken`, and
- * `AGENT_BUS_PORT`, an integer from 1 to 65535, and it runs `mcp-bridge.ts`
+ * `AGENT_BUS_PORT`, an integer from 1 to 65535, and it runs `MCP_BRIDGE_ENTRY`
  * for this platform under this Node; `ownToken` appears nowhere
  * else; every other secret appears nowhere at all. Anything it can't read
  * fails too. Messages name the item and field by index, never a value.
@@ -118,7 +121,7 @@ export function assertMcpServersClean(
       throw new Error(`${at}.command is not this Node`);
     }
     const [entry, argPlatform, ...rest] = item.args;
-    if (path.basename(entry ?? '') !== BRIDGE_FILE || argPlatform !== platform || rest.length > 0) {
+    if (entry !== MCP_BRIDGE_ENTRY || argPlatform !== platform || rest.length > 0) {
       throw new Error(`${at}.args must be the bridge and ${platform}`);
     }
     const names = item.env.map((entry) => entry.name);
