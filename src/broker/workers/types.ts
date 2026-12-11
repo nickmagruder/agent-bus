@@ -71,8 +71,9 @@ export interface WorkerStartOptions {
   secrets: readonly string[];
 }
 
-/** One headless worker CLI (D-A). Task 5b-2 adds `close`; 5c adds `prompt` and `cancel`. */
+/** One headless worker CLI (D-A). Task 5c adds `prompt` and `cancel`. */
 export interface CliWorkerAdapter {
   readonly platform: WorkerPlatform;
   start(o: WorkerStartOptions): Promise<{ sessionId: string }>;
+  close(): Promise<{ code: number | null }>;
 }
