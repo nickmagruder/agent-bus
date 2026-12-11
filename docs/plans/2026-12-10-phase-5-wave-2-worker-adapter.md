@@ -36,7 +36,13 @@
 | 7a   | `test/175-live-lockdowns`        | ~450 (one PR)               | Opus, high |
 | 7b   | `test/175-live-secret-route`     | ~450 (one PR)               | Opus, high |
 
-**Size:** before each new step on a branch, run `git diff --shortstat origin/main...HEAD -- . ':!**/package-lock.json' ':!workers/claude-acp/socket-scores.json'`. If it is over ~400 (or over the table's estimate, for a task the table marks "one PR"), commit, push, stop and report the count. The Orchestrator then proposes a split to Nick.
+**Size:** check only at a green commit, when `npm run check` and `npm run guards` pass. Run `git diff --shortstat origin/main...HEAD -- . ':(glob,exclude)**/package-lock.json' ':(glob,exclude)workers/claude-acp/socket-scores.json'`. The `glob` form also leaves out the root lockfile, which `:!**/` doesn't match.
+
+- Over ~400: commit, push, stop and report the count.
+- For a task the table marks "one PR": stop instead when it is more than ~50 over its estimate, or over ~600.
+- Never push failing tests in order to stop. Finish the step to green first, or stop without pushing and report.
+
+The Orchestrator then proposes a split to Nick.
 
 **How a split task runs:** each parent task below keeps its Interfaces, behaviour and test list as the spec. Its "Split into PRs" block says which files, scenarios and Step 1 tests each sub-task takes. Each sub-task runs the parent's steps on its own share: write its failing tests, watch them fail, implement, run `npm run check` and `npm run guards`, commit, and open its PR. The parent's commit message, with the sub-task's part named, is the PR title.
 
@@ -194,7 +200,7 @@ D-A to D-E accepted by the 2026-12-10 review (D-C with the stdio, env and handle
 **Split into PRs** (the whole task is about 1,200 lines):
 
 - **4a, invocations (~350):** all of `spawn.ts`, including `spawnInJob` with `assertArgvClean` before encoding, and the Step 1 ubuntu tests (spawn mocked). The helper script's path is a constant, and nothing calls `spawnInJob` until Task 5.
-- **4b, helper (~550, one PR):** `job-spawn.ps1`, including `-FailAssignForTest`, plus `vitest.win.config.ts`, the `test:win` script and these Step 2 tests: `stdio passes straight through`, `argv round-trips`, `environment passes exactly`, `no stray handles` and `a failed assignment fails closed`. They fail first because the helper is missing.
+- **4b, helper (~550, one PR):** `job-spawn.ps1`, including `-FailAssignForTest`, plus `vitest.win.config.ts`, the `test:win` script and these Step 2 tests: `stdio passes straight through`, `argv round-trips`, `environment passes exactly`, `no stray handles` and `a failed assignment fails closed`. They fail first because the helper is missing. `no stray handles` must use the handle-counting fixture: its fallback, `the helper dying kills the tree`, lands only in 4c.
 - **4c, teardown (~300):** `tests/fixtures/tree-child.ts`, the Step 2 tests `killTree removes the whole tree`, `orphans die when the worker exits` and `the helper dying kills the tree`, any `killTree` fix they force, Step 6's error-5 loop, and its `docs/phase-5.md` S2.2 bullet.
 
 **Files:**
@@ -240,17 +246,19 @@ D-A to D-E accepted by the 2026-12-10 review (D-C with the stdio, env and handle
 
 **Split into PRs** (the whole task is about 1,550 lines):
 
-- **5a, gates (~450, one PR):** `types.ts`; `profiles.ts` with `unverifiedProfile` and a placeholder Claude profile; and in `acp-adapter.ts` only `agentBusMcpServer`, `assertMcpServersClean` and `frameBrief`. Its unit tests are the whole `assertMcpServersClean` matrix from Step 1, the shape of `agentBusMcpServer` including a non-default port, and `frameBrief`'s untrusted framing.
+- **5a, gates (~450, one PR):** `types.ts`; `profiles.ts` with `unverifiedProfile`, and `PROFILES.claude` pinned to `unverifiedProfile('claude')` until 6b wires the lockdowns; and in `acp-adapter.ts` only `agentBusMcpServer`, `assertMcpServersClean` and `frameBrief`. Its unit tests are the whole `assertMcpServersClean` matrix from Step 1, the shape of `agentBusMcpServer` including a non-default port, and `frameBrief`'s untrusted framing, plus `PROFILES.claude.verified === false`.
 - **5b, start (~550, one PR):** `AcpWorkerAdapter` construction, `start`, and `close()` without a running turn, plus `createWorkerAdapter` and `direct-spawn.ts`. Fake scenarios: `happy` (session part), `wrong-session`, `protocol-2`, `no-load` and `dump-env-argv`. Step 1 tests:
   - `session/load resumes and re-applies effort`;
-  - wrong `sessionId`, protocol 2, missing `loadSession` and malformed output each fail and kill the tree;
+  - wrong `sessionId`, protocol 2, missing `loadSession` and malformed output each fail and kill the tree (the `wrong-session` scenario sends its stray `session/update` during `start`, before any prompt exists, so the test is here and not in 5c);
+  - `assertMcpServersClean` runs before `spawn` and before `session/load`: a bad `mcpServers` fails with the spawner never called, and on resume no `session/load` is written;
   - no `AGENT_BUS_TOKEN_*`, `SLACK_*` or billing/GitHub token in the worker's env or argv;
   - the own token only inside the `agent-bus` entry;
   - `agentBusMcpServer carries the configured port`, end to end;
-  - `createWorkerAdapter refuses antigravity and copilot as unverified`;
+  - `createWorkerAdapter refuses antigravity, copilot and (until 6b) claude as unverified`;
   - the constructor still runs `assertWorkerEnvClean`;
   - the `src/` scan for `new AcpWorkerAdapter`;
-  - a helper exit 73 before `initialize` is a helper failure.
+  - a helper exit 73 before `initialize` is a helper failure;
+  - errors from these start failures never include stderr or worker text (5c asserts the same for turns).
 - **5c, turns (~550, one PR):** `prompt`, the incoming-request handling, `cancel`, the timeouts and the rest of `close`. Fake scenarios: `happy` (prompt part), `permission`, `permission-no-reject`, `fs-request`, `slow-cancel`, `idle` and `crash-mid-turn`. Step 1 tests:
   - the happy path end to end;
   - the permission rows;
@@ -314,8 +322,8 @@ D-A to D-E accepted by the 2026-12-10 review (D-C with the stdio, env and handle
   - `start-auto` succeeds;
   - `session/set_mode` is never sent;
   - the meta can't be mutated.
-    `PROFILES.claude` stays the Task 5 placeholder, so no session runs on half a profile.
-- **6b, mode drift (~350):** `ACP_MODE_UPDATE_KINDS`, read from the installed sdk schema; `onSessionUpdate`; and wiring `claudeProfile` into `PROFILES.claude`. Fake scenarios: `drift-mid-turn`, `late-default-update`, `exit-plan-permission`, `effort-reset-on-load` and `load-replays-auto`, with the Step 1 tests that use them, plus `a non-default mode update during the model or effort calls is a violation`.
+    `PROFILES.claude` stays `unverifiedProfile('claude')`, so no session runs on half a profile. In 6a, `claudeProfile.onSessionUpdate` is a stub returning `'violation'`, which fails closed. The 6a tests build `new AcpWorkerAdapter({ profile: claudeProfile, … })` directly.
+- **6b, mode drift (~350):** `ACP_MODE_UPDATE_KINDS`, read from the installed sdk schema; `onSessionUpdate`; and wiring `claudeProfile` into `PROFILES.claude`. Fake scenarios: `drift-mid-turn`, `late-default-update`, `exit-plan-permission`, `effort-reset-on-load` and `load-replays-auto`, with the Step 1 tests that use them, plus `a non-default mode update during the model or effort calls is a violation`. 6b also moves 5b's `createWorkerAdapter` test so that it expects Claude to be accepted, while `antigravity` and `copilot` stay refused.
 
 **Files:**
 
