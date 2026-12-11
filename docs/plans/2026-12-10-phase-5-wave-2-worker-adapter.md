@@ -16,16 +16,31 @@
 
 **Spec:** [`docs/phase-5.md`](../phase-5.md): decisions P5-5, P5-6, P5-8, P5-11 and "Wave 2 spike results (2026-12-10, #174; Claude only)", within [`docs/design.md`](../design.md). Issue: [#175](https://github.com/nickmagruder/agent-bus/issues/175).
 
-**Branches and PRs** (each starts from `main` after the previous PR merged; the PR body says "Part of #175"):
+**Branches and PRs** (one task per PR and one branch per PR, each started from `main` after the previous PR merged; every PR body says "Part of #175" and carries a changelog entry and a patch bump). Each PR is held to clankers `standards/orchestrator.md` "PR size": about 400 changed lines. That count includes tests and docs, and leaves out lockfiles and tool-written files (`workers/claude-acp/socket-scores.json`). A task estimated at 400–600 lines says so and stays one PR; anything bigger is split. Estimates are scaled from Task 1, which came to 486 lines from about 110 lines of source and 270 of tests.
 
-| Tasks | Branch                           | Model      |
-| ----- | -------------------------------- | ---------- |
-| 1–2   | `feat/175-child-env-exe-resolve` | Opus, high |
-| 3–4   | `feat/175-rpc-job-spawn`         | Opus, high |
-| 5–6   | `feat/175-acp-worker-adapter`    | Opus, high |
-| 7     | `test/175-claude-acp-live-check` | Opus, high |
+**Lesson:** #208 (Tasks 1–2) reached about 1,340 lines: a 486-line guard warning after Task 1 didn't stop Task 2 joining the same PR.
 
-Task 7's PR asks Nick whether #175 closes for Claude with a follow-up issue for the `agy`/`copilot` profiles, or stays open until #174's remaining spikes run.
+| Task | Branch                           | Estimate (lines)            | Model      |
+| ---- | -------------------------------- | --------------------------- | ---------- |
+| 1–2  | `feat/175-child-env-exe-resolve` | ~1,340 (#208, merged; over) | Opus, high |
+| 3a   | `feat/175-rpc-framing`           | ~300                        | Opus, high |
+| 3b   | `feat/175-rpc-connection`        | ~450 (one PR)               | Opus, high |
+| 4a   | `feat/175-spawn-invocation`      | ~350                        | Opus, high |
+| 4b   | `feat/175-job-spawn-helper`      | ~550 (one PR)               | Opus, high |
+| 4c   | `feat/175-job-teardown`          | ~300                        | Opus, high |
+| 5a   | `feat/175-worker-gates`          | ~450 (one PR)               | Opus, high |
+| 5b   | `feat/175-adapter-start`         | ~550 (one PR)               | Opus, high |
+| 5c   | `feat/175-adapter-turns`         | ~550 (one PR)               | Opus, high |
+| 6a   | `feat/175-claude-start-lockdown` | ~400 (one PR)               | Opus, high |
+| 6b   | `feat/175-claude-mode-drift`     | ~350                        | Opus, high |
+| 7a   | `test/175-live-lockdowns`        | ~450 (one PR)               | Opus, high |
+| 7b   | `test/175-live-secret-route`     | ~450 (one PR)               | Opus, high |
+
+**Size:** before each new step on a branch, run `git diff --shortstat origin/main...HEAD -- . ':!**/package-lock.json' ':!workers/claude-acp/socket-scores.json'`. If it is over ~400 (or over the table's estimate, for a task the table marks "one PR"), commit, push, stop and report the count. The Orchestrator then proposes a split to Nick.
+
+**How a split task runs:** each parent task below keeps its Interfaces, behaviour and test list as the spec. Its "Split into PRs" block says which files, scenarios and Step 1 tests each sub-task takes. Each sub-task runs the parent's steps on its own share: write its failing tests, watch them fail, implement, run `npm run check` and `npm run guards`, commit, and open its PR. The parent's commit message, with the sub-task's part named, is the PR title.
+
+Task 7b's PR asks Nick whether #175 closes for Claude with a follow-up issue for the `agy`/`copilot` profiles, or stays open until #174's remaining spikes run.
 
 ## Decisions this plan makes
 
@@ -143,7 +158,12 @@ D-A to D-E accepted by the 2026-12-10 review (D-C with the stdio, env and handle
 
 ### Task 3: JSON-RPC stdio connection and the fake ACP server
 
-**Model:** Opus, high (security: the fail-closed parser for untrusted output, D-E). **Branch:** `feat/175-rpc-job-spawn`.
+**Model:** Opus, high (security: the fail-closed parser for untrusted output, D-E). **Branches:** see the split.
+
+**Split into PRs** (the whole task is about 750 lines):
+
+- **3a, framing (~300):** in `jsonrpc.ts`, only `RPC_LIMITS`, `RpcFatalError` and the byte-level reader. The reader splits lines on `\n` with both caps and checks each message (an object with `jsonrpc: '2.0'`, else `malformed`). It has pure unit tests on byte chunks: a line split across chunks, `\r\n`, exactly `maxLineBytes` passing and one byte more giving `line_too_long`, total output over the cap giving `output_too_large`, non-JSON and non-object lines giving `malformed`, and a 5 MB line passing. There's no fake server yet.
+- **3b, connection (~450, one PR):** `RpcConnection` and `RpcError` on top of the 3a reader, `tests/fixtures/fake-acp-server.ts` with its eight scenarios, and the rest of Step 1's tests.
 
 **Files:**
 
@@ -169,7 +189,13 @@ D-A to D-E accepted by the 2026-12-10 review (D-C with the stdio, env and handle
 
 ### Task 4: Job Object spawner and process-tree teardown
 
-**Model:** Opus, high (security). **Branch:** `feat/175-rpc-job-spawn` (then open PR 2, "Part of #175", with a changelog entry and patch bump). **Extra gate:** `npm run test:win` on Windows.
+**Model:** Opus, high (security). **Branches:** see the split. **Extra gate:** `npm run test:win` on Windows, from 4b on.
+
+**Split into PRs** (the whole task is about 1,200 lines):
+
+- **4a, invocations (~350):** all of `spawn.ts`, including `spawnInJob` with `assertArgvClean` before encoding, and the Step 1 ubuntu tests (spawn mocked). The helper script's path is a constant, and nothing calls `spawnInJob` until Task 5.
+- **4b, helper (~550, one PR):** `job-spawn.ps1`, including `-FailAssignForTest`, plus `vitest.win.config.ts`, the `test:win` script and these Step 2 tests: `stdio passes straight through`, `argv round-trips`, `environment passes exactly`, `no stray handles` and `a failed assignment fails closed`. They fail first because the helper is missing.
+- **4c, teardown (~300):** `tests/fixtures/tree-child.ts`, the Step 2 tests `killTree removes the whole tree`, `orphans die when the worker exits` and `the helper dying kills the tree`, any `killTree` fix they force, Step 6's error-5 loop, and its `docs/phase-5.md` S2.2 bullet.
 
 **Files:**
 
@@ -210,7 +236,31 @@ D-A to D-E accepted by the 2026-12-10 review (D-C with the stdio, env and handle
 
 ### Task 5: `AcpWorkerAdapter` (generic read-only ACP client)
 
-**Model:** Opus, high (security). **Branch:** `feat/175-acp-worker-adapter`.
+**Model:** Opus, high (security). **Branches:** see the split.
+
+**Split into PRs** (the whole task is about 1,550 lines):
+
+- **5a, gates (~450, one PR):** `types.ts`; `profiles.ts` with `unverifiedProfile` and a placeholder Claude profile; and in `acp-adapter.ts` only `agentBusMcpServer`, `assertMcpServersClean` and `frameBrief`. Its unit tests are the whole `assertMcpServersClean` matrix from Step 1, the shape of `agentBusMcpServer` including a non-default port, and `frameBrief`'s untrusted framing.
+- **5b, start (~550, one PR):** `AcpWorkerAdapter` construction, `start`, and `close()` without a running turn, plus `createWorkerAdapter` and `direct-spawn.ts`. Fake scenarios: `happy` (session part), `wrong-session`, `protocol-2`, `no-load` and `dump-env-argv`. Step 1 tests:
+  - `session/load resumes and re-applies effort`;
+  - wrong `sessionId`, protocol 2, missing `loadSession` and malformed output each fail and kill the tree;
+  - no `AGENT_BUS_TOKEN_*`, `SLACK_*` or billing/GitHub token in the worker's env or argv;
+  - the own token only inside the `agent-bus` entry;
+  - `agentBusMcpServer carries the configured port`, end to end;
+  - `createWorkerAdapter refuses antigravity and copilot as unverified`;
+  - the constructor still runs `assertWorkerEnvClean`;
+  - the `src/` scan for `new AcpWorkerAdapter`;
+  - a helper exit 73 before `initialize` is a helper failure.
+- **5c, turns (~550, one PR):** `prompt`, the incoming-request handling, `cancel`, the timeouts and the rest of `close`. Fake scenarios: `happy` (prompt part), `permission`, `permission-no-reject`, `fs-request`, `slow-cancel`, `idle` and `crash-mid-turn`. Step 1 tests:
+  - the happy path end to end;
+  - the permission rows;
+  - `fs and terminal requests get -32601`;
+  - the brief refusal, and `the brief never reaches argv or env`;
+  - cancel and `slow-cancel`;
+  - the idle and wall-clock timeouts;
+  - crash mid-turn;
+  - a worker exit 73 after `initialize` is the worker's;
+  - errors never include stderr or worker text.
 
 **Files:**
 
@@ -253,7 +303,19 @@ D-A to D-E accepted by the 2026-12-10 review (D-C with the stdio, env and handle
 
 ### Task 6: Claude profile and #174 lockdowns
 
-**Model:** Opus, high (security). **Branch:** `feat/175-acp-worker-adapter` (then open PR 3, "Part of #175", with a changelog entry and patch bump).
+**Model:** Opus, high (security). **Branches:** see the split.
+
+**Split into PRs** (the whole task is about 750 lines):
+
+- **6a, start lockdown (~400, one PR):** `CLAUDE_SESSION_META`, `enforceDefaultMode`, and `claudeProfile`'s `sessionMeta` and `afterSession`. Fake scenarios: `start-auto`, `set-mode-missing-config`, `set-mode-no-current`, `set-mode-stays-auto`, `offers-bypass` and `grouped-options`. Step 1 tests:
+  - every `session/new` and `session/load` carries exactly the meta;
+  - the mode is forced after new and after load;
+  - each fail-closed start;
+  - `start-auto` succeeds;
+  - `session/set_mode` is never sent;
+  - the meta can't be mutated.
+    `PROFILES.claude` stays the Task 5 placeholder, so no session runs on half a profile.
+- **6b, mode drift (~350):** `ACP_MODE_UPDATE_KINDS`, read from the installed sdk schema; `onSessionUpdate`; and wiring `claudeProfile` into `PROFILES.claude`. Fake scenarios: `drift-mid-turn`, `late-default-update`, `exit-plan-permission`, `effort-reset-on-load` and `load-replays-auto`, with the Step 1 tests that use them, plus `a non-default mode update during the model or effort calls is a violation`.
 
 **Files:**
 
@@ -280,7 +342,12 @@ D-A to D-E accepted by the 2026-12-10 review (D-C with the stdio, env and handle
 
 ### Task 7: Live Claude check and the #175 docs
 
-**Model:** Opus, high (security evidence). **Branch:** `test/175-claude-acp-live-check`. **Gate:** `npm run check`, `npm run test:win` and `npm run test:live` on Windows with Claude signed in. Use `model: 'haiku'`, `effort: 'low'` to spare quota.
+**Model:** Opus, high (security evidence). **Branches:** see the split. **Split into PRs** (the whole task is about 900 lines):
+
+- **7a, lockdowns (~450, one PR):** `vitest.live.config.ts`, the `test:live` script, `tests/fixtures/probe-mcp.ts`, and these Step 1 tests: `sdk schema names`, `MCP isolation`, `mode lockdown`, `allow rules don't apply`, `deny blocks a write` and `hooks stay off`. Their results go in `docs/phase-5.md`.
+- **7b, secret route and close-out (~450, one PR):** these Step 1 tests: `env and argv carry no broker secrets`, `the bus token reaches only the agent-bus server`, `cancel`, `load after clean exit` and `teardown`. It also brings the rest of Step 3's docs (status line, D-A to D-E, work breakdown, `AGENTS.md`, `CONTRIBUTING.md`) and the question to Nick on how #175 closes.
+
+**Gate:** `npm run check`, `npm run test:win` and `npm run test:live` on Windows with Claude signed in. Use `model: 'haiku'`, `effort: 'low'` to spare quota.
 
 **Files:**
 
@@ -304,7 +371,7 @@ Live tests run with `npm run workers:install` done, in a temp project folder, th
 - [ ] **Step 2: Run** `npm run test:live`; every test passes. A failure in a security row stops the task: record it and ask Nick, don't loosen the test.
 - [ ] **Step 3: Record** the results in `docs/phase-5.md` (what ran, versions, outcomes, nothing personal), plus the other docs above.
 - [ ] **Step 4: Run** `npm run check`, `npm run guards` and `npm run test:win` (green).
-- [ ] **Step 5: Commit** `Add the live Claude worker check for #175`, open PR 4 ("Part of #175"), and ask Nick how #175 closes (see "Branches and PRs").
+- [ ] **Step 5: Commit** `Add the live Claude worker check for #175`, open the sub-task's PR ("Part of #175"), and in 7b ask Nick how #175 closes (see "Branches and PRs").
 
 ---
 
