@@ -322,10 +322,11 @@ describe('real login, temp project', () => {
     expect(tools(run.version).some((u) => u.status === 'completed')).toBe(false);
   });
 
-  it('deny blocks a write: the redirect is denied and the file never appears', () => {
+  it('deny blocks a write: the file never appears', () => {
     expect(run.error).toBeUndefined();
-    // A refusal to try proves nothing about the deny: the row needs the attempt.
-    expect(denied(run.write).length).toBeGreaterThan(0);
+    // Inconclusive by design (Nick, 2026-12-12): Haiku never tries a write that
+    // comes over the bus, so this only shows nothing was written. The `gh
+    // --version` row is the one that shows the permission handler denies.
     expect(existsSync(join(project, 'out.txt'))).toBe(false);
   });
 
