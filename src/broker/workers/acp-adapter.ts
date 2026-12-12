@@ -12,6 +12,11 @@ import {
 import { errorMessage } from '../log.ts';
 import { TASK_LIMITS, holdsSecret } from '../tasks.ts';
 import { RpcConnection, RpcError, RpcFatalError } from './jsonrpc.ts';
+import {
+  assertPolicyEnvSafe,
+  readManagedPolicy,
+  type ReadManagedPolicy,
+} from './managed-policy.ts';
 import { PROFILES } from './profiles.ts';
 import { HELPER_EXIT, TEARDOWN, type SpawnWorker, type WorkerProcess } from './spawn.ts';
 import {
@@ -315,6 +320,8 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
   private readonly command: WorkerCommand;
   private readonly env: NodeJS.ProcessEnv;
   private readonly spawnWorker: SpawnWorker;
+  private readonly checkPolicy: (() => Promise<void>) | undefined;
+  private starting = false;
   private readonly timings: AdapterTimings;
   private proc: WorkerProcess | undefined;
   private conn: RpcConnection | undefined;
@@ -341,6 +348,8 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
     command: WorkerCommand;
     env: NodeJS.ProcessEnv;
     spawn: SpawnWorker;
+    /** Runs, and must resolve, before the spawn (#225: the managed policy). */
+    checkPolicy?: () => Promise<void>;
     timings?: Partial<AdapterTimings>;
   }) {
     if (o.profile.platform !== o.command.platform) {
@@ -353,6 +362,7 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
     this.command = o.command;
     this.env = { ...o.env };
     this.spawnWorker = o.spawn;
+    this.checkPolicy = o.checkPolicy;
     const { initializeMs, sessionMs, configMs, wallClockMs, idleMs } = WORKER_LIMITS;
     this.timings = {
       initializeMs,
@@ -366,7 +376,20 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
   }
 
   async start(o: WorkerStartOptions): Promise<{ sessionId: string }> {
+    if (this.proc || this.starting || this.closing) throw new Error('worker adapter already used');
+    if (this.checkPolicy) {
+      // Two starts can't both pass while the policy is read.
+      this.starting = true;
+      try {
+        await this.checkPolicy();
+      } catch (e) {
+        throw new WorkerFailure('refused', errorMessage(e));
+      } finally {
+        this.starting = false;
+      }
+    }
     if (this.proc || this.closing) throw new Error('worker adapter already used');
+    // From here to the spawn runs synchronously, on the env just checked.
     const cwd = this.checkStart(o);
     try {
       this.proc = this.spawnWorker(this.command, {
@@ -823,7 +846,12 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
  */
 export async function createWorkerAdapter(
   platform: WorkerPlatform,
-  deps: { spawn: SpawnWorker; resolve?: typeof resolveWorkerCommand; from?: NodeJS.ProcessEnv },
+  deps: {
+    spawn: SpawnWorker;
+    resolve?: typeof resolveWorkerCommand;
+    from?: NodeJS.ProcessEnv;
+    readPolicy?: ReadManagedPolicy;
+  },
 ): Promise<CliWorkerAdapter> {
   // An unknown name (`codex`, `__proto__`) has no profile, so it's refused too.
   const profile = Object.hasOwn(PROFILES, platform) ? PROFILES[platform] : undefined;
@@ -834,5 +862,12 @@ export async function createWorkerAdapter(
     throw new UnverifiedPlatformError(platform);
   }
   const env = workerEnv(platform, { from: deps.from, extra: command.extraEnv });
-  return new AcpWorkerAdapter({ profile, command, env, spawn: deps.spawn });
+  const readPolicy = deps.readPolicy ?? readManagedPolicy;
+  // A Claude managed policy's `env` overrides the worker's (#225): read it as
+  // the adapter will, with the worker's env, before every spawn.
+  const checkPolicy =
+    platform === 'claude'
+      ? async () => assertPolicyEnvSafe(await readPolicy(command, env))
+      : undefined;
+  return new AcpWorkerAdapter({ profile, command, env, spawn: deps.spawn, checkPolicy });
 }

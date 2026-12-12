@@ -611,6 +611,20 @@ are made.
 
 ## Changelog
 
+### 0.29.27 (2026-12-12)
+
+- **Claude workers refuse a managed policy that turns connectors back on**
+  ([#225](https://github.com/nickmagruder/agent-bus/issues/225)). Before
+  every Claude spawn, the broker resolves the Claude managed policy the way
+  `claude-agent-acp` will, with the worker's own environment and the
+  pinned SDK's `resolveSettings` (server-managed settings, `HKLM`, the
+  managed-settings file and its drop-ins, `HKCU`). The run is refused if
+  the policy sets `ENABLE_CLAUDEAI_MCP_SERVERS` to anything but `false`,
+  or sets a name the adapter forces, adds or strips (bus tokens,
+  `CLAUDE_AGENT_LOGS`, credential-like names), or can't be fully read. The
+  error names the variable and the source, never the value. This closes
+  #224's residual risk.
+
 ### 0.29.26 (2026-12-12)
 
 - **Live secret-route and teardown checks for Claude workers**
