@@ -76,6 +76,22 @@ below, and [`AGENTS.md`](AGENTS.md) holds the agent-facing version.
   Slack or real time.
 - Cover edge cases: empty and oversized input, retries and duplicates,
   restarts mid-operation, and callers that don't own the session.
+- Two local suites sit outside `npm run check` and CI, which runs on
+  ubuntu; run them on Windows before opening a PR that touches what they
+  cover:
+  - `npm run test:win` (`tests/win/`): the Job Object helper and tree
+    teardown. Run it for changes to `src/broker/workers/spawn.ts`,
+    `job-spawn.ps1`, `src/broker/exe-resolve.ts` or `src/shared/child-env.ts`.
+  - `npm run test:live` (`tests/live/`): the real Claude worker, with
+    `npm run workers:install` done, Claude signed in and
+    `AGENT_BUS_CLAUDE_EXE` set to the native `claude.exe`. Run it for
+    changes to `src/broker/workers/`, the worker environment in
+    `src/shared/child-env.ts`, the pinned adapter in `workers/claude-acp/`,
+    and after a Claude Code update. It spends a few Haiku turns, and runs
+    that use the real login leave transcripts in the real config's
+    `projects` folder (the suite names them at the end).
+  - A failing security row in either suite blocks the change: report it,
+    never loosen the test.
 
 ### Style
 

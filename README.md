@@ -557,6 +557,8 @@ Held tools (`ask_human`, `wait_for_reply`) wait as they would for an agent.
 | `npm run workers:install` | Install the pinned Claude ACP adapter in `workers/claude-acp/` |
 | `npm run check`           | Typecheck, ESLint, markdownlint, Prettier check and tests      |
 | `npm test`                | Vitest                                                         |
+| `npm run test:win`        | Windows-only tests: Job Object helper, tree teardown           |
+| `npm run test:live`       | Live Claude worker checks (Windows, Claude signed in)          |
 | `npm run lint:md`         | markdownlint                                                   |
 | `npm run format`          | Prettier                                                       |
 
@@ -608,6 +610,21 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.29.26 (2026-12-12)
+
+- **Live secret-route and teardown checks for Claude workers**
+  ([#175](https://github.com/nickmagruder/agent-bus/issues/175), Task 7b).
+  `npm run test:live` now also checks, with canary secrets only, that the
+  worker's environment and command lines carry no broker secret, that the
+  worker's own bus token reaches only the agent-bus MCP bridge (the real
+  bridge, against a stand-in broker) and lands in no file, that `cancel`
+  stops a turn within 5 s, that a session loads again after a clean exit,
+  and that nothing in the worker's tree survives `close()` or a
+  mid-turn kill. All rows pass; results, and the env names Claude Code adds
+  for its own children, are in `docs/phase-5.md`, along with the accepted
+  worker adapter decisions D-A to D-E. `CONTRIBUTING.md` says when to run
+  `test:win` and `test:live`.
 
 ### 0.29.25 (2026-12-12)
 

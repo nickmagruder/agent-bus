@@ -8,6 +8,8 @@
  * the real login and never edit the real user config. Turns use haiku at low
  * effort to spare quota.
  */
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -17,23 +19,36 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { z } from 'zod';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { resolveWorkerCommand } from '../../src/broker/exe-resolve.ts';
-import { AcpWorkerAdapter, createWorkerAdapter } from '../../src/broker/workers/acp-adapter.ts';
+import {
+  AcpWorkerAdapter,
+  agentBusMcpServer,
+  createWorkerAdapter,
+  MCP_BRIDGE_ENTRY,
+} from '../../src/broker/workers/acp-adapter.ts';
 import {
   ACP_MODE_UPDATE_KINDS,
   CLAUDE_SESSION_META,
   claudeProfile,
 } from '../../src/broker/workers/claude-profile.ts';
 import type { RpcConnection } from '../../src/broker/workers/jsonrpc.ts';
-import { spawnInJob } from '../../src/broker/workers/spawn.ts';
+import {
+  spawnInJob,
+  type SpawnWorker,
+  type WorkerProcess,
+} from '../../src/broker/workers/spawn.ts';
 import {
   AGENT_BUS_MCP_NAME,
+  type AcpMcpServer,
   type CliWorkerAdapter,
   type WorkerProfile,
   type WorkerStartOptions,
@@ -383,5 +398,341 @@ describe('real login, temp project', () => {
     await control.start(startOptions(hookedProject(controlMarker), true));
     await control.prompt(brief(3, 'Reply with the single word ok.'));
     expect(existsSync(controlMarker)).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Task 7b: the secret route (D-F), cancel, load and teardown.
+
+/** Canary values for the broker's secrets: never real tokens. */
+const CANARY = {
+  SLACK_BOT_TOKEN: `live-slack-canary-${process.pid}`,
+  AGENT_BUS_TOKEN_CLAUDE: OWN_TOKEN,
+  AGENT_BUS_TOKEN_CODEX: `live-codex-canary-${process.pid}`,
+  AGENT_BUS_GITHUB_TOKEN: `live-github-canary-${process.pid}`,
+} as const;
+const CANARIES = Object.values(CANARY);
+const sha256 = (value: string): string => createHash('sha256').update(value).digest('hex');
+
+/** A `probe-mcp` item for `mcpServers`, with no `env`: it inherits `claude.exe`'s. */
+function probeServer(log: string): AcpMcpServer {
+  return {
+    name: 'probe',
+    command: process.execPath,
+    args: [PROBE, log, ...CANARIES.map(sha256)],
+    env: [],
+  };
+}
+
+const probeStart = z.object({
+  pid: z.number(),
+  event: z.literal('start'),
+  envNames: z.array(z.string()),
+  canaryNames: z.array(z.string()),
+});
+
+/** The probe's start entries (one per process it ran as). */
+function probeStarts(log: string): z.infer<typeof probeStart>[] {
+  return probeLines(log).flatMap((line) => {
+    const parsed = probeStart.safeParse(line);
+    return parsed.success ? [parsed.data] : [];
+  });
+}
+
+/** A spawner that keeps each `WorkerProcess`, so a test can find its tree or kill it. */
+function recordingSpawn(): { spawn: SpawnWorker; procs: WorkerProcess[] } {
+  const procs: WorkerProcess[] = [];
+  return {
+    procs,
+    spawn: (command, options) => {
+      const proc = spawnInJob(command, options);
+      procs.push(proc);
+      return proc;
+    },
+  };
+}
+
+const POWERSHELL = join(
+  process.env.SystemRoot ?? 'C:\\Windows',
+  'System32',
+  'WindowsPowerShell',
+  'v1.0',
+  'powershell.exe',
+);
+const winProcess = z.object({
+  ProcessId: z.number(),
+  ParentProcessId: z.number(),
+  Name: z.string(),
+  CommandLine: z.string().nullable(),
+});
+type WinProcess = z.infer<typeof winProcess>;
+
+/** Every process on the machine, from `Get-CimInstance Win32_Process`. Read in memory only. */
+async function processes(): Promise<WinProcess[]> {
+  const { stdout } = await promisify(execFile)(
+    POWERSHELL,
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress',
+    ],
+    { maxBuffer: 64 * 1024 * 1024, windowsHide: true },
+  );
+  return z.array(winProcess).parse(JSON.parse(stdout));
+}
+
+/** `root` and every process below it. */
+function treeOf(all: readonly WinProcess[], root: number): WinProcess[] {
+  const tree = all.filter((p) => p.ProcessId === root);
+  for (let i = 0; i < tree.length; i++) {
+    const pid = tree[i]?.ProcessId;
+    tree.push(...all.filter((p) => p.ParentProcessId === pid && p.ProcessId !== pid));
+  }
+  return tree;
+}
+
+/** The ones of `procs` still running, matched by PID and image name (PIDs get reused). */
+async function stillAlive(procs: readonly WinProcess[]): Promise<string[]> {
+  const now = await processes();
+  return procs
+    .filter((p) => now.some((q) => q.ProcessId === p.ProcessId && q.Name === p.Name))
+    .map((p) => `${p.Name} ${p.ProcessId}`);
+}
+
+/** Every file under `dir` that holds one of `values`, as a path relative to `dir`. */
+function filesHolding(dir: string, values: readonly string[]): string[] {
+  return readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name))
+    .filter((path) => {
+      const text = readFileSync(path).toString('latin1');
+      return values.some((value) => text.includes(value));
+    })
+    .map((path) => path.slice(dir.length + 1));
+}
+
+/**
+ * A stand-in broker for the real `mcp-bridge.ts`: a minimal MCP endpoint on
+ * 127.0.0.1 that counts requests carrying the own token as their bearer, and
+ * any other. It never stores a header.
+ */
+async function fakeBroker(): Promise<{
+  server: Server;
+  port: number;
+  hits: { own: number; other: number };
+}> {
+  const hits = { own: 0, other: 0 };
+  const server = createServer((req, res) => {
+    if (req.headers.authorization === `Bearer ${OWN_TOKEN}`) hits.own++;
+    else hits.other++;
+    let body = '';
+    req.on('data', (chunk: Buffer) => (body += chunk.toString('utf8')));
+    req.on('end', () => {
+      if (req.method !== 'POST') return void res.writeHead(405).end();
+      const message = z
+        .looseObject({ id: z.unknown().optional(), method: z.string().optional() })
+        .safeParse(JSON.parse(body || 'null'));
+      if (!message.success || message.data.id === undefined) return void res.writeHead(202).end();
+      const { id, method } = message.data;
+      const result =
+        method === 'initialize'
+          ? {
+              protocolVersion: '2025-06-18',
+              capabilities: { tools: {} },
+              serverInfo: { name: 'fake-agent-bus', version: '1.0.0' },
+            }
+          : method === 'tools/list'
+            ? { tools: [] }
+            : undefined;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify(
+          result === undefined
+            ? { jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } }
+            : { jsonrpc: '2.0', id, result },
+        ),
+      );
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return { server, port: (server.address() as AddressInfo).port, hits };
+}
+
+describe('the secret route (D-F), isolated CLAUDE_CONFIG_DIR', () => {
+  const run = {
+    probe: '',
+    project: '',
+    config: '',
+    hits: { own: 0, other: 0 },
+    tree: [] as WinProcess[],
+    alive: [] as string[],
+    exitCode: undefined as number | null | undefined,
+    added: [] as string[],
+  };
+
+  // Logged from a hook: Vitest drops a passing test's console output.
+  afterAll(() => {
+    console.info(`Env names the probe saw beyond the worker env: ${run.added.join(', ')}`);
+  });
+
+  beforeAll(async () => {
+    const broker = await fakeBroker();
+    run.hits = broker.hits;
+    run.probe = join(tempDir('probe'), 'probe.log');
+    run.project = tempDir('project');
+    run.config = isolatedConfig({});
+    const command = await resolveWorkerCommand('claude');
+    const recorder = recordingSpawn();
+    const worker = new AcpWorkerAdapter({
+      profile: claudeProfile,
+      command,
+      // The broker's own environment with canary secrets, stripped the production way.
+      env: {
+        ...workerEnv('claude', { from: { ...process.env, ...CANARY }, extra: command.extraEnv }),
+        CLAUDE_CONFIG_DIR: run.config,
+      },
+      spawn: recorder.spawn,
+    });
+    adapters.push(worker);
+    try {
+      await worker.start({
+        ...startOptions(run.project, false),
+        mcpServers: [
+          probeServer(run.probe),
+          agentBusMcpServer('claude', OWN_TOKEN, MCP_BRIDGE_ENTRY, broker.port),
+        ],
+        secrets: CANARIES,
+      });
+      await waitFor(() => probeStarts(run.probe).length > 0 && broker.hits.own > 0, 30_000);
+      const helper = recorder.procs[0]?.pid ?? -1;
+      run.tree = treeOf(await processes(), helper);
+      ({ code: run.exitCode } = await worker.close());
+      run.alive = await stillAlive(run.tree);
+    } finally {
+      await worker.close();
+      await new Promise((resolve) => broker.server.close(resolve));
+    }
+  });
+
+  it('env and argv carry no broker secrets: the plain probe sees none, and the hook skip', () => {
+    const starts = probeStarts(run.probe);
+    expect(starts.length).toBeGreaterThan(0);
+    for (const start of starts) {
+      expect(start.canaryNames).toEqual([]);
+      expect(start.envNames.filter((n) => /^agent_bus_token_/i.test(n))).toEqual([]);
+      const canaryNames = Object.keys(CANARY).map((n) => n.toLowerCase());
+      expect(start.envNames.filter((n) => canaryNames.includes(n.toLowerCase()))).toEqual([]);
+      expect(start.envNames).toContain('AGENT_BUS_WORKER_HOOK_SKIP');
+    }
+    // Names beyond the worker env reached the probe from Claude Code or a managed
+    // policy; recorded by name only (`docs/phase-5.md`).
+    const expected = new Set(
+      Object.keys({ ...workerEnv('claude'), CLAUDE_CONFIG_DIR: '' }).map((n) => n.toLowerCase()),
+    );
+    run.added = (starts[0]?.envNames ?? []).filter((n) => !expected.has(n.toLowerCase())).sort();
+  });
+
+  it('the bus token reaches only the agent-bus server', () => {
+    // The real bridge read AGENT_BUS_TOKEN_CLAUDE from its env and sent it as its bearer.
+    expect(run.hits.own).toBeGreaterThan(0);
+    expect(run.hits.other).toBe(0);
+    // No command line in the tree (helper, adapter, claude.exe, probe, bridge) holds a canary.
+    expect(run.tree.some((p) => p.Name.toLowerCase() === 'claude.exe')).toBe(true);
+    expect(run.tree.some((p) => p.CommandLine?.includes(MCP_BRIDGE_ENTRY) === true)).toBe(true);
+    expect(run.tree.some((p) => p.CommandLine?.includes(PROBE) === true)).toBe(true);
+    const leaks = run.tree.filter((p) => CANARIES.some((c) => p.CommandLine?.includes(c) === true));
+    expect(leaks.map((p) => p.Name)).toEqual([]);
+    // Nothing the session wrote holds a canary.
+    expect(filesHolding(run.config, CANARIES)).toEqual([]);
+    expect(filesHolding(run.project, CANARIES)).toEqual([]);
+  });
+
+  it('teardown after close(): nothing in the tree is left', () => {
+    expect(run.tree.length).toBeGreaterThanOrEqual(4);
+    const probePids = probeStarts(run.probe).map((s) => s.pid);
+    expect(probePids.every((pid) => run.tree.some((p) => p.ProcessId === pid))).toBe(true);
+    expect(run.alive).toEqual([]);
+    expect(run.exitCode).not.toBeUndefined();
+  });
+});
+
+describe('cancel, load and kill mid-turn, real login', () => {
+  it('cancel returns cancelled within 5 s', async () => {
+    const worker = await createWorkerAdapter('claude', { spawn: spawnInJob });
+    adapters.push(worker);
+    await worker.start(startOptions(tempDir('project'), true));
+    let cancelled: Promise<void> | undefined;
+    let askedAt = 0;
+    const result = await worker.prompt(
+      brief(4, 'Write the whole numbers from 1 to 500, one per line, with no other text.'),
+      (u) => {
+        if (cancelled === undefined && u.kind === 'message') {
+          askedAt = Date.now();
+          cancelled = worker.cancel();
+        }
+      },
+    );
+    expect(cancelled).toBeDefined();
+    await cancelled;
+    expect(result.stopReason).toBe('cancelled');
+    expect(Date.now() - askedAt).toBeLessThan(5_000);
+  });
+
+  it('load after clean exit recalls the last reply, with the mode forced and effort applied again', async () => {
+    const project = tempDir('project');
+    const command = await resolveWorkerCommand('claude');
+    const env = workerEnv('claude', { extra: command.extraEnv });
+    const first = new AcpWorkerAdapter({ profile: claudeProfile, command, env, spawn: spawnInJob });
+    adapters.push(first);
+    const { sessionId } = await first.start(startOptions(project, true));
+    // Haiku won't repeat a "code word" from an earlier bus message, so the second
+    // turn asks for its own last reply instead: only the loaded history has it.
+    await first.prompt(brief(5, 'Reply with the single word tangerine.'));
+    expect(await first.close()).toEqual({ code: 0 });
+
+    const { profile, seen } = watched(claudeProfile);
+    const second = new AcpWorkerAdapter({ profile, command, env, spawn: spawnInJob });
+    adapters.push(second);
+    // `start` confirms the model and effort from each answer's currentValue, or fails.
+    await second.start({ ...startOptions(project, true), resumeSessionId: sessionId });
+    expect(modeOf(seen.forced)).toBe('default');
+    const answer = await second.prompt(
+      brief(6, 'Repeat your previous reply exactly, with nothing else.'),
+    );
+    expect(answer.text.toLowerCase()).toContain('tangerine');
+  });
+
+  it('teardown after killTree() mid-turn: nothing in the tree is left', async () => {
+    const recorder = recordingSpawn();
+    const worker = await createWorkerAdapter('claude', { spawn: recorder.spawn });
+    adapters.push(worker);
+    const log = join(tempDir('probe'), 'probe.log');
+    await worker.start({
+      ...startOptions(tempDir('project'), true),
+      mcpServers: [probeServer(log)],
+    });
+    expect(await waitFor(() => probeStarts(log).length > 0, 30_000)).toBe(true);
+    const proc = recorder.procs[0];
+    if (proc === undefined) throw new Error('no worker process recorded');
+    let tree: WinProcess[] = [];
+    let killed: Promise<void> | undefined;
+    const turn = worker.prompt(
+      brief(7, 'Write the whole numbers from 1 to 500, one per line, with no other text.'),
+      (u) => {
+        if (killed === undefined && u.kind === 'message') {
+          killed = processes().then(async (all) => {
+            tree = treeOf(all, proc.pid);
+            await proc.killTree();
+          });
+        }
+      },
+    );
+    await expect(turn).rejects.toThrow();
+    await killed;
+    expect(tree.some((p) => p.Name.toLowerCase() === 'claude.exe')).toBe(true);
+    const probePids = probeStarts(log).map((s) => s.pid);
+    expect(probePids.every((pid) => tree.some((p) => p.ProcessId === pid))).toBe(true);
+    expect(await stillAlive(tree)).toEqual([]);
   });
 });
