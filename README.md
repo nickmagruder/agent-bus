@@ -609,6 +609,16 @@ are made.
 
 ## Changelog
 
+### 0.29.22 (2026-12-12)
+
+- **Claude's start lockdown reads more mode shapes**
+  ([#175](https://github.com/nickmagruder/agent-bus/issues/175), Task 6a
+  follow-up to #220). A value inside a group of mode values can no longer
+  carry a list of its own, so nesting past one group level is unreadable
+  and fails closed. Each mode-like option's current value now counts as
+  offered: `bypassPermissions` held as the current value of any such option
+  fails closed, and so does a current value that isn't a string.
+
 ### 0.29.21 (2026-12-12)
 
 - **Groundwork for headless workers: Claude's start lockdown**

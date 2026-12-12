@@ -35,7 +35,8 @@ export const CLAUDE_SESSION_META = deepFreeze({
 
 const lockdown = (message: string): WorkerFailure => new WorkerFailure('lockdown', message);
 
-const selectValue = z.looseObject({ value: z.string() });
+/** One value; it can't nest a list of its own (groups go one level deep only). */
+const selectValue = z.looseObject({ value: z.string(), options: z.undefined().optional() });
 /** A value or a group of values, exactly one: an item with neither or both is unreadable. */
 const selectItem = z.union([
   z.looseObject({ value: z.string(), options: z.undefined().optional() }),
@@ -67,8 +68,11 @@ function valuesOf(option: ConfigOption): string[] | undefined {
 }
 
 /**
- * Every value the mode-like options (`id` or `category` `mode`) offer.
- * `undefined` when any of them is unreadable or two claim the `mode` id.
+ * Every value the mode-like options (`id` or `category` `mode`) offer or hold
+ * as `currentValue`. `undefined` when any of them has no readable list of
+ * values or a `currentValue` that isn't a string, or two claim the `mode` id.
+ * A missing `currentValue` adds nothing: the forced set checks the `mode`
+ * option's own.
  */
 function modeValues(options: readonly ConfigOption[] | null | undefined): string[] | undefined {
   const modeLike = (options ?? []).filter(
@@ -78,8 +82,11 @@ function modeValues(options: readonly ConfigOption[] | null | undefined): string
   const values: string[] = [];
   for (const option of modeLike) {
     const offered = valuesOf(option);
-    if (offered === undefined) return undefined;
-    values.push(...offered);
+    const current = option.currentValue;
+    if (offered === undefined || (current !== undefined && typeof current !== 'string')) {
+      return undefined;
+    }
+    values.push(...offered, ...(current === undefined ? [] : [current]));
   }
   return values;
 }
