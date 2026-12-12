@@ -609,6 +609,22 @@ are made.
 
 ## Changelog
 
+### 0.29.24 (2026-12-12)
+
+- **Claude workers can't reach claude.ai connectors**
+  ([#175](https://github.com/nickmagruder/agent-bus/issues/175), found by
+  Task 7a's live check). A locked-down Claude worker still loaded the
+  signed-in account's claude.ai connectors (Claude Docs and Netlify tools,
+  write tools included), because `settingSources: []` doesn't cover them.
+  Claude workers now always run with `ENABLE_CLAUDEAI_MCP_SERVERS=false`:
+  `workerEnv` sets it last and refuses it in `extra`, so neither the
+  broker's environment nor a caller can override it, and the adapter
+  refuses to spawn a Claude worker whose environment doesn't hold exactly
+  that value. Antigravity and Copilot workers are unchanged. Residual
+  risk: a Claude managed policy (on Windows, including
+  `HKCU\SOFTWARE\Policies`) that sets the name still wins inside
+  `claude-agent-acp`; see `docs/phase-5.md`.
+
 ### 0.29.23 (2026-12-12)
 
 - **Groundwork for headless workers: Claude's mode-drift lockdown**
