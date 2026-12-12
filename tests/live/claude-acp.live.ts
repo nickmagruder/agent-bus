@@ -492,11 +492,23 @@ function treeOf(all: readonly WinProcess[], root: number): WinProcess[] {
   return tree;
 }
 
-/** The ones of `procs` still running, matched by PID and image name (PIDs get reused). */
-async function stillAlive(procs: readonly WinProcess[]): Promise<string[]> {
+/**
+ * What is still running: the ones of `procs`, matched by PID and image name
+ * (PIDs get reused), and, as a backstop for a process started after the
+ * snapshot or orphaned before it, any process whose command line holds one of
+ * `markers` (paths only this run uses).
+ */
+async function stillAlive(
+  procs: readonly WinProcess[],
+  markers: readonly string[],
+): Promise<string[]> {
   const now = await processes();
-  return procs
-    .filter((p) => now.some((q) => q.ProcessId === p.ProcessId && q.Name === p.Name))
+  return now
+    .filter(
+      (q) =>
+        procs.some((p) => q.ProcessId === p.ProcessId && q.Name === p.Name) ||
+        markers.some((m) => q.CommandLine?.includes(m) === true),
+    )
     .map((p) => `${p.Name} ${p.ProcessId}`);
 }
 
@@ -506,8 +518,13 @@ function filesHolding(dir: string, values: readonly string[]): string[] {
     .filter((entry) => entry.isFile())
     .map((entry) => join(entry.parentPath, entry.name))
     .filter((path) => {
-      const text = readFileSync(path).toString('latin1');
-      return values.some((value) => text.includes(value));
+      // UTF-8 and UTF-16LE: Windows-native writers often use the latter.
+      const bytes = readFileSync(path);
+      return values.some(
+        (value) =>
+          bytes.includes(Buffer.from(value, 'utf8')) ||
+          bytes.includes(Buffer.from(value, 'utf16le')),
+      );
     })
     .map((path) => path.slice(dir.length + 1));
 }
@@ -569,6 +586,7 @@ describe('the secret route (D-F), isolated CLAUDE_CONFIG_DIR', () => {
     alive: [] as string[],
     exitCode: undefined as number | null | undefined,
     added: [] as string[],
+    envNames: [] as string[],
   };
 
   // Logged from a hook: Vitest drops a passing test's console output.
@@ -584,14 +602,16 @@ describe('the secret route (D-F), isolated CLAUDE_CONFIG_DIR', () => {
     run.config = isolatedConfig({});
     const command = await resolveWorkerCommand('claude');
     const recorder = recordingSpawn();
+    // The broker's own environment with canary secrets, stripped the production way.
+    const env = {
+      ...workerEnv('claude', { from: { ...process.env, ...CANARY }, extra: command.extraEnv }),
+      CLAUDE_CONFIG_DIR: run.config,
+    };
+    run.envNames = Object.keys(env);
     const worker = new AcpWorkerAdapter({
       profile: claudeProfile,
       command,
-      // The broker's own environment with canary secrets, stripped the production way.
-      env: {
-        ...workerEnv('claude', { from: { ...process.env, ...CANARY }, extra: command.extraEnv }),
-        CLAUDE_CONFIG_DIR: run.config,
-      },
+      env,
       spawn: recorder.spawn,
     });
     adapters.push(worker);
@@ -608,7 +628,7 @@ describe('the secret route (D-F), isolated CLAUDE_CONFIG_DIR', () => {
       const helper = recorder.procs[0]?.pid ?? -1;
       run.tree = treeOf(await processes(), helper);
       ({ code: run.exitCode } = await worker.close());
-      run.alive = await stillAlive(run.tree);
+      run.alive = await stillAlive(run.tree, [run.probe, run.project, MCP_BRIDGE_ENTRY]);
     } finally {
       await worker.close();
       await new Promise((resolve) => broker.server.close(resolve));
@@ -627,9 +647,7 @@ describe('the secret route (D-F), isolated CLAUDE_CONFIG_DIR', () => {
     }
     // Names beyond the worker env reached the probe from Claude Code or a managed
     // policy; recorded by name only (`docs/phase-5.md`).
-    const expected = new Set(
-      Object.keys({ ...workerEnv('claude'), CLAUDE_CONFIG_DIR: '' }).map((n) => n.toLowerCase()),
-    );
+    const expected = new Set(run.envNames.map((n) => n.toLowerCase()));
     run.added = (starts[0]?.envNames ?? []).filter((n) => !expected.has(n.toLowerCase())).sort();
   });
 
@@ -708,24 +726,21 @@ describe('cancel, load and kill mid-turn, real login', () => {
     const worker = await createWorkerAdapter('claude', { spawn: recorder.spawn });
     adapters.push(worker);
     const log = join(tempDir('probe'), 'probe.log');
+    const project = tempDir('project');
     await worker.start({
-      ...startOptions(tempDir('project'), true),
+      ...startOptions(project, true),
       mcpServers: [probeServer(log)],
     });
     expect(await waitFor(() => probeStarts(log).length > 0, 30_000)).toBe(true);
     const proc = recorder.procs[0];
     if (proc === undefined) throw new Error('no worker process recorded');
-    let tree: WinProcess[] = [];
+    // The snapshot comes first, so the kill lands on the first update, mid-turn.
+    const tree = treeOf(await processes(), proc.pid);
     let killed: Promise<void> | undefined;
     const turn = worker.prompt(
       brief(7, 'Write the whole numbers from 1 to 500, one per line, with no other text.'),
-      (u) => {
-        if (killed === undefined && u.kind === 'message') {
-          killed = processes().then(async (all) => {
-            tree = treeOf(all, proc.pid);
-            await proc.killTree();
-          });
-        }
+      () => {
+        killed ??= proc.killTree();
       },
     );
     await expect(turn).rejects.toThrow();
@@ -733,6 +748,6 @@ describe('cancel, load and kill mid-turn, real login', () => {
     expect(tree.some((p) => p.Name.toLowerCase() === 'claude.exe')).toBe(true);
     const probePids = probeStarts(log).map((s) => s.pid);
     expect(probePids.every((pid) => tree.some((p) => p.ProcessId === pid))).toBe(true);
-    expect(await stillAlive(tree)).toEqual([]);
+    expect(await stillAlive(tree, [log, project])).toEqual([]);
   });
 });
