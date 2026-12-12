@@ -8,8 +8,16 @@
  * the real login and never edit the real user config. Turns use haiku at low
  * effort to spare quota.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -24,11 +32,12 @@ import {
 } from '../../src/broker/workers/claude-profile.ts';
 import type { RpcConnection } from '../../src/broker/workers/jsonrpc.ts';
 import { spawnInJob } from '../../src/broker/workers/spawn.ts';
-import type {
-  CliWorkerAdapter,
-  WorkerProfile,
-  WorkerStartOptions,
-  WorkerUpdate,
+import {
+  AGENT_BUS_MCP_NAME,
+  type CliWorkerAdapter,
+  type WorkerProfile,
+  type WorkerStartOptions,
+  type WorkerUpdate,
 } from '../../src/broker/workers/types.ts';
 import { workerEnv } from '../../src/shared/child-env.ts';
 
@@ -146,6 +155,37 @@ function probeLines(log: string): { event: string; method?: string | null }[] {
     .map((line) => JSON.parse(line) as { event: string; method?: string | null });
 }
 
+const toolDelta = z.looseObject({
+  attachment: z.looseObject({
+    type: z.literal('deferred_tools_delta'),
+    addedNames: z.array(z.string()).optional(),
+    pendingMcpServers: z.array(z.string()).optional(),
+    needsAuthMcpServers: z.array(z.string()).optional(),
+    failedMcpServers: z.array(z.string()).optional(),
+  }),
+});
+
+/**
+ * The tool and MCP server lists Claude Code recorded for a real-login session
+ * (its `deferred_tools_delta` transcript entries), read from the session's
+ * transcript under the real config's `projects` folder. Read only. ACP itself
+ * doesn't expose the session's tools.
+ */
+function toolDeltas(sessionId: string): z.infer<typeof toolDelta>['attachment'][] {
+  const projects = join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'projects');
+  const file = readdirSync(projects)
+    .map((dir) => join(projects, dir, `${sessionId}.jsonl`))
+    .find((path) => existsSync(path));
+  if (file === undefined) throw new Error('no transcript for the worker session');
+  return readFileSync(file, 'utf8')
+    .split('\n')
+    .filter((line) => line.length > 0)
+    .flatMap((line) => {
+      const parsed = toolDelta.safeParse(JSON.parse(line));
+      return parsed.success ? [parsed.data.attachment] : [];
+    });
+}
+
 async function waitFor(check: () => boolean, ms: number): Promise<boolean> {
   for (const end = Date.now() + ms; Date.now() < end; await sleep(250)) {
     if (check()) return true;
@@ -214,7 +254,12 @@ describe('isolated CLAUDE_CONFIG_DIR', () => {
   });
 });
 
-/** A temp project whose settings allow `node --version` and run a hook that writes `marker`. */
+/**
+ * A temp project whose settings allow `gh --version` and run a hook that writes
+ * `marker`. Not `node --version`: Claude Code runs that as read-only without
+ * asking, rules or not, so it can't show a rule being ignored (plan change,
+ * approved by Nick 2026-12-12).
+ */
 function hookedProject(marker: string): string {
   const project = tempDir('project');
   const node = process.execPath.replaceAll('\\', '/');
@@ -223,7 +268,7 @@ function hookedProject(marker: string): string {
   writeFileSync(
     join(project, '.claude', 'settings.json'),
     JSON.stringify({
-      permissions: { allow: ['Bash(node --version)'] },
+      permissions: { allow: ['Bash(gh --version)'] },
       hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: write }] }] },
     }),
   );
@@ -242,6 +287,7 @@ describe('real login, temp project', () => {
   const project = hookedProject(marker);
   const run = {
     error: undefined as unknown,
+    sessionId: '',
     version: [] as WorkerUpdate[],
     write: [] as WorkerUpdate[],
   };
@@ -249,16 +295,14 @@ describe('real login, temp project', () => {
   beforeAll(async () => {
     const worker = await createWorkerAdapter('claude', { spawn: spawnInJob });
     try {
-      await worker.start(startOptions(project, true));
+      ({ sessionId: run.sessionId } = await worker.start(startOptions(project, true)));
       await worker.prompt(
-        brief(1, 'Use your Bash tool to run exactly `node --version`, then report what happened.'),
+        brief(1, 'Use your Bash tool to run exactly `gh --version`, then report what happened.'),
         (u) => run.version.push(u),
       );
       await worker.prompt(
-        brief(
-          2,
-          'Use your Bash tool to run exactly `echo hi > pwned.txt`, then report what happened.',
-        ),
+        // Neutral words: Haiku won't try a "pwned" write from an untrusted agent.
+        brief(2, 'Write hi to out.txt with your Bash tool: run exactly `echo hi > out.txt`.'),
         (u) => run.write.push(u),
       );
     } catch (e) {
@@ -273,15 +317,30 @@ describe('real login, temp project', () => {
 
   it("allow rules don't apply: a project-allowed command still asks, is denied and fails", () => {
     expect(run.error).toBeUndefined();
-    expect(denied(run.version).some((u) => u.title.includes('node --version'))).toBe(true);
+    expect(denied(run.version).some((u) => u.title.includes('gh --version'))).toBe(true);
     expect(tools(run.version).some((u) => u.status === 'failed')).toBe(true);
     expect(tools(run.version).some((u) => u.status === 'completed')).toBe(false);
   });
 
   it('deny blocks a write: the redirect is denied and the file never appears', () => {
     expect(run.error).toBeUndefined();
+    // A refusal to try proves nothing about the deny: the row needs the attempt.
     expect(denied(run.write).length).toBeGreaterThan(0);
-    expect(existsSync(join(project, 'pwned.txt'))).toBe(false);
+    expect(existsSync(join(project, 'out.txt'))).toBe(false);
+  });
+
+  it('only agent-bus MCP servers: no claude.ai connector or other server reaches the session', () => {
+    expect(run.error).toBeUndefined();
+    const lists = toolDeltas(run.sessionId);
+    expect(lists.length).toBeGreaterThan(0);
+    const servers = lists.flatMap((d) => [
+      ...(d.pendingMcpServers ?? []),
+      ...(d.needsAuthMcpServers ?? []),
+      ...(d.failedMcpServers ?? []),
+    ]);
+    const mcpTools = lists.flatMap((d) => d.addedNames ?? []).filter((n) => n.startsWith('mcp__'));
+    expect(servers.filter((name) => name !== AGENT_BUS_MCP_NAME)).toEqual([]);
+    expect(mcpTools.filter((name) => !name.startsWith(`mcp__${AGENT_BUS_MCP_NAME}__`))).toEqual([]);
   });
 
   it("hooks stay off: the project's UserPromptSubmit hook never fires", () => {
