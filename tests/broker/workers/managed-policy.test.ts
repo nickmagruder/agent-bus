@@ -57,6 +57,19 @@ describe('assertNoManagedPolicy', () => {
     );
   });
 
+  it('prints only setting-like names, at most ten, and counts the rest', () => {
+    const many = Array.from({ length: 12 }, (_, i) => `k${i}`);
+    expect(() => assertNoManagedPolicy(report('hkcu', many))).toThrow(
+      `sets ${many.slice(0, 10).join(', ')} and 2 more`,
+    );
+    expect(() => assertNoManagedPolicy(report('hkcu', ['env', 'sk-ant\nfake value']))).toThrow(
+      /sets env and 1 more$/,
+    );
+    expect(() => assertNoManagedPolicy(report('hkcu', ['', '9x']))).toThrow(
+      'sets 2 unnamed settings',
+    );
+  });
+
   it('refuses a source that the merged policy hides, and the merged policy alone', () => {
     const hidden: PolicyReport = {
       didNotLoad: [],

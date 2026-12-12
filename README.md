@@ -620,7 +620,7 @@ are made.
   `policyHelper` that the check can't run. On Windows, `HKCU` needs no admin
   rights to write. So the spawn is now refused if any policy source, or the
   merged policy, sets anything at all. The error names the source and its
-  top-level keys, never a value. This folds in #225's `env` check. A machine
+  top-level keys (setting-like names only, at most ten), never a value. This folds in #225's `env` check. A machine
   with no managed policy is unaffected. Unblocks #177.
 
 ### 0.29.27 (2026-12-12)

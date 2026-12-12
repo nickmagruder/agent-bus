@@ -113,6 +113,17 @@ export function assertNoManagedPolicy(report: PolicyReport): void {
   for (const { origin, path, keys } of all) {
     if (keys.length === 0) continue;
     const where = `${ORIGINS[origin] ?? origin}${path === undefined ? '' : ` ${path}`}`;
-    throw new Error(`managed policy (${where}) sets ${keys.join(', ')}`);
+    throw new Error(`managed policy (${where}) sets ${describeKeys(keys)}`);
   }
+}
+
+/** A setting-like name; anything else from a user-writable policy isn't printed. */
+const SETTING_NAME = /^[A-Za-z][\w$.-]{0,63}$/;
+const MAX_NAMES = 10;
+
+function describeKeys(keys: readonly string[]): string {
+  const shown = keys.filter((key) => SETTING_NAME.test(key)).slice(0, MAX_NAMES);
+  const more = keys.length - shown.length;
+  if (shown.length === 0) return `${more} unnamed setting${more === 1 ? '' : 's'}`;
+  return more === 0 ? shown.join(', ') : `${shown.join(', ')} and ${more} more`;
 }
