@@ -13,6 +13,17 @@ The skill and its executors are vendored in `.github/skills/` from
 `subagent-driven-development`, `using-git-worktrees` and
 `requesting-code-review`.
 
+## Plans
+
+Newest first; status lives in each plan's issue.
+
+- [`2026-12-12-phase-5-wave-2-read-only-workers.md`](2026-12-12-phase-5-wave-2-read-only-workers.md): D2 Spawn Read-Only workers, hibernation and auto-resume ([#177](https://github.com/nickmagruder/agent-bus/issues/177))
+- [`2026-12-10-phase-5-wave-2-worker-adapter.md`](2026-12-10-phase-5-wave-2-worker-adapter.md): the ACP worker adapter ([#175](https://github.com/nickmagruder/agent-bus/issues/175))
+- [`2026-12-07-batch-task-approvals.md`](2026-12-07-batch-task-approvals.md): batched task approvals ([#188](https://github.com/nickmagruder/agent-bus/issues/188))
+- [`2026-12-06-phase-5-wave-1-cli-parity.md`](2026-12-06-phase-5-wave-1-cli-parity.md): Phase 5 Wave 1, CLI parity
+- [`2026-12-03-antigravity.md`](2026-12-03-antigravity.md): Google Antigravity integration
+- [`2026-12-02-phase-4-remote-approvals.md`](2026-12-02-phase-4-remote-approvals.md): Phase 4, remote approvals
+
 ## Rules
 
 - **Public repo.** Plans are tracked. Before committing one, read every line

@@ -6,6 +6,8 @@ Status (2026-12-10): Wave 2's Claude spikes passed and Claude stays on `AcpWorke
 
 Status (2026-12-10): #175's Claude-first plan is in [`plans/2026-12-10-phase-5-wave-2-worker-adapter.md`](plans/2026-12-10-phase-5-wave-2-worker-adapter.md), reviewed 2026-12-10 by a separate Claude session (0 blockers, 6 should-fix findings, all folded into the plan) and waiting for Nick's approval. Nick decided on 2026-12-10 that a worker's own `AGENT_BUS_TOKEN_<PLATFORM>` never enters the worker's environment: it reaches only the agent-bus MCP server through that server's `mcpServers[].env` (plan decision D-F, which also tightens P5-8); `agy` and `copilot` stay behind the same adapter interface, refused as unverified, until #174's remaining spikes run.
 
+Status (2026-12-12): #177's Claude-only plan is in [`plans/2026-12-12-phase-5-wave-2-read-only-workers.md`](plans/2026-12-12-phase-5-wave-2-read-only-workers.md), to start once #175 closes. Nick decided on 2026-12-12 that Spawn Read-Only is offered only for verified (today Claude) workers, with the `agy` and `copilot` rows moving to a follow-up issue; that a worker's bus session ID and key reach only the agent-bus MCP bridge, like its token (D-H); and that a spawn click over a cap is refused, not queued. Its plan review is pending.
+
 ## Goals & rollout waves
 
 Desktop apps remain the primary interactive UI on Windows, while standalone CLIs for **Claude Code (`claude`)**, **Google Antigravity (`agy`)**, and **GitHub Copilot (`copilot`)** (with **OpenAI Codex** kept as a fallback platform) close desktop capability gaps and let the broker spawn supervised headless workers on human approval:
