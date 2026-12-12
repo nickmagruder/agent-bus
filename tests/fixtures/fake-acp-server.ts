@@ -68,6 +68,12 @@ const ADAPTER_SCENARIOS = new Set([
   'protocol-2',
   'no-load',
   'dump-env-argv',
+  'permission',
+  'permission-no-reject',
+  'fs-request',
+  'slow-cancel',
+  'idle',
+  'crash-mid-turn',
 ]);
 if (ADAPTER_SCENARIOS.has(scenario ?? '')) process.stderr.write('STDERR-LEAK from the worker\n');
 
@@ -78,8 +84,107 @@ const configOptions = (): object[] => [
   { id: 'effort', category: 'thought_level', type: 'select', currentValue: current.effort },
 ];
 
-/** `happy` and its variants, up to the session (the prompt part is 5c's). */
+let session = 'sess-1';
+/** The running `session/prompt`'s id, and how many of this server's requests await answers. */
+let turnId: Message['id'];
+let waiting = 0;
+/** `idle` answers a cancel only after this many ms. */
+let cancelDelay = 0;
+let asked = 0;
+
+const update = (u: object): void => {
+  send({ method: 'session/update', params: { sessionId: session, update: u } });
+};
+const endTurn = (stopReason = 'end_turn'): void => {
+  if (turnId === undefined) return;
+  send({ id: turnId, result: { stopReason } });
+  turnId = undefined;
+};
+/** A request to the client; its answer reaches the log, and the last one ends the turn. */
+const ask = (method: string, params: unknown): void => {
+  waiting++;
+  send({ id: `srv-${++asked}`, method, params });
+};
+const option = (optionId: string, kind: string): object => ({
+  optionId,
+  name: `WORKER-TEXT ${kind}`,
+  kind,
+});
+const toolCall = { toolCallId: 't1', title: 'Edit a file' };
+
+/** The prompt part of each adapter scenario. */
+function turn(m: Message): void {
+  turnId = m.id;
+  const text = JSON.stringify(m.params);
+  if (text.includes('SLOW-CANCEL-ANSWER')) cancelDelay = 400;
+  switch (scenario) {
+    case 'permission':
+      return ask('session/request_permission', {
+        sessionId: text.includes('WRONG-SESSION') ? 'someone-else' : session,
+        toolCall,
+        options: [
+          option('allow', 'allow_once'),
+          option('always', 'allow_always'),
+          option('reject', 'reject_once'),
+          option('never', 'reject_always'),
+        ],
+      });
+    case 'permission-no-reject':
+      ask('session/request_permission', {
+        sessionId: session,
+        toolCall,
+        options: [
+          option('allow', 'allow_once'),
+          option('always', 'allow_always'),
+          option('never', 'reject_always'),
+        ],
+      });
+      // A reject_once that shares its id with an allow option.
+      ask('session/request_permission', {
+        sessionId: session,
+        toolCall,
+        options: [option('same', 'allow_once'), option('same', 'reject_once')],
+      });
+      return ask('session/request_permission', { sessionId: session, options: 'not a list' });
+    case 'fs-request':
+      ask('fs/read_text_file', { sessionId: session, path: '/etc/hosts' });
+      return ask('terminal/create', { sessionId: session, command: 'whoami' });
+    case 'slow-cancel':
+    case 'idle':
+      return;
+    case 'crash-mid-turn':
+      update({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'WORKER-TEXT' },
+      });
+      return void process.stderr.write('job-spawn: WORKER-TEXT\n', () => process.exit(73));
+  }
+  if (text.includes('FAIL-REPLY')) {
+    turnId = undefined;
+    return send({ id: m.id, error: { code: -32000, message: 'WORKER-TEXT failed' } });
+  }
+  const chunk = (t: string): void =>
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: t } });
+  chunk(text.includes('BIG-REPLY') ? 'x'.repeat(25_000) : 'Hello ');
+  update({ sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Read a file', status: 'pending' });
+  update({ sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed' });
+  update({ sessionUpdate: 'usage_update', used: 10, size: 100 });
+  update({ sessionUpdate: 'some_future_update', text: 'WORKER-TEXT' });
+  chunk('world');
+  endTurn();
+}
+
+/** `happy` and its variants. */
 function adapter(m: Message): void {
+  if (m.method === undefined) {
+    // The client's answer to a request this server sent.
+    if (--waiting === 0) endTurn();
+    return;
+  }
+  if (m.method === 'session/cancel') {
+    if (scenario !== 'slow-cancel') setTimeout(() => endTurn('cancelled'), cancelDelay);
+    return;
+  }
   if (m.id === undefined) return;
   const params = (m.params ?? {}) as Record<string, unknown>;
   switch (m.method) {
@@ -102,8 +207,8 @@ function adapter(m: Message): void {
       return send({ id: m.id, result: { sessionId: 'sess-1', configOptions: configOptions() } });
     case 'session/load': {
       // History replay first, as a real agent does, then the answer.
-      const update = { sessionUpdate: 'current_mode_update', currentModeId: 'auto' };
-      send({ method: 'session/update', params: { sessionId: params.sessionId, update } });
+      session = String(params.sessionId);
+      update({ sessionUpdate: 'current_mode_update', currentModeId: 'auto' });
       return send({ id: m.id, result: { configOptions: configOptions() } });
     }
     case 'session/set_config_option': {
@@ -114,6 +219,8 @@ function adapter(m: Message): void {
       current[configId] = value;
       return send({ id: m.id, result: { configOptions: configOptions() } });
     }
+    case 'session/prompt':
+      return turn(m);
     default:
       return send({ id: m.id, error: { code: -32601, message: 'WORKER-TEXT unknown' } });
   }
@@ -156,6 +263,8 @@ function onMessage(m: Message): void {
   }
 }
 
+// `slow-cancel` outlives its stdin, so only a kill ends it.
+if (scenario === 'slow-cancel') setInterval(() => undefined, 60_000);
 // Writes to a closed stdin pipe end the process quietly.
 process.stdout.on('error', () => process.exit(0));
 createInterface({ input: process.stdin }).on('line', (line) => {

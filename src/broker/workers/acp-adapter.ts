@@ -10,6 +10,7 @@ import {
   type WorkerCommand,
 } from '../exe-resolve.ts';
 import { errorMessage } from '../log.ts';
+import { TASK_LIMITS, holdsSecret } from '../tasks.ts';
 import { RpcConnection, RpcError, RpcFatalError } from './jsonrpc.ts';
 import { PROFILES } from './profiles.ts';
 import { HELPER_EXIT, TEARDOWN, type SpawnWorker, type WorkerProcess } from './spawn.ts';
@@ -22,6 +23,8 @@ import {
   WorkerFailure,
   type WorkerProfile,
   type WorkerStartOptions,
+  type WorkerTurnResult,
+  type WorkerUpdate,
 } from './types.ts';
 
 const PORT_NAME = 'AGENT_BUS_PORT';
@@ -203,7 +206,7 @@ const RPC_TIMEOUT = /^worker request \S+ timed out after \d+ ms$/;
 
 /** The adapter's waits; tests inject short ones. */
 export type AdapterTimings = Record<
-  'initializeMs' | 'sessionMs' | 'configMs' | 'graceMs' | 'killWaitMs',
+  'initializeMs' | 'sessionMs' | 'configMs' | 'wallClockMs' | 'idleMs' | 'graceMs' | 'killWaitMs',
   number
 >;
 
@@ -221,6 +224,70 @@ const newSessionResult = z.looseObject({
 const loadSessionResult = z.looseObject({ configOptions: configOptions.nullish() }).nullable();
 const setConfigResult = z.looseObject({ configOptions });
 const updateParams = z.looseObject({ sessionId: z.string(), update: z.unknown() });
+const promptResult = z.looseObject({
+  stopReason: z.enum(['end_turn', 'max_tokens', 'max_turn_requests', 'refusal', 'cancelled']),
+});
+const turnUpdate = z.union([
+  z.looseObject({
+    sessionUpdate: z.literal('agent_message_chunk'),
+    content: z.looseObject({ type: z.literal('text'), text: z.string() }),
+  }),
+  z.looseObject({
+    sessionUpdate: z.enum(['tool_call', 'tool_call_update']),
+    toolCallId: z.string(),
+    title: z.string().nullish(),
+    status: z.enum(['pending', 'in_progress', 'completed', 'failed']).nullish(),
+  }),
+  z.looseObject({ sessionUpdate: z.literal('usage_update'), used: z.number(), size: z.number() }),
+]);
+const permissionParams = z.looseObject({
+  sessionId: z.string(),
+  toolCall: z.looseObject({ title: z.string().nullish() }).nullish(),
+  options: z.array(z.looseObject({ optionId: z.string(), kind: z.string() })),
+});
+const CANCELLED = { outcome: { outcome: 'cancelled' } } as const;
+/** The longest tool title an update carries. */
+const TITLE_MAX = 200;
+
+/** One running `session/prompt`. */
+interface Turn {
+  text: string;
+  truncated: boolean;
+  onUpdate: ((u: WorkerUpdate) => void) | undefined;
+  /** Tool titles by `toolCallId`: `tool_call_update` may leave the title out. */
+  tools: Map<string, string>;
+  /** Rejects with the run's failure if it fails mid-turn. */
+  failed: Promise<never>;
+  fail: (f: WorkerFailure) => void;
+  /** Resolves once the turn is over, however it ended. */
+  ended: Promise<void>;
+  end: () => void;
+  idle: NodeJS.Timeout | undefined;
+  cancelling: Promise<void> | undefined;
+  /** The limit that cut the turn short: it replaces a `cancelled` answer. */
+  forced: WorkerFailure | undefined;
+}
+
+function newTurn(onUpdate: ((u: WorkerUpdate) => void) | undefined): Turn {
+  let fail: (f: WorkerFailure) => void = () => undefined;
+  let end: () => void = () => undefined;
+  const failed = new Promise<never>((_, reject) => (fail = reject));
+  failed.catch(() => undefined);
+  const ended = new Promise<void>((resolve) => (end = resolve));
+  return {
+    text: '',
+    truncated: false,
+    onUpdate,
+    tools: new Map(),
+    failed,
+    fail,
+    ended,
+    end,
+    idle: undefined,
+    cancelling: undefined,
+    forced: undefined,
+  };
+}
 
 /** `p`'s value, or undefined once `ms` pass first. */
 async function within<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
@@ -262,6 +329,12 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
   private earlyId: string | undefined;
   /** Updates reach the profile only once `afterSession` resolves. */
   private profileSees = false;
+  /** `start` finished: turns may run. */
+  private ready = false;
+  /** The run's secrets, the own token included: no brief may carry one. */
+  private secrets: readonly string[] = [];
+  private turn: Turn | undefined;
+  private wallTimer: NodeJS.Timeout | undefined;
 
   constructor(o: {
     profile: WorkerProfile;
@@ -280,8 +353,16 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
     this.command = o.command;
     this.env = { ...o.env };
     this.spawnWorker = o.spawn;
-    const { initializeMs, sessionMs, configMs } = WORKER_LIMITS;
-    this.timings = { initializeMs, sessionMs, configMs, ...TEARDOWN, ...o.timings };
+    const { initializeMs, sessionMs, configMs, wallClockMs, idleMs } = WORKER_LIMITS;
+    this.timings = {
+      initializeMs,
+      sessionMs,
+      configMs,
+      wallClockMs,
+      idleMs,
+      ...TEARDOWN,
+      ...o.timings,
+    };
   }
 
   async start(o: WorkerStartOptions): Promise<{ sessionId: string }> {
@@ -296,10 +377,17 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
     } catch {
       throw new WorkerFailure('exited', 'worker did not start');
     }
+    this.secrets = [...o.secrets, o.ownToken];
+    // The wall clock runs from the spawn, across every turn.
+    this.wallTimer = setTimeout(
+      () => void this.expire(new WorkerFailure('timeout', 'worker ran past its wall clock')),
+      this.timings.wallClockMs,
+    ).unref();
+    this.proc.stdout.on('data', () => this.touch());
     const conn = new RpcConnection({
       input: this.proc.stdout,
       output: this.proc.stdin,
-      onRequest: () => Promise.reject(new RpcError(-32601, 'Method not found')),
+      onRequest: (method, params) => this.onRequest(method, params),
       onNotification: (method, params) => this.onNotification(method, params),
       onFatal: (e) => this.onFatal(e),
     });
@@ -310,13 +398,174 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
     try {
       return await this.open(conn, o, cwd);
     } catch (e) {
-      throw await this.startFailure(e);
+      throw await this.failureFor(e, 'start');
     }
+  }
+
+  /**
+   * Runs one turn: the brief, framed as untrusted, over stdin. Refused before
+   * any write when it holds a secret or breaks the task limits.
+   */
+  async prompt(b: WorkerBrief, onUpdate?: (u: WorkerUpdate) => void): Promise<WorkerTurnResult> {
+    if (this.failure) throw this.failure;
+    const { conn, sessionId } = this;
+    if (!conn || sessionId === undefined || !this.ready || this.closing) {
+      throw new Error('worker has no open session');
+    }
+    if (this.turn) throw new Error('worker turn already running');
+    this.checkBrief(b);
+    const turn = newTurn(onUpdate);
+    this.turn = turn;
+    this.touch();
+    const request = conn.request(
+      'session/prompt',
+      { sessionId, prompt: [{ type: 'text', text: frameBrief(b) }] },
+      promptResult,
+      this.timings.wallClockMs,
+    );
+    request.catch(() => undefined);
+    try {
+      const { stopReason } = await Promise.race([request, turn.failed]);
+      if (turn.forced) this.fail(turn.forced);
+      if (this.failure) throw this.failure;
+      return { stopReason, text: turn.text, truncated: turn.truncated };
+    } catch (e) {
+      throw await this.failureFor(e, 'turn');
+    } finally {
+      clearTimeout(turn.idle);
+      this.turn = undefined;
+      turn.end();
+    }
+  }
+
+  /** `session/cancel`; a turn still running after `graceMs` is killed with the tree. */
+  cancel(): Promise<void> {
+    const turn = this.turn;
+    if (!turn) return Promise.resolve();
+    // A cancel asked for in time is not an idle failure; the grace and the wall clock still apply.
+    clearTimeout(turn.idle);
+    turn.cancelling ??= this.stopTurn(
+      turn,
+      new WorkerFailure('timeout', 'worker did not stop after a cancel'),
+    );
+    return turn.cancelling;
   }
 
   close(): Promise<{ code: number | null }> {
     this.closing ??= this.shutdown();
     return this.closing;
+  }
+
+  /** Throws `refused` unless every field is a string within the task limits and holds no secret. */
+  private checkBrief(b: WorkerBrief): void {
+    const fields = [b.taskId, b.fromSession, b.title, b.brief];
+    if (!fields.every((f) => typeof f === 'string')) {
+      throw new WorkerFailure('refused', 'worker brief is malformed');
+    }
+    if (b.title.length > TASK_LIMITS.titleMax || b.brief.length > TASK_LIMITS.textMax) {
+      throw new WorkerFailure('refused', 'worker brief is over the task limits');
+    }
+    const secrets = this.secrets.filter((secret) => secret.length > 0);
+    if (fields.some((f) => holdsSecret(f) || secrets.some((secret) => f.includes(secret)))) {
+      throw new WorkerFailure('refused', 'worker brief holds a secret');
+    }
+  }
+
+  /** Stdout moved: restart the idle clock of the running turn. */
+  private touch(): void {
+    const turn = this.turn;
+    if (!turn || turn.cancelling) return;
+    clearTimeout(turn.idle);
+    turn.idle = setTimeout(
+      () => void this.expire(new WorkerFailure('idle', 'worker went quiet mid-turn')),
+      this.timings.idleMs,
+    ).unref();
+  }
+
+  /** A limit ran out: cancel the turn, then fail the run with `f` either way. */
+  private async expire(f: WorkerFailure): Promise<void> {
+    if (this.failure || this.closing) return;
+    const turn = this.turn;
+    if (turn) {
+      turn.forced ??= f;
+      await (turn.cancelling ??= this.stopTurn(turn, f));
+    }
+    this.fail(f);
+  }
+
+  /** Sends `session/cancel`, waits `graceMs` for the turn to end, else fails with `onSlow`. */
+  private async stopTurn(turn: Turn, onSlow: WorkerFailure): Promise<void> {
+    if (this.sessionId !== undefined) {
+      this.conn?.notify('session/cancel', { sessionId: this.sessionId });
+    }
+    const ended = await within(
+      turn.ended.then(() => true),
+      this.timings.graceMs,
+    );
+    if (!ended) this.fail(onSlow);
+    await this.killing;
+  }
+
+  /**
+   * Read-only: a permission request gets its one `reject_once` option, else
+   * `cancelled`, never an allow or `*_always` option. Every other method
+   * (`fs/*`, `terminal/*`, anything) is refused.
+   */
+  private onRequest(method: string, params: unknown): Promise<unknown> {
+    if (method !== 'session/request_permission') {
+      return Promise.reject(new RpcError(-32601, 'Method not found'));
+    }
+    const parsed = permissionParams.safeParse(params);
+    if (!parsed.success) return Promise.resolve(CANCELLED);
+    const { sessionId, toolCall, options } = parsed.data;
+    if (sessionId !== this.sessionId) {
+      this.fail(new WorkerFailure('protocol', 'worker asked permission for another session'));
+      return Promise.resolve(CANCELLED);
+    }
+    if (this.turn) {
+      this.emit(this.turn, {
+        kind: 'denied',
+        title: (toolCall?.title ?? 'tool').slice(0, TITLE_MAX),
+      });
+    }
+    // An id another option shares could mean that option to the agent.
+    const reject = options.find(
+      (o) =>
+        o.kind === 'reject_once' && options.filter((x) => x.optionId === o.optionId).length === 1,
+    );
+    return Promise.resolve(
+      reject ? { outcome: { outcome: 'selected', optionId: reject.optionId } } : CANCELLED,
+    );
+  }
+
+  /** The parts of an update the broker keeps: text up to the cap, counts and tool titles. */
+  private onTurnUpdate(turn: Turn, update: unknown): void {
+    const parsed = turnUpdate.safeParse(update);
+    if (!parsed.success) return;
+    const u = parsed.data;
+    if (u.sessionUpdate === 'agent_message_chunk') {
+      const chunk = u.content.text;
+      const room = Math.max(WORKER_LIMITS.maxResultChars - turn.text.length, 0);
+      if (chunk.length > room) turn.truncated = true;
+      turn.text += chunk.slice(0, room);
+      return this.emit(turn, { kind: 'message', chars: chunk.length });
+    }
+    if (u.sessionUpdate === 'usage_update') {
+      return this.emit(turn, { kind: 'usage', used: u.used, size: u.size });
+    }
+    if (u.title == null && u.status == null) return;
+    const title = (u.title ?? turn.tools.get(u.toolCallId) ?? 'tool').slice(0, TITLE_MAX);
+    turn.tools.set(u.toolCallId, title);
+    this.emit(turn, { kind: 'tool', title, status: u.status ?? 'pending' });
+  }
+
+  /** A throwing callback must not end the run. */
+  private emit(turn: Turn, u: WorkerUpdate): void {
+    try {
+      turn.onUpdate?.(u);
+    } catch {
+      // The caller's bug; the turn goes on.
+    }
   }
 
   /** The start checks: nothing is spawned unless all pass. Returns the real cwd. */
@@ -418,6 +667,7 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
       await this.setOption(conn, sessionId, id, 'effort', o.effort);
     }
     if (this.failure) throw this.failure;
+    this.ready = true;
     return { sessionId };
   }
 
@@ -458,8 +708,13 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
       return this.fail(new WorkerFailure('protocol', 'worker sent an update for another session'));
     }
     if (this.profileSees && this.profile.onSessionUpdate(parsed.data.update) === 'violation') {
-      this.fail(new WorkerFailure('lockdown', 'worker broke a profile lockdown'));
+      // Cancel, then kill without grace.
+      if (this.sessionId !== undefined) {
+        this.conn?.notify('session/cancel', { sessionId: this.sessionId });
+      }
+      return this.fail(new WorkerFailure('lockdown', 'worker broke a profile lockdown'));
     }
+    if (this.turn) this.onTurnUpdate(this.turn, parsed.data.update);
   }
 
   private onFatal(e: RpcFatalError): void {
@@ -499,31 +754,37 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
   private fail(failure: WorkerFailure): void {
     if (this.failure) return;
     this.failure = failure;
+    clearTimeout(this.wallTimer);
+    this.turn?.fail(failure);
     this.conn?.close();
     this.killing ??= this.proc?.killTree().catch(() => undefined);
   }
 
-  /** The `WorkerFailure` a failed start throws, once the tree is dead. */
-  private async startFailure(e: unknown): Promise<WorkerFailure> {
+  /** The `WorkerFailure` a failed start or turn throws, once the tree is dead. */
+  private async failureFor(e: unknown, during: 'start' | 'turn'): Promise<WorkerFailure> {
     if (!this.failure) {
+      const answered = during === 'start' ? 'worker answered' : 'worker answered the prompt';
       if (e instanceof WorkerFailure) this.fail(e);
       else if (e instanceof RpcFatalError && e.reason === 'closed') await this.onGone();
       else if (e instanceof RpcError) {
-        this.fail(new WorkerFailure('protocol', `worker answered with error ${e.code}`));
+        this.fail(new WorkerFailure('protocol', `${answered} with error ${e.code}`));
       } else if (RPC_TIMEOUT.test(errorMessage(e))) {
         this.fail(new WorkerFailure('timeout', 'worker did not answer in time'));
-      } else this.fail(new WorkerFailure('protocol', 'worker start failed'));
+      } else this.fail(new WorkerFailure('protocol', `worker ${during} failed`));
     }
     await this.killing;
     // `close()` during a start: reject only once its teardown has finished.
-    if (this.closing) await this.closing;
-    return this.failure ?? new WorkerFailure('exited', 'worker closed during start');
+    // (A turn doesn't wait: `close()` itself waits for the turn to end.)
+    if (during === 'start' && this.closing) await this.closing;
+    return this.failure ?? new WorkerFailure('exited', `worker closed during the ${during}`);
   }
 
-  /** Without a turn: end stdin, wait for the exit, then kill the tree. */
+  /** Cancels a running turn, then ends stdin, waits for the exit, and kills the tree. */
   private async shutdown(): Promise<{ code: number | null }> {
     const proc = this.proc;
     if (!proc) return { code: null };
+    clearTimeout(this.wallTimer);
+    await this.cancel();
     this.conn?.close();
     let exit = await within(proc.exited, this.timings.graceMs);
     if (!exit) {

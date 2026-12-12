@@ -20,9 +20,11 @@ import {
   AGENT_BUS_MCP_NAME,
   type AcpMcpServer,
   WORKER_LIMITS,
+  type WorkerBrief,
   WorkerFailure,
   type WorkerProfile,
   type WorkerStartOptions,
+  type WorkerUpdate,
 } from '../../../src/broker/workers/types.ts';
 import { workerEnv } from '../../../src/shared/child-env.ts';
 import { WORKER_PLATFORMS } from '../../../src/shared/platform.ts';
@@ -535,7 +537,15 @@ describe('AcpWorkerAdapter start gates', () => {
 
 const FAKE = fileURLToPath(new URL('../../fixtures/fake-acp-server.ts', import.meta.url));
 
-type Logged = { method?: string; params?: Record<string, unknown>; env?: object; argv?: string[] };
+type Logged = {
+  id?: string | number;
+  method?: string;
+  params?: Record<string, unknown>;
+  result?: unknown;
+  error?: { code: number };
+  env?: object;
+  argv?: string[];
+};
 
 /**
  * An adapter over the fake server, counting spawns and tree kills. `start`
@@ -546,10 +556,16 @@ function fakeWorker(
   o: { profile?: WorkerProfile; env?: NodeJS.ProcessEnv; timings?: Partial<AdapterTimings> } = {},
 ) {
   const log = path.join(dir, 'log.jsonl');
-  const calls = { spawned: 0, killed: 0, dead: false, deadAtReject: false };
+  const calls = { spawned: 0, killed: 0, dead: false, deadAtReject: false, sent: [] as string[] };
   const spawn: SpawnWorker = (command, options) => {
     calls.spawned++;
     const proc = directSpawn(command, options);
+    // Every line the adapter writes, even ones a killed fake never reads.
+    const write = proc.stdin.write.bind(proc.stdin) as (chunk: string) => boolean;
+    proc.stdin.write = ((chunk: string) => (
+      calls.sent.push(chunk),
+      write(chunk)
+    )) as typeof proc.stdin.write;
     void proc.exited.then(() => (calls.dead = true));
     return { ...proc, killTree: () => (calls.killed++, proc.killTree()) };
   };
@@ -785,5 +801,228 @@ describe('createWorkerAdapter', () => {
     const adapter = readFileSync(path.join(src, 'broker/workers/acp-adapter.ts'), 'utf8');
     const factory = adapter.slice(adapter.indexOf('export async function createWorkerAdapter'));
     expect(factory).toMatch(/new\s+AcpWorkerAdapter\b/);
+  });
+});
+
+// --- Task 5c: turns -----------------------------------------------------------
+
+const BRIEF: WorkerBrief = {
+  taskId: 'task-7',
+  fromSession: 'claude/agent-bus/1',
+  title: 'Read the README',
+  brief: 'Summarise it. BRIEF-MARKER',
+};
+
+/** A fake worker whose session is already open. */
+async function started(scenario: string, o: Parameters<typeof fakeWorker>[1] = {}) {
+  const h = fakeWorker(scenario, o);
+  await h.adapter.start(options());
+  return h;
+}
+
+/** What the adapter answered to each request the fake sent it, in order. */
+const answers = (h: ReturnType<typeof fakeWorker>): unknown[] =>
+  h
+    .lines()
+    .filter((l) => l.method === undefined && String(l.id).startsWith('srv-'))
+    .map((l) => l.result ?? l.error);
+
+describe('AcpWorkerAdapter turns', () => {
+  it('start→prompt→close happy path', async () => {
+    const h = await started('happy');
+    const updates: WorkerUpdate[] = [];
+    const result = await h.adapter.prompt(BRIEF, (u) => updates.push(u));
+    expect(result).toEqual({ stopReason: 'end_turn', text: 'Hello world', truncated: false });
+    expect(updates).toEqual([
+      { kind: 'message', chars: 6 },
+      { kind: 'tool', title: 'Read a file', status: 'pending' },
+      { kind: 'tool', title: 'Read a file', status: 'completed' },
+      { kind: 'usage', used: 10, size: 100 },
+      { kind: 'message', chars: 5 },
+    ]);
+    const prompt = h.lines().find((l) => l.method === 'session/prompt');
+    expect(prompt?.params).toEqual({
+      sessionId: 'sess-1',
+      prompt: [{ type: 'text', text: frameBrief(BRIEF) }],
+    });
+    // A second turn on the same session.
+    await expect(h.adapter.prompt(BRIEF)).resolves.toMatchObject({ text: 'Hello world' });
+    await expect(h.adapter.close()).resolves.toEqual({ code: 0 });
+    expect(h.calls.killed).toBe(0);
+  });
+
+  it('keeps the answer up to maxResultChars', async () => {
+    const h = await started('happy');
+    const result = await h.adapter.prompt({ ...BRIEF, brief: 'BIG-REPLY' });
+    expect(result.text).toHaveLength(WORKER_LIMITS.maxResultChars);
+    expect(result.truncated).toBe(true);
+    await h.adapter.close();
+  });
+
+  it('permission is denied with reject_once', async () => {
+    const h = await started('permission');
+    const updates: WorkerUpdate[] = [];
+    await expect(h.adapter.prompt(BRIEF, (u) => updates.push(u))).resolves.toMatchObject({
+      stopReason: 'end_turn',
+    });
+    expect(answers(h)).toEqual([{ outcome: { outcome: 'selected', optionId: 'reject' } }]);
+    expect(updates).toContainEqual({ kind: 'denied', title: 'Edit a file' });
+    await h.adapter.close();
+  });
+
+  it('a permission request for another session fails the run and selects nothing', async () => {
+    const h = await started('permission');
+    const failure = await failureOf(h.adapter.prompt({ ...BRIEF, brief: 'WRONG-SESSION' }));
+    expect(failure).toMatchObject({
+      reason: 'protocol',
+      message: 'worker asked permission for another session',
+    });
+    expect(h.calls.killed).toBe(1);
+    expect(h.calls.sent.join('')).not.toContain('selected');
+  });
+
+  it('answers cancelled when only allow or reject_always options exist, or params do not parse', async () => {
+    const h = await started('permission-no-reject');
+    await expect(h.adapter.prompt(BRIEF)).resolves.toMatchObject({ stopReason: 'end_turn' });
+    const cancelled = { outcome: { outcome: 'cancelled' } };
+    expect(answers(h)).toEqual([cancelled, cancelled, cancelled]);
+    expect(JSON.stringify(answers(h))).not.toContain('selected');
+    await h.adapter.close();
+  });
+
+  it('fs and terminal requests get -32601', async () => {
+    const h = await started('fs-request');
+    await expect(h.adapter.prompt(BRIEF)).resolves.toMatchObject({ stopReason: 'end_turn' });
+    expect(answers(h)).toEqual([
+      { code: -32601, message: 'Method not found' },
+      { code: -32601, message: 'Method not found' },
+    ]);
+    await h.adapter.close();
+  });
+
+  it('a brief with a secret or over the limits is refused before any write', async () => {
+    const h = fakeWorker('happy');
+    const plain = 'plain-start-secret-42';
+    await h.adapter.start(options({ secrets: [...ALL_SECRETS, plain] }));
+    for (const patch of [
+      { brief: `key ${SLACK}` },
+      { title: `t abk_${'x'.repeat(24)}` },
+      { brief: `uses ${plain}` },
+      { fromSession: `s ${OWN}` },
+      { brief: 'x'.repeat(4001) },
+      { title: 'x'.repeat(121) },
+    ]) {
+      const failure = await failureOf(h.adapter.prompt({ ...BRIEF, ...patch }));
+      expect(failure.reason).toBe('refused');
+      expect(failure.message).not.toContain(plain);
+    }
+    expect(h.methods()).not.toContain('session/prompt');
+    expect(h.calls.killed).toBe(0);
+    await expect(h.adapter.prompt(BRIEF)).resolves.toMatchObject({ stopReason: 'end_turn' });
+    await h.adapter.close();
+  });
+
+  it('the brief never reaches argv or env', async () => {
+    const h = await started('dump-env-argv');
+    await h.adapter.prompt(BRIEF);
+    await h.adapter.close();
+    const dump = h.lines().find((l) => l.env !== undefined);
+    expect(dump).toBeDefined();
+    expect(JSON.stringify(dump)).not.toContain('BRIEF-MARKER');
+    // Once, inside the session/prompt line.
+    expect(readFileSync(h.log, 'utf8').split('BRIEF-MARKER')).toHaveLength(2);
+  });
+
+  it('cancel resolves the turn cancelled and leaves the worker running', async () => {
+    const h = await started('idle');
+    await h.adapter.cancel(); // no turn: nothing to send
+    const turn = h.adapter.prompt(BRIEF);
+    await h.adapter.cancel();
+    await expect(turn).resolves.toEqual({ stopReason: 'cancelled', text: '', truncated: false });
+    expect(h.lines().filter((l) => l.method === 'session/cancel')).toEqual([
+      { jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: 'sess-1' } },
+    ]);
+    expect(h.calls.killed).toBe(0);
+    await expect(h.adapter.close()).resolves.toEqual({ code: 0 });
+  });
+
+  it('a cancel answered after idleMs but within the grace still resolves cancelled', async () => {
+    const h = await started('idle', { timings: { idleMs: 200, graceMs: 5_000 } });
+    const turn = h.adapter.prompt({ ...BRIEF, brief: 'SLOW-CANCEL-ANSWER' });
+    await h.adapter.cancel();
+    await expect(turn).resolves.toMatchObject({ stopReason: 'cancelled' });
+    expect(h.calls.killed).toBe(0);
+    await h.adapter.close();
+  });
+
+  it('slow-cancel is killed after the grace', async () => {
+    const h = await started('slow-cancel', { timings: { graceMs: 200 } });
+    const turn = failureOf(h.adapter.prompt(BRIEF));
+    await h.adapter.cancel();
+    expect(h.calls.killed).toBe(1);
+    expect(h.calls.dead).toBe(true);
+    expect((await turn).reason).toBe('timeout');
+  });
+
+  it('close() during a turn cancels it first', async () => {
+    const h = await started('idle');
+    const turn = h.adapter.prompt(BRIEF);
+    await expect(h.adapter.close()).resolves.toEqual({ code: 0 });
+    await expect(turn).resolves.toMatchObject({ stopReason: 'cancelled' });
+    expect(h.methods()).toContain('session/cancel');
+  });
+
+  it('close() kills a worker that will not exit', async () => {
+    const h = await started('slow-cancel', { timings: { graceMs: 200 } });
+    await expect(h.adapter.close()).resolves.toEqual({ code: null });
+    expect(h.calls.killed).toBe(1);
+    expect(h.calls.dead).toBe(true);
+  });
+
+  it.each([
+    ['idle', 'idle', { idleMs: 300 }],
+    ['idle', 'timeout', { wallClockMs: 2_000 }],
+    ['slow-cancel', 'idle', { idleMs: 300, graceMs: 200 }],
+  ] as const)(
+    '%s: the %s limit cancels, then fails and kills the tree',
+    async (scenario, reason, timings) => {
+      const h = await started(scenario, { timings });
+      const failure = await failureOf(h.adapter.prompt(BRIEF));
+      expect(failure.reason).toBe(reason);
+      expect(h.methods()).toContain('session/cancel');
+      expect(h.calls.killed).toBe(1);
+      await expect(h.adapter.prompt(BRIEF)).rejects.toBe(failure);
+    },
+  );
+
+  it("crash mid-turn rejects with exited; a worker exit 73 after initialize is the worker's", async () => {
+    const h = await started('crash-mid-turn');
+    const failure = await failureOf(h.adapter.prompt(BRIEF));
+    expect(failure).toMatchObject({ reason: 'exited', message: 'worker exited (code 73)' });
+    await expect(h.adapter.prompt(BRIEF)).rejects.toBe(failure);
+    await h.adapter.close();
+  });
+
+  it('a prompt error from the worker fails without its text', async () => {
+    const h = await started('happy');
+    const failure = await failureOf(h.adapter.prompt({ ...BRIEF, brief: 'FAIL-REPLY' }));
+    expect(failure).toMatchObject({
+      reason: 'protocol',
+      message: 'worker answered the prompt with error -32000',
+    });
+    expect(h.calls.killed).toBe(1);
+  });
+
+  it('a lockdown violation mid-turn cancels and kills without grace', async () => {
+    const profile: WorkerProfile = {
+      ...unverifiedProfile('claude'),
+      onSessionUpdate: (u) =>
+        (u as { sessionUpdate?: string }).sessionUpdate === 'tool_call' ? 'violation' : 'ok',
+    };
+    const h = await started('happy', { profile, timings: { graceMs: 60_000 } });
+    const failure = await failureOf(h.adapter.prompt(BRIEF));
+    expect(failure.reason).toBe('lockdown');
+    expect(h.calls.sent.join('')).toContain('"method":"session/cancel"');
+    expect(h.calls.killed).toBe(1);
   });
 });

@@ -1,6 +1,6 @@
 {
   "name": "agent-bus",
-  "version": "0.29.19",
+  "version": "0.29.20",
   "private": true,
   "license": "MIT",
   "description": "Local broker connecting Claude Code, Codex, GitHub Copilot and Google Antigravity sessions to Slack and to each other.",

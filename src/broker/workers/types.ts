@@ -30,6 +30,20 @@ export interface WorkerBrief {
   brief: string;
 }
 
+/** What a turn reports as it runs: counts, tool titles and denials, never the agent's text. */
+export type WorkerUpdate =
+  | { kind: 'message'; chars: number }
+  | { kind: 'tool'; title: string; status: string }
+  | { kind: 'denied'; title: string }
+  | { kind: 'usage'; used: number; size: number };
+
+/** How a turn ended; `text` is the agent's answer, kept up to `maxResultChars`. */
+export interface WorkerTurnResult {
+  stopReason: 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled';
+  text: string;
+  truncated: boolean;
+}
+
 export type WorkerFailureReason =
   'protocol' | 'timeout' | 'idle' | 'exited' | 'lockdown' | 'refused';
 
@@ -71,9 +85,11 @@ export interface WorkerStartOptions {
   secrets: readonly string[];
 }
 
-/** One headless worker CLI (D-A). Task 5c adds `prompt` and `cancel`. */
+/** One headless worker CLI (D-A). */
 export interface CliWorkerAdapter {
   readonly platform: WorkerPlatform;
   start(o: WorkerStartOptions): Promise<{ sessionId: string }>;
+  prompt(b: WorkerBrief, onUpdate?: (u: WorkerUpdate) => void): Promise<WorkerTurnResult>;
+  cancel(): Promise<void>;
   close(): Promise<{ code: number | null }>;
 }

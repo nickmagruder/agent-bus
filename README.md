@@ -609,6 +609,24 @@ are made.
 
 ## Changelog
 
+### 0.29.20 (2026-12-11)
+
+- **Groundwork for headless workers: turns**
+  ([#175](https://github.com/nickmagruder/agent-bus/issues/175), Task 5c;
+  nothing starts a worker yet, since every platform is still unverified).
+  `AcpWorkerAdapter` now runs turns: `prompt` sends the brief framed as
+  untrusted data, after refusing one that holds a secret (a token shape or
+  any of the run's secrets) or breaks the task limits, and keeps the
+  agent's answer up to 20,000 characters. Every permission request is
+  answered read-only, with its one `reject_once` option or else
+  `cancelled`, never an allow or `*_always` option; `fs/*`, `terminal/*`
+  and every other request from the worker get "method not found".
+  `cancel` sends `session/cancel` and kills the tree if the turn hasn't
+  ended within 5 s; `close` cancels a running turn first. A 20-minute wall
+  clock from the spawn and a 5-minute idle limit (no output) mid-turn
+  cancel the turn, then end the run. Errors carry reasons and exit codes,
+  never stderr or worker text.
+
 ### 0.29.19 (2026-12-11)
 
 - **Groundwork for headless workers: opening a session**
