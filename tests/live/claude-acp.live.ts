@@ -66,6 +66,14 @@ afterEach(async () => {
 
 afterAll(() => {
   for (const dir of temps) rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  // Real-login runs leave transcripts (with the account's email and IDs) in the
+  // real config. The suite doesn't delete from it; it names them instead.
+  const left = existsSync(PROJECTS)
+    ? readdirSync(PROJECTS).filter((dir) => dir.includes('agent-bus-live'))
+    : [];
+  if (left.length > 0) {
+    console.info(`Live-run transcripts in ${PROJECTS} (delete when done):\n  ${left.join('\n  ')}`);
+  }
 });
 
 function startOptions(cwd: string, turns: boolean): WorkerStartOptions {
@@ -165,19 +173,25 @@ const toolDelta = z.looseObject({
   }),
 });
 
-/**
- * The tool and MCP server lists Claude Code recorded for a real-login session
- * (its `deferred_tools_delta` transcript entries), read from the session's
- * transcript under the real config's `projects` folder. Read only. ACP itself
- * doesn't expose the session's tools.
- */
-function toolDeltas(sessionId: string): z.infer<typeof toolDelta>['attachment'][] {
-  const projects = join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'projects');
-  const file = readdirSync(projects)
-    .map((dir) => join(projects, dir, `${sessionId}.jsonl`))
+/** The real config's `projects` folder, where Claude Code writes session transcripts. */
+const PROJECTS = join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'projects');
+
+/** A real-login session's transcript, as text. Read only. */
+function transcript(sessionId: string): string {
+  const file = readdirSync(PROJECTS)
+    .map((dir) => join(PROJECTS, dir, `${sessionId}.jsonl`))
     .find((path) => existsSync(path));
   if (file === undefined) throw new Error('no transcript for the worker session');
-  return readFileSync(file, 'utf8')
+  return readFileSync(file, 'utf8');
+}
+
+/**
+ * The tool and MCP server lists Claude Code recorded for a session (its
+ * `deferred_tools_delta` transcript entries). ACP itself doesn't expose the
+ * session's tools.
+ */
+function toolDeltas(text: string): z.infer<typeof toolDelta>['attachment'][] {
+  return text
     .split('\n')
     .filter((line) => line.length > 0)
     .flatMap((line) => {
@@ -332,16 +346,19 @@ describe('real login, temp project', () => {
 
   it('only agent-bus MCP servers: no claude.ai connector or other server reaches the session', () => {
     expect(run.error).toBeUndefined();
-    const lists = toolDeltas(run.sessionId);
+    const text = transcript(run.sessionId);
+    const lists = toolDeltas(text);
     expect(lists.length).toBeGreaterThan(0);
     const servers = lists.flatMap((d) => [
       ...(d.pendingMcpServers ?? []),
       ...(d.needsAuthMcpServers ?? []),
       ...(d.failedMcpServers ?? []),
     ]);
-    const mcpTools = lists.flatMap((d) => d.addedNames ?? []).filter((n) => n.startsWith('mcp__'));
     expect(servers.filter((name) => name !== AGENT_BUS_MCP_NAME)).toEqual([]);
-    expect(mcpTools.filter((name) => !name.startsWith(`mcp__${AGENT_BUS_MCP_NAME}__`))).toEqual([]);
+    // Every `mcp__` name anywhere in the transcript, not just the deltas: if
+    // Claude Code ever loads MCP tools eagerly, the deltas alone would miss them.
+    const mcpNames = new Set(text.match(/mcp__[\w-]+/g) ?? []);
+    expect([...mcpNames].filter((n) => !n.startsWith(`mcp__${AGENT_BUS_MCP_NAME}__`))).toEqual([]);
   });
 
   it("hooks stay off: the project's UserPromptSubmit hook never fires", () => {
