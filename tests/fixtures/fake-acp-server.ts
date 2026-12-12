@@ -93,7 +93,8 @@ const MODES = ['default', 'acceptEdits', 'plan', 'auto'];
 const CHOICES: Record<string, string[]> = {
   model: ['opus', 'sonnet'],
   effort: ['low', 'high'],
-  mode: MODES,
+  // Only the Claude scenarios have a mode; the Task 5 ones refuse it as before.
+  ...(claude ? { mode: MODES } : {}),
 };
 const current: Record<string, string> = {
   model: 'opus',

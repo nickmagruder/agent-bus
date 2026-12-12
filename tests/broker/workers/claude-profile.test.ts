@@ -152,10 +152,11 @@ function stubRequest(answer: () => unknown) {
   return { request, sent };
 }
 
+const BYPASS = 'bypassPermissions';
 const modeOption = (currentValue: unknown, options: unknown = [{ value: 'default' }]) => ({
   configOptions: [
     { id: 'model', currentValue: 'opus' },
-    { id: 'mode', currentValue, options },
+    { id: 'mode', currentValue, ...(options === null ? {} : { options }) },
   ],
 });
 
@@ -196,6 +197,31 @@ describe('enforceDefaultMode', () => {
       ]),
     ],
     ['unreadable mode values', modeOption('default', 'WORKER-TEXT')],
+    ['a mode option with no values', modeOption('default', null)],
+    ['a value item with neither value nor options', modeOption('default', [{ id: BYPASS }])],
+    [
+      'an item with both value and options',
+      modeOption('default', [{ value: 'default', options: [{ value: BYPASS }] }]),
+    ],
+    ['a group item without a value', modeOption('default', [{ options: [{ id: BYPASS }] }])],
+    [
+      'two mode options',
+      {
+        configOptions: [
+          ...modeOption('default').configOptions,
+          { id: 'mode', currentValue: 'auto', options: [] },
+        ],
+      },
+    ],
+    [
+      'bypassPermissions under another mode-category option',
+      {
+        configOptions: [
+          ...modeOption('default').configOptions,
+          { id: 'permission', category: 'mode', options: [{ value: BYPASS }] },
+        ],
+      },
+    ],
   ])('fails closed on %s', async (_, answer) => {
     await lockdownOf(enforceDefaultMode(stubRequest(() => answer).request, 's'));
   });
@@ -218,7 +244,8 @@ describe('claudeProfile.afterSession', () => {
       modes: { currentModeId: 'auto', availableModes: [{ id: 'bypassPermissions' }] },
     };
     const grouped = modeOption('auto', [{ group: 'g', options: [{ value: 'bypassPermissions' }] }]);
-    for (const response of [listed, grouped, { modes: 'WORKER-TEXT' }]) {
+    const bare = { configOptions: [{ id: 'mode', currentValue: 'auto' }] };
+    for (const response of [listed, grouped, bare, { modes: 'WORKER-TEXT' }]) {
       const s = stubRequest(() => modeOption('default'));
       await lockdownOf(
         claudeProfile.afterSession({ request: s.request, sessionId: 's', response }),

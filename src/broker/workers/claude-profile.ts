@@ -35,12 +35,15 @@ export const CLAUDE_SESSION_META = deepFreeze({
 
 const lockdown = (message: string): WorkerFailure => new WorkerFailure('lockdown', message);
 
-const selectItem = z.looseObject({
-  value: z.string().optional(),
-  options: z.array(z.looseObject({ value: z.string() })).optional(),
-});
+const selectValue = z.looseObject({ value: z.string() });
+/** A value or a group of values, exactly one: an item with neither or both is unreadable. */
+const selectItem = z.union([
+  z.looseObject({ value: z.string(), options: z.undefined().optional() }),
+  z.looseObject({ value: z.undefined().optional(), options: z.array(selectValue) }),
+]);
 const configOption = z.looseObject({
   id: z.unknown().optional(),
+  category: z.unknown().optional(),
   currentValue: z.unknown().optional(),
   options: z.unknown().optional(),
 });
@@ -52,19 +55,34 @@ const sessionAnswer = z
   })
   .nullable();
 
-/** A select option's values, groups flattened one level; `undefined` when unreadable. */
-function valuesOf(option: z.infer<typeof configOption> | undefined): string[] | undefined {
-  if (option?.options === undefined) return [];
+type ConfigOption = z.infer<typeof configOption>;
+
+/** A select option's values, groups flattened one level; `undefined` when unreadable or missing. */
+function valuesOf(option: ConfigOption): string[] | undefined {
   const items = z.array(selectItem).safeParse(option.options);
   if (!items.success) return undefined;
-  return items.data.flatMap((item) => [
-    ...(item.value === undefined ? [] : [item.value]),
-    ...(item.options ?? []).map((o) => o.value),
-  ]);
+  return items.data.flatMap((item) =>
+    item.value === undefined ? item.options.map((o) => o.value) : [item.value],
+  );
 }
 
-const modeOf = (options: readonly z.infer<typeof configOption>[] | null | undefined) =>
-  options?.find((o) => o.id === MODE_OPTION);
+/**
+ * Every value the mode-like options (`id` or `category` `mode`) offer.
+ * `undefined` when any of them is unreadable or two claim the `mode` id.
+ */
+function modeValues(options: readonly ConfigOption[] | null | undefined): string[] | undefined {
+  const modeLike = (options ?? []).filter(
+    (o) => o.id === MODE_OPTION || o.category === MODE_OPTION,
+  );
+  if (modeLike.filter((o) => o.id === MODE_OPTION).length > 1) return undefined;
+  const values: string[] = [];
+  for (const option of modeLike) {
+    const offered = valuesOf(option);
+    if (offered === undefined) return undefined;
+    values.push(...offered);
+  }
+  return values;
+}
 
 /**
  * Sets the session's mode option to `default` (never `session/set_mode`) and
@@ -89,12 +107,12 @@ export async function enforceDefaultMode(
     throw e;
   }
   const parsed = setConfigAnswer.safeParse(answer);
-  const mode = parsed.success ? modeOf(parsed.data.configOptions) : undefined;
-  if (mode?.currentValue !== DEFAULT_MODE) {
+  const options = parsed.success ? parsed.data.configOptions : undefined;
+  if (options?.find((o) => o.id === MODE_OPTION)?.currentValue !== DEFAULT_MODE) {
     throw lockdown('worker did not confirm the default mode');
   }
-  const values = valuesOf(mode);
-  if (values === undefined) throw lockdown('worker sent unreadable mode values');
+  const values = modeValues(options);
+  if (values === undefined) throw lockdown('worker sent unreadable mode options');
   if (values.includes(BYPASS)) throw lockdown('worker offers bypassPermissions');
 }
 
@@ -115,8 +133,8 @@ export const claudeProfile: WorkerProfile = Object.freeze({
     const parsed = sessionAnswer.safeParse(response);
     if (!parsed.success) throw lockdown('worker sent unreadable session modes');
     const listed = parsed.data?.modes?.availableModes.map((m) => m.id) ?? [];
-    const values = valuesOf(modeOf(parsed.data?.configOptions));
-    if (values === undefined) throw lockdown('worker sent unreadable mode values');
+    const values = modeValues(parsed.data?.configOptions);
+    if (values === undefined) throw lockdown('worker sent unreadable mode options');
     if ([...listed, ...values].includes(BYPASS)) {
       throw lockdown('worker offers bypassPermissions');
     }
