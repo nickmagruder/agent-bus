@@ -653,7 +653,17 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
       );
     }
 
-    await this.profile.afterSession({ request: conn.request.bind(conn), sessionId, response });
+    // Updates count from the answer to the profile's own request (the forced set) on, by
+    // arrival: that answer and the next update can share one read, which `RpcConnection`
+    // handles synchronously, before any `await` here resumes.
+    const request: RpcConnection['request'] = (method, params, schema, timeoutMs) =>
+      conn.request(
+        method,
+        params,
+        schema.transform((value) => ((this.profileSees = true), value)),
+        timeoutMs,
+      );
+    await this.profile.afterSession({ request, sessionId, response });
     this.profileSees = true;
     // After a load too: a resumed session gets the model and effort again.
     let latest = response?.configOptions;
@@ -671,7 +681,11 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
     return { sessionId };
   }
 
-  /** Sets a config option, confirmed from the answer's `currentValue`. */
+  /**
+   * Sets a config option, confirmed from the answer's `currentValue`; the
+   * answer's options also go to `profile.onSessionUpdate`, so a mode that
+   * left `default` there ends the run as a `lockdown`.
+   */
   private async setOption(
     conn: RpcConnection,
     sessionId: string,
@@ -693,6 +707,11 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
     }
     if (result.configOptions.find((x) => x.id === configId)?.currentValue !== value) {
       throw new WorkerFailure('refused', `worker did not set the ${label}`);
+    }
+    // The answer lists every option, the mode's too: the profile reads it as a mode report.
+    const report = { sessionUpdate: 'config_option_update', configOptions: result.configOptions };
+    if (this.profile.onSessionUpdate(report) === 'violation') {
+      throw new WorkerFailure('lockdown', `worker broke a profile lockdown setting the ${label}`);
     }
     return result.configOptions;
   }

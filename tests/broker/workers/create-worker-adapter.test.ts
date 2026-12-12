@@ -1,26 +1,20 @@
 /**
- * `createWorkerAdapter` past its first gate (#175 Task 5b-1). Every real
- * profile is unverified until 6b, so this file swaps in a verified Claude
- * profile to reach the command check and the environment it builds.
+ * `createWorkerAdapter` past its first gate (#175 Task 5b-1): Claude, the one
+ * verified profile since 6b, reaches the command check and the environment it
+ * builds.
  */
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UnverifiedPlatformError, type WorkerCommand } from '../../../src/broker/exe-resolve.ts';
-import { agentBusMcpServer, MCP_BRIDGE_ENTRY } from '../../../src/broker/workers/acp-adapter.ts';
+import {
+  agentBusMcpServer,
+  createWorkerAdapter,
+  MCP_BRIDGE_ENTRY,
+} from '../../../src/broker/workers/acp-adapter.ts';
 import type { SpawnOptions, SpawnWorker } from '../../../src/broker/workers/spawn.ts';
 import { WorkerFailure } from '../../../src/broker/workers/types.ts';
-
-vi.mock('../../../src/broker/workers/profiles.ts', async (importOriginal) => {
-  const real = await importOriginal<typeof import('../../../src/broker/workers/profiles.ts')>();
-  return {
-    ...real,
-    PROFILES: { ...real.PROFILES, claude: { ...real.unverifiedProfile('claude'), verified: true } },
-  };
-});
-
-const { createWorkerAdapter } = await import('../../../src/broker/workers/acp-adapter.ts');
 
 // Fake values only: none of these is a real credential.
 const OWN = 'abk_own-token-for-claude';
@@ -45,7 +39,7 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-describe('createWorkerAdapter with a verified profile', () => {
+describe('createWorkerAdapter for claude', () => {
   it.each([
     ['an unverified command', { ...COMMAND, verified: false }],
     ['a command for another platform', { ...COMMAND, platform: 'copilot' as const }],

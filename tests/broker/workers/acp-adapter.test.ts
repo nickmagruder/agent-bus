@@ -27,7 +27,7 @@ import {
   type WorkerUpdate,
 } from '../../../src/broker/workers/types.ts';
 import { workerEnv } from '../../../src/shared/child-env.ts';
-import { WORKER_PLATFORMS } from '../../../src/shared/platform.ts';
+import { WORKER_PLATFORMS, type WorkerPlatform } from '../../../src/shared/platform.ts';
 import { directSpawn } from './direct-spawn.ts';
 
 // Fake values only: none of these is a real credential.
@@ -315,15 +315,11 @@ describe('frameBrief', () => {
 });
 
 describe('profiles', () => {
-  it('pins Claude to an unverified profile until 6b', () => {
-    expect(PROFILES.claude.verified).toBe(false);
-  });
-
-  it('has an unverified, frozen profile for every worker platform', () => {
+  it('has a frozen profile for every worker platform, verified for Claude only', () => {
     for (const platform of WORKER_PLATFORMS) {
       const profile = PROFILES[platform];
       expect(profile.platform).toBe(platform);
-      expect(profile.verified).toBe(false);
+      expect(profile.verified).toBe(platform === 'claude');
       expect(Object.isFrozen(profile)).toBe(true);
     }
     expect(Object.isFrozen(PROFILES)).toBe(true);
@@ -646,8 +642,12 @@ describe('AcpWorkerAdapter session', () => {
     expect(load?.params).not.toHaveProperty('_meta');
     expect(model?.params).toEqual({ sessionId: 'sess-old', configId: 'model', value: 'sonnet' });
     expect(effort?.params).toEqual({ sessionId: 'sess-old', configId: 'effort', value: 'high' });
-    // The history replay came before afterSession, so the profile never saw it.
-    expect(updates).toEqual([]);
+    // The history replay came before afterSession, so the profile never saw it;
+    // it saw the model and effort answers as mode reports.
+    expect(updates).toEqual([
+      expect.objectContaining({ sessionUpdate: 'config_option_update' }),
+      expect.objectContaining({ sessionUpdate: 'config_option_update' }),
+    ]);
     await h.adapter.close();
   });
 
@@ -766,10 +766,10 @@ describe('AcpWorkerAdapter session', () => {
 });
 
 describe('createWorkerAdapter', () => {
-  it.each(WORKER_PLATFORMS)(
+  it.each(WORKER_PLATFORMS.filter((p) => p !== 'claude'))(
     'refuses %s as unverified, before resolving or spawning',
     async (platform) => {
-      const resolve = vi.fn((p: typeof platform) => Promise.resolve({ ...COMMAND, platform: p }));
+      const resolve = vi.fn((p: WorkerPlatform) => Promise.resolve({ ...COMMAND, platform: p }));
       const spawn = vi.fn<SpawnWorker>();
       await expect(createWorkerAdapter(platform, { spawn, resolve })).rejects.toBeInstanceOf(
         UnverifiedPlatformError,
@@ -778,6 +778,15 @@ describe('createWorkerAdapter', () => {
       expect(spawn).not.toHaveBeenCalled();
     },
   );
+
+  it('accepts claude, the one verified platform, without spawning yet', async () => {
+    const resolve = vi.fn(() => Promise.resolve(COMMAND));
+    const spawn = vi.fn<SpawnWorker>();
+    const adapter = await createWorkerAdapter('claude', { spawn, resolve });
+    expect(adapter.platform).toBe('claude');
+    expect(resolve).toHaveBeenCalledWith('claude', {});
+    expect(spawn).not.toHaveBeenCalled();
+  });
 
   it.each(['codex', '__proto__', 'toString'])('refuses an unknown platform %s', async (name) => {
     const resolve = vi.fn();

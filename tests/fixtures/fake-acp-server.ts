@@ -61,7 +61,7 @@ function echo(m: Message): void {
   }
 }
 
-/** The Claude start-lockdown scenarios (Task 6a): their sessions have a mode. */
+/** The Claude lockdown scenarios (Task 6): their sessions have a mode. */
 const CLAUDE_SCENARIOS = new Set([
   'start-auto',
   'set-mode-missing-config',
@@ -69,6 +69,13 @@ const CLAUDE_SCENARIOS = new Set([
   'set-mode-stays-auto',
   'offers-bypass',
   'grouped-options',
+  'drift-mid-turn',
+  'late-default-update',
+  'exit-plan-permission',
+  'effort-reset-on-load',
+  'load-replays-auto',
+  'drift-in-config-answer',
+  'drift-with-set-answer',
 ]);
 const claude = CLAUDE_SCENARIOS.has(scenario ?? '');
 
@@ -99,7 +106,17 @@ const CHOICES: Record<string, string[]> = {
 const current: Record<string, string> = {
   model: 'opus',
   effort: 'low',
-  mode: ['start-auto', 'set-mode-stays-auto'].includes(scenario ?? '') ? 'auto' : 'default',
+  mode: ['start-auto', 'set-mode-stays-auto', 'load-replays-auto'].includes(scenario ?? '')
+    ? 'auto'
+    : 'default',
+};
+/** `late-default-update`: reports `default` again before answering the next request. */
+let lateDefault = false;
+/** `exit-plan-permission`: the mode each ExitPlanMode option switches to. */
+const EXIT_PLAN: Record<string, string> = {
+  'exit-plan-auto': 'auto',
+  'exit-plan-accept-edits': 'acceptEdits',
+  'exit-plan-default': 'default',
 };
 /** Whether the mode was set: `set-mode-no-current` then drops its `currentValue`. */
 let modeSet = false;
@@ -170,6 +187,19 @@ function turn(m: Message): void {
   const text = JSON.stringify(m.params);
   if (text.includes('SLOW-CANCEL-ANSWER')) cancelDelay = 400;
   switch (scenario) {
+    case 'drift-mid-turn':
+      return update({ sessionUpdate: 'current_mode_update', currentModeId: 'acceptEdits' });
+    case 'exit-plan-permission':
+      return ask('session/request_permission', {
+        sessionId: session,
+        toolCall: { toolCallId: 't2', title: 'ExitPlanMode', kind: 'switch_mode' },
+        options: [
+          option('exit-plan-auto', 'allow_always'),
+          option('exit-plan-accept-edits', 'allow_always'),
+          option('exit-plan-default', 'allow_once'),
+          option('reject', 'reject_once'),
+        ],
+      });
     case 'permission':
       return ask('session/request_permission', {
         sessionId: text.includes('WRONG-SESSION') ? 'someone-else' : session,
@@ -229,7 +259,10 @@ function turn(m: Message): void {
 /** `happy` and its variants. */
 function adapter(m: Message): void {
   if (m.method === undefined) {
-    // The client's answer to a request this server sent.
+    // The client's answer to a request this server sent; an allowed ExitPlanMode switches mode.
+    const chosen = (m.result as { outcome?: { optionId?: string } } | undefined)?.outcome?.optionId;
+    const next = scenario === 'exit-plan-permission' ? EXIT_PLAN[chosen ?? ''] : undefined;
+    if (next !== undefined) update({ sessionUpdate: 'current_mode_update', currentModeId: next });
     if (--waiting === 0) endTurn();
     return;
   }
@@ -239,6 +272,11 @@ function adapter(m: Message): void {
   }
   if (m.id === undefined) return;
   const params = (m.params ?? {}) as Record<string, unknown>;
+  if (lateDefault) {
+    lateDefault = false;
+    update({ sessionUpdate: 'current_mode_update', currentModeId: 'default' });
+    update({ sessionUpdate: 'config_option_update', configOptions: configOptions() });
+  }
   switch (m.method) {
     case 'initialize':
       if (scenario === 'wrong-session') {
@@ -264,7 +302,17 @@ function adapter(m: Message): void {
       // History replay first, as a real agent does, then the answer.
       session = String(params.sessionId);
       update({ sessionUpdate: 'current_mode_update', currentModeId: 'auto' });
-      return send({ id: m.id, result: { configOptions: configOptions(), ...modes() } });
+      if (scenario === 'load-replays-auto') {
+        current.mode = 'auto';
+        update({ sessionUpdate: 'config_option_update', configOptions: configOptions() });
+      }
+      const answer = configOptions();
+      if (scenario === 'effort-reset-on-load') {
+        // The answer still says the old session's `high`, but the effort came back at `low`.
+        current.effort = 'low';
+        Object.assign(answer[1] ?? {}, { currentValue: 'high' });
+      }
+      return send({ id: m.id, result: { configOptions: answer, ...modes() } });
     }
     case 'session/set_config_option': {
       const { configId, value } = params as { configId: string; value: string };
@@ -274,9 +322,25 @@ function adapter(m: Message): void {
       if (configId === 'mode') {
         if (scenario === 'set-mode-missing-config') return send({ id: m.id, result: {} });
         modeSet = true;
+        lateDefault = scenario === 'late-default-update';
+      } else if (scenario === 'drift-mid-turn') {
+        update({ sessionUpdate: 'current_mode_update', currentModeId: 'acceptEdits' });
+      } else if (scenario === 'drift-in-config-answer') {
+        current.mode = 'acceptEdits';
       }
       const stays = configId === 'mode' && scenario === 'set-mode-stays-auto';
       current[configId] = stays ? 'auto' : value;
+      if (configId === 'mode' && scenario === 'drift-with-set-answer') {
+        // The answer and a drift in one write, so the client reads them together.
+        const drift = { sessionUpdate: 'current_mode_update', currentModeId: 'acceptEdits' };
+        const lines = [
+          { id: m.id, result: { configOptions: configOptions() } },
+          { method: 'session/update', params: { sessionId: session, update: drift } },
+        ];
+        return void process.stdout.write(
+          lines.map((l) => `${JSON.stringify({ jsonrpc: '2.0', ...l })}\n`).join(''),
+        );
+      }
       return send({ id: m.id, result: { configOptions: configOptions() } });
     }
     case 'session/prompt':
