@@ -75,6 +75,7 @@ const CLAUDE_SCENARIOS = new Set([
   'effort-reset-on-load',
   'load-replays-auto',
   'drift-in-config-answer',
+  'drift-with-set-answer',
 ]);
 const claude = CLAUDE_SCENARIOS.has(scenario ?? '');
 
@@ -305,9 +306,13 @@ function adapter(m: Message): void {
         current.mode = 'auto';
         update({ sessionUpdate: 'config_option_update', configOptions: configOptions() });
       }
-      // A loaded session comes back at its default effort.
-      if (scenario === 'effort-reset-on-load') current.effort = 'low';
-      return send({ id: m.id, result: { configOptions: configOptions(), ...modes() } });
+      const answer = configOptions();
+      if (scenario === 'effort-reset-on-load') {
+        // The answer still says the old session's `high`, but the effort came back at `low`.
+        current.effort = 'low';
+        Object.assign(answer[1] ?? {}, { currentValue: 'high' });
+      }
+      return send({ id: m.id, result: { configOptions: answer, ...modes() } });
     }
     case 'session/set_config_option': {
       const { configId, value } = params as { configId: string; value: string };
@@ -325,6 +330,17 @@ function adapter(m: Message): void {
       }
       const stays = configId === 'mode' && scenario === 'set-mode-stays-auto';
       current[configId] = stays ? 'auto' : value;
+      if (configId === 'mode' && scenario === 'drift-with-set-answer') {
+        // The answer and a drift in one write, so the client reads them together.
+        const drift = { sessionUpdate: 'current_mode_update', currentModeId: 'acceptEdits' };
+        const lines = [
+          { id: m.id, result: { configOptions: configOptions() } },
+          { method: 'session/update', params: { sessionId: session, update: drift } },
+        ];
+        return void process.stdout.write(
+          lines.map((l) => `${JSON.stringify({ jsonrpc: '2.0', ...l })}\n`).join(''),
+        );
+      }
       return send({ id: m.id, result: { configOptions: configOptions() } });
     }
     case 'session/prompt':

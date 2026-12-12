@@ -460,9 +460,20 @@ describe('AcpWorkerAdapter with claudeProfile', () => {
     expect(h.calls.killed).toBe(0);
   });
 
+  it('a drift read together with the forced set answer is a violation', async () => {
+    for (const resume of [{}, { resumeSessionId: 'sess-old' }]) {
+      const h = claudeWorker('drift-with-set-answer');
+      await lockdownOf(h.start(resume));
+      expect(h.calls.killed).toBeGreaterThan(0);
+      expect(h.calls.deadAtReject).toBe(true);
+      expect(h.methods()).not.toContain('session/prompt');
+    }
+  });
+
   it('effort is re-applied after load (effort-reset-on-load)', async () => {
     const h = claudeWorker('effort-reset-on-load');
     await h.start({ resumeSessionId: 'sess-old', effort: 'high' });
+    // The load answer claims `high` already; the effort is set anyway, since it came back at `low`.
     const sets = h.lines().filter((l) => l.method === 'session/set_config_option');
     expect(sets.map((l) => l.params)).toEqual([
       FORCE_DEFAULT('sess-old'),
@@ -501,6 +512,7 @@ describe('AcpWorkerAdapter with claudeProfile', () => {
       'drift-mid-turn',
       'exit-plan-permission',
       'load-replays-auto',
+      'drift-with-set-answer',
       ...FAIL_CLOSED,
     ]) {
       const h = claudeWorker(scenario);

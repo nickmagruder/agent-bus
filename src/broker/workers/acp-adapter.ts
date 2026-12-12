@@ -653,7 +653,17 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
       );
     }
 
-    await this.profile.afterSession({ request: conn.request.bind(conn), sessionId, response });
+    // Updates count from the answer to the profile's own request (the forced set) on, by
+    // arrival: that answer and the next update can share one read, which `RpcConnection`
+    // handles synchronously, before any `await` here resumes.
+    const request: RpcConnection['request'] = (method, params, schema, timeoutMs) =>
+      conn.request(
+        method,
+        params,
+        schema.transform((value) => ((this.profileSees = true), value)),
+        timeoutMs,
+      );
+    await this.profile.afterSession({ request, sessionId, response });
     this.profileSees = true;
     // After a load too: a resumed session gets the model and effort again.
     let latest = response?.configOptions;
