@@ -214,6 +214,30 @@ describe('enforceDefaultMode', () => {
       },
     ],
     [
+      'a value nested under a group item',
+      modeOption('default', [
+        { group: 'g', options: [{ value: 'default', options: [{ value: BYPASS }] }] },
+      ]),
+    ],
+    [
+      'bypassPermissions as the current value of another mode-category option',
+      {
+        configOptions: [
+          ...modeOption('default').configOptions,
+          { id: 'permission', category: 'mode', currentValue: BYPASS, options: [] },
+        ],
+      },
+    ],
+    [
+      'a non-string current value on another mode-category option',
+      {
+        configOptions: [
+          ...modeOption('default').configOptions,
+          { id: 'permission', category: 'mode', currentValue: { id: BYPASS }, options: [] },
+        ],
+      },
+    ],
+    [
       'bypassPermissions under another mode-category option',
       {
         configOptions: [
