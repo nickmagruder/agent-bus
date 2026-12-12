@@ -69,9 +69,10 @@ function valuesOf(option: ConfigOption): string[] | undefined {
 
 /**
  * Every value the mode-like options (`id` or `category` `mode`) offer or hold
- * as `currentValue`. `undefined` when any of them is unreadable (a
- * `currentValue` that isn't a string or missing included) or two claim the
- * `mode` id.
+ * as `currentValue`. `undefined` when any of them has no readable list of
+ * values or a `currentValue` that isn't a string, or two claim the `mode` id.
+ * A missing `currentValue` adds nothing: the forced set checks the `mode`
+ * option's own.
  */
 function modeValues(options: readonly ConfigOption[] | null | undefined): string[] | undefined {
   const modeLike = (options ?? []).filter(
