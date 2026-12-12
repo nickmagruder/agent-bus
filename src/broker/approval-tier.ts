@@ -1,8 +1,8 @@
 import { realpathSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { HOOK_LIMITS } from '../shared/hook-protocol.ts';
 import type { Platform } from '../shared/platform.ts';
+import { isTooWideRoot, WINDOWS_DRIVE } from '../shared/repo-root.ts';
 import type { HookInput } from './service.ts';
 import type { ApprovalTier } from './store.ts';
 
@@ -219,8 +219,6 @@ const EXCLUDED_RELATIVE_PATHS = [
 /** Windows device names, which no file can have (`NUL`, `COM1.txt` …). */
 const DEVICE_NAME = /^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$)(?:\.|$)/i;
 
-const WINDOWS_DRIVE = /^[A-Za-z]:[\\/]/;
-
 /**
  * Whether `filePath` is a file inside `repoRoot` that an approvable edit may
  * write: absolute, no `..` escape, on the allowlist (`src/`, `tests/`,
@@ -319,22 +317,6 @@ function resolveExisting(p: string): string {
       head = parent;
     }
   }
-}
-
-/**
- * Whether a repo root is too wide to bound an edit: a filesystem root, the
- * home folder or a folder above it (a dotfiles repo in the home folder would
- * otherwise make shell profiles and SSH config "inside the repo").
- */
-export function isTooWideRoot(root: string, home: string = os.homedir()): boolean {
-  const win = WINDOWS_DRIVE.test(root);
-  const mod = win ? path.win32 : path.posix;
-  const fold = (p: string): string => mod.resolve(win ? p.toLowerCase() : p);
-  const resolvedRoot = fold(root);
-  if (mod.dirname(resolvedRoot) === resolvedRoot) return true;
-  if (win ? !WINDOWS_DRIVE.test(home) : !mod.isAbsolute(home)) return false;
-  const fromRoot = mod.relative(resolvedRoot, fold(home));
-  return !fromRoot.startsWith('..') && !mod.isAbsolute(fromRoot);
 }
 
 /** A clipped summary (the hook or the DM cut it) can't be approved: the rest is unseen. */

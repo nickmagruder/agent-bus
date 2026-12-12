@@ -37,6 +37,7 @@ import { Store } from './store.ts';
 import { TaskInbox } from './task-inbox.ts';
 import { TaskSlack } from './task-slack.ts';
 import { TaskService } from './tasks.ts';
+import { resolveWorkerRepos, WorkerRepos, WorkerReposError } from './workers/repos.ts';
 
 /**
  * Exit code for problems a restart can't fix (invalid environment, port
@@ -64,6 +65,8 @@ export interface Broker {
   notifier: Notifier;
   heldCalls: HeldCalls;
   approvals: Approvals;
+  /** The folders read-only workers may run in (#177), resolved at start. */
+  workerRepos: WorkerRepos;
   stop: () => Promise<void>;
 }
 
@@ -121,6 +124,8 @@ export interface BrokerDeps {
 
 export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): Promise<Broker> {
   const log = deps.log ?? createLogger();
+  // Before anything opens: a bad entry stops the start, naming it (D-I).
+  const workerRepos = new WorkerRepos(resolveWorkerRepos(config.workerRepos ?? []));
   const holdMs =
     deps.holdMs ?? (config.holdSeconds === undefined ? undefined : config.holdSeconds * 1000);
   if (config.holdSeconds !== undefined) {
@@ -379,6 +384,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     notifier,
     heldCalls,
     approvals,
+    workerRepos,
     async stop() {
       approvals.stop();
       questions.stop();
@@ -451,7 +457,8 @@ if (import.meta.main) {
     process.once('SIGTERM', () => shutdown('SIGTERM'));
   } catch (error) {
     log('error', 'broker failed to start', { error: errorMessage(error) });
-    // Another broker already has the port: restarting won't help.
-    process.exit(error instanceof PortInUseError ? EXIT_CONFIG : 1);
+    // Another broker has the port, or a worker repo is wrong: restarting won't help.
+    const config = error instanceof PortInUseError || error instanceof WorkerReposError;
+    process.exit(config ? EXIT_CONFIG : 1);
   }
 }

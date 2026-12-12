@@ -292,24 +292,25 @@ in its own project so the broker's install never pulls it:
 
 User environment variables, never files:
 
-| Variable                          | Purpose                                                                                                                                                                |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `AGENT_BUS_TOKEN_CLAUDE`          | Bearer token for Claude Code (≥ 32 chars, unique per platform)                                                                                                         |
-| `AGENT_BUS_TOKEN_CODEX`           | Bearer token for Codex                                                                                                                                                 |
-| `AGENT_BUS_TOKEN_COPILOT`         | Bearer token for Copilot                                                                                                                                               |
-| `AGENT_BUS_TOKEN_ANTIGRAVITY`     | Optional; bearer token for Google Antigravity (≥ 32 chars, unique per platform). Unset: broker still starts; Antigravity requests get `401`                            |
-| `SLACK_BOT_TOKEN`                 | `xoxb-` bot token                                                                                                                                                      |
-| `SLACK_APP_TOKEN`                 | `xapp-` Socket Mode token                                                                                                                                              |
-| `SLACK_USER_ID`                   | Your Slack member ID (urgent DMs go here; only you can answer)                                                                                                         |
-| `AGENT_BUS_PORT`                  | Optional; default `47823`                                                                                                                                              |
-| `AGENT_BUS_DATA_DIR`              | Optional; default `%LOCALAPPDATA%\agent-bus`                                                                                                                           |
-| `AGENT_BUS_DIGEST_REPOS`          | Optional; comma-separated `owner/name` repos whose merged PRs the daily digest lists                                                                                   |
-| `AGENT_BUS_GITHUB_TOKEN`          | Optional; read-only token (fine-grained: Pull requests: read) for private digest repos. Public repos need none                                                         |
-| `AGENT_BUS_COPILOT_BILLING_TOKEN` | Optional; fine-grained token with only Account permissions → Plan: read. Shows Copilot's quota left from GitHub's billing API. Unset: Copilot shows as unknown         |
-| `AGENT_BUS_COPILOT_CREDITS`       | Optional; your Copilot plan's monthly AI credits (default `1500`, Copilot Pro; Pro+ `7000`)                                                                            |
-| `AGENT_BUS_LEASE_REPOS`           | Optional; comma-separated project names (as sessions report them: lowercase letters, digits, hyphens, up to 40 characters, not `misc`) leased to one session at a time |
-| `AGENT_BUS_HOLD_SECONDS`          | Optional, 30-900; how long `ask_human`/`wait_for_reply` hold a call (default 150). Live checks only: above a client's timeout a reply can be lost                      |
-| `AGENT_BUS_REMOTE_APPROVALS`      | Optional; comma-separated `claude`, `codex`: platforms whose permission prompts can be answered from Slack. Unset: none. Needs the 720 s hook timeout (step 5)         |
+| Variable                          | Purpose                                                                                                                                                                                                                                                                                                                    |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `AGENT_BUS_TOKEN_CLAUDE`          | Bearer token for Claude Code (≥ 32 chars, unique per platform)                                                                                                                                                                                                                                                             |
+| `AGENT_BUS_TOKEN_CODEX`           | Bearer token for Codex                                                                                                                                                                                                                                                                                                     |
+| `AGENT_BUS_TOKEN_COPILOT`         | Bearer token for Copilot                                                                                                                                                                                                                                                                                                   |
+| `AGENT_BUS_TOKEN_ANTIGRAVITY`     | Optional; bearer token for Google Antigravity (≥ 32 chars, unique per platform). Unset: broker still starts; Antigravity requests get `401`                                                                                                                                                                                |
+| `SLACK_BOT_TOKEN`                 | `xoxb-` bot token                                                                                                                                                                                                                                                                                                          |
+| `SLACK_APP_TOKEN`                 | `xapp-` Socket Mode token                                                                                                                                                                                                                                                                                                  |
+| `SLACK_USER_ID`                   | Your Slack member ID (urgent DMs go here; only you can answer)                                                                                                                                                                                                                                                             |
+| `AGENT_BUS_PORT`                  | Optional; default `47823`                                                                                                                                                                                                                                                                                                  |
+| `AGENT_BUS_DATA_DIR`              | Optional; default `%LOCALAPPDATA%\agent-bus`                                                                                                                                                                                                                                                                               |
+| `AGENT_BUS_DIGEST_REPOS`          | Optional; comma-separated `owner/name` repos whose merged PRs the daily digest lists                                                                                                                                                                                                                                       |
+| `AGENT_BUS_GITHUB_TOKEN`          | Optional; read-only token (fine-grained: Pull requests: read) for private digest repos. Public repos need none                                                                                                                                                                                                             |
+| `AGENT_BUS_COPILOT_BILLING_TOKEN` | Optional; fine-grained token with only Account permissions → Plan: read. Shows Copilot's quota left from GitHub's billing API. Unset: Copilot shows as unknown                                                                                                                                                             |
+| `AGENT_BUS_COPILOT_CREDITS`       | Optional; your Copilot plan's monthly AI credits (default `1500`, Copilot Pro; Pro+ `7000`)                                                                                                                                                                                                                                |
+| `AGENT_BUS_LEASE_REPOS`           | Optional; comma-separated project names (as sessions report them: lowercase letters, digits, hyphens, up to 40 characters, not `misc`) leased to one session at a time                                                                                                                                                     |
+| `AGENT_BUS_WORKER_REPOS`          | Optional; comma-separated absolute folder paths (up to 20) read-only workers may run in, one repo per project: a task maps to the repo whose folder name slugs to its project. Unset: none. The broker refuses to start on a missing path, a file, a drive root, the home folder or above, or two entries with one project |
+| `AGENT_BUS_HOLD_SECONDS`          | Optional, 30-900; how long `ask_human`/`wait_for_reply` hold a call (default 150). Live checks only: above a client's timeout a reply can be lost                                                                                                                                                                          |
+| `AGENT_BUS_REMOTE_APPROVALS`      | Optional; comma-separated `claude`, `codex`: platforms whose permission prompts can be answered from Slack. Unset: none. Needs the 720 s hook timeout (step 5)                                                                                                                                                             |
 
 The hook CLI and MCP bridge read `AGENT_BUS_TOKEN_<PLATFORM>` and
 `AGENT_BUS_PORT` too.
@@ -610,6 +611,19 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.29.29 (2026-12-12)
+
+- **Worker repo allowlist** (part of
+  [#177](https://github.com/nickmagruder/agent-bus/issues/177)). New
+  optional `AGENT_BUS_WORKER_REPOS`: comma-separated absolute folder paths
+  that read-only workers may run in, one repo per project. At start the
+  broker resolves each entry's real path (junctions, case, a trailing
+  separator) and refuses to start, naming the entry, if it's missing, a
+  file, too wide (a drive root, the home folder or above) or repeats
+  another entry's project. Nothing spawns a worker yet. `isTooWideRoot`
+  moved to `src/shared/repo-root.ts` so both the approval tiers and the
+  allowlist use it.
 
 ### 0.29.28 (2026-12-12)
 
