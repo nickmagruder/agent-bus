@@ -609,6 +609,20 @@ are made.
 
 ## Changelog
 
+### 0.29.25 (2026-12-12)
+
+- **Live lockdown checks for Claude workers**
+  ([#175](https://github.com/nickmagruder/agent-bus/issues/175), Task 7a).
+  `npm run test:live` runs the real `claude-agent-acp` and Claude Code on
+  Windows, with Claude signed in, and checks: the mode-update names against
+  the sdk schema, MCP isolation, the forced `default` mode, that allow rules
+  and hooks don't apply, that a write leaves no file, and that no MCP
+  server but agent-bus reaches the worker (the row that found #224's
+  connector leak). The write row is inconclusive: Haiku never tries a
+  write that comes over the bus. Results are in `docs/phase-5.md`. Live
+  tests run outside `npm run check` and CI, and need
+  `AGENT_BUS_CLAUDE_EXE` set to the resolved `claude.exe`.
+
 ### 0.29.24 (2026-12-12)
 
 - **Claude workers can't reach claude.ai connectors**
