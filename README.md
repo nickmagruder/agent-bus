@@ -609,6 +609,22 @@ are made.
 
 ## Changelog
 
+### 0.29.21 (2026-12-12)
+
+- **Groundwork for headless workers: Claude's start lockdown**
+  ([#175](https://github.com/nickmagruder/agent-bus/issues/175), Task 6a;
+  nothing starts a worker yet, since Claude's profile stays unverified until
+  6b adds its mode-drift checks). The new `claudeProfile` opens every
+  `session/new` and `session/load` with `CLAUDE_SESSION_META`, a meta frozen
+  at every level: no settings files, hooks off, no permission bypass, and
+  MCP servers delivered through `initialize` so the bus token stays off
+  `claude.exe`'s command line. After the session opens it fails closed if
+  the session offers `bypassPermissions` (in its modes or, groups
+  flattened, in its mode option), then forces the mode option to `default`
+  with `session/set_config_option`, never `session/set_mode`, and fails
+  closed unless the answer confirms `default`. Until 6b, any session update
+  the profile sees ends the run.
+
 ### 0.29.20 (2026-12-11)
 
 - **Groundwork for headless workers: turns**
