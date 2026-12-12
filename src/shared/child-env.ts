@@ -81,8 +81,10 @@ export function workerEnv(
   const forced = WORKER_FORCED_ENV[platform];
   const forcedNames = new Set(Object.keys(forced).map((key) => key.toLowerCase()));
   const allowed = new Set(WORKER_EXTRA_KEYS[platform].map((key) => key.toLowerCase()));
-  const extra = options.extra ?? {};
-  for (const key of Object.keys(extra)) {
+  // One snapshot, checked and then copied: an object whose keys change
+  // between reads (a Proxy) can't show the check one set and the copy another.
+  const extra = Object.entries(options.extra ?? {});
+  for (const [key] of extra) {
     if (!allowed.has(key.toLowerCase()) || forcedNames.has(key.toLowerCase())) {
       throw new Error(`worker environment can't add ${key} for ${platform}`);
     }
@@ -96,7 +98,7 @@ export function workerEnv(
       Reflect.deleteProperty(env, key);
     }
   }
-  return { ...env, [HOOK_SKIP]: '1', ...extra, ...forced };
+  return { ...env, [HOOK_SKIP]: '1', ...Object.fromEntries(extra), ...forced };
 }
 
 /**

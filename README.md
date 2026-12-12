@@ -620,7 +620,10 @@ are made.
   `workerEnv` sets it last and refuses it in `extra`, so neither the
   broker's environment nor a caller can override it, and the adapter
   refuses to spawn a Claude worker whose environment doesn't hold exactly
-  that value. Antigravity and Copilot workers are unchanged.
+  that value. Antigravity and Copilot workers are unchanged. Residual
+  risk: a Claude managed policy (on Windows, including
+  `HKCU\SOFTWARE\Policies`) that sets the name still wins inside
+  `claude-agent-acp`; see `docs/phase-5.md`.
 
 ### 0.29.23 (2026-12-12)
 

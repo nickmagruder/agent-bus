@@ -171,6 +171,17 @@ describe('workerEnv', () => {
     }
   });
 
+  it('checks and copies one snapshot of extra, so a Proxy cannot hide a key', () => {
+    let reads = 0;
+    const target = { enable_claudeai_mcp_servers: 'true' };
+    const extra = new Proxy(target, {
+      // Hides the key from the first enumeration only.
+      ownKeys: () => (reads++ === 0 ? [] : Reflect.ownKeys(target)),
+    });
+    const env = workerEnv('claude', { from: { Path: 'p' }, extra });
+    expect(env).toEqual({ Path: 'p', AGENT_BUS_WORKER_HOOK_SKIP: '1', ...CLAUDE_FORCED });
+  });
+
   it('keeps forced values out of reach even if an extra key named one', () => {
     expect(Object.isFrozen(WORKER_FORCED_ENV)).toBe(true);
     expect(Object.isFrozen(WORKER_FORCED_ENV.claude)).toBe(true);
