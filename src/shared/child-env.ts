@@ -41,7 +41,7 @@ export function childEnv(
 }
 
 /** Tells the agent-bus hook inside a worker to stay silent (Phase 5 Wave 2). */
-export const HOOK_SKIP = 'AGENT_BUS_WORKER_HOOK_SKIP';
+const HOOK_SKIP = 'AGENT_BUS_WORKER_HOOK_SKIP';
 
 /**
  * The only names a worker's environment may add beyond `childEnv`'s, per
@@ -118,7 +118,7 @@ export function assertWorkerEnvForced(platform: WorkerPlatform, env: NodeJS.Proc
 }
 
 /** Names that are, or look like, credentials, or that make a child log its input. */
-export function forbiddenEnvName(name: string): boolean {
+function forbiddenEnvName(name: string): boolean {
   return (
     /^slack_/i.test(name) ||
     /^agent_bus_token_/i.test(name) ||

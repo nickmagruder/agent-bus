@@ -86,9 +86,9 @@ describe('createWorkerAdapter for claude', () => {
 
   it.each([
     [
-      'a policy that turns connectors back on',
-      () => Promise.resolve({ ...NO_POLICY, effective: [['ENABLE_CLAUDEAI_MCP_SERVERS', false]] }),
-      'managed policy (the resolved policy) sets ENABLE_CLAUDEAI_MCP_SERVERS',
+      'a policy that sets anything',
+      () => Promise.resolve({ ...NO_POLICY, effective: ['permissions'] }),
+      'managed policy (the resolved policy) sets permissions',
     ],
     [
       'a policy it cannot read',

@@ -1,26 +1,22 @@
 import { execFile } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { z } from 'zod';
-import {
-  forbiddenEnvName,
-  HOOK_SKIP,
-  WORKER_EXTRA_KEYS,
-  WORKER_FORCED_ENV,
-} from '../../shared/child-env.ts';
 import type { WorkerCommand } from '../exe-resolve.ts';
 
 /**
- * What a Claude managed policy's `env` would set in a worker (#225), with no
- * values: each name and whether its value is exactly `false`. A policy
- * value can be a credential, so it never leaves the reading process.
+ * What a Claude managed policy would set in a worker (#225, #230), with no
+ * values: the top-level setting names of each source and of the merged
+ * policy. A policy value can be a credential, so it never leaves the reading
+ * process.
  */
-const policyEnv = z.array(z.tuple([z.string(), z.boolean()]));
 const policyReport = z.object({
   /** Kinds of source the SDK says may hold policy and didn't load. */
   didNotLoad: z.array(z.string()),
-  sources: z.array(z.object({ origin: z.string(), path: z.string().optional(), env: policyEnv })),
-  /** The merged `env` the adapter applies (`effective.env`). */
-  effective: policyEnv,
+  sources: z.array(
+    z.object({ origin: z.string(), path: z.string().optional(), keys: z.array(z.string()) }),
+  ),
+  /** The top-level names of the merged policy (`effective`). */
+  effective: z.array(z.string()),
 });
 export type PolicyReport = z.infer<typeof policyReport>;
 
@@ -35,18 +31,18 @@ export type ReadManagedPolicy = (
  * policy exactly as `claude-agent-acp`'s `applyManagedPolicyEnv()` will: the
  * same `resolveSettings({ settingSources: [] })` call, which reads
  * server-managed settings, `HKLM`, the managed-settings file and its drop-ins,
- * and `HKCU`. Prints names and `=== 'false'` only, never a value.
+ * and `HKCU`. Prints top-level names only, never a value.
  */
 const READER = `
 import { pathToFileURL } from 'node:url';
 const { resolveSettings } = await import(pathToFileURL(process.argv[1]).href);
 const r = await resolveSettings({ settingSources: [] });
-const env = (s) => Object.entries(s?.env ?? {}).map(([n, v]) => [n, v === 'false']);
+const keys = (s) => Object.keys(s ?? {});
 const unloaded = r.machinePolicy ? r.machinePolicy.didNotLoad || [] : ['unreported'];
 process.stdout.write(JSON.stringify({
   didNotLoad: unloaded,
-  sources: r.sources.map((s) => ({ origin: s.policyOrigin ?? s.source, path: s.path, env: env(s.settings) })),
-  effective: env(r.effective),
+  sources: r.sources.map((s) => ({ origin: s.policyOrigin ?? s.source, path: s.path, keys: keys(s.settings) })),
+  effective: keys(r.effective),
 }));
 `;
 
@@ -99,28 +95,24 @@ const ORIGINS: Record<string, string> = {
 };
 
 /**
- * Throws, naming the variable and the source but never the value, if the
- * policy can't be fully read, sets a forced name (`ENABLE_CLAUDEAI_MCP_SERVERS`
- * in any case) to anything but `false`, or sets any other name the adapter
- * forces, adds or strips (bus tokens, `CLAUDE_AGENT_LOGS`, credentials).
+ * Throws if the policy can't be fully read, or if any source, or the merged
+ * policy, sets anything at all (#230). Permission rules, hooks, MCP servers,
+ * any `env` name and a `policyHelper` (which `resolveSettings` doesn't run)
+ * can each loosen a worker, and `HKCU` needs no admin rights to write, so no
+ * key is trusted. The error names the source and the top-level keys, never a
+ * value.
  */
-export function assertPolicyEnvSafe(report: PolicyReport): void {
+export function assertNoManagedPolicy(report: PolicyReport): void {
   if (report.didNotLoad.length > 0) {
     throw new Error(`managed policy did not load from ${report.didNotLoad.join(', ')}`);
   }
-  const forced = new Set(Object.keys(WORKER_FORCED_ENV.claude).map((n) => n.toLowerCase()));
-  const reserved = new Set([HOOK_SKIP, ...WORKER_EXTRA_KEYS.claude].map((n) => n.toLowerCase()));
   const all = [
     ...report.sources,
-    { origin: 'the resolved policy', path: undefined, env: report.effective },
+    { origin: 'the resolved policy', path: undefined, keys: report.effective },
   ];
-  for (const { origin, path, env } of all) {
+  for (const { origin, path, keys } of all) {
+    if (keys.length === 0) continue;
     const where = `${ORIGINS[origin] ?? origin}${path === undefined ? '' : ` ${path}`}`;
-    for (const [name, isFalse] of env) {
-      const lower = name.toLowerCase();
-      if (forced.has(lower) ? !isFalse : reserved.has(lower) || forbiddenEnvName(name)) {
-        throw new Error(`managed policy (${where}) sets ${name}`);
-      }
-    }
+    throw new Error(`managed policy (${where}) sets ${keys.join(', ')}`);
   }
 }

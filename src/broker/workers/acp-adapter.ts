@@ -13,7 +13,7 @@ import { errorMessage } from '../log.ts';
 import { TASK_LIMITS, holdsSecret } from '../tasks.ts';
 import { RpcConnection, RpcError, RpcFatalError } from './jsonrpc.ts';
 import {
-  assertPolicyEnvSafe,
+  assertNoManagedPolicy,
   readManagedPolicy,
   type ReadManagedPolicy,
 } from './managed-policy.ts';
@@ -863,11 +863,12 @@ export async function createWorkerAdapter(
   }
   const env = workerEnv(platform, { from: deps.from, extra: command.extraEnv });
   const readPolicy = deps.readPolicy ?? readManagedPolicy;
-  // A Claude managed policy's `env` overrides the worker's (#225): read it as
-  // the adapter will, with the worker's env, before every spawn.
+  // A Claude managed policy overrides the worker's env and lockdown (#225,
+  // #230): read it as the adapter will, with the worker's env, before every
+  // spawn, and refuse if it sets anything.
   const checkPolicy =
     platform === 'claude'
-      ? async () => assertPolicyEnvSafe(await readPolicy(command, env))
+      ? async () => assertNoManagedPolicy(await readPolicy(command, env))
       : undefined;
   return new AcpWorkerAdapter({ profile, command, env, spawn: deps.spawn, checkPolicy });
 }

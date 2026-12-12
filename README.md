@@ -611,6 +611,18 @@ are made.
 
 ## Changelog
 
+### 0.29.28 (2026-12-12)
+
+- **Claude workers refuse any managed policy**
+  ([#230](https://github.com/nickmagruder/agent-bus/issues/230)). A Claude
+  managed policy can loosen a worker through more than its `env`: allow
+  rules, hooks, `managedMcpServers`, names such as `NODE_OPTIONS`, and a
+  `policyHelper` that the check can't run. On Windows, `HKCU` needs no admin
+  rights to write. So the spawn is now refused if any policy source, or the
+  merged policy, sets anything at all. The error names the source and its
+  top-level keys, never a value. This folds in #225's `env` check. A machine
+  with no managed policy is unaffected. Unblocks #177.
+
 ### 0.29.27 (2026-12-12)
 
 - **Claude workers refuse a managed policy that turns connectors back on**

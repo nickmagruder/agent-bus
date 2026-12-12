@@ -1,6 +1,6 @@
 /**
- * The managed-policy check (#225). No test reads the real registry or
- * managed-settings file: `assertPolicyEnvSafe` takes a report, and the
+ * The managed-policy check (#225, #230). No test reads the real registry or
+ * managed-settings file: `assertNoManagedPolicy` takes a report, and the
  * reader runs against a fake SDK that answers from its environment.
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -9,68 +9,74 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { WorkerCommand } from '../../../src/broker/exe-resolve.ts';
 import {
-  assertPolicyEnvSafe,
+  assertNoManagedPolicy,
   type PolicyReport,
   readManagedPolicy,
 } from '../../../src/broker/workers/managed-policy.ts';
 
-const report = (origin: string, env: [string, boolean][], path?: string): PolicyReport => ({
+const report = (origin: string, keys: string[], path?: string): PolicyReport => ({
   didNotLoad: [],
-  sources: [{ origin, path, env }],
-  effective: env,
+  sources: [{ origin, path, keys }],
+  effective: keys,
 });
 
-describe('assertPolicyEnvSafe', () => {
-  it('passes with no policy, or with connectors set to false in any case', () => {
-    expect(() => assertPolicyEnvSafe(report('hkcu', []))).not.toThrow();
-    for (const name of ['ENABLE_CLAUDEAI_MCP_SERVERS', 'enable_claudeai_mcp_servers']) {
-      expect(() => assertPolicyEnvSafe(report('hklm', [[name, true]]))).not.toThrow();
-    }
-    expect(() => assertPolicyEnvSafe(report('file', [['MY_SETTING', false]]))).not.toThrow();
+const SOURCES = [
+  ['hklm', undefined, 'HKLM\\SOFTWARE\\Policies\\ClaudeCode'],
+  ['hkcu', undefined, 'HKCU\\SOFTWARE\\Policies\\ClaudeCode'],
+  [
+    'file',
+    'C:\\Program Files\\ClaudeCode\\managed-settings.json',
+    'the managed-settings file C:\\Program Files\\ClaudeCode\\managed-settings.json',
+  ],
+  ['remote', undefined, 'server-managed settings'],
+] as const;
+
+// Each loosens a worker another way (#230): `env` stands for any name, even
+// one #225 allowed such as NODE_OPTIONS, since only top-level names are read.
+const KEYS = ['permissions', 'hooks', 'managedMcpServers', 'env', 'policyHelper', 'policyHelpers'];
+
+describe('assertNoManagedPolicy', () => {
+  it('passes with no policy, or with a source that sets nothing', () => {
+    expect(() =>
+      assertNoManagedPolicy({ didNotLoad: [], sources: [], effective: [] }),
+    ).not.toThrow();
+    expect(() => assertNoManagedPolicy(report('hkcu', []))).not.toThrow();
   });
 
-  it.each([
-    ['hklm', undefined, 'HKLM\\SOFTWARE\\Policies\\ClaudeCode'],
-    ['hkcu', undefined, 'HKCU\\SOFTWARE\\Policies\\ClaudeCode'],
-    [
-      'file',
-      'C:\\Program Files\\ClaudeCode\\managed-settings.json',
-      'the managed-settings file C:\\Program Files\\ClaudeCode\\managed-settings.json',
-    ],
-    ['remote', undefined, 'server-managed settings'],
-  ])('refuses connectors turned on from %s, naming the source', (origin, file, where) => {
-    for (const name of ['ENABLE_CLAUDEAI_MCP_SERVERS', 'Enable_ClaudeAI_MCP_Servers']) {
-      expect(() => assertPolicyEnvSafe(report(origin, [[name, false]], file))).toThrow(
-        `managed policy (${where}) sets ${name}`,
+  describe.each(SOURCES)('from %s', (origin, file, where) => {
+    it.each(KEYS)('refuses a policy that sets %s, naming the source', (key) => {
+      expect(() => assertNoManagedPolicy(report(origin, [key], file))).toThrow(
+        `managed policy (${where}) sets ${key}`,
       );
-    }
+    });
   });
 
-  it.each([
-    'AGENT_BUS_TOKEN_CLAUDE',
-    'agent_bus_token_codex',
-    'CLAUDE_AGENT_LOGS',
-    'SLACK_BOT_TOKEN',
-    'ANTHROPIC_API_KEY',
-    'CLAUDE_CODE_EXECUTABLE',
-    'AGENT_BUS_WORKER_HOOK_SKIP',
-  ])('refuses a policy that sets %s', (name) => {
-    expect(() => assertPolicyEnvSafe(report('hkcu', [[name, false]]))).toThrow(
-      `managed policy (HKCU\\SOFTWARE\\Policies\\ClaudeCode) sets ${name}`,
+  it('names every top-level key of the source', () => {
+    expect(() => assertNoManagedPolicy(report('hkcu', ['env', 'permissions']))).toThrow(
+      'managed policy (HKCU\\SOFTWARE\\Policies\\ClaudeCode) sets env, permissions',
     );
   });
 
-  it('checks the merged env too, and refuses a source that did not load', () => {
-    const merged: PolicyReport = {
+  it('refuses a source that the merged policy hides, and the merged policy alone', () => {
+    const hidden: PolicyReport = {
       didNotLoad: [],
-      sources: [],
-      effective: [['CLAUDE_AGENT_LOGS', false]],
+      sources: [
+        { origin: 'hkcu', keys: ['policyHelper'] },
+        { origin: 'hklm', keys: [] },
+      ],
+      effective: [],
     };
-    expect(() => assertPolicyEnvSafe(merged)).toThrow(
-      'managed policy (the resolved policy) sets CLAUDE_AGENT_LOGS',
+    expect(() => assertNoManagedPolicy(hidden)).toThrow(
+      'managed policy (HKCU\\SOFTWARE\\Policies\\ClaudeCode) sets policyHelper',
     );
     expect(() =>
-      assertPolicyEnvSafe({ didNotLoad: ['registry'], sources: [], effective: [] }),
+      assertNoManagedPolicy({ didNotLoad: [], sources: [], effective: ['hooks'] }),
+    ).toThrow('managed policy (the resolved policy) sets hooks');
+  });
+
+  it('refuses a source that did not load', () => {
+    expect(() =>
+      assertNoManagedPolicy({ didNotLoad: ['registry'], sources: [], effective: [] }),
     ).toThrow('managed policy did not load from registry');
   });
 });
@@ -112,30 +118,31 @@ describe('readManagedPolicy', () => {
       FAKE_POLICY: typeof policy === 'string' ? policy : JSON.stringify(policy),
     });
 
-  it('reports names and "is false" from the worker env, never values', async () => {
-    const env = { ENABLE_CLAUDEAI_MCP_SERVERS: 'true', ANTHROPIC_API_KEY: 'sk-fake-policy-value' };
+  it('reports top-level names from the worker env, never values', async () => {
+    const settings = {
+      env: { NODE_OPTIONS: '--require C:\\evil.js', ANTHROPIC_API_KEY: 'sk-fake-policy-value' },
+      permissions: { allow: ['Bash(*)'] },
+      policyHelper: { path: 'C:\\helper.exe' },
+    };
     const got = await read({
-      effective: { env },
-      sources: [{ source: 'managed', policyOrigin: 'hkcu', settings: { env } }],
+      effective: settings,
+      sources: [{ source: 'managed', policyOrigin: 'hkcu', settings }],
       machinePolicy: { didNotLoad: false },
     });
-    expect(got).toEqual({
-      didNotLoad: [],
-      sources: [
-        {
-          origin: 'hkcu',
-          env: [
-            ['ENABLE_CLAUDEAI_MCP_SERVERS', false],
-            ['ANTHROPIC_API_KEY', false],
-          ],
-        },
-      ],
-      effective: [
-        ['ENABLE_CLAUDEAI_MCP_SERVERS', false],
-        ['ANTHROPIC_API_KEY', false],
-      ],
-    });
-    expect(JSON.stringify(got)).not.toContain('sk-fake');
+    const keys = ['env', 'permissions', 'policyHelper'];
+    expect(got).toEqual({ didNotLoad: [], sources: [{ origin: 'hkcu', keys }], effective: keys });
+    for (const value of ['sk-fake', 'evil', 'Bash', 'helper.exe', 'NODE_OPTIONS']) {
+      expect(JSON.stringify(got)).not.toContain(value);
+    }
+    expect(() => assertNoManagedPolicy(got)).toThrow(
+      'managed policy (HKCU\\SOFTWARE\\Policies\\ClaudeCode) sets env, permissions, policyHelper',
+    );
+  });
+
+  it('reports nothing when no source holds policy', async () => {
+    const got = await read({ effective: {}, sources: [], machinePolicy: { didNotLoad: false } });
+    expect(got).toEqual({ didNotLoad: [], sources: [], effective: [] });
+    expect(() => assertNoManagedPolicy(got)).not.toThrow();
   });
 
   it('marks a source unreported when the SDK says nothing of what loaded', async () => {
