@@ -347,7 +347,7 @@ D-A to D-E accepted by the 2026-12-10 review (D-C with the stdio, env and handle
 - [x] **Step 2: Run** `npx vitest run tests/broker/workers/claude-profile.test.ts`; expected: FAIL.
 - [x] **Step 3: Implement** `claude-profile.ts`; wire it into `PROFILES.claude`.
 - [x] **Step 4: Run** the file and `tests/broker/workers/` (PASS), then `npm run check` and `npm run guards` (green).
-- [x] **Step 5: Commit** `Enforce the Claude worker lockdowns from #174` (landed as #220, #221 and the 6b PR).
+- [x] **Step 5: Commit** `Enforce the Claude worker lockdowns from #174` (landed as #220, #221 and #223).
 
 ### Task 7: Live Claude check and the #175 docs
 
