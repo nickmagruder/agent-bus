@@ -74,6 +74,7 @@ describe('createWorkerAdapter for claude', () => {
       PATH: '/bin',
       AGENT_BUS_WORKER_HOOK_SKIP: '1',
       CLAUDE_CODE_EXECUTABLE: 'C:\\tools\\claude.exe',
+      ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
     });
   });
 });

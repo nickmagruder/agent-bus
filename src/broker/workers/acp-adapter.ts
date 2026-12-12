@@ -2,7 +2,7 @@ import { readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
-import { assertWorkerEnvClean, workerEnv } from '../../shared/child-env.ts';
+import { assertWorkerEnvClean, assertWorkerEnvForced, workerEnv } from '../../shared/child-env.ts';
 import type { WorkerPlatform } from '../../shared/platform.ts';
 import {
   UnverifiedPlatformError,
@@ -585,6 +585,8 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
     try {
       // The own token too: D-F keeps it out of the worker's environment.
       assertWorkerEnvClean(this.env, [...o.secrets, o.ownToken]);
+      // Fails closed if the env didn't come from `workerEnv` (e.g. connectors left on).
+      assertWorkerEnvForced(this.platform, this.env);
     } catch (e) {
       throw new WorkerFailure('refused', errorMessage(e));
     }

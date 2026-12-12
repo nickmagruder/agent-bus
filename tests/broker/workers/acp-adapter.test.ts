@@ -448,8 +448,10 @@ describe('AcpWorkerAdapter start gates', () => {
     expect(spawnOptions?.secrets).toEqual([...ALL_SECRETS, OWN]);
     expect(Object.keys(spawnOptions?.env ?? {}).sort()).toEqual([
       'AGENT_BUS_WORKER_HOOK_SKIP',
+      'ENABLE_CLAUDEAI_MCP_SERVERS',
       'PATH',
     ]);
+    expect(spawnOptions?.env.ENABLE_CLAUDEAI_MCP_SERVERS).toBe('false');
     expect(h.calls.killed).toBe(1);
     await expect(h.adapter.start(options())).rejects.toThrow('worker adapter already used');
   });
@@ -509,11 +511,32 @@ describe('AcpWorkerAdapter start gates', () => {
     const adapter = new AcpWorkerAdapter({
       profile: unverifiedProfile('claude'),
       command: COMMAND,
-      env: {},
+      env: workerEnv('claude', { from: {} }),
       spawn,
     });
     const failure = await failureOf(adapter.start(options()));
     expect(failure).toMatchObject({ reason: 'exited', message: 'worker did not start' });
+  });
+
+  it.each([
+    ['missing', {}],
+    ['true', { ENABLE_CLAUDEAI_MCP_SERVERS: 'true' }],
+    ['empty', { ENABLE_CLAUDEAI_MCP_SERVERS: '' }],
+    ['spelled in another case', { enable_claudeai_mcp_servers: 'false' }],
+    [
+      'set twice in different cases',
+      { ENABLE_CLAUDEAI_MCP_SERVERS: 'false', Enable_ClaudeAI_MCP_Servers: 'true' },
+    ],
+  ])('refuses, before spawning, a Claude env with connectors %s', async (_label, patch) => {
+    const env: NodeJS.ProcessEnv = { ...workerEnv('claude', { from: { PATH: '/bin' } }) };
+    Reflect.deleteProperty(env, 'ENABLE_CLAUDEAI_MCP_SERVERS');
+    const h = harness({ ...env, ...patch });
+    const failure = await failureOf(h.adapter.start(options()));
+    expect(failure).toMatchObject({
+      reason: 'refused',
+      message: 'worker environment must set ENABLE_CLAUDEAI_MCP_SERVERS=false',
+    });
+    expect(h.spawn).not.toHaveBeenCalled();
   });
 
   it('refuses a profile and command for different platforms', () => {
@@ -755,7 +778,7 @@ describe('AcpWorkerAdapter session', () => {
     const adapter = new AcpWorkerAdapter({
       profile: unverifiedProfile('claude'),
       command,
-      env: {},
+      env: workerEnv('claude', { from: {} }),
       spawn,
     });
     const failure = await failureOf(adapter.start(options()));

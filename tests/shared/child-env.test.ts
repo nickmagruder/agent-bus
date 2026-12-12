@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   WORKER_EXTRA_KEYS,
+  WORKER_FORCED_ENV,
   assertArgvClean,
   assertWorkerEnvClean,
+  assertWorkerEnvForced,
   childEnv,
   workerEnv,
 } from '../../src/shared/child-env.ts';
@@ -28,6 +30,9 @@ const BASE = {
   APPDATA: 'C:\\Users\\me\\AppData\\Roaming',
   LOCALAPPDATA: 'C:\\Users\\me\\AppData\\Local',
 };
+
+/** What `workerEnv` always sets for Claude. */
+const CLAUDE_FORCED = { ENABLE_CLAUDEAI_MCP_SERVERS: 'false' };
 
 /** Every broker secret and a few other credentials a worker must never see. */
 const SECRETS_ENV = {
@@ -99,7 +104,11 @@ describe('workerEnv', () => {
   it('sets AGENT_BUS_WORKER_HOOK_SKIP=1 and passes no AGENT_BUS_TOKEN_*', () => {
     for (const platform of WORKER_PLATFORMS) {
       const env = workerEnv(platform, { from: { ...BASE, ...SECRETS_ENV } });
-      expect(env).toEqual({ ...BASE, AGENT_BUS_WORKER_HOOK_SKIP: '1' });
+      expect(env).toEqual({
+        ...BASE,
+        AGENT_BUS_WORKER_HOOK_SKIP: '1',
+        ...WORKER_FORCED_ENV[platform],
+      });
       expect(Object.keys(env).some((key) => /^agent_bus_token_/i.test(key))).toBe(false);
     }
   });
@@ -113,14 +122,14 @@ describe('workerEnv', () => {
         AGENT_BUS_TOKEN_COPILOT: TOKENS.copilot,
       },
     });
-    expect(env).toEqual({ ...BASE, AGENT_BUS_WORKER_HOOK_SKIP: '1' });
+    expect(env).toEqual({ ...BASE, AGENT_BUS_WORKER_HOOK_SKIP: '1', ...CLAUDE_FORCED });
   });
 
   it("drops the parent's own AGENT_BUS_WORKER_HOOK_SKIP and CLAUDE_CODE_EXECUTABLE", () => {
     const env = workerEnv('claude', {
       from: { Path: 'p', agent_bus_worker_hook_skip: '0', CLAUDE_CODE_EXECUTABLE: 'evil.exe' },
     });
-    expect(env).toEqual({ Path: 'p', AGENT_BUS_WORKER_HOOK_SKIP: '1' });
+    expect(env).toEqual({ Path: 'p', AGENT_BUS_WORKER_HOOK_SKIP: '1', ...CLAUDE_FORCED });
   });
 
   it('adds the extra keys allowed for the platform', () => {
@@ -132,7 +141,54 @@ describe('workerEnv', () => {
       Path: 'p',
       AGENT_BUS_WORKER_HOOK_SKIP: '1',
       CLAUDE_CODE_EXECUTABLE: 'C:\\claude.exe',
+      ...CLAUDE_FORCED,
     });
+  });
+
+  it('always runs Claude with ENABLE_CLAUDEAI_MCP_SERVERS=false', () => {
+    expect(WORKER_FORCED_ENV.claude).toEqual({ ENABLE_CLAUDEAI_MCP_SERVERS: 'false' });
+    expect(workerEnv('claude', { from: {} }).ENABLE_CLAUDEAI_MCP_SERVERS).toBe('false');
+    expect(workerEnv('claude').ENABLE_CLAUDEAI_MCP_SERVERS).toBe('false');
+  });
+
+  it("drops the parent's connector setting in any case, so only the forced value remains", () => {
+    const env = workerEnv('claude', {
+      from: {
+        Path: 'p',
+        ENABLE_CLAUDEAI_MCP_SERVERS: 'true',
+        enable_claudeai_mcp_servers: '1',
+        Enable_ClaudeAI_MCP_Servers: 'yes',
+      },
+    });
+    expect(env).toEqual({ Path: 'p', AGENT_BUS_WORKER_HOOK_SKIP: '1', ...CLAUDE_FORCED });
+  });
+
+  it('refuses a connector setting in extra, in any case and whatever the value', () => {
+    for (const key of ['ENABLE_CLAUDEAI_MCP_SERVERS', 'enable_claudeai_mcp_servers']) {
+      for (const value of ['true', 'false']) {
+        expect(() => workerEnv('claude', { from: {}, extra: { [key]: value } })).toThrow(key);
+      }
+    }
+  });
+
+  it('keeps forced values out of reach even if an extra key named one', () => {
+    expect(Object.isFrozen(WORKER_FORCED_ENV)).toBe(true);
+    expect(Object.isFrozen(WORKER_FORCED_ENV.claude)).toBe(true);
+    for (const platform of WORKER_PLATFORMS) {
+      const forced = Object.keys(WORKER_FORCED_ENV[platform]).map((k) => k.toLowerCase());
+      for (const key of WORKER_EXTRA_KEYS[platform]) {
+        expect(forced).not.toContain(key.toLowerCase());
+      }
+    }
+  });
+
+  it('leaves other platforms without the connector setting', () => {
+    expect(WORKER_FORCED_ENV.antigravity).toEqual({});
+    expect(WORKER_FORCED_ENV.copilot).toEqual({});
+    for (const platform of WORKER_PLATFORMS.filter((p) => p !== 'claude')) {
+      const env = workerEnv(platform, { from: { Path: 'p', ENABLE_CLAUDEAI_MCP_SERVERS: 'true' } });
+      expect(env).toEqual({ Path: 'p', AGENT_BUS_WORKER_HOOK_SKIP: '1' });
+    }
   });
 
   it('refuses an extra key not allowed for the platform', () => {
@@ -161,6 +217,34 @@ describe('workerEnv', () => {
       antigravity: [],
       copilot: [],
     });
+  });
+});
+
+describe('assertWorkerEnvForced', () => {
+  it('accepts the env workerEnv builds, for every platform', () => {
+    for (const platform of WORKER_PLATFORMS) {
+      expect(() =>
+        assertWorkerEnvForced(platform, workerEnv(platform, { from: BASE })),
+      ).not.toThrow();
+    }
+  });
+
+  it.each<[string, NodeJS.ProcessEnv]>([
+    ['missing', { Path: 'p' }],
+    ['true', { ENABLE_CLAUDEAI_MCP_SERVERS: 'true' }],
+    ['False', { ENABLE_CLAUDEAI_MCP_SERVERS: 'False' }],
+    ['undefined', { ENABLE_CLAUDEAI_MCP_SERVERS: undefined }],
+    ['in another case', { enable_claudeai_mcp_servers: 'false' }],
+    ['twice', { ENABLE_CLAUDEAI_MCP_SERVERS: 'false', enable_claudeai_mcp_servers: 'true' }],
+  ])('refuses a Claude env with the connector setting %s', (_label, env) => {
+    expect(() => assertWorkerEnvForced('claude', env)).toThrow(
+      'worker environment must set ENABLE_CLAUDEAI_MCP_SERVERS=false',
+    );
+  });
+
+  it('asks nothing of other platforms', () => {
+    expect(() => assertWorkerEnvForced('copilot', {})).not.toThrow();
+    expect(() => assertWorkerEnvForced('antigravity', {})).not.toThrow();
   });
 });
 

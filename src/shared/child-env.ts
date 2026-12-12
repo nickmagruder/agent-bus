@@ -54,29 +54,65 @@ export const WORKER_EXTRA_KEYS: Record<WorkerPlatform, readonly string[]> = {
 };
 
 /**
- * A worker CLI's environment: `childEnv(from)`, the hook-skip flag and the
- * caller's `extra` values. No `AGENT_BUS_TOKEN_*`, the worker's own included:
- * that token reaches only the agent-bus MCP server, through ACP (D-F).
- * Throws, naming the key, if `extra` holds a key the platform doesn't allow.
+ * Values a worker always runs with, per platform: set last by `workerEnv`, so
+ * neither `from` nor `extra` can change them, and checked again before every
+ * spawn (`assertWorkerEnvForced`). Claude Code loads the signed-in account's
+ * claude.ai connectors whatever `mcpServers` says (`settingSources: []`
+ * doesn't cover them); `ENABLE_CLAUDEAI_MCP_SERVERS=false` turns them off.
+ */
+export const WORKER_FORCED_ENV: Readonly<Record<WorkerPlatform, Readonly<Record<string, string>>>> =
+  Object.freeze({
+    claude: Object.freeze({ ENABLE_CLAUDEAI_MCP_SERVERS: 'false' }),
+    antigravity: Object.freeze({}),
+    copilot: Object.freeze({}),
+  });
+
+/**
+ * A worker CLI's environment: `childEnv(from)`, the hook-skip flag, the
+ * caller's `extra` values and the platform's `WORKER_FORCED_ENV`. No
+ * `AGENT_BUS_TOKEN_*`, the worker's own included: that token reaches only the
+ * agent-bus MCP server, through ACP (D-F). Throws, naming the key, if `extra`
+ * holds a key the platform doesn't allow, or a forced one.
  */
 export function workerEnv(
   platform: WorkerPlatform,
   options: { from?: NodeJS.ProcessEnv; extra?: Readonly<Record<string, string>> } = {},
 ): NodeJS.ProcessEnv {
+  const forced = WORKER_FORCED_ENV[platform];
+  const forcedNames = new Set(Object.keys(forced).map((key) => key.toLowerCase()));
   const allowed = new Set(WORKER_EXTRA_KEYS[platform].map((key) => key.toLowerCase()));
   const extra = options.extra ?? {};
   for (const key of Object.keys(extra)) {
-    if (!allowed.has(key.toLowerCase())) {
+    if (!allowed.has(key.toLowerCase()) || forcedNames.has(key.toLowerCase())) {
       throw new Error(`worker environment can't add ${key} for ${platform}`);
     }
   }
   const env = childEnv(options.from);
   // Defence in depth: the allowlist holds no token names today, but a key
   // added to it later must still never carry a bus token into a worker.
+  // Forced names go too, in any case, so only the forced spelling remains.
   for (const key of Object.keys(env)) {
-    if (/^agent_bus_token_/i.test(key)) Reflect.deleteProperty(env, key);
+    if (/^agent_bus_token_/i.test(key) || forcedNames.has(key.toLowerCase())) {
+      Reflect.deleteProperty(env, key);
+    }
   }
-  return { ...env, [HOOK_SKIP]: '1', ...extra };
+  return { ...env, [HOOK_SKIP]: '1', ...extra, ...forced };
+}
+
+/**
+ * Throws `worker environment must set <NAME>=<forced value>` unless every
+ * `WORKER_FORCED_ENV` value for `platform` is present, exactly once in any
+ * case, with exactly its forced value. Fails closed if a caller built the
+ * environment some other way. The values are fixed and public, so the
+ * message may quote them.
+ */
+export function assertWorkerEnvForced(platform: WorkerPlatform, env: NodeJS.ProcessEnv): void {
+  for (const [name, value] of Object.entries(WORKER_FORCED_ENV[platform])) {
+    const seen = Object.entries(env).filter(([key]) => key.toLowerCase() === name.toLowerCase());
+    if (seen.length !== 1 || seen[0]?.[0] !== name || seen[0][1] !== value) {
+      throw new Error(`worker environment must set ${name}=${value}`);
+    }
+  }
 }
 
 /** Names that are, or look like, credentials, or that make a child log its input. */
