@@ -88,6 +88,8 @@ let session = 'sess-1';
 /** The running `session/prompt`'s id, and how many of this server's requests await answers. */
 let turnId: Message['id'];
 let waiting = 0;
+/** `idle` answers a cancel only after this many ms. */
+let cancelDelay = 0;
 let asked = 0;
 
 const update = (u: object): void => {
@@ -114,10 +116,11 @@ const toolCall = { toolCallId: 't1', title: 'Edit a file' };
 function turn(m: Message): void {
   turnId = m.id;
   const text = JSON.stringify(m.params);
+  if (text.includes('SLOW-CANCEL-ANSWER')) cancelDelay = 400;
   switch (scenario) {
     case 'permission':
       return ask('session/request_permission', {
-        sessionId: session,
+        sessionId: text.includes('WRONG-SESSION') ? 'someone-else' : session,
         toolCall,
         options: [
           option('allow', 'allow_once'),
@@ -179,7 +182,7 @@ function adapter(m: Message): void {
     return;
   }
   if (m.method === 'session/cancel') {
-    if (scenario !== 'slow-cancel') endTurn('cancelled');
+    if (scenario !== 'slow-cancel') setTimeout(() => endTurn('cancelled'), cancelDelay);
     return;
   }
   if (m.id === undefined) return;

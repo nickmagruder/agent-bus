@@ -236,7 +236,7 @@ const turnUpdate = z.union([
     sessionUpdate: z.enum(['tool_call', 'tool_call_update']),
     toolCallId: z.string(),
     title: z.string().nullish(),
-    status: z.string().nullish(),
+    status: z.enum(['pending', 'in_progress', 'completed', 'failed']).nullish(),
   }),
   z.looseObject({ sessionUpdate: z.literal('usage_update'), used: z.number(), size: z.number() }),
 ]);
@@ -442,6 +442,8 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
   cancel(): Promise<void> {
     const turn = this.turn;
     if (!turn) return Promise.resolve();
+    // A cancel asked for in time is not an idle failure; the grace and the wall clock still apply.
+    clearTimeout(turn.idle);
     turn.cancelling ??= this.stopTurn(
       turn,
       new WorkerFailure('timeout', 'worker did not stop after a cancel'),
@@ -472,7 +474,7 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
   /** Stdout moved: restart the idle clock of the running turn. */
   private touch(): void {
     const turn = this.turn;
-    if (!turn) return;
+    if (!turn || turn.cancelling) return;
     clearTimeout(turn.idle);
     turn.idle = setTimeout(
       () => void this.expire(new WorkerFailure('idle', 'worker went quiet mid-turn')),

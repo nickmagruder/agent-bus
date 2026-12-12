@@ -870,6 +870,17 @@ describe('AcpWorkerAdapter turns', () => {
     await h.adapter.close();
   });
 
+  it('a permission request for another session fails the run and selects nothing', async () => {
+    const h = await started('permission');
+    const failure = await failureOf(h.adapter.prompt({ ...BRIEF, brief: 'WRONG-SESSION' }));
+    expect(failure).toMatchObject({
+      reason: 'protocol',
+      message: 'worker asked permission for another session',
+    });
+    expect(h.calls.killed).toBe(1);
+    expect(h.calls.sent.join('')).not.toContain('selected');
+  });
+
   it('answers cancelled when only allow or reject_always options exist, or params do not parse', async () => {
     const h = await started('permission-no-reject');
     await expect(h.adapter.prompt(BRIEF)).resolves.toMatchObject({ stopReason: 'end_turn' });
@@ -933,6 +944,15 @@ describe('AcpWorkerAdapter turns', () => {
     ]);
     expect(h.calls.killed).toBe(0);
     await expect(h.adapter.close()).resolves.toEqual({ code: 0 });
+  });
+
+  it('a cancel answered after idleMs but within the grace still resolves cancelled', async () => {
+    const h = await started('idle', { timings: { idleMs: 200, graceMs: 5_000 } });
+    const turn = h.adapter.prompt({ ...BRIEF, brief: 'SLOW-CANCEL-ANSWER' });
+    await h.adapter.cancel();
+    await expect(turn).resolves.toMatchObject({ stopReason: 'cancelled' });
+    expect(h.calls.killed).toBe(0);
+    await h.adapter.close();
   });
 
   it('slow-cancel is killed after the grace', async () => {
