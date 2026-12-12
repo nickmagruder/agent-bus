@@ -9,6 +9,7 @@ import {
   agentBusMcpServer,
 } from '../../../src/broker/workers/acp-adapter.ts';
 import {
+  ACP_MODE_UPDATE_KINDS,
   CLAUDE_SESSION_META,
   claudeProfile,
   enforceDefaultMode,
@@ -16,7 +17,11 @@ import {
 import { RpcError, type RpcConnection } from '../../../src/broker/workers/jsonrpc.ts';
 import { PROFILES } from '../../../src/broker/workers/profiles.ts';
 import type { SpawnWorker } from '../../../src/broker/workers/spawn.ts';
-import { WorkerFailure, type WorkerStartOptions } from '../../../src/broker/workers/types.ts';
+import {
+  WorkerFailure,
+  type WorkerBrief,
+  type WorkerStartOptions,
+} from '../../../src/broker/workers/types.ts';
 import { workerEnv } from '../../../src/shared/child-env.ts';
 import { directSpawn } from './direct-spawn.ts';
 
@@ -43,9 +48,15 @@ type Logged = { method?: string; params?: Record<string, unknown> };
 /** An adapter with the Claude profile over the fake server, counting tree kills. */
 function claudeWorker(scenario: string) {
   const log = path.join(dir, `log-${++runs}.jsonl`);
-  const calls = { killed: 0, dead: false, deadAtReject: false };
+  const calls = { killed: 0, dead: false, deadAtReject: false, sent: [] as string[] };
   const spawn: SpawnWorker = (command, o) => {
     const proc = directSpawn(command, o);
+    // Every write, since a killed fake may not log its last lines.
+    const write = proc.stdin.write.bind(proc.stdin) as (chunk: string) => boolean;
+    proc.stdin.write = ((chunk: string) => (
+      calls.sent.push(chunk),
+      write(chunk)
+    )) as typeof proc.stdin.write;
     void proc.exited.then(() => (calls.dead = true));
     return { ...proc, killTree: () => (calls.killed++, proc.killTree()) };
   };
@@ -85,6 +96,13 @@ function claudeWorker(scenario: string) {
   const methods = () => lines().flatMap((l) => (l.method ? [l.method] : []));
   return { adapter, calls, start, lines, methods };
 }
+
+const BRIEF: WorkerBrief = {
+  taskId: 't-1',
+  fromSession: 'claude/x/1',
+  title: 'Look',
+  brief: 'Read',
+};
 
 const FORCE_DEFAULT = (sessionId: string) => ({ sessionId, configId: 'mode', value: 'default' });
 
@@ -127,18 +145,79 @@ describe('CLAUDE_SESSION_META', () => {
 });
 
 describe('claudeProfile', () => {
-  it('is a frozen, verified Claude profile that PROFILES does not use yet (6b wires it)', () => {
+  it('is the frozen, verified Claude profile in PROFILES', () => {
     expect(claudeProfile.platform).toBe('claude');
     expect(claudeProfile.verified).toBe(true);
     expect(Object.isFrozen(claudeProfile)).toBe(true);
-    expect(PROFILES.claude.verified).toBe(false);
-    expect(PROFILES.claude).not.toBe(claudeProfile);
+    expect(PROFILES.claude).toBe(claudeProfile);
   });
 
-  it('fails closed on every session update until 6b reads them', () => {
-    expect(claudeProfile.onSessionUpdate({ sessionUpdate: 'agent_message_chunk' })).toBe(
-      'violation',
-    );
+  it('reads the two ACP v1 mode-update kinds (sdk 2.14.0 schema)', () => {
+    expect(ACP_MODE_UPDATE_KINDS).toEqual(['current_mode_update', 'config_option_update']);
+    expect(Object.isFrozen(ACP_MODE_UPDATE_KINDS)).toBe(true);
+  });
+
+  const configUpdate = (...configOptions: unknown[]) => ({
+    sessionUpdate: 'config_option_update',
+    configOptions,
+  });
+  const mode = (currentValue: unknown, options: unknown = [{ value: 'default' }]) => ({
+    id: 'mode',
+    category: 'mode',
+    currentValue,
+    options,
+  });
+
+  it.each([
+    [
+      'a current_mode_update to default',
+      { sessionUpdate: 'current_mode_update', currentModeId: 'default' },
+    ],
+    ['a config_option_update with the mode at default', configUpdate(mode('default'))],
+    [
+      'a config_option_update with no mode option',
+      configUpdate({ id: 'model', currentValue: 'x' }),
+    ],
+    ['an agent message', { sessionUpdate: 'agent_message_chunk', content: { text: 'auto' } }],
+    ['an unknown kind', { sessionUpdate: 'some_future_update', currentModeId: 'auto' }],
+    ['an update without a kind', { currentModeId: 'auto' }],
+  ])('passes %s', (_, update) => {
+    expect(claudeProfile.onSessionUpdate(update)).toBe('ok');
+  });
+
+  it.each([
+    [
+      'a current_mode_update to acceptEdits',
+      { sessionUpdate: 'current_mode_update', currentModeId: 'acceptEdits' },
+    ],
+    [
+      'a current_mode_update to bypassPermissions',
+      { sessionUpdate: 'current_mode_update', currentModeId: BYPASS },
+    ],
+    ['a current_mode_update without a mode', { sessionUpdate: 'current_mode_update' }],
+    [
+      'a current_mode_update with a non-string mode',
+      { sessionUpdate: 'current_mode_update', currentModeId: { id: 'default' } },
+    ],
+    ['a config_option_update to plan', configUpdate(mode('plan'))],
+    ['a config_option_update without a current mode', configUpdate(mode(undefined))],
+    [
+      'a config_option_update offering bypassPermissions',
+      configUpdate(mode('default', [{ value: BYPASS }])),
+    ],
+    ['a config_option_update with unreadable mode values', configUpdate(mode('default', 'x'))],
+    ['a config_option_update without a list', { sessionUpdate: 'config_option_update' }],
+    [
+      'another mode-category option off default',
+      configUpdate(mode('default'), {
+        id: 'permission',
+        category: 'mode',
+        currentValue: 'auto',
+        options: [],
+      }),
+    ],
+  ])('flags %s as a violation', (_, update) => {
+    expect(claudeProfile.onSessionUpdate(update)).toBe('violation');
   });
 });
 
@@ -345,8 +424,85 @@ describe('AcpWorkerAdapter with claudeProfile', () => {
     },
   );
 
+  it.each(['start-auto', 'late-default-update'])(
+    '%s starts and runs a turn, with updates to default accepted',
+    async (scenario) => {
+      const h = claudeWorker(scenario);
+      await h.start({ model: 'sonnet' });
+      await expect(h.adapter.prompt(BRIEF)).resolves.toMatchObject({ stopReason: 'end_turn' });
+      await h.adapter.close();
+      expect(h.calls.killed).toBe(0);
+    },
+  );
+
+  it('drift-mid-turn ends the session: cancel sent, tree killed, prompt rejects lockdown', async () => {
+    const h = claudeWorker('drift-mid-turn');
+    await h.start();
+    expect(await lockdownOf(h.adapter.prompt(BRIEF))).not.toMatch(/STDERR-LEAK/);
+    expect(h.calls.sent.join('')).toContain('"method":"session/cancel"');
+    expect(h.calls.killed).toBeGreaterThan(0);
+    await h.adapter.close();
+  });
+
+  it('exit-plan-permission is denied and the mode stays default', async () => {
+    const h = claudeWorker('exit-plan-permission');
+    await h.start();
+    const updates: unknown[] = [];
+    await expect(h.adapter.prompt(BRIEF, (u) => updates.push(u))).resolves.toMatchObject({
+      stopReason: 'end_turn',
+    });
+    expect(updates).toContainEqual({ kind: 'denied', title: 'ExitPlanMode' });
+    const answers = h.lines().filter((l) => l.method === undefined) as { result?: unknown }[];
+    expect(answers.map((a) => a.result)).toEqual([
+      { outcome: { outcome: 'selected', optionId: 'reject' } },
+    ]);
+    await h.adapter.close();
+    expect(h.calls.killed).toBe(0);
+  });
+
+  it('effort is re-applied after load (effort-reset-on-load)', async () => {
+    const h = claudeWorker('effort-reset-on-load');
+    await h.start({ resumeSessionId: 'sess-old', effort: 'high' });
+    const sets = h.lines().filter((l) => l.method === 'session/set_config_option');
+    expect(sets.map((l) => l.params)).toEqual([
+      FORCE_DEFAULT('sess-old'),
+      { sessionId: 'sess-old', configId: 'effort', value: 'high' },
+    ]);
+    await h.adapter.close();
+  });
+
+  it('load-replays-auto loads cleanly: replayed modes are ignored, the forced set decides', async () => {
+    const h = claudeWorker('load-replays-auto');
+    await expect(h.start({ resumeSessionId: 'sess-old', model: 'sonnet' })).resolves.toEqual({
+      sessionId: 'sess-old',
+    });
+    await expect(h.adapter.prompt(BRIEF)).resolves.toMatchObject({ stopReason: 'end_turn' });
+    await h.adapter.close();
+    expect(h.calls.killed).toBe(0);
+  });
+
+  it.each([
+    ['model', { model: 'sonnet' }],
+    ['effort', { effort: 'high' }],
+  ])('a non-default mode update during the %s call is a violation', async (_, patch) => {
+    for (const scenario of ['drift-mid-turn', 'drift-in-config-answer']) {
+      const h = claudeWorker(scenario);
+      await lockdownOf(h.start(patch));
+      expect(h.calls.killed).toBeGreaterThan(0);
+      expect(h.calls.deadAtReject).toBe(true);
+      expect(h.methods()).not.toContain('session/prompt');
+    }
+  });
+
   it('session/set_mode is never sent', async () => {
-    for (const scenario of ['start-auto', ...FAIL_CLOSED]) {
+    for (const scenario of [
+      'start-auto',
+      'late-default-update',
+      'drift-mid-turn',
+      'exit-plan-permission',
+      'load-replays-auto',
+      ...FAIL_CLOSED,
+    ]) {
       const h = claudeWorker(scenario);
       await h.start({ resumeSessionId: 'sess-old' }).catch(() => undefined);
       await h.adapter.close();

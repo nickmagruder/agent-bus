@@ -671,7 +671,11 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
     return { sessionId };
   }
 
-  /** Sets a config option, confirmed from the answer's `currentValue`. */
+  /**
+   * Sets a config option, confirmed from the answer's `currentValue`; the
+   * answer's options also go to `profile.onSessionUpdate`, so a mode that
+   * left `default` there ends the run as a `lockdown`.
+   */
   private async setOption(
     conn: RpcConnection,
     sessionId: string,
@@ -693,6 +697,11 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
     }
     if (result.configOptions.find((x) => x.id === configId)?.currentValue !== value) {
       throw new WorkerFailure('refused', `worker did not set the ${label}`);
+    }
+    // The answer lists every option, the mode's too: the profile reads it as a mode report.
+    const report = { sessionUpdate: 'config_option_update', configOptions: result.configOptions };
+    if (this.profile.onSessionUpdate(report) === 'violation') {
+      throw new WorkerFailure('lockdown', `worker broke a profile lockdown setting the ${label}`);
     }
     return result.configOptions;
   }

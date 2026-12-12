@@ -609,6 +609,19 @@ are made.
 
 ## Changelog
 
+### 0.29.23 (2026-12-12)
+
+- **Groundwork for headless workers: Claude's mode-drift lockdown**
+  ([#175](https://github.com/nickmagruder/agent-bus/issues/175), Task 6b).
+  After the forced `default` mode, every `current_mode_update` and
+  `config_option_update` (the two mode-update kinds in the ACP v1 schema)
+  must keep the mode at `default`; anything else, including
+  `bypassPermissions` on offer or an unreadable mode, ends the run as a
+  lockdown. The answers to the model and effort calls are checked the same
+  way. `PROFILES.claude` is now the verified Claude profile, so
+  `createWorkerAdapter('claude')` builds a worker; `antigravity` and
+  `copilot` stay refused. Nothing starts workers yet (#177).
+
 ### 0.29.22 (2026-12-12)
 
 - **Claude's start lockdown reads more mode shapes**

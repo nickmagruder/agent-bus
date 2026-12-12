@@ -1,4 +1,5 @@
 import type { WorkerPlatform } from '../../shared/platform.ts';
+import { claudeProfile } from './claude-profile.ts';
 import type { WorkerProfile } from './types.ts';
 
 /**
@@ -16,11 +17,11 @@ export function unverifiedProfile(platform: WorkerPlatform): WorkerProfile {
 }
 
 /**
- * Each worker platform's profile. Claude stays unverified until Task 6b wires
- * its #174 lockdowns, so no session runs on half a profile.
+ * Each worker platform's profile: Claude with its #174 lockdowns; the others
+ * unverified until their spikes pass.
  */
 export const PROFILES: Readonly<Record<WorkerPlatform, WorkerProfile>> = Object.freeze({
-  claude: unverifiedProfile('claude'),
+  claude: claudeProfile,
   antigravity: unverifiedProfile('antigravity'),
   copilot: unverifiedProfile('copilot'),
 });

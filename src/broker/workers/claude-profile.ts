@@ -124,9 +124,52 @@ export async function enforceDefaultMode(
 }
 
 /**
- * Claude Code over `claude-agent-acp` with #174's lockdowns. Task 6a: the
- * start lockdown only. `PROFILES.claude` stays unverified until 6b wires this
- * in with mode-drift checks; until then `onSessionUpdate` fails closed.
+ * The ACP v1 `session/update` kinds that report a mode, as the
+ * `@agentclientprotocol/sdk` 2.14.0 schema (`schema/v1/schema.json`) names
+ * them: `CurrentModeUpdate` and `ConfigOptionUpdate`. Task 7's live suite
+ * checks them against that file.
+ */
+export const ACP_MODE_UPDATE_KINDS: readonly string[] = Object.freeze([
+  'current_mode_update',
+  'config_option_update',
+]);
+
+const modeUpdate = z.union([
+  z.looseObject({ sessionUpdate: z.literal('current_mode_update'), currentModeId: z.string() }),
+  z.looseObject({
+    sessionUpdate: z.literal('config_option_update'),
+    configOptions: z.array(configOption),
+  }),
+]);
+
+/**
+ * `ok` unless a mode update leaves `default`: a `current_mode_update` to any
+ * other mode, or a `config_option_update` whose mode-like options hold
+ * anything but `default`, offer `bypassPermissions` or can't be read. One
+ * without a mode option (a subagent's model report) changes no mode. A
+ * mode-update kind that doesn't parse is a violation; other kinds are `ok`.
+ */
+function checkModeUpdate(update: unknown): 'ok' | 'violation' {
+  const kind = z.looseObject({ sessionUpdate: z.string() }).safeParse(update);
+  if (!kind.success || !ACP_MODE_UPDATE_KINDS.includes(kind.data.sessionUpdate)) return 'ok';
+  const parsed = modeUpdate.safeParse(update);
+  if (!parsed.success) return 'violation';
+  const u = parsed.data;
+  if (u.sessionUpdate === 'current_mode_update') {
+    return u.currentModeId === DEFAULT_MODE ? 'ok' : 'violation';
+  }
+  const modeLike = u.configOptions.filter(
+    (o) => o.id === MODE_OPTION || o.category === MODE_OPTION,
+  );
+  const values = modeValues(modeLike);
+  if (values === undefined || values.includes(BYPASS)) return 'violation';
+  return modeLike.every((o) => o.currentValue === DEFAULT_MODE) ? 'ok' : 'violation';
+}
+
+/**
+ * Claude Code over `claude-agent-acp` with #174's lockdowns: the start
+ * lockdown in `afterSession`, then every later mode report in
+ * `onSessionUpdate`.
  */
 export const claudeProfile: WorkerProfile = Object.freeze({
   platform: 'claude' as const,
@@ -147,6 +190,5 @@ export const claudeProfile: WorkerProfile = Object.freeze({
     }
     await enforceDefaultMode(request, sessionId);
   },
-  // Task 6b reads mode updates here; until then every update is a violation.
-  onSessionUpdate: () => 'violation' as const,
+  onSessionUpdate: checkModeUpdate,
 });
