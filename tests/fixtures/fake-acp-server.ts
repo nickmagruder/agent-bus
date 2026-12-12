@@ -61,8 +61,20 @@ function echo(m: Message): void {
   }
 }
 
-/** The adapter scenarios (Task 5): stderr the adapter must never repeat. */
+/** The Claude start-lockdown scenarios (Task 6a): their sessions have a mode. */
+const CLAUDE_SCENARIOS = new Set([
+  'start-auto',
+  'set-mode-missing-config',
+  'set-mode-no-current',
+  'set-mode-stays-auto',
+  'offers-bypass',
+  'grouped-options',
+]);
+const claude = CLAUDE_SCENARIOS.has(scenario ?? '');
+
+/** The adapter scenarios (Tasks 5 and 6): stderr the adapter must never repeat. */
 const ADAPTER_SCENARIOS = new Set([
+  ...CLAUDE_SCENARIOS,
   'happy',
   'wrong-session',
   'protocol-2',
@@ -77,12 +89,52 @@ const ADAPTER_SCENARIOS = new Set([
 ]);
 if (ADAPTER_SCENARIOS.has(scenario ?? '')) process.stderr.write('STDERR-LEAK from the worker\n');
 
-const CHOICES: Record<string, string[]> = { model: ['opus', 'sonnet'], effort: ['low', 'high'] };
-const current: Record<string, string> = { model: 'opus', effort: 'low' };
+const MODES = ['default', 'acceptEdits', 'plan', 'auto'];
+const CHOICES: Record<string, string[]> = {
+  model: ['opus', 'sonnet'],
+  effort: ['low', 'high'],
+  // Only the Claude scenarios have a mode; the Task 5 ones refuse it as before.
+  ...(claude ? { mode: MODES } : {}),
+};
+const current: Record<string, string> = {
+  model: 'opus',
+  effort: 'low',
+  mode: ['start-auto', 'set-mode-stays-auto'].includes(scenario ?? '') ? 'auto' : 'default',
+};
+/** Whether the mode was set: `set-mode-no-current` then drops its `currentValue`. */
+let modeSet = false;
+/** The mode option's values: `grouped-options` nests them, `bypassPermissions` among them. */
+const modeValues = (): object[] => {
+  const value = (v: string): object => ({ value: v, name: `WORKER-TEXT ${v}` });
+  if (scenario !== 'grouped-options') return MODES.map(value);
+  return [
+    { group: 'safe', name: 'Safe', options: ['default', 'plan'].map(value) },
+    { group: 'risky', name: 'Risky', options: ['bypassPermissions'].map(value) },
+  ];
+};
 const configOptions = (): object[] => [
   { id: 'model', category: 'model', type: 'select', currentValue: current.model },
   { id: 'effort', category: 'thought_level', type: 'select', currentValue: current.effort },
+  ...(claude
+    ? [
+        {
+          id: 'mode',
+          category: 'mode',
+          type: 'select',
+          ...(modeSet && scenario === 'set-mode-no-current' ? {} : { currentValue: current.mode }),
+          options: modeValues(),
+        },
+      ]
+    : []),
 ];
+/** The session's `modes` (ACP `SessionModeState`); `offers-bypass` lists `bypassPermissions`. */
+const modes = (): object => {
+  if (!claude) return {};
+  const ids = scenario === 'offers-bypass' ? [...MODES, 'bypassPermissions'] : MODES;
+  return {
+    modes: { currentModeId: current.mode, availableModes: ids.map((id) => ({ id, name: id })) },
+  };
+};
 
 let session = 'sess-1';
 /** The running `session/prompt`'s id, and how many of this server's requests await answers. */
@@ -204,19 +256,27 @@ function adapter(m: Message): void {
         },
       });
     case 'session/new':
-      return send({ id: m.id, result: { sessionId: 'sess-1', configOptions: configOptions() } });
+      return send({
+        id: m.id,
+        result: { sessionId: 'sess-1', configOptions: configOptions(), ...modes() },
+      });
     case 'session/load': {
       // History replay first, as a real agent does, then the answer.
       session = String(params.sessionId);
       update({ sessionUpdate: 'current_mode_update', currentModeId: 'auto' });
-      return send({ id: m.id, result: { configOptions: configOptions() } });
+      return send({ id: m.id, result: { configOptions: configOptions(), ...modes() } });
     }
     case 'session/set_config_option': {
       const { configId, value } = params as { configId: string; value: string };
       if (!CHOICES[configId]?.includes(value)) {
         return send({ id: m.id, error: { code: -32602, message: 'WORKER-TEXT bad value' } });
       }
-      current[configId] = value;
+      if (configId === 'mode') {
+        if (scenario === 'set-mode-missing-config') return send({ id: m.id, result: {} });
+        modeSet = true;
+      }
+      const stays = configId === 'mode' && scenario === 'set-mode-stays-auto';
+      current[configId] = stays ? 'auto' : value;
       return send({ id: m.id, result: { configOptions: configOptions() } });
     }
     case 'session/prompt':
