@@ -13,6 +13,7 @@ import {
   createWorkerAdapter,
   MCP_BRIDGE_ENTRY,
 } from '../../../src/broker/workers/acp-adapter.ts';
+import type { PolicyReport } from '../../../src/broker/workers/managed-policy.ts';
 import type { SpawnOptions, SpawnWorker } from '../../../src/broker/workers/spawn.ts';
 import { WorkerFailure } from '../../../src/broker/workers/types.ts';
 
@@ -32,6 +33,9 @@ const COMMAND: WorkerCommand = {
   extraEnv: { CLAUDE_CODE_EXECUTABLE: 'C:\\tools\\claude.exe' },
   verified: true,
 };
+
+const NO_POLICY: PolicyReport = { didNotLoad: [], sources: [], effective: [] };
+const readPolicy = vi.fn(() => Promise.resolve(NO_POLICY));
 
 let dir = '';
 beforeEach(() => {
@@ -59,7 +63,7 @@ describe('createWorkerAdapter for claude', () => {
       seen = options;
       throw new Error('stop here');
     };
-    const adapter = await createWorkerAdapter('claude', { spawn, resolve, from: FROM });
+    const adapter = await createWorkerAdapter('claude', { spawn, resolve, from: FROM, readPolicy });
     expect(resolve).toHaveBeenCalledWith('claude', { env: FROM });
     expect(adapter.platform).toBe('claude');
     const run = adapter.start({
@@ -76,5 +80,37 @@ describe('createWorkerAdapter for claude', () => {
       CLAUDE_CODE_EXECUTABLE: 'C:\\tools\\claude.exe',
       ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
     });
+    // The policy is read with the command and the very env the worker gets.
+    expect(readPolicy).toHaveBeenCalledWith(COMMAND, seen?.env);
+  });
+
+  it.each([
+    [
+      'a policy that turns connectors back on',
+      () => Promise.resolve({ ...NO_POLICY, effective: [['ENABLE_CLAUDEAI_MCP_SERVERS', false]] }),
+      'managed policy (the resolved policy) sets ENABLE_CLAUDEAI_MCP_SERVERS',
+    ],
+    [
+      'a policy it cannot read',
+      () => Promise.reject(new Error('managed policy could not be read: the reader failed')),
+      'managed policy could not be read: the reader failed',
+    ],
+  ])('refuses to spawn with %s', async (_, policy, message) => {
+    const spawn = vi.fn<SpawnWorker>();
+    const resolve = vi.fn(() => Promise.resolve(COMMAND));
+    const adapter = await createWorkerAdapter('claude', {
+      spawn,
+      resolve,
+      readPolicy: policy as () => Promise<PolicyReport>,
+    });
+    const run = adapter.start({
+      cwd: dir,
+      mode: 'read_only',
+      mcpServers: [],
+      ownToken: OWN,
+      secrets: [OWN],
+    });
+    await expect(run).rejects.toMatchObject({ reason: 'refused', message });
+    expect(spawn).not.toHaveBeenCalled();
   });
 });
