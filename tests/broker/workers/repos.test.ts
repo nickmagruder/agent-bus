@@ -96,6 +96,33 @@ describe('resolveWorkerRepos', () => {
     );
   });
 
+  it.each([
+    ['a mapped drive', 'Z:\\', '\\\\server\\share\\'],
+    ['a link to a share', 'C:\\repos\\share', '\\\\server\\share\\repo'],
+    ['a device path', 'C:\\repos\\dev', '\\\\?\\C:\\'],
+  ])('refuses %s that resolves off a drive', (_what, entry, real) => {
+    const fs = fakeFs([real], [], { [entry.toLowerCase().replace(/[\\/]+$/, '')]: real });
+    for (const platform of ['win32', 'linux'] as const) {
+      expect(() => resolveWorkerRepos([entry], fs, HOME, platform)).toThrow(
+        `AGENT_BUS_WORKER_REPOS: ${entry} resolves to a network share or device path`,
+      );
+    }
+  });
+
+  it('refuses the home folder when the profile sits behind a junction', () => {
+    const fs = fakeFs(['D:\\profiles\\me'], [], { 'c:\\users\\me': 'D:\\profiles\\me' });
+    expect(() => resolveWorkerRepos(['D:\\profiles\\me'], fs, HOME)).toThrow(
+      'AGENT_BUS_WORKER_REPOS: D:\\profiles\\me is too wide',
+    );
+    expect(() =>
+      resolveWorkerRepos(
+        ['D:\\profiles'],
+        fakeFs(['D:\\profiles', 'D:\\profiles\\me'], [], { 'c:\\users\\me': 'D:\\profiles\\me' }),
+        HOME,
+      ),
+    ).toThrow('is too wide');
+  });
+
   it('refuses a folder whose name has no project slug', () => {
     const fs = fakeFs(['C:\\repos\\___']);
     expect(() => resolveWorkerRepos(['C:\\repos\\___'], fs, HOME)).toThrow(

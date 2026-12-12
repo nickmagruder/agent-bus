@@ -1,7 +1,7 @@
 import { realpathSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { isTooWideRoot, WINDOWS_DRIVE } from '../../shared/repo-root.ts';
+import { isAbsoluteRepoPath, isTooWideRoot, WINDOWS_DRIVE } from '../../shared/repo-root.ts';
 import { NO_PROJECT, projectSlug } from '../../shared/session-id.ts';
 
 /** A folder a read-only worker may run in, and the project its tasks name (D-I). */
@@ -33,14 +33,25 @@ const realFs: WorkerRepoFs = {
 /**
  * Resolves `AGENT_BUS_WORKER_REPOS` at broker start (D-I): each entry's real
  * path must be an existing folder, not too wide (`isTooWideRoot`), and its
- * folder name's project slug must be its own. Throws on the first bad entry,
- * naming it, so the broker doesn't start with a list it would misread.
+ * folder name's project slug must be its own. The resolved path must be a
+ * drive path on Windows: a mapped drive or link can resolve to a UNC or
+ * `\\?\` path, which the too-wide check and the slug would misread. Home is
+ * compared both as given and resolved, in case the profile sits behind a
+ * junction. Throws on the first bad entry, naming it, so the broker doesn't
+ * start with a list it would misread.
  */
 export function resolveWorkerRepos(
   entries: readonly string[],
   fs: WorkerRepoFs = realFs,
   home: string = os.homedir(),
+  platform: NodeJS.Platform = process.platform,
 ): WorkerRepo[] {
+  let realHome = home;
+  try {
+    realHome = fs.realpath(home);
+  } catch {
+    // No such folder (tests, odd profiles): the home as given still counts.
+  }
   const repos: WorkerRepo[] = [];
   for (const entry of entries) {
     const fail = (problem: string): Error => new WorkerReposError(entry, problem);
@@ -57,7 +68,10 @@ export function resolveWorkerRepos(
       folder = false;
     }
     if (!folder) throw fail('is not a folder');
-    if (isTooWideRoot(root, home)) {
+    if (!isAbsoluteRepoPath(root, platform)) {
+      throw fail('resolves to a network share or device path, not a drive folder');
+    }
+    if (isTooWideRoot(root, home) || isTooWideRoot(root, realHome)) {
       throw fail('is too wide (a drive root, the home folder or a folder above it)');
     }
     const mod = WINDOWS_DRIVE.test(root) ? path.win32 : path.posix;
