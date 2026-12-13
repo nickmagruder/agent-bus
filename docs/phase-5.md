@@ -88,8 +88,9 @@ fixture covers explicit CLI surface and the Desktop default.
 #### Pass criteria
 
 1. Use a harmless task in a disposable project for each surface. Match the
-   registered surface and task transitions in broker events. Require
-   `surface=desktop` for Desktop and `surface=cli` for CLI. Set
+   MCP registration, surface and task transitions to the same session in
+   broker events. Require `surface=desktop` for Desktop and `surface=cli`
+   for CLI. Set
    `AGENT_BUS_HOOK_SURFACE=cli` only in the CLI launch environment. The brief must
    be labelled `untrusted`. Require real human approval, one successful
    claim, a rejected competing claim, a progress note and one completion.
@@ -97,8 +98,8 @@ fixture covers explicit CLI surface and the Desktop default.
    automatic Stop delivery and, with a separate reply, explicit `check_inbox`
    recovery, including after the client has been idle. Compare the client
    result with the broker's audited route.
-3. Close and reopen the client. Require an audited release when it sends
-   SessionEnd, or natural expiry before claiming a new lease. Refuse any
+3. Confirm the client holds a test lease, then close and reopen it. Require
+   an audited release on SessionEnd or natural expiry before reacquisition. Refuse any
    competing claim while the original lease is active.
 4. Require same-platform task creation to fail before an approval is queued.
    Record fixture results separately from the broker observations.
