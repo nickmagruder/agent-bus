@@ -2,24 +2,14 @@ import { readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
-import { assertWorkerEnvClean, assertWorkerEnvForced, workerEnv } from '../../shared/child-env.ts';
+import { assertWorkerEnvClean, assertWorkerEnvForced } from '../../shared/child-env.ts';
 import type { WorkerPlatform } from '../../shared/platform.ts';
 import { parseSessionId } from '../../shared/session-id.ts';
 import { SESSION_KEY_PATTERN } from '../../shared/session-key.ts';
-import {
-  UnverifiedPlatformError,
-  resolveWorkerCommand,
-  type WorkerCommand,
-} from '../exe-resolve.ts';
+import type { WorkerCommand } from '../exe-resolve.ts';
 import { errorMessage } from '../log.ts';
 import { TASK_LIMITS, holdsSecret } from '../tasks.ts';
 import { RpcConnection, RpcError, RpcFatalError } from './jsonrpc.ts';
-import {
-  assertNoManagedPolicy,
-  readManagedPolicy,
-  type ReadManagedPolicy,
-} from './managed-policy.ts';
-import { PROFILES } from './profiles.ts';
 import { HELPER_EXIT, TEARDOWN, type SpawnWorker, type WorkerProcess } from './spawn.ts';
 import {
   AGENT_BUS_MCP_NAME,
@@ -887,38 +877,4 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
     }
     return { code: exit?.code ?? null };
   }
-}
-
-/**
- * The only production way to get a worker: refuses an unverified platform
- * before resolving anything (#174; there is no override), then builds the
- * stripped worker environment (D-F) and the adapter.
- */
-export async function createWorkerAdapter(
-  platform: WorkerPlatform,
-  deps: {
-    spawn: SpawnWorker;
-    resolve?: typeof resolveWorkerCommand;
-    from?: NodeJS.ProcessEnv;
-    readPolicy?: ReadManagedPolicy;
-  },
-): Promise<CliWorkerAdapter> {
-  // An unknown name (`codex`, `__proto__`) has no profile, so it's refused too.
-  const profile = Object.hasOwn(PROFILES, platform) ? PROFILES[platform] : undefined;
-  if (profile?.verified !== true) throw new UnverifiedPlatformError(platform);
-  const resolve = deps.resolve ?? resolveWorkerCommand;
-  const command = await resolve(platform, deps.from === undefined ? {} : { env: deps.from });
-  if (!command.verified || command.platform !== platform) {
-    throw new UnverifiedPlatformError(platform);
-  }
-  const env = workerEnv(platform, { from: deps.from, extra: command.extraEnv });
-  const readPolicy = deps.readPolicy ?? readManagedPolicy;
-  // A Claude managed policy overrides the worker's env and lockdown (#225,
-  // #230): read it as the adapter will, with the worker's env, before every
-  // spawn, and refuse if it sets anything.
-  const checkPolicy =
-    platform === 'claude'
-      ? async () => assertNoManagedPolicy(await readPolicy(command, env))
-      : undefined;
-  return new AcpWorkerAdapter({ profile, command, env, spawn: deps.spawn, checkPolicy });
 }

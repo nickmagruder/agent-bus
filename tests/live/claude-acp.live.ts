@@ -32,7 +32,6 @@ import { resolveWorkerCommand } from '../../src/broker/exe-resolve.ts';
 import {
   AcpWorkerAdapter,
   agentBusMcpServer,
-  createWorkerAdapter,
   MCP_BRIDGE_ENTRY,
 } from '../../src/broker/workers/acp-adapter.ts';
 import {
@@ -40,6 +39,7 @@ import {
   CLAUDE_SESSION_META,
   claudeProfile,
 } from '../../src/broker/workers/claude-profile.ts';
+import { createWorkerAdapter } from '../../src/broker/workers/factory.ts';
 import type { RpcConnection } from '../../src/broker/workers/jsonrpc.ts';
 import {
   spawnInJob,
