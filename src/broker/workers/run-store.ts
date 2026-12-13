@@ -1,0 +1,295 @@
+import { randomBytes } from 'node:crypto';
+import type { Platform } from '../../shared/platform.ts';
+import { found, type Store } from '../store.ts';
+import type { TaskMode } from '../task-store.ts';
+
+/**
+ * Worker runs (#177, migration v15): one row per spawned worker, driven by
+ * the supervisor through the states below. Every move is a compare-and-swap
+ * audited in the same transaction as `worker.<to>`. `cli_session_id` is
+ * private (T14, D-S): no record or event carries it, and only
+ * `cliSessionId(id)` reads it.
+ */
+
+export const WORKER_RUN_STATES = [
+  'starting',
+  'running',
+  'hibernating',
+  'hibernated',
+  'resuming',
+  'completed',
+  'failed',
+  'canceled',
+] as const;
+export type WorkerRunState = (typeof WORKER_RUN_STATES)[number];
+
+/** What a hibernating run waits for (P5-9). */
+export const RESUME_TRIGGERS = [
+  'question',
+  'input_required',
+  'human_reply',
+  'creator_message',
+] as const;
+export type ResumeTrigger = (typeof RESUME_TRIGGERS)[number];
+
+/**
+ * The moves a run may make. `running → hibernated` is only for a resumed
+ * run whose first prompt failed with retries left (Task 7b);
+ * `hibernating → completed` for a worker that finishes after asking (D-O);
+ * `resuming → hibernated` when a retry is still allowed. Final states move
+ * nowhere.
+ */
+export const WORKER_RUN_MOVES: Record<WorkerRunState, readonly WorkerRunState[]> = {
+  starting: ['running', 'failed', 'canceled'],
+  running: ['hibernating', 'hibernated', 'completed', 'failed', 'canceled'],
+  hibernating: ['hibernated', 'completed', 'failed', 'canceled'],
+  hibernated: ['resuming', 'failed', 'canceled'],
+  resuming: ['running', 'hibernated', 'failed', 'canceled'],
+  completed: [],
+  failed: [],
+  canceled: [],
+};
+
+const FINAL_STATES: ReadonlySet<WorkerRunState> = new Set(['completed', 'failed', 'canceled']);
+const ACTIVE_STATES = ['starting', 'running', 'hibernating', 'resuming'] as const;
+
+/** Every `worker_runs` column but `cli_session_id` (T14). */
+export interface WorkerRunRecord {
+  /** `w-` and 8 hex characters. */
+  id: string;
+  taskId: string;
+  /** The run's own `surface = 'worker'` bus session (D-H). */
+  sessionId: string;
+  platform: Platform;
+  mode: TaskMode;
+  model: string | null;
+  effort: string | null;
+  /** The realpath'd `AGENT_BUS_WORKER_REPOS` entry (D-I). */
+  repoRoot: string;
+  /** Wave 3; always null in Wave 2. */
+  worktreePath: string | null;
+  state: WorkerRunState;
+  hibernatedAt: string | null;
+  hibernateExpiresAt: string | null;
+  resumeTrigger: ResumeTrigger | null;
+  resumeAttempts: number;
+  lastError: string | null;
+  usageJson: string | null;
+  startedAt: string;
+  /** Set exactly when the run is in a final state. */
+  endedAt: string | null;
+}
+
+export interface NewWorkerRun {
+  taskId: string;
+  sessionId: string;
+  platform: Platform;
+  mode: TaskMode;
+  model?: string | null;
+  effort?: string | null;
+  repoRoot: string;
+}
+
+/** Columns a move may set (undefined: unchanged), and the audit reason. */
+export interface WorkerRunPatch {
+  hibernatedAt?: Date | null;
+  hibernateExpiresAt?: Date | null;
+  resumeTrigger?: ResumeTrigger | null;
+  resumeAttempts?: number;
+  lastError?: string | null;
+  usageJson?: string | null;
+  /** A short broker label for the `worker.<to>` event; never agent text. */
+  reason?: string;
+}
+
+export class WorkerRunMoveError extends Error {
+  constructor(from: WorkerRunState, to: WorkerRunState) {
+    super(`A worker run can't move from ${from} to ${to}.`);
+    this.name = 'WorkerRunMoveError';
+  }
+}
+
+const COLUMNS = `id, task_id, session_id, platform, mode, model, effort, repo_root, worktree_path,
+  state, hibernated_at, hibernate_expires_at, resume_trigger, resume_attempts, last_error,
+  usage_json, started_at, ended_at`;
+
+type Row = Record<string, unknown>;
+
+export class WorkerRunStore {
+  private readonly store: Store;
+  private readonly now: () => Date;
+
+  constructor(store: Store, now: () => Date = () => new Date()) {
+    this.store = store;
+    this.now = now;
+  }
+
+  /** Records a new run in `starting`; audited as `worker.starting`. */
+  insert(run: NewWorkerRun): WorkerRunRecord {
+    return this.store.transaction(() => {
+      const id = this.newId();
+      this.store.db
+        .prepare(
+          `INSERT INTO worker_runs
+             (id, task_id, session_id, platform, mode, model, effort, repo_root, state, started_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'starting', ?)`,
+        )
+        .run(
+          id,
+          run.taskId,
+          run.sessionId,
+          run.platform,
+          run.mode,
+          run.model ?? null,
+          run.effort ?? null,
+          run.repoRoot,
+          this.timestamp(),
+        );
+      const record = found(this.get(id), id);
+      this.audit(record, null, undefined);
+      return record;
+    });
+  }
+
+  get(id: string): WorkerRunRecord | undefined {
+    const row = this.store.db.prepare(`SELECT ${COLUMNS} FROM worker_runs WHERE id = ?`).get(id) as
+      Row | undefined;
+    return row && toRun(row);
+  }
+
+  /** A task's runs, oldest first. */
+  forTask(taskId: string): WorkerRunRecord[] {
+    return this.select('task_id = ?', taskId);
+  }
+
+  /** The run a worker session belongs to (one run per session, D-H). */
+  bySession(sessionId: string): WorkerRunRecord | undefined {
+    return this.select('session_id = ?', sessionId).at(-1);
+  }
+
+  /** Runs that count against the caps (D-M); a `hibernated` run has no process. */
+  active(): WorkerRunRecord[] {
+    return this.select(`state IN (${ACTIVE_STATES.map(() => '?').join(', ')})`, ...ACTIVE_STATES);
+  }
+
+  /** `hibernated` runs whose expiry is at or before `now`. */
+  hibernatedDue(now: Date): WorkerRunRecord[] {
+    return this.select("state = 'hibernated' AND hibernate_expires_at <= ?", now.toISOString());
+  }
+
+  /**
+   * Moves a run from `from` to `to` if it's still in `from` (compare and
+   * swap); undefined when it isn't (or there's no such run). Throws
+   * WorkerRunMoveError for a move WORKER_RUN_MOVES doesn't list. A final
+   * state stamps `ended_at`. Audited as `worker.<to>`.
+   */
+  move(
+    id: string,
+    from: WorkerRunState,
+    to: WorkerRunState,
+    patch: WorkerRunPatch = {},
+  ): WorkerRunRecord | undefined {
+    if (!WORKER_RUN_MOVES[from].includes(to)) throw new WorkerRunMoveError(from, to);
+    return this.store.transaction(() => {
+      const sets = ['state = ?'];
+      const values: (string | number | null)[] = [to];
+      const set = (column: string, value: string | number | null | undefined) => {
+        if (value === undefined) return;
+        sets.push(`${column} = ?`);
+        values.push(value);
+      };
+      set('hibernated_at', iso(patch.hibernatedAt));
+      set('hibernate_expires_at', iso(patch.hibernateExpiresAt));
+      set('resume_trigger', patch.resumeTrigger);
+      set('resume_attempts', patch.resumeAttempts);
+      set('last_error', patch.lastError);
+      set('usage_json', patch.usageJson);
+      if (FINAL_STATES.has(to)) set('ended_at', this.timestamp());
+      const changed = this.store.db
+        .prepare(`UPDATE worker_runs SET ${sets.join(', ')} WHERE id = ? AND state = ?`)
+        .run(...values, id, from).changes;
+      if (changed === 0) return undefined;
+      const record = found(this.get(id), id);
+      this.audit(record, from, patch.reason);
+      return record;
+    });
+  }
+
+  /** Records the CLI's session ID for resume. Not audited: its value is private (T14). */
+  setCliSessionId(id: string, value: string): void {
+    this.store.db.prepare('UPDATE worker_runs SET cli_session_id = ? WHERE id = ?').run(value, id);
+  }
+
+  /** The only reader of `cli_session_id` (D-S): the supervisor and `scripts/resume-worker.ts`. */
+  cliSessionId(id: string): string | undefined {
+    const row = this.store.db
+      .prepare('SELECT cli_session_id FROM worker_runs WHERE id = ?')
+      .get(id) as { cli_session_id: string | null } | undefined;
+    return row?.cli_session_id ?? undefined;
+  }
+
+  private select(where: string, ...values: string[]): WorkerRunRecord[] {
+    const rows = this.store.db
+      .prepare(`SELECT ${COLUMNS} FROM worker_runs WHERE ${where} ORDER BY started_at, rowid`)
+      .all(...values) as Row[];
+    return rows.map(toRun);
+  }
+
+  /** `worker.<state>`, with only these five fields: never `cli_session_id` (D-S). */
+  private audit(run: WorkerRunRecord, from: WorkerRunState | null, reason: string | undefined) {
+    this.store.appendEvent({
+      kind: `worker.${run.state}`,
+      platform: run.platform,
+      sessionId: run.sessionId,
+      data: {
+        runId: run.id,
+        taskId: run.taskId,
+        platform: run.platform,
+        from,
+        reason: reason ?? null,
+      },
+    });
+  }
+
+  private newId(): string {
+    for (;;) {
+      const id = `w-${randomBytes(4).toString('hex')}`;
+      if (!this.get(id)) return id;
+    }
+  }
+
+  private timestamp(): string {
+    return this.now().toISOString();
+  }
+}
+
+function iso(value: Date | null | undefined): string | null | undefined {
+  return value == null ? value : value.toISOString();
+}
+
+function text(value: unknown): string | null {
+  return value === null || value === undefined ? null : String(value);
+}
+
+function toRun(row: Row): WorkerRunRecord {
+  return {
+    id: String(row.id),
+    taskId: String(row.task_id),
+    sessionId: String(row.session_id),
+    platform: row.platform as Platform,
+    mode: row.mode as TaskMode,
+    model: text(row.model),
+    effort: text(row.effort),
+    repoRoot: String(row.repo_root),
+    worktreePath: text(row.worktree_path),
+    state: row.state as WorkerRunState,
+    hibernatedAt: text(row.hibernated_at),
+    hibernateExpiresAt: text(row.hibernate_expires_at),
+    resumeTrigger: text(row.resume_trigger) as ResumeTrigger | null,
+    resumeAttempts: Number(row.resume_attempts),
+    lastError: text(row.last_error),
+    usageJson: text(row.usage_json),
+    startedAt: String(row.started_at),
+    endedAt: text(row.ended_at),
+  };
+}
