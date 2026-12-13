@@ -51,6 +51,8 @@ export type Headroom =
       observedAt: string;
       source: BudgetSource;
       stale: boolean;
+      /** At the storage cap, additional windows may have been omitted. */
+      incomplete?: true;
     }
   | { platform: Platform; state: 'unknown' };
 
@@ -82,14 +84,17 @@ export class Budget {
     windows: readonly BudgetWindow[],
     sessionId?: string,
   ): void {
-    // One row per window name: two windows with the same name (e.g. Codex's
-    // two slots with the same length) keep the more used one.
+    // Repeated names refer to the same window. Keep the more used reading.
     const byName = new Map<string, BudgetWindow>();
     for (const w of windows) {
       const seen = byName.get(w.window);
       if (!seen || w.usedPercent > seen.usedPercent) byName.set(w.window, w);
     }
-    const kept = [...byName.values()].slice(0, BUDGET.maxWindows);
+    const unique = [...byName.values()];
+    if (unique.length > BUDGET.maxWindows) {
+      unique.sort((a, b) => b.usedPercent - a.usedPercent);
+    }
+    const kept = unique.slice(0, BUDGET.maxWindows);
     const observedAt = this.now().toISOString();
     this.store.transaction(() => {
       this.store.db.prepare('DELETE FROM platform_budget WHERE platform = ?').run(platform);
@@ -157,6 +162,7 @@ export class Budget {
       observedAt: tightest.observed_at,
       source,
       stale: now - new Date(tightest.observed_at).getTime() > BUDGET.staleMs[source],
+      ...(rows.length === BUDGET.maxWindows ? { incomplete: true } : {}),
     };
   }
 }
@@ -174,7 +180,8 @@ export function headroomLine(headroom: Headroom, time: (iso: string) => string):
   const stale = headroom.stale ? ` (stale: read ${time(headroom.observedAt)})` : '';
   // A self-reported window name is an agent's words: quoted, like a card's purpose.
   const window = reported ? JSON.stringify(headroom.window) : headroom.window;
-  return `${name}: ${headroom.percentLeft}% left in its ${window} window${resets}${self}${stale}`;
+  const coverage = headroom.incomplete ? ' (incomplete coverage)' : '';
+  return `${name}: ${headroom.percentLeft}% left in its ${window} window${resets}${self}${stale}${coverage}`;
 }
 
 /** A short date and time in the broker's time zone, e.g. "Dec 30, 8:13 AM". */

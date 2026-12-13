@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.29.33 · [MIT license](LICENSE)
+**Version:** 0.29.34 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -617,10 +617,19 @@ are made.
 
 ## Changelog
 
-### 0.29.33 (2026-12-12)
+### 0.29.34 (2026-12-13)
 
 - Document the [attended Codex routing decision and verification criteria](docs/phase-5.md#codex-integration-240-2026-12-12)
-  for Desktop and CLI ([#240](https://github.com/nickmagruder/agent-bus/issues/240)).
+  for Desktop and CLI. Cover both surfaces under one Codex identity in broker tests
+  ([#240](https://github.com/nickmagruder/agent-bus/issues/240)).
+
+### 0.29.33 (2026-12-12)
+
+- **Codex quota cards** read the default App Server bucket from either response
+  shape, merge mirrored windows, and preserve distinct windows of equal length.
+  Capped quota readings show incomplete coverage
+  ([#242](https://github.com/nickmagruder/agent-bus/issues/242),
+  [live observations](docs/spikes/codex-quota-pilot.md)).
 
 ### 0.29.32 (2026-12-12)
 
