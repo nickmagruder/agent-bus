@@ -1108,6 +1108,23 @@ describe('session surface and hook verification (P5-3)', () => {
     expect(store.getSession(session)).toMatchObject({ surface: 'cli', hookVerified: true });
   });
 
+  it('records separate attended surfaces with the same Codex platform identity', () => {
+    const desktop = hook({ event: 'SessionStart', appSessionId: 'codex-desktop' }, 'codex');
+    const cli = hook({ event: 'SessionStart', appSessionId: 'codex-cli', surface: 'cli' }, 'codex');
+
+    expect(desktop.session).not.toBe(cli.session);
+    expect(store.getSession(desktop.session)).toMatchObject({
+      platform: 'codex',
+      surface: 'desktop',
+      hookVerified: true,
+    });
+    expect(store.getSession(cli.session)).toMatchObject({
+      platform: 'codex',
+      surface: 'cli',
+      hookVerified: true,
+    });
+  });
+
   it('verifies a session an MCP register made once a hook reaches it', () => {
     const reg = service.register({ platform: 'claude', purpose: 'x', project: 'agent-bus' });
     store.db

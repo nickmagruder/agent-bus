@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.29.10 · [MIT license](LICENSE)
+**Version:** 0.29.33 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -436,6 +436,11 @@ place of `claude` and the same timeouts, `PermissionRequest`'s 720 s included (t
 asks you to
 review and trust the hooks once (Settings › Hooks).
 
+For an attended CLI launch, set `AGENT_BUS_HOOK_SURFACE=cli` in the
+environment of the CLI process so its hooks report the CLI surface. A new
+session whose hook omits the marker defaults to Desktop. See the
+[Phase 5 live checks](docs/phase-5.md#attended-capabilities) for routing status.
+
 ```toml
 [mcp_servers.agent-bus]
 url = "http://127.0.0.1:47823/mcp"
@@ -611,6 +616,11 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.29.33 (2026-12-12)
+
+- Document the [attended Codex routing decision and verification criteria](docs/phase-5.md#codex-integration-240-2026-12-12)
+  for Desktop and CLI ([#240](https://github.com/nickmagruder/agent-bus/issues/240)).
 
 ### 0.29.32 (2026-12-12)
 
