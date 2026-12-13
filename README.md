@@ -612,6 +612,20 @@ are made.
 
 ## Changelog
 
+### 0.29.32 (2026-12-12)
+
+- **Workers get a bridge-only bus identity** (part of
+  [#177](https://github.com/nickmagruder/agent-bus/issues/177)).
+  `agentBusMcpServer` can carry a worker's own session and key as
+  `AGENT_BUS_WORKER_SESSION` and `AGENT_BUS_WORKER_KEY` in the `agent-bus`
+  item's `env`, and a worker start now requires both there:
+  `assertMcpServersClean` refuses them on any other item and refuses the
+  key's value anywhere else. With both set, the MCP bridge stamps them as
+  the `session` and `key` of every tool call it forwards, over whatever the
+  model sent, refuses `register` without forwarding it, and never writes
+  either value out. One without the other stops the bridge at start.
+  Nothing mints a worker identity yet.
+
 ### 0.29.31 (2026-12-12)
 
 - **The worker run store** (part of

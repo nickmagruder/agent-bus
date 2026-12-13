@@ -27,6 +27,11 @@ import { directSpawn } from './direct-spawn.ts';
 
 // A fake value only: not a real credential.
 const OWN = 'abk_own-token-for-claude';
+/** A canary worker identity (#177 D-H): never a real session or key. */
+const WORKER = {
+  session: 'claude/example/c0ffee',
+  key: `abk_${'workerCanaryKey'.padEnd(43, '0')}`,
+};
 const FAKE = fileURLToPath(new URL('../../fixtures/fake-acp-server.ts', import.meta.url));
 const FAIL_CLOSED = [
   'set-mode-missing-config',
@@ -77,9 +82,9 @@ function claudeWorker(scenario: string) {
       .start({
         cwd: dir,
         mode: 'read_only',
-        mcpServers: [agentBusMcpServer('claude', OWN, MCP_BRIDGE_ENTRY, 47_100)],
+        mcpServers: [agentBusMcpServer('claude', OWN, MCP_BRIDGE_ENTRY, 47_100, WORKER)],
         ownToken: OWN,
-        secrets: [OWN],
+        secrets: [OWN, WORKER.key],
         ...patch,
       })
       .catch((e: unknown) => {

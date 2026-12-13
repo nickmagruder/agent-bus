@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { assertWorkerEnvClean, assertWorkerEnvForced, workerEnv } from '../../shared/child-env.ts';
 import type { WorkerPlatform } from '../../shared/platform.ts';
+import { parseSessionId } from '../../shared/session-id.ts';
+import { SESSION_KEY_PATTERN } from '../../shared/session-key.ts';
 import {
   UnverifiedPlatformError,
   resolveWorkerCommand,
@@ -33,6 +35,10 @@ import {
 } from './types.ts';
 
 const PORT_NAME = 'AGENT_BUS_PORT';
+/** The worker's bus identity (D-H): read only by the bridge, which stamps it on every call. */
+export const WORKER_SESSION_NAME = 'AGENT_BUS_WORKER_SESSION';
+export const WORKER_KEY_NAME = 'AGENT_BUS_WORKER_KEY';
+const WORKER_NAMES: readonly string[] = [WORKER_SESSION_NAME, WORKER_KEY_NAME];
 /**
  * The real stdio bridge, by absolute path: the only entry the `agent-bus`
  * item may start. A bare or relative name would resolve in the worker's cwd.
@@ -47,13 +53,15 @@ function tokenNameFor(platform: WorkerPlatform): string {
  * The `mcpServers` item that gives a worker the agent-bus tools: the stdio
  * bridge (`src/cli/mcp-bridge.ts`) under this Node, with the worker's own
  * token and the broker's port in its `env`. That `env` is the only place the
- * token goes (D-F): never argv, never the worker's environment.
+ * token goes (D-F): never argv, never the worker's environment. A worker's
+ * own bus session and key (D-H) go there too, and nowhere else.
  */
 export function agentBusMcpServer(
   platform: WorkerPlatform,
   token: string,
   bridgeEntry: string,
   port: number,
+  worker?: { session: string; key: string },
 ): AcpMcpServer {
   return {
     name: AGENT_BUS_MCP_NAME,
@@ -62,6 +70,12 @@ export function agentBusMcpServer(
     env: [
       { name: tokenNameFor(platform), value: token },
       { name: PORT_NAME, value: String(port) },
+      ...(worker === undefined
+        ? []
+        : [
+            { name: WORKER_SESSION_NAME, value: worker.session },
+            { name: WORKER_KEY_NAME, value: worker.key },
+          ]),
     ],
   };
 }
@@ -99,10 +113,15 @@ function isStdioServer(item: unknown): item is AcpMcpServer {
  * Throws unless `servers` keeps every broker secret off the worker (D-F): at
  * most one item is named `agent-bus`; its `env` holds exactly this platform's
  * `AGENT_BUS_TOKEN_<PLATFORM>`, whose value is `ownToken`, and
- * `AGENT_BUS_PORT`, an integer from 1 to 65535, and it runs `MCP_BRIDGE_ENTRY`
- * for this platform under this Node; `ownToken` appears nowhere
- * else; every other secret appears nowhere at all. Anything it can't read
- * fails too. Messages name the item and field by index, never a value.
+ * `AGENT_BUS_PORT`, an integer from 1 to 65535, plus the worker's
+ * `AGENT_BUS_WORKER_SESSION` (a session ID on this platform) and
+ * `AGENT_BUS_WORKER_KEY` (a session key, listed in `secrets`), so the bridge
+ * runs in worker mode and never forwards `register` under the platform token
+ * (D-H); and it runs `MCP_BRIDGE_ENTRY` for this platform under this Node.
+ * `ownToken` and the worker key appear nowhere else, and no other item uses
+ * the worker names; every other secret appears nowhere at all. Anything it
+ * can't read fails too. Messages name the item and field by index, never a
+ * value.
  */
 export function assertMcpServersClean(
   servers: readonly AcpMcpServer[],
@@ -114,14 +133,28 @@ export function assertMcpServersClean(
     throw new Error('mcpServers check needs the worker own token');
   }
   if (!Array.isArray(servers)) throw new Error('mcpServers is not a list');
-  const others = secrets.filter((secret) => secret.length > 0 && secret !== ownToken);
   const tokenName = tokenNameFor(platform);
+  // The worker key is a secret whether or not the caller listed it: found
+  // first, so an item before the agent-bus one can't carry it unseen.
+  const workerKey = servers
+    .filter(
+      (item: unknown): item is AcpMcpServer =>
+        isStdioServer(item) && item.name === AGENT_BUS_MCP_NAME,
+    )
+    .flatMap((item) => item.env.filter((entry) => entry.name === WORKER_KEY_NAME))
+    .map((entry) => entry.value)
+    .find((value) => value.length > 0);
+  const others = [...secrets, ...(workerKey === undefined ? [] : [workerKey])].filter(
+    (secret) => secret.length > 0 && secret !== ownToken,
+  );
 
-  const check = (where: string, value: string, ownAllowed = false): void => {
-    if (others.some((secret) => value.includes(secret))) {
+  /** `allowed`: the one secret this field may hold (the own token or the worker key). */
+  const check = (where: string, value: string, allowed?: 'own' | 'key'): void => {
+    const mayHold = allowed === 'key' ? workerKey : undefined;
+    if (others.some((secret) => secret !== mayHold && value.includes(secret))) {
       throw new Error(`${where} holds a broker secret`);
     }
-    if (!ownAllowed && value.includes(ownToken)) {
+    if (allowed !== 'own' && value.includes(ownToken)) {
       throw new Error(`${where} holds the worker own token`);
     }
   };
@@ -138,10 +171,15 @@ export function assertMcpServersClean(
     item.args.forEach((arg, j) => check(`${at}.args[${j}]`, arg));
     item.env.forEach((entry, j) => {
       const ownEntry = isBus && entry.name === tokenName;
+      const keyEntry = isBus && entry.name === WORKER_KEY_NAME;
       check(`${at}.env[${j}].name`, entry.name);
-      check(`${at}.env[${j}].value`, entry.value, ownEntry);
+      check(`${at}.env[${j}].value`, entry.value, ownEntry ? 'own' : keyEntry ? 'key' : undefined);
       if (!ownEntry && /^agent_bus_token_/i.test(entry.name)) {
         throw new Error(`${at}.env[${j}].name is a bus token name`);
+      }
+      const workerName = WORKER_NAMES.some((n) => n.toLowerCase() === entry.name.toLowerCase());
+      if (workerName && !(isBus && WORKER_NAMES.includes(entry.name))) {
+        throw new Error(`${at}.env[${j}].name is a worker identity name`);
       }
     });
 
@@ -155,8 +193,9 @@ export function assertMcpServersClean(
       throw new Error(`${at}.args must be the bridge and ${platform}`);
     }
     const names = item.env.map((entry) => entry.name);
-    if (names.length !== 2 || !names.includes(tokenName) || !names.includes(PORT_NAME)) {
-      throw new Error(`${at}.env must hold exactly ${tokenName} and ${PORT_NAME}`);
+    const required = [tokenName, PORT_NAME, ...WORKER_NAMES];
+    if (names.length !== required.length || !required.every((name) => names.includes(name))) {
+      throw new Error(`${at}.env must hold exactly ${required.join(', ')}`);
     }
     if (item.env.find((entry) => entry.name === tokenName)?.value !== ownToken) {
       throw new Error(`${at}.env ${tokenName} is not the worker own token`);
@@ -165,7 +204,18 @@ export function assertMcpServersClean(
     if (!/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65_535) {
       throw new Error(`${at}.env ${PORT_NAME} is not an integer from 1 to 65535`);
     }
+    const session = item.env.find((entry) => entry.name === WORKER_SESSION_NAME)?.value ?? '';
+    if (parseSessionId(session)?.platform !== platform) {
+      throw new Error(`${at}.env ${WORKER_SESSION_NAME} is not a ${platform} session ID`);
+    }
+    if (workerKey === undefined || !SESSION_KEY_PATTERN.test(workerKey)) {
+      throw new Error(`${at}.env ${WORKER_KEY_NAME} is not a session key`);
+    }
   });
+  // Listed, so the start's other checks (env, brief) refuse it as well.
+  if (workerKey !== undefined && busItems > 0 && !secrets.includes(workerKey)) {
+    throw new Error(`${WORKER_KEY_NAME} is not among the secrets`);
+  }
 }
 
 /**

@@ -65,6 +65,11 @@ const SDK = join(
 );
 /** A canary: never a real token, and refused anywhere but its own place. */
 const OWN_TOKEN = `live-own-token-${process.pid}-${Date.now()}`;
+/** A canary worker identity (#177 D-H): a well-formed key no broker ever minted. */
+const WORKER = {
+  session: 'claude/example/c0ffee',
+  key: `abk_${`liveWorkerCanary${process.pid}`.padEnd(43, '0')}`,
+};
 
 const temps: string[] = [];
 const adapters: CliWorkerAdapter[] = [];
@@ -411,7 +416,7 @@ const CANARY = {
   AGENT_BUS_TOKEN_CODEX: `live-codex-canary-${process.pid}`,
   AGENT_BUS_GITHUB_TOKEN: `live-github-canary-${process.pid}`,
 } as const;
-const CANARIES = Object.values(CANARY);
+const CANARIES = [...Object.values(CANARY), WORKER.key];
 const sha256 = (value: string): string => createHash('sha256').update(value).digest('hex');
 
 /** A `probe-mcp` item for `mcpServers`, with no `env`: it inherits `claude.exe`'s. */
@@ -620,7 +625,7 @@ describe('the secret route (D-F), isolated CLAUDE_CONFIG_DIR', () => {
         ...startOptions(run.project, false),
         mcpServers: [
           probeServer(run.probe),
-          agentBusMcpServer('claude', OWN_TOKEN, MCP_BRIDGE_ENTRY, broker.port),
+          agentBusMcpServer('claude', OWN_TOKEN, MCP_BRIDGE_ENTRY, broker.port, WORKER),
         ],
         secrets: CANARIES,
       });
