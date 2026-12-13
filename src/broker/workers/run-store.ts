@@ -181,7 +181,10 @@ export class WorkerRunStore {
    * Moves a run from `from` to `to` if it's still in `from` (compare and
    * swap); undefined when it isn't (or there's no such run). Throws
    * WorkerRunMoveError for a move WORKER_RUN_MOVES doesn't list. A final
-   * state stamps `ended_at`. Audited as `worker.<to>`.
+   * state stamps `ended_at`. A move to `hibernated` needs
+   * `hibernateExpiresAt`, or the run would never expire. `lastError` is
+   * stored with the run's CLI session ID redacted (D-S). Audited as
+   * `worker.<to>`.
    */
   move(
     id: string,
@@ -190,6 +193,9 @@ export class WorkerRunStore {
     patch: WorkerRunPatch = {},
   ): WorkerRunRecord | undefined {
     if (!WORKER_RUN_MOVES[from].includes(to)) throw new WorkerRunMoveError(from, to);
+    if (to === 'hibernated' && !patch.hibernateExpiresAt) {
+      throw new Error('A move to hibernated needs hibernateExpiresAt');
+    }
     return this.store.transaction(() => {
       const sets = ['state = ?'];
       const values: (string | number | null)[] = [to];
@@ -202,7 +208,7 @@ export class WorkerRunStore {
       set('hibernate_expires_at', iso(patch.hibernateExpiresAt));
       set('resume_trigger', patch.resumeTrigger);
       set('resume_attempts', patch.resumeAttempts);
-      set('last_error', patch.lastError);
+      set('last_error', this.redacted(id, patch.lastError));
       set('usage_json', patch.usageJson);
       if (FINAL_STATES.has(to)) set('ended_at', this.timestamp());
       const changed = this.store.db
@@ -215,9 +221,16 @@ export class WorkerRunStore {
     });
   }
 
-  /** Records the CLI's session ID for resume. Not audited: its value is private (T14). */
-  setCliSessionId(id: string, value: string): void {
-    this.store.db.prepare('UPDATE worker_runs SET cli_session_id = ? WHERE id = ?').run(value, id);
+  /**
+   * Records the CLI's session ID for resume; false for an unknown or ended
+   * run. Not audited: its value is private (T14).
+   */
+  setCliSessionId(id: string, value: string): boolean {
+    return (
+      this.store.db
+        .prepare('UPDATE worker_runs SET cli_session_id = ? WHERE id = ? AND ended_at IS NULL')
+        .run(value, id).changes > 0
+    );
   }
 
   /** The only reader of `cli_session_id` (D-S): the supervisor and `scripts/resume-worker.ts`. */
@@ -226,6 +239,12 @@ export class WorkerRunStore {
       .prepare('SELECT cli_session_id FROM worker_runs WHERE id = ?')
       .get(id) as { cli_session_id: string | null } | undefined;
     return row?.cli_session_id ?? undefined;
+  }
+
+  /** `text` with the run's CLI session ID replaced, so no error carries it (D-S). */
+  private redacted(id: string, text: string | null | undefined): string | null | undefined {
+    const secret = text ? this.cliSessionId(id) : undefined;
+    return secret ? text?.replaceAll(secret, '[cli session]') : text;
   }
 
   private select(where: string, ...values: string[]): WorkerRunRecord[] {

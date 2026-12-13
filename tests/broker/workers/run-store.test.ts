@@ -73,11 +73,18 @@ function newRun(sessionId = WORKER, repoRoot = REPO): WorkerRunRecord {
   });
 }
 
+const EXPIRES = new Date('2026-12-13T20:00:00Z');
+
+/** A move's patch: a move to hibernated must carry its expiry. */
+function patchFor(to: WorkerRunState): { hibernateExpiresAt?: Date } {
+  return to === 'hibernated' ? { hibernateExpiresAt: EXPIRES } : {};
+}
+
 /** A new run walked to `state` through allowed moves. */
 function runIn(state: WorkerRunState, sessionId = WORKER, repoRoot = REPO): WorkerRunRecord {
   let run = newRun(sessionId, repoRoot);
   for (const to of PATH[state]) {
-    run = runs.move(run.id, run.state, to) ?? expect.fail(`${run.state} → ${to}`);
+    run = runs.move(run.id, run.state, to, patchFor(to)) ?? expect.fail(`${run.state} → ${to}`);
   }
   return run;
 }
@@ -144,7 +151,7 @@ describe('WorkerRunStore', () => {
   it.each(pairs.filter((pair) => pair.allowed))('moves $from → $to', ({ from, to }) => {
     const run = runIn(from);
     const before = workerEvents().length;
-    const moved = runs.move(run.id, from, to, { reason: 'test' });
+    const moved = runs.move(run.id, from, to, { ...patchFor(to), reason: 'test' });
     expect(moved?.state).toBe(to);
     expect(moved?.endedAt).toBe(FINAL.includes(to) ? now.toISOString() : null);
     expect(workerEvents().slice(before)).toEqual([
@@ -253,11 +260,14 @@ describe('WorkerRunStore', () => {
   it('no WorkerRunRecord and no event carries cli_session_id', () => {
     const canary = 'cli-session-canary-5f1e';
     const run = runIn('running');
-    runs.setCliSessionId(run.id, canary);
+    expect(runs.setCliSessionId(run.id, canary)).toBe(true);
     expect(runs.cliSessionId(run.id)).toBe(canary);
     expect(runs.cliSessionId('w-00000000')).toBeUndefined();
     runs.move(run.id, 'running', 'hibernating', { resumeTrigger: 'human_reply' });
-    runs.move(run.id, 'hibernating', 'completed');
+    const failed = runs.move(run.id, 'hibernating', 'failed', {
+      lastError: `session/load ${canary} failed`,
+    });
+    expect(failed?.lastError).toBe('session/load [cli session] failed');
     const records = [
       runs.get(run.id),
       ...runs.forTask(taskId),
@@ -271,5 +281,20 @@ describe('WorkerRunStore', () => {
     }
     const events = store.db.prepare('SELECT * FROM events').all();
     expect(JSON.stringify(events)).not.toContain(canary);
+  });
+
+  it('setCliSessionId is false for an unknown or ended run', () => {
+    expect(runs.setCliSessionId('w-00000000', 'cli-x')).toBe(false);
+    const run = runIn('canceled');
+    expect(runs.setCliSessionId(run.id, 'cli-x')).toBe(false);
+    expect(runs.cliSessionId(run.id)).toBeUndefined();
+  });
+
+  it('a move to hibernated without hibernateExpiresAt throws and writes nothing', () => {
+    const run = runIn('hibernating');
+    const before = workerEvents().length;
+    expect(() => runs.move(run.id, 'hibernating', 'hibernated')).toThrow(/hibernateExpiresAt/);
+    expect(runs.get(run.id)).toEqual(run);
+    expect(workerEvents()).toHaveLength(before);
   });
 });
