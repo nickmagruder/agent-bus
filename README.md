@@ -612,6 +612,16 @@ are made.
 
 ## Changelog
 
+### 0.29.31 (2026-12-12)
+
+- **The worker run store** (part of
+  [#177](https://github.com/nickmagruder/agent-bus/issues/177)).
+  `WorkerRunStore` records worker runs in the v15 `worker_runs` table:
+  eight states, the moves allowed between them, and compare-and-swap moves
+  audited as `worker.<state>` events. A final state stamps `ended_at`. The
+  CLI session ID stays private: no record or event carries it, and only
+  `cliSessionId` reads it. Nothing calls the store yet.
+
 ### 0.29.30 (2026-12-12)
 
 - **Migration v15 and task mode, model and effort** (part of
