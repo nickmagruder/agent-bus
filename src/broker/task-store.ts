@@ -14,6 +14,13 @@ import type { Store } from './store.ts';
 
 export type TaskApproval = 'pending' | 'approved' | 'canceled' | 'expired';
 
+/**
+ * What the creator says a task needs (#177, v15). Advisory: a spawned
+ * worker always runs read-only in Wave 2, whatever this says (P5-7).
+ */
+export const TASK_MODES = ['read_only', 'workspace_edit'] as const;
+export type TaskMode = (typeof TASK_MODES)[number];
+
 /** A task's result: one A2A artifact with a text part and a URL part per link (grilling Q19). */
 export interface TaskResult {
   text: string;
@@ -72,6 +79,11 @@ export interface TaskRecord {
   flagKind: TaskFlag | null;
   /** When it last became open to claim: approved, or given back (the waiting clock, Q23). */
   openSince: string | null;
+  /** The creator's advisory mode (#177); `read_only` unless it asked otherwise. */
+  mode: TaskMode;
+  /** The model and effort a spawned worker should set (#177), each matching `MODEL_NAME`. */
+  model?: string;
+  effort?: string;
 }
 
 /** Stuck: its holder silent too long (Q8). Waiting: approved and unclaimed too long (Q23). */
@@ -87,6 +99,10 @@ export interface NewTask {
   /** The task the creator holds, set by the broker (Q4), never by the agent. */
   parentId?: string | null;
   approvalExpiresAt: Date;
+  /** Checked by create_task (#177); `read_only` when left out. */
+  mode?: TaskMode;
+  model?: string;
+  effort?: string;
 }
 
 /** Who made a change: a session ID, me, or the broker (expiry, stuck flags). */
@@ -184,8 +200,9 @@ export class TaskStore {
         .prepare(
           `INSERT INTO tasks
              (id, context_id, parent_id, hops, created_by, title, brief, target_session,
-              target_platform, target_project, approval_expires_at, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              target_platform, target_project, approval_expires_at, created_at, updated_at,
+              mode, model, effort)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -201,6 +218,9 @@ export class TaskStore {
           task.approvalExpiresAt.toISOString(),
           at,
           at,
+          task.mode ?? 'read_only',
+          task.model ?? null,
+          task.effort ?? null,
         );
       this.store.appendEvent({
         kind: 'task.created',
@@ -779,6 +799,8 @@ function text(value: unknown): string | null {
 
 function toTask(row: Row): TaskRecord {
   const result = text(row.result);
+  const model = text(row.model);
+  const effort = text(row.effort);
   return {
     id: String(row.id),
     contextId: String(row.context_id),
@@ -817,6 +839,9 @@ function toTask(row: Row): TaskRecord {
       row.flag_post_id === null || row.flag_post_id === undefined ? null : Number(row.flag_post_id),
     flagKind: (text(row.flag_kind) as TaskFlag | null) ?? null,
     openSince: text(row.open_since),
+    mode: row.mode as TaskMode,
+    ...(model !== null && { model }),
+    ...(effort !== null && { effort }),
   };
 }
 

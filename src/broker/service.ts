@@ -135,6 +135,8 @@ export type BusErrorCode =
   | 'task_taken'
   | 'bad_state'
   | 'bad_result'
+  // A task's mode, model or effort (#177)
+  | 'bad_option'
   // Repo leases (#31)
   | 'not_leased';
 

@@ -612,6 +612,19 @@ are made.
 
 ## Changelog
 
+### 0.29.30 (2026-12-12)
+
+- **Migration v15 and task mode, model and effort** (part of
+  [#177](https://github.com/nickmagruder/agent-bus/issues/177)).
+  `create_task` and `create_tasks` take optional `mode` (`read_only`, the
+  default, or `workspace_edit`; advisory, since a spawned worker always
+  runs read-only), `model` and `effort`. A `model` or `effort` that isn't
+  1 to 40 lower-case letters, digits, dots or hyphens is refused as
+  `bad_option` and audited. Migration v15 adds those task columns and the
+  `worker_runs` table (with `repo_root`, a CHECK that a run has an
+  `ended_at` exactly when it's final, and three indexes); nothing writes
+  to it yet.
+
 ### 0.29.29 (2026-12-12)
 
 - **Worker repo allowlist** (part of
