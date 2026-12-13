@@ -342,7 +342,10 @@ export async function runMcpBridge(options: McpBridgeOptions): Promise<number> {
     if ('id' in message && !('method' in message) && message.id !== undefined) {
       pending.delete(message.id);
     }
-    sendDownstream(message);
+    // A worker never needs a key: none reaches the model, even if a reply echoes one.
+    sendDownstream(
+      worker ? (JSON.parse(redactSessionKeys(JSON.stringify(message))) as JSONRPCMessage) : message,
+    );
   };
 
   upstream.onerror = (error) => {

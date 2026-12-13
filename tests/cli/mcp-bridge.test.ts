@@ -558,6 +558,38 @@ describe('runMcpBridge worker mode', () => {
     expect(await run).toBe(0);
   });
 
+  it('blanks every session key in broker replies to the model', async () => {
+    const s = createStreams();
+    const echoing: typeof fetch = (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as { id: number; params: unknown };
+      const reply = { jsonrpc: '2.0', id: body.id, result: { echo: body.params, also: MODEL_KEY } };
+      return Promise.resolve(
+        new Response(JSON.stringify(reply), { headers: { 'content-type': 'application/json' } }),
+      );
+    };
+    const run = workerBridge(s, echoing);
+    s.stdin.write(call(5, 'check_inbox'));
+    await vi.waitFor(() => expect(s.messages().some((m) => m.id === 5)).toBe(true));
+    expect(s.out()).toContain('abk_[hidden]');
+    expect(s.out()).not.toContain(WORKER.AGENT_BUS_WORKER_KEY);
+    expect(s.out()).not.toContain(MODEL_KEY);
+    s.stdin.end();
+    expect(await run).toBe(0);
+  });
+
+  it('forwards nothing from a batch, so a batched register never reaches the broker', async () => {
+    const s = createStreams();
+    const broker = recordingBroker();
+    const run = workerBridge(s, broker.fetch);
+    // The SDK refuses batches; this pins that, so an upgrade can't reopen it.
+    s.stdin.write(JSON.stringify([JSON.parse(call(11, 'register', { purpose: 'x' }))]) + '\n');
+    s.stdin.write(call(12, 'list_tasks'));
+    await vi.waitFor(() => expect(s.messages().some((m) => m.id === 12)).toBe(true));
+    expect(broker.bodies.map((b) => (b.params as { name?: string }).name)).toEqual(['list_tasks']);
+    s.stdin.end();
+    expect(await run).toBe(0);
+  });
+
   it.each([
     ['only the session', { AGENT_BUS_WORKER_SESSION: WORKER.AGENT_BUS_WORKER_SESSION }],
     ['only the key', { AGENT_BUS_WORKER_KEY: WORKER.AGENT_BUS_WORKER_KEY }],
