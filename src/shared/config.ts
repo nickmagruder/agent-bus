@@ -2,6 +2,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import { type Platform } from './platform.ts';
+import { isAbsoluteRepoPath } from './repo-root.ts';
 import { NO_PROJECT, PROJECT_PATTERN } from './session-id.ts';
 
 export const DEFAULT_PORT = 47823;
@@ -59,6 +60,34 @@ const leaseRepoList = z
       '(lowercase letters, digits and hyphens, e.g. code-notes)',
   );
 
+/** At most this many `AGENT_BUS_WORKER_REPOS` entries (#177). */
+export const MAX_WORKER_REPOS = 20;
+
+/**
+ * `AGENT_BUS_WORKER_REPOS` (#177, D-I): comma-separated absolute folder paths
+ * read-only workers may run in. Unset or blank: none. The broker resolves
+ * and checks them at start (`resolveWorkerRepos`); here they only have to be
+ * absolute, non-empty and few.
+ */
+const workerRepoList = z
+  .string()
+  .optional()
+  .transform((value) =>
+    value === undefined || value.trim() === '' ? [] : value.split(',').map((p) => p.trim()),
+  )
+  .refine(
+    (paths) => paths.every((p) => p.length > 0),
+    'AGENT_BUS_WORKER_REPOS has an empty entry (check for doubled or trailing commas)',
+  )
+  .refine(
+    (paths) => paths.every((p) => p.length === 0 || isAbsoluteRepoPath(p)),
+    'AGENT_BUS_WORKER_REPOS must be comma-separated absolute folder paths (e.g. C:\\repos\\example)',
+  )
+  .refine(
+    (paths) => paths.length <= MAX_WORKER_REPOS,
+    `AGENT_BUS_WORKER_REPOS lists at most ${String(MAX_WORKER_REPOS)} repos`,
+  );
+
 /** Platforms whose permission prompts can be answered from Slack (Phase 4, A4). */
 const REMOTE_APPROVAL_PLATFORMS = ['claude', 'codex'] as const satisfies readonly Platform[];
 
@@ -111,6 +140,7 @@ const envSchema = z
     AGENT_BUS_GITHUB_TOKEN: z.string().min(1).optional(),
     AGENT_BUS_LEASE_REPOS: leaseRepoList,
     AGENT_BUS_REMOTE_APPROVALS: remoteApprovalList,
+    AGENT_BUS_WORKER_REPOS: workerRepoList,
     // Printable ASCII only: fetch rejects a header with anything else, and
     // its error could quote the value into the log.
     AGENT_BUS_COPILOT_BILLING_TOKEN: z
@@ -162,6 +192,11 @@ export interface BrokerConfig {
   /** Platforms whose permission prompts can be answered from Slack (Phase 4); empty: none. */
   remoteApprovals?: readonly Platform[];
   /**
+   * Folders read-only workers may run in (#177), as given: absolute, trimmed,
+   * not yet resolved. Empty: no worker can start.
+   */
+  workerRepos?: readonly string[];
+  /**
    * Copilot's quota from GitHub's billing API (#121): a token with the "Plan"
    * permission and the plan's monthly AI credits. No token: Copilot's quota
    * shows as unknown.
@@ -211,6 +246,7 @@ export function loadBrokerConfig(env: NodeJS.ProcessEnv = process.env): BrokerCo
     holdSeconds: e.AGENT_BUS_HOLD_SECONDS,
     leaseRepos: e.AGENT_BUS_LEASE_REPOS,
     remoteApprovals: e.AGENT_BUS_REMOTE_APPROVALS,
+    workerRepos: e.AGENT_BUS_WORKER_REPOS,
     copilotBilling: e.AGENT_BUS_COPILOT_BILLING_TOKEN
       ? { token: e.AGENT_BUS_COPILOT_BILLING_TOKEN, credits: e.AGENT_BUS_COPILOT_CREDITS }
       : undefined,

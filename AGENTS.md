@@ -54,6 +54,7 @@ into tracked files.
   it); Wave 3 ACP workers classify permission
   requests with the Phase 4 tiers (auto-denying `deny_only`, never `--yolo` /
   `--dangerously-skip-permissions`).
+- Read-only workers (#177) run only in a folder listed in `AGENT_BUS_WORKER_REPOS`, one repo per project; the broker won't start with a missing, too-wide or duplicate entry, and never takes worker repos from `AGENT_BUS_LEASE_REPOS`.
 - Hook payloads hold prompts and tool input: send only the fields in
   `src/shared/hook-protocol.ts`, never the whole payload.
 - **Git, PRs and AI review:** clankers `standards/git.md`. agent-bus facts:
@@ -123,6 +124,7 @@ into tracked files.
 - `src/broker/approvals.ts`: Phase 4 approvals: open one beside a held permission prompt, close it once, wait for the answer in rounds; its Slack DM with Approve and Deny, edited when it closes
 - `src/broker/held-calls.ts`: held `ask_human`/`wait_for_reply` calls, so a cancel (or broker stop) can end them
 - `src/broker/heartbeat.ts`: progress notifications for long tool calls
+- `src/shared/repo-root.ts`: `isTooWideRoot` (a filesystem root, the home folder or above it; used by the approval tiers and the worker repo allowlist), `isAbsoluteRepoPath` and `WINDOWS_DRIVE`
 - `src/shared/guard.ts`: Host/Origin/per-platform bearer checks
 - `src/shared/session-key.ts`: per-session secret keys (mint, hash, constant-time match; #65)
 - `src/broker/task-store.ts`: Phase 3 tasks and task messages (compare-and-swap moves, audited; #57)
@@ -130,6 +132,7 @@ into tracked files.
 - `src/broker/workers/jsonrpc.ts`: JSON-RPC 2.0 over a worker's stdio (#175): `RPC_LIMITS` caps, `RpcFatalError` and `RpcLineReader`, which splits raw bytes on `\n` and fails closed on a malformed, over-long or over-budget line, and `RpcConnection`, which matches responses to requests (schema-checked results, timeouts, `RpcError` with a capped message and no `data`), answers the worker's requests and ends the run on any protocol break or a closed pipe
 - `src/broker/workers/spawn.ts`: how a worker starts (#175): `helperInvocation` (the Job Object helper `job-spawn.ps1` by full PowerShell path, the command as one base64 JSON argument holding env names only), `taskkillInvocation`, `HELPER_EXIT`, `TEARDOWN`, and `spawnInJob`, which refuses a secret in argv, cwd or env before encoding; nothing calls it until Task 5
 - `src/broker/workers/types.ts`: worker adapter types (#175): `WORKER_LIMITS`, `AGENT_BUS_MCP_NAME`, `AcpMcpServer`, `WorkerBrief`, `WorkerFailure`, `WorkerProfile` `WorkerStartOptions`, `WorkerUpdate`, `WorkerTurnResult` and `CliWorkerAdapter`
+- `src/broker/workers/repos.ts`: the worker repo allowlist (#177, D-I): `resolveWorkerRepos` realpaths each `AGENT_BUS_WORKER_REPOS` entry at broker start and refuses (`WorkerReposError`, exit 78) a missing path, a file, a too-wide root or a repeated project slug; `WorkerRepos.forProject` maps a task's project to its repo by exact slug only
 - `src/broker/workers/profiles.ts`: `unverifiedProfile` and the frozen `PROFILES`: Claude's is `claudeProfile` (verified since Task 6b); `antigravity` and `copilot` stay unverified
 - `src/broker/workers/claude-profile.ts`: Claude's #174 lockdowns (#175, Task 6): the deep-frozen `CLAUDE_SESSION_META`, `enforceDefaultMode` (forces the mode option to `default`, fails closed unless confirmed or if `bypassPermissions` is offered), `ACP_MODE_UPDATE_KINDS` and `claudeProfile`, whose `onSessionUpdate` flags any mode update off `default` (the adapter also feeds it the model and effort answers)
 - `src/broker/workers/acp-adapter.ts`: `agentBusMcpServer`, `assertMcpServersClean` (the worker's own token only in the `agent-bus` item's env, no other secret anywhere, D-F) and `frameBrief` (a brief as untrusted data); `AcpWorkerAdapter`, whose `start` runs every gate before spawning, then opens or resumes the session read-only, `prompt` runs a turn (permission requests answered `reject_once` or `cancelled`, every other request refused, idle and wall-clock limits), `cancel` and `close` stop it with a 5 s grace before the tree is killed, and `createWorkerAdapter`, the only production path, which refuses unverified platforms

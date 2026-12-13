@@ -7,7 +7,6 @@ import {
   classifyApproval,
   isRepoEdit,
   isSafeCommand,
-  isTooWideRoot,
   SHOWN_CHARS,
 } from '../../src/broker/approval-tier.ts';
 import type { HookInput } from '../../src/broker/service.ts';
@@ -436,34 +435,6 @@ describe('isRepoEdit', () => {
   });
 });
 
-describe('isTooWideRoot', () => {
-  it.each([
-    ['C:\\', 'C:\\Users\\me'],
-    ['C:/', 'C:\\Users\\me'],
-    ['C:\\Users', 'C:\\Users\\me'],
-    ['c:\\users\\ME', 'C:\\Users\\me'],
-    ['C:\\Users\\me', 'C:\\Users\\me'],
-    ['/', '/home/me'],
-    ['/', 'C:\\Users\\me'],
-    ['C:\\', '/home/me'],
-    ['/home', '/home/me'],
-    ['/home/me', '/home/me'],
-    ['/home/me/', '/home/me'],
-  ])('refuses %s with home %s', (root, home) => {
-    expect(isTooWideRoot(root, home)).toBe(true);
-  });
-
-  it.each([
-    ['C:\\Users\\me\\repo', 'C:\\Users\\me'],
-    ['D:\\code\\repo', 'C:\\Users\\me'],
-    ['/home/me/repo', '/home/me'],
-    ['/srv/repo', '/home/me'],
-    ['/home/meX', '/home/me'],
-  ])('allows %s with home %s', (root, home) => {
-    expect(isTooWideRoot(root, home)).toBe(false);
-  });
-});
-
 describe('classifyApproval', () => {
   const permission = (fields: Partial<HookInput>): HookInput => ({
     event: 'PermissionRequest',
@@ -596,6 +567,25 @@ describe('classifyApproval', () => {
         toolName: 'Write',
         toolSummary: path.join(home, 'notes.txt'),
         repoRoot: home,
+      }),
+    ).toBe('deny_only');
+  });
+
+  it('refuses an edit when the repo root is a filesystem root or above home', () => {
+    const above = path.dirname(homedir());
+    const root = path.parse(above).root;
+    expect(
+      classify('claude', {
+        toolName: 'Write',
+        toolSummary: path.join(root, 'a.ts'),
+        repoRoot: root,
+      }),
+    ).toBe('deny_only');
+    expect(
+      classify('claude', {
+        toolName: 'Edit',
+        toolSummary: path.join(above, 'a.ts'),
+        repoRoot: above,
       }),
     ).toBe('deny_only');
   });
