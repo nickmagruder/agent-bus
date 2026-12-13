@@ -1,6 +1,8 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { BUDGET, Budget } from '../../src/broker/budget.ts';
+import { parseRateLimits } from '../../src/broker/codex-limits.ts';
 import { startHttpServer, type RunningHttpServer } from '../../src/broker/http.ts';
 import { Inbox } from '../../src/broker/inbox.ts';
 import { silentLogger } from '../../src/broker/log.ts';
@@ -283,6 +285,35 @@ describe('over MCP', () => {
     expect(refused.isError).toBe(true);
     expect(textOf(refused)).toContain('session key');
     await client.close();
+  });
+
+  it('marks a stored Codex window stale in both card formats', async () => {
+    const budget = new Budget(store, () => now);
+    service.useBudget(budget);
+    const observedAt = now.toISOString();
+    budget.record(
+      'codex',
+      'codex-app-server',
+      parseRateLimits({
+        rateLimitsByLimitId: {
+          codex: { secondary: { usedPercent: 100, windowDurationMins: 10_080 } },
+        },
+      }),
+    );
+    advance(BUDGET.staleMs['codex-app-server'] + 1);
+    registered('codex');
+    const client = await connect('claude');
+    try {
+      const reg = await client.callTool({ name: 'register', arguments: { purpose: 'Comparing' } });
+      const { session, key } = reg.structuredContent as { session: string; key: string };
+      const result = await client.callTool({ name: 'list_agents', arguments: { session, key } });
+      expect(result.structuredContent).toMatchObject({
+        agents: [{ headroom: { window: 'weekly', percentLeft: 0, observedAt, stale: true } }],
+      });
+      expect(textOf(result)).toContain(`0% left in its weekly window (stale: read ${observedAt})`);
+    } finally {
+      await client.close();
+    }
   });
 
   it('keeps a multi-line branch, from register or a hook, to one quoted string', async () => {
