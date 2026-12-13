@@ -7,12 +7,14 @@ import { silentLogger } from '../../src/broker/log.ts';
 import { Notifier, Questions } from '../../src/broker/questions.ts';
 import { BusError, BusService } from '../../src/broker/service.ts';
 import { Store } from '../../src/broker/store.ts';
-import { ACTOR, TaskStore, type TaskRecord } from '../../src/broker/task-store.ts';
+import { ACTOR, TASK_MODES, TaskStore, type TaskRecord } from '../../src/broker/task-store.ts';
 import {
   canSee,
   holdsSecret,
+  MODEL_NAME,
   TASK_LIMITS,
   TaskService,
+  type CreateTaskInput,
   type TaskTarget,
 } from '../../src/broker/tasks.ts';
 import type { Platform } from '../../src/shared/platform.ts';
@@ -186,6 +188,120 @@ describe('create_task', () => {
     const claude = agent('claude');
     expectBusError(() => create(claude, { session: 'codex/none/0000' }), 'unknown_target');
     expectBusError(() => create(claude, { platform: 'codex', project: '???' }), 'invalid_target');
+  });
+
+  describe('mode, model and effort (#177)', () => {
+    function createWith(
+      from: Agent,
+      options: Partial<Pick<CreateTaskInput, 'mode' | 'model' | 'effort'>>,
+    ) {
+      return tasks.createTask({
+        platform: from.platform,
+        session: from.id,
+        key: from.key,
+        title: 'Read the code',
+        brief: 'Summarize src/broker on main.',
+        to: { platform: 'claude', project: 'clankers' },
+        ...options,
+      });
+    }
+
+    it('create_task accepts mode, model and effort', () => {
+      const codex = agent('codex');
+      const task = createWith(codex, { mode: 'workspace_edit', model: 'opus', effort: 'high' });
+      expect(task).toMatchObject({ mode: 'workspace_edit', model: 'opus', effort: 'high' });
+      expect(records.getTask(task.id)).toMatchObject({
+        mode: 'workspace_edit',
+        model: 'opus',
+        effort: 'high',
+      });
+      const full = createWith(codex, { model: 'claude-opus-5-5', effort: 'x.1' });
+      expect(full).toMatchObject({ mode: 'read_only', model: 'claude-opus-5-5', effort: 'x.1' });
+    });
+
+    it('defaults to read_only with no model or effort', () => {
+      const task = createWith(agent('codex'), {});
+      expect(task.mode).toBe('read_only');
+      expect(task).not.toHaveProperty('model');
+      expect(task).not.toHaveProperty('effort');
+    });
+
+    it.each([
+      ['model', 'opus; rm'],
+      ['model', 'a'.repeat(41)],
+      ['model', 'Opus'],
+      ['model', ''],
+      ['model', '-opus'],
+      ['effort', 'opus; rm'],
+      ['effort', 'b'.repeat(41)],
+      ['effort', 'HIGH'],
+      ['effort', ''],
+      ['effort', '.high'],
+    ])('create_task refuses a %s of %j, outside MODEL_NAME', (field, value) => {
+      const codex = agent('codex');
+      const error = expectBusError(() => createWith(codex, { [field]: value }), 'bad_option');
+      expect(error.message).toContain(field);
+      expect(error.message).not.toContain(value || '\u0000');
+      expect(taskCount()).toBe(0);
+      expect(denials()).toEqual([{ action: 'create_task', reason: 'bad_option' }]);
+    });
+
+    it('accepts a model or effort of exactly 40 characters', () => {
+      const name = `a${'b'.repeat(39)}`;
+      expect(createWith(agent('codex'), { model: name, effort: name })).toMatchObject({
+        model: name,
+        effort: name,
+      });
+    });
+
+    it('create_task refuses a mode outside TASK_MODES', () => {
+      const codex = agent('codex');
+      expectBusError(
+        () => createWith(codex, { mode: 'yolo' as unknown as CreateTaskInput['mode'] }),
+        'bad_option',
+      );
+      expect(taskCount()).toBe(0);
+    });
+
+    it('create_tasks accepts them per task, and refuses the set when one is bad', () => {
+      const codex = agent('codex');
+      const call = (second: Partial<Pick<CreateTaskInput, 'mode' | 'model' | 'effort'>>) =>
+        tasks.createTasks({
+          platform: codex.platform,
+          session: codex.id,
+          key: codex.key,
+          tasks: [
+            {
+              title: 'One',
+              brief: 'Do one.',
+              to: { platform: 'claude', project: 'clankers' },
+              model: 'sonnet',
+            },
+            {
+              title: 'Two',
+              brief: 'Do two.',
+              to: { platform: 'claude', project: 'clankers' },
+              ...second,
+            },
+          ],
+        });
+      expectBusError(() => call({ effort: 'max!' }), 'bad_option');
+      expect(taskCount()).toBe(0);
+      expect(denials()).toEqual([{ action: 'create_tasks', reason: 'bad_option' }]);
+      const [one, two] = call({ mode: 'workspace_edit', effort: 'low' });
+      expect(one).toMatchObject({ mode: 'read_only', model: 'sonnet' });
+      expect(one).not.toHaveProperty('effort');
+      expect(two).toMatchObject({ mode: 'workspace_edit', effort: 'low' });
+      expect(two).not.toHaveProperty('model');
+    });
+
+    it('MODEL_NAME and TASK_MODES are what the plan sets', () => {
+      expect(TASK_MODES).toEqual(['read_only', 'workspace_edit']);
+      expect(MODEL_NAME.test('opus')).toBe(true);
+      expect(MODEL_NAME.test('0')).toBe(true);
+      expect(MODEL_NAME.test('opus\n')).toBe(false);
+      expect(MODEL_NAME.test('op_us')).toBe(false);
+    });
   });
 
   describe('sub-tasks (Q4, D5, Q18, T4)', () => {
@@ -643,6 +759,68 @@ describe('over MCP', () => {
       to_project: 'clankers',
     });
     expect(textOf(wrongKey)).toContain("isn't the current key");
+    await client.close();
+  });
+
+  it('create_task and create_tasks take mode, model and effort (#177)', async () => {
+    const client = await connect('codex');
+    const reg = await client.callTool({
+      name: 'register',
+      arguments: { purpose: 'Planning', project: 'clankers' },
+    });
+    const { session, key } = reg.structuredContent as { session: string; key: string };
+    const to = { to_platform: 'claude', to_project: 'clankers' };
+    const one = await client.callTool({
+      name: 'create_task',
+      arguments: {
+        session,
+        key,
+        title: 't',
+        brief: 'b',
+        ...to,
+        mode: 'workspace_edit',
+        model: 'opus',
+        effort: 'high',
+      },
+    });
+    expect(one.isError).toBeFalsy();
+    const { task } = one.structuredContent as { task: string };
+    expect(records.getTask(task)).toMatchObject({
+      mode: 'workspace_edit',
+      model: 'opus',
+      effort: 'high',
+    });
+
+    const many = await client.callTool({
+      name: 'create_tasks',
+      arguments: {
+        session,
+        key,
+        tasks: [
+          { title: 'One', brief: 'Do one.', ...to, model: 'haiku' },
+          { title: 'Two', brief: 'Do two.', ...to, effort: 'low' },
+        ],
+      },
+    });
+    expect(many.isError).toBeFalsy();
+    const ids = (many.structuredContent as { tasks: { task: string }[] }).tasks.map((t) => t.task);
+    expect(ids.map((id) => records.getTask(id))).toEqual([
+      expect.objectContaining({ mode: 'read_only', model: 'haiku' }),
+      expect.objectContaining({ mode: 'read_only', effort: 'low' }),
+    ]);
+
+    const badModel = await client.callTool({
+      name: 'create_task',
+      arguments: { session, key, title: 't', brief: 'b', ...to, model: 'opus; rm' },
+    });
+    expect(badModel.isError).toBe(true);
+    expect(textOf(badModel)).toContain('model');
+    const badMode = await client.callTool({
+      name: 'create_task',
+      arguments: { session, key, title: 't', brief: 'b', ...to, mode: 'yolo' },
+    });
+    expect(badMode.isError).toBe(true);
+    expect(taskCount()).toBe(3);
     await client.close();
   });
 });

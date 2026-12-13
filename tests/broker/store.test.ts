@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { MIGRATIONS, SCHEMA_VERSION, Store } from '../../src/broker/store.ts';
+import { TaskStore } from '../../src/broker/task-store.ts';
 
 const open: Store[] = [];
 function memoryStore(now?: () => Date): Store {
@@ -35,6 +36,32 @@ function oldDatabase(file: string, version: number, seed: string): void {
     // so a failing statement surfaces instead of a locked-file error.
     db.close();
   }
+}
+
+/** A session, a task and one `starting` worker run, written straight to the v15 tables. */
+function seedWorkerRun(store: Store): { session: string; task: string; run: string } {
+  const at = '2026-12-12T10:00:00.000Z';
+  store.db
+    .prepare(
+      `INSERT INTO sessions (id, platform, project, channel, created_at, last_seen_at)
+       VALUES ('claude/x/0001', 'claude', 'x', 'proj-x', ?, ?)`,
+    )
+    .run(at, at);
+  store.db
+    .prepare(
+      `INSERT INTO tasks (id, context_id, created_by, title, brief, target_platform, target_project,
+                          approval_expires_at, created_at, updated_at)
+       VALUES ('t-000001', 't-000001', 'claude/x/0001', 'T', 'B', 'claude', 'x', ?, ?, ?)`,
+    )
+    .run(at, at, at);
+  store.db
+    .prepare(
+      `INSERT INTO worker_runs (id, task_id, session_id, platform, mode, repo_root, state, started_at)
+       VALUES ('w-1', 't-000001', 'claude/x/0001', 'claude', 'read_only', 'C:\\repos\\example',
+               'starting', ?)`,
+    )
+    .run(at);
+  return { session: 'claude/x/0001', task: 't-000001', run: 'w-1' };
 }
 
 describe('Store migrations', () => {
@@ -121,7 +148,6 @@ describe('Store migrations', () => {
       );
       const store = new Store(file);
       expect(store.schemaVersion).toBe(SCHEMA_VERSION);
-      expect(SCHEMA_VERSION).toBe(14);
       expect(store.getSession('claude/x/0001')).toMatchObject({
         surface: 'desktop',
         hookVerified: true,
@@ -134,6 +160,114 @@ describe('Store migrations', () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it('v15 adds the task columns with their defaults', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'agent-bus-store-'));
+    try {
+      const file = path.join(dir, 'bus.db');
+      oldDatabase(
+        file,
+        14,
+        `INSERT INTO sessions (id, platform, project, channel, created_at, last_seen_at)
+         VALUES ('claude/x/0001', 'claude', 'x', 'proj-x', '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00.000Z');
+         INSERT INTO tasks (id, context_id, created_by, title, brief, target_platform, target_project,
+                            approval_expires_at, created_at, updated_at)
+         VALUES ('t-000001', 't-000001', 'claude/x/0001', 'T', 'B', 'codex', 'x',
+                 '2026-12-01T18:00:00.000Z', '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00.000Z')`,
+      );
+      const store = new Store(file);
+      expect(store.schemaVersion).toBe(SCHEMA_VERSION);
+      expect(SCHEMA_VERSION).toBe(15);
+      const task = new TaskStore(store).getTask('t-000001');
+      expect(task).toMatchObject({ id: 't-000001', mode: 'read_only' });
+      expect(task).not.toHaveProperty('model');
+      expect(task).not.toHaveProperty('effort');
+      expect(store.db.prepare('SELECT COUNT(*) AS n FROM worker_runs').get()).toEqual({ n: 0 });
+      store.close();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('v15 refuses a bad task mode', () => {
+    const store = memoryStore();
+    const { task } = seedWorkerRun(store);
+    expect(() =>
+      store.db.prepare("UPDATE tasks SET mode = 'yolo' WHERE id = ?").run(task),
+    ).toThrow();
+    store.db.prepare("UPDATE tasks SET mode = 'workspace_edit' WHERE id = ?").run(task);
+  });
+
+  it('v15 refuses a bad worker_runs state, trigger or mode', () => {
+    const store = memoryStore();
+    const { run } = seedWorkerRun(store);
+    const set = (sql: string) => () => store.db.prepare(sql).run(run);
+    expect(set("UPDATE worker_runs SET state = 'paused' WHERE id = ?")).toThrow();
+    expect(set("UPDATE worker_runs SET resume_trigger = 'timer' WHERE id = ?")).toThrow();
+    expect(set("UPDATE worker_runs SET mode = 'yolo' WHERE id = ?")).toThrow();
+    expect(set("UPDATE worker_runs SET mode = 'workspace_edit' WHERE id = ?")).not.toThrow();
+    expect(set("UPDATE worker_runs SET resume_trigger = 'human_reply' WHERE id = ?")).not.toThrow();
+    expect(set('UPDATE worker_runs SET resume_trigger = NULL WHERE id = ?')).not.toThrow();
+  });
+
+  it('v15 refuses ended_at without a final state, and a final state without ended_at', () => {
+    const store = memoryStore();
+    const { run } = seedWorkerRun(store);
+    const set = (sql: string) => () => store.db.prepare(sql).run(run);
+    expect(
+      set("UPDATE worker_runs SET ended_at = '2026-12-12T11:00:00.000Z' WHERE id = ?"),
+    ).toThrow();
+    expect(set("UPDATE worker_runs SET state = 'completed' WHERE id = ?")).toThrow();
+    for (const state of ['completed', 'failed', 'canceled']) {
+      expect(
+        set(
+          `UPDATE worker_runs SET state = '${state}', ended_at = '2026-12-12T11:00:00.000Z' WHERE id = ?`,
+        ),
+      ).not.toThrow();
+    }
+    expect(
+      set("UPDATE worker_runs SET state = 'hibernated', ended_at = NULL WHERE id = ?"),
+    ).not.toThrow();
+  });
+
+  it('v15 requires a worker run’s repo_root, task and session', () => {
+    const store = memoryStore();
+    const { task, session } = seedWorkerRun(store);
+    const insert = (id: string, taskId: string, sessionId: string, repoRoot: string | null) => () =>
+      store.db
+        .prepare(
+          `INSERT INTO worker_runs (id, task_id, session_id, platform, mode, repo_root, state, started_at)
+           VALUES (?, ?, ?, 'claude', 'read_only', ?, 'starting', '2026-12-12T10:00:00.000Z')`,
+        )
+        .run(id, taskId, sessionId, repoRoot);
+    expect(insert('w-2', task, session, null)).toThrow();
+    expect(insert('w-3', 't-none', session, 'C:\\repos\\example')).toThrow();
+    expect(insert('w-4', task, 'claude/x/none', 'C:\\repos\\example')).toThrow();
+    expect(insert('w-5', task, session, 'C:\\repos\\example')).not.toThrow();
+  });
+
+  it('v15 indexes worker runs by task, by state and repo, and by session', () => {
+    const store = memoryStore();
+    const indexes = store.db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'worker_runs'")
+      .all()
+      .map((row) => (row as { name: string }).name);
+    expect(indexes).toEqual(
+      expect.arrayContaining([
+        'worker_runs_by_task',
+        'worker_runs_active',
+        'worker_runs_by_session',
+      ]),
+    );
+    const columns = (index: string) =>
+      store.db
+        .prepare(`SELECT name FROM pragma_index_info('${index}') ORDER BY seqno`)
+        .all()
+        .map((row) => (row as { name: string }).name);
+    expect(columns('worker_runs_by_task')).toEqual(['task_id']);
+    expect(columns('worker_runs_active')).toEqual(['state', 'repo_root']);
+    expect(columns('worker_runs_by_session')).toEqual(['session_id']);
   });
 
   it('upgrades a v1 database, treating existing sessions as announced', async () => {

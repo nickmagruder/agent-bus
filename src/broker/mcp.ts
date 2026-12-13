@@ -21,10 +21,10 @@ import {
   type TaskInboxItem,
   type TaskInboxTake,
 } from './task-inbox.ts';
-import type { TaskNotice, TaskRecord } from './task-store.ts';
+import { TASK_MODES, type TaskNotice, type TaskRecord } from './task-store.ts';
 import { TASK_LIMITS, type TaskService, type TaskTarget } from './tasks.ts';
 
-export const SERVER_INFO = { name: 'agent-bus', version: '0.29.29' } as const;
+export const SERVER_INFO = { name: 'agent-bus', version: '0.29.30' } as const;
 
 export interface McpDeps {
   service: BusService;
@@ -331,9 +331,22 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
           .max(20)
           .optional()
           .describe('When you are working on more than one task: which one this is a sub-task of.'),
+        ...taskOptionArgs,
       },
     },
-    async ({ session, key, title, brief, to_session, to_platform, to_project, for_task }) =>
+    async ({
+      session,
+      key,
+      title,
+      brief,
+      to_session,
+      to_platform,
+      to_project,
+      for_task,
+      mode,
+      model,
+      effort,
+    }) =>
       run(() => {
         const to = taskTarget(to_session, to_platform, to_project);
         const task = deps.tasks.createTask({
@@ -344,6 +357,9 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
           brief,
           to,
           forTask: for_task,
+          mode,
+          model,
+          effort,
         });
         const parent = task.parentId ? ` as a sub-task of ${task.parentId}` : '';
         return {
@@ -404,6 +420,7 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
                 .max(20)
                 .optional()
                 .describe('Which held task this is a sub-task of, if you hold more than one.'),
+              ...taskOptionArgs,
             }),
           )
           .min(1)
@@ -421,6 +438,9 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
             brief: task.brief,
             to: taskTarget(task.to_session, task.to_platform, task.to_project),
             forTask: task.for_task,
+            mode: task.mode,
+            model: task.model,
+            effort: task.effort,
           })),
         });
         const lines = created.map((task) => `${task.id} for ${targetText(task)}`);
@@ -1171,6 +1191,30 @@ function taskItemsData(
     tasksNote: TASKS_NOTE,
   };
 }
+
+/**
+ * create_task's and create_tasks' optional worker settings (#177). The
+ * service checks model and effort against MODEL_NAME, so a refusal is audited.
+ */
+const taskOptionArgs = {
+  mode: z
+    .enum(TASK_MODES)
+    .optional()
+    .describe(
+      'What the task needs: read_only (the default) or workspace_edit. Advisory: if Nick spawns ' +
+        'a worker for it, the worker runs read-only either way.',
+    ),
+  model: z
+    .string()
+    .max(40)
+    .optional()
+    .describe('For a spawned worker: the model to use, such as opus or sonnet. Lower case.'),
+  effort: z
+    .string()
+    .max(40)
+    .optional()
+    .describe('For a spawned worker: the effort to use, such as low or high. Lower case.'),
+};
 
 /** create_task's target arguments: exactly one of a session or a platform + project. */
 function taskTarget(

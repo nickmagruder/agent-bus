@@ -4,8 +4,10 @@ import { BusError, type BusErrorCode, type BusService } from './service.ts';
 import type { SessionRecord, Store } from './store.ts';
 import type { TaskEvents } from './task-slack.ts';
 import {
+  TASK_MODES,
   TaskStore,
   type TaskMessageRecord,
+  type TaskMode,
   type TaskRecord,
   type TaskResult,
 } from './task-store.ts';
@@ -70,6 +72,12 @@ export function holdsSecret(text: string): boolean {
   return SECRET_PATTERNS.some((pattern) => pattern.test(text));
 }
 
+/**
+ * A task's `model` and `effort` (#177): they reach the worker's ACP
+ * `session/set_config_option`, so only short lower-case names pass.
+ */
+export const MODEL_NAME = /^[a-z0-9][a-z0-9.-]{0,39}$/;
+
 /** Where a task goes: a named session, or any session of a platform in a project. */
 export type TaskTarget = { session: string } | { platform: Platform; project: string };
 
@@ -85,10 +93,18 @@ export interface CreateTaskInput {
    * than one; with exactly one held task, that one is the parent (Q4).
    */
   forTask?: string | undefined;
+  /** Advisory (#177): a spawned worker runs read-only whatever this says. */
+  mode?: TaskMode | undefined;
+  /** For a spawned worker (#177); each must match `MODEL_NAME`. */
+  model?: string | undefined;
+  effort?: string | undefined;
 }
 
 /** One task of a `create_tasks` call (#188): what `create_task` takes, bar the caller. */
-export type TaskDraft = Pick<CreateTaskInput, 'title' | 'brief' | 'to' | 'forTask'>;
+export type TaskDraft = Pick<
+  CreateTaskInput,
+  'title' | 'brief' | 'to' | 'forTask' | 'mode' | 'model' | 'effort'
+>;
 
 type ResolvedTarget =
   | { session: string; platform: Platform; project: string }
@@ -100,6 +116,9 @@ interface PreparedTask {
   brief: string;
   target: ResolvedTarget;
   parentId: string | null;
+  mode: TaskMode;
+  model: string | undefined;
+  effort: string | undefined;
 }
 
 function targetKey(target: ResolvedTarget): string {
@@ -250,6 +269,23 @@ export class TaskService {
           'remove it and describe where the other agent can find what it needs.',
       );
     }
+    const mode = input.mode ?? 'read_only';
+    if (!TASK_MODES.includes(mode)) {
+      refuse('bad_option', `mode must be one of: ${TASK_MODES.join(', ')}.`);
+    }
+    for (const [field, value] of [
+      ['model', input.model],
+      ['effort', input.effort],
+    ] as const) {
+      // The value is never echoed: it may be anything the agent sent.
+      if (value !== undefined && !MODEL_NAME.test(value)) {
+        refuse(
+          'bad_option',
+          `${field} must be 1 to 40 lower-case letters, digits, dots or hyphens, ` +
+            'starting with a letter or digit (for example opus or high).',
+        );
+      }
+    }
 
     const target = this.resolveTarget(caller, input.to, refuse);
 
@@ -296,7 +332,15 @@ export class TaskService {
           'try again once he has answered some.',
       );
     }
-    return { title: input.title, brief: input.brief, target, parentId: parent?.id ?? null };
+    return {
+      title: input.title,
+      brief: input.brief,
+      target,
+      parentId: parent?.id ?? null,
+      mode,
+      model: input.model,
+      effort: input.effort,
+    };
   }
 
   private insert(caller: SessionRecord, draft: PreparedTask): TaskRecord {
@@ -310,6 +354,9 @@ export class TaskService {
       targetProject: target.project,
       parentId: draft.parentId,
       approvalExpiresAt: new Date(this.now().getTime() + TASK_LIMITS.approvalTtlMs),
+      mode: draft.mode,
+      ...(draft.model !== undefined && { model: draft.model }),
+      ...(draft.effort !== undefined && { effort: draft.effort }),
     });
   }
 

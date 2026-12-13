@@ -314,6 +314,47 @@ export const MIGRATIONS: readonly string[] = [
     CHECK (hook_verified IN (0, 1));
   UPDATE sessions SET hook_verified = 1 WHERE app_session_id IS NOT NULL;
   `,
+
+  // v15 (Phase 5, Wave 2, #177): a task's advisory mode and the model and
+  // effort a worker should run it with, and one row per worker run. A run's
+  // repo_root is the realpath'd AGENT_BUS_WORKER_REPOS entry (the per-repo
+  // cap counts by it); worktree_path waits for Wave 3. cli_session_id is
+  // private (T14): only WorkerRunStore.cliSessionId reads it. A run has an
+  // ended_at exactly when it is in a final state.
+  `
+  ALTER TABLE tasks ADD COLUMN mode TEXT NOT NULL DEFAULT 'read_only'
+    CHECK (mode IN ('read_only', 'workspace_edit'));
+  ALTER TABLE tasks ADD COLUMN model TEXT;
+  ALTER TABLE tasks ADD COLUMN effort TEXT;
+
+  CREATE TABLE worker_runs (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks (id),
+    session_id TEXT NOT NULL REFERENCES sessions (id),
+    platform TEXT NOT NULL,
+    mode TEXT NOT NULL CHECK (mode IN ('read_only', 'workspace_edit')),
+    model TEXT,
+    effort TEXT,
+    cli_session_id TEXT,
+    repo_root TEXT NOT NULL,
+    worktree_path TEXT,
+    state TEXT NOT NULL CHECK (state IN ('starting', 'running', 'hibernating', 'hibernated',
+      'resuming', 'completed', 'failed', 'canceled')),
+    hibernated_at TEXT,
+    hibernate_expires_at TEXT,
+    resume_trigger TEXT
+      CHECK (resume_trigger IN ('question', 'input_required', 'human_reply', 'creator_message')),
+    resume_attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    usage_json TEXT,
+    started_at TEXT NOT NULL,
+    ended_at TEXT,
+    CHECK ((state IN ('completed', 'failed', 'canceled')) = (ended_at IS NOT NULL))
+  );
+  CREATE INDEX worker_runs_by_task ON worker_runs (task_id);
+  CREATE INDEX worker_runs_active ON worker_runs (state, repo_root);
+  CREATE INDEX worker_runs_by_session ON worker_runs (session_id);
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

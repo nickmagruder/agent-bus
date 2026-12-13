@@ -115,7 +115,7 @@ into tracked files.
 - `src/broker/stop-hook.ts`: Stop-hook delivery of my replies and fixed task notices (take, then confirm or put back)
 - `src/broker/task-inbox.ts`: task offers, messages and notices for agents (pool offers once each; take and put back; #60), and my task-thread replies to both sides (#61)
 - `src/shared/hook-protocol.ts`: `/hook` request schema and size limits
-- `src/broker/store.ts`: SQLite (`node:sqlite`) sessions (with `surface` and `hook_verified`, v14), append-only audit log, outbox, migrations
+- `src/broker/store.ts`: SQLite (`node:sqlite`) sessions (with `surface` and `hook_verified`, v14), append-only audit log, outbox, migrations (v15: task `mode`/`model`/`effort` and the `worker_runs` table)
 - `src/broker/slack/`: Socket Mode connection, Web API adapter, channel directory, post queue (posts and edits; network failures retried up to 24 h, #105)
 - `src/broker/slack/watchdog.ts`: Socket Mode watchdog: 5 min off `connected` → DM, exit 1 for the launcher to restart; "back" DM after (#106)
 - `src/broker/shutdown.ts`: the broker's exit path: 0 stops the launcher, 1 restarts it; forced exit after 15 s
@@ -150,7 +150,7 @@ into tracked files.
 - `src/broker/budget-poller.ts`: reads a platform's quota every 30 min and on a task for it (Codex, Copilot)
 - `src/broker/leases.ts`: repo leases: claim at SessionStart, keep while active, lapse after 2 h idle; contention DM with Break; broken notice on the next prompt (#31)
 - `src/broker/task-slack.ts`: tasks in Slack: approval DM with Approve/Cancel (one DM for a `create_tasks` call, with Approve all/Cancel all, #188), reminder and expiry, task threads in `#agents`, mirrored moves, stuck and unclaimed flags with Cancel/Release DMs (#61)
-- `src/broker/tasks.ts`: Phase 3 task rules: create, list, claim and update; targets, hops, loops, caps, secrets, visibility, roles (#59)
+- `src/broker/tasks.ts`: Phase 3 task rules: create, list, claim and update; targets, hops, loops, caps, secrets, visibility, roles (#59); `mode`/`model`/`effort` and `MODEL_NAME` (#177)
 - `src/shared/task-states.ts`: task states, allowed moves and the A2A v1.0 mapping (D8)
 - `src/shared/config.ts`: zod-validated environment; `brokerSecrets` lists every secret in it
 - `src/shared/child-env.ts`: the stripped environment children get (`childEnv`, used by the Codex, PowerShell and `agy` readers) and a worker CLI's (`workerEnv`: no `AGENT_BUS_TOKEN_*`, D-F), with `assertWorkerEnvClean`/`assertArgvClean` (#175)
