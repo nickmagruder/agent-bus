@@ -332,7 +332,7 @@ export const MIGRATIONS: readonly string[] = [
     task_id TEXT NOT NULL REFERENCES tasks (id),
     session_id TEXT NOT NULL REFERENCES sessions (id),
     platform TEXT NOT NULL,
-    mode TEXT NOT NULL,
+    mode TEXT NOT NULL CHECK (mode IN ('read_only', 'workspace_edit')),
     model TEXT,
     effort TEXT,
     cli_session_id TEXT,

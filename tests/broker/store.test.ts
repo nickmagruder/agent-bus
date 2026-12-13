@@ -199,12 +199,14 @@ describe('Store migrations', () => {
     store.db.prepare("UPDATE tasks SET mode = 'workspace_edit' WHERE id = ?").run(task);
   });
 
-  it('v15 refuses a bad worker_runs state or trigger', () => {
+  it('v15 refuses a bad worker_runs state, trigger or mode', () => {
     const store = memoryStore();
     const { run } = seedWorkerRun(store);
     const set = (sql: string) => () => store.db.prepare(sql).run(run);
     expect(set("UPDATE worker_runs SET state = 'paused' WHERE id = ?")).toThrow();
     expect(set("UPDATE worker_runs SET resume_trigger = 'timer' WHERE id = ?")).toThrow();
+    expect(set("UPDATE worker_runs SET mode = 'yolo' WHERE id = ?")).toThrow();
+    expect(set("UPDATE worker_runs SET mode = 'workspace_edit' WHERE id = ?")).not.toThrow();
     expect(set("UPDATE worker_runs SET resume_trigger = 'human_reply' WHERE id = ?")).not.toThrow();
     expect(set('UPDATE worker_runs SET resume_trigger = NULL WHERE id = ?')).not.toThrow();
   });
