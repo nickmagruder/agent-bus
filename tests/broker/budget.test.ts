@@ -136,6 +136,20 @@ describe('Budget', () => {
     expect(readings()[0]?.data.windows).toHaveLength(1);
   });
 
+  it('keeps the tightest window and flags incomplete coverage at the cap', () => {
+    const many = Array.from({ length: BUDGET.maxWindows }, (_, i) => windowOf(`w${i}`, 10));
+    budget.record('codex', 'codex-app-server', [...many, windowOf('exhausted', 100)]);
+    expect(budget.headroom('codex')).toMatchObject({
+      window: 'exhausted',
+      percentLeft: 0,
+      incomplete: true,
+    });
+    expect(headroomLine(budget.headroom('codex'), (iso) => iso)).toContain('incomplete coverage');
+
+    budget.record('codex', 'codex-app-server', [windowOf('weekly', 50)]);
+    expect(budget.headroom('codex')).not.toHaveProperty('incomplete');
+  });
+
   it('clamps percentages to 0-100 and keeps at most maxWindows windows', () => {
     const many = Array.from({ length: BUDGET.maxWindows + 3 }, (_, i) => windowOf(`w${i}`, 10));
     budget.record('codex', 'codex-app-server', [windowOf('over', 140), ...many]);
@@ -202,12 +216,77 @@ describe('parseRateLimits', () => {
     ).toEqual([{ window: 'primary', usedPercent: 100, windowMinutes: null, resetsAt: null }]);
   });
 
+  it('reads the default map bucket and ignores unrelated groups', () => {
+    const primary = { usedPercent: 14, windowDurationMins: 300 };
+    expect(
+      parseRateLimits({
+        rateLimitsByLimitId: {
+          codex: { limitId: 'codex', primary },
+          codex_other: { primary: { ...primary, usedPercent: 100 }, normalModelSlug: 'other' },
+          unknown: { accountId: 'discard-me', primary: 'invalid' },
+        },
+      }),
+    ).toEqual([{ window: '5-hour', usedPercent: 14, windowMinutes: 300, resetsAt: null }]);
+    expect(parseRateLimits({ rateLimitsByLimitId: { unknown: { primary } } })).toEqual([]);
+    expect(parseRateLimits({ rateLimits: { limitId: 'codex_other', primary } })).toEqual([]);
+  });
+
+  it('merges mirrors by slot and stores independent slots with the same duration', () => {
+    const primary = { usedPercent: 10, windowDurationMins: 300 };
+    const secondary = { ...primary, usedPercent: 100, resetsAt: now.getTime() / 1000 + 60 };
+    const result = {
+      accountId: 'discard-me',
+      rateLimits: { limitId: 'codex', primary, secondary },
+      rateLimitsByLimitId: { codex: { limitId: 'codex', primary } },
+    };
+    budget.record('codex', 'codex-app-server', parseRateLimits(result));
+    expect(store.db.prepare('SELECT * FROM platform_budget ORDER BY window').all()).toEqual([
+      {
+        platform: 'codex',
+        window: 'codex/primary/5-hour',
+        used_percent: 10,
+        window_minutes: 300,
+        resets_at: null,
+        source: 'codex-app-server',
+        observed_at: now.toISOString(),
+      },
+      {
+        platform: 'codex',
+        window: 'codex/secondary/5-hour',
+        used_percent: 100,
+        window_minutes: 300,
+        resets_at: later(60_000),
+        source: 'codex-app-server',
+        observed_at: now.toISOString(),
+      },
+    ]);
+    expect(budget.headroom('codex')).toMatchObject({ percentLeft: 0 });
+    expect(readings()[0]?.data.windows).toHaveLength(2);
+    expect(JSON.stringify(readings())).not.toContain('discard-me');
+  });
+
+  it('uses the map value for a mirrored slot and honors an explicit null', () => {
+    const primary = { usedPercent: 10, windowDurationMins: 300 };
+    expect(
+      parseRateLimits({
+        rateLimits: { primary, secondary: { usedPercent: 100 } },
+        rateLimitsByLimitId: {
+          codex: { primary: { ...primary, usedPercent: 99 }, secondary: null },
+        },
+      }),
+    ).toEqual([{ window: '5-hour', usedPercent: 99, windowMinutes: 300, resetsAt: null }]);
+  });
+
   it('rejects malformed answers', () => {
     for (const bad of [
       undefined,
       null,
       'rate limits',
       {},
+      { rateLimitsByLimitId: [] },
+      { rateLimitsByLimitId: { codex: { limitId: 'other', primary: { usedPercent: 5 } } } },
+      { rateLimits: { primary: { usedPercent: 24, resetsAt: 8_640_000_000_001 } } },
+      { rateLimitsByLimitId: { codex: { primary: { usedPercent: 'invalid' } } } },
       { rateLimits: null },
       { rateLimits: { primary: { usedPercent: '24' } } },
       { rateLimits: { primary: { usedPercent: 24, windowDurationMins: -5 } } },

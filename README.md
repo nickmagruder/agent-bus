@@ -612,6 +612,14 @@ are made.
 
 ## Changelog
 
+### 0.29.33 (2026-12-12)
+
+- **Codex quota cards** read the default App Server bucket from either response
+  shape, merge mirrored windows, and preserve distinct windows of equal length.
+  Capped quota readings show incomplete coverage
+  ([#242](https://github.com/nickmagruder/agent-bus/issues/242),
+  [live observations](docs/spikes/codex-quota-pilot.md)).
+
 ### 0.29.32 (2026-12-12)
 
 - **Workers get a bridge-only bus identity** (part of
