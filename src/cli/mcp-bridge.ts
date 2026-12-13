@@ -9,6 +9,13 @@
  * forwards JSON-RPC messages between stdio and Streamable HTTP, and exits 0
  * when stdin closes. stdout carries JSON-RPC only; diagnostics go to stderr
  * with the bearer token scrubbed.
+ *
+ * Worker mode (#177 D-H): with `AGENT_BUS_WORKER_SESSION` and
+ * `AGENT_BUS_WORKER_KEY` both set (a read-only worker's own bus identity),
+ * every forwarded `tools/call` gets them as its `session` and `key`
+ * arguments, replacing whatever the model sent, and `register` is refused
+ * here, never forwarded. One without the other refuses to start. Neither
+ * value is ever written to stdout or stderr.
  */
 import type { Readable, Writable } from 'node:stream';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -16,7 +23,9 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
 import { DEFAULT_PORT } from '../shared/config.ts';
-import { PLATFORMS } from '../shared/platform.ts';
+import { PLATFORMS, type Platform } from '../shared/platform.ts';
+import { parseSessionId } from '../shared/session-id.ts';
+import { SESSION_KEY_PATTERN, redactSessionKeys } from '../shared/session-key.ts';
 
 export const USAGE = `usage: node src/cli/mcp-bridge.ts <${PLATFORMS.join('|')}>`;
 
@@ -30,9 +39,26 @@ export interface McpBridgeOptions {
   signal?: AbortSignal;
 }
 
-function scrubToken(text: string, token: string): string {
-  const withoutExact = token ? text.replaceAll(token, '<token>') : text;
-  return withoutExact.replace(/\bBearer\s+\S+/gi, 'Bearer <token>');
+/** What the bridge never writes out: the bearer token and, in worker mode, the identity. */
+interface Secrets {
+  token: string;
+  worker?: WorkerIdentity;
+}
+
+interface WorkerIdentity {
+  session: string;
+  key: string;
+}
+
+function scrubToken(text: string, secrets: Secrets): string {
+  let out = secrets.token ? text.replaceAll(secrets.token, '<token>') : text;
+  if (secrets.worker) {
+    out = out
+      .replaceAll(secrets.worker.key, '<worker key>')
+      .replaceAll(secrets.worker.session, '<worker session>');
+  }
+  // Any other session key (one the model sent, say) is blanked too.
+  return redactSessionKeys(out.replace(/\bBearer\s+\S+/gi, 'Bearer <token>'));
 }
 
 function describeError(error: unknown, seen = new Set<unknown>()): string {
@@ -49,7 +75,7 @@ function describeError(error: unknown, seen = new Set<unknown>()): string {
 function forwardFailure(
   message: JSONRPCMessage,
   error: unknown,
-  token: string,
+  secrets: Secrets,
 ): JSONRPCMessage | undefined {
   if (!('id' in message) || !('method' in message)) return undefined;
   return {
@@ -57,7 +83,7 @@ function forwardFailure(
     id: message.id,
     error: {
       code: -32000,
-      message: `agent-bus bridge: request to the broker failed: ${scrubToken(describeError(error), token)}`,
+      message: `agent-bus bridge: request to the broker failed: ${scrubToken(describeError(error), secrets)}`,
     },
   };
 }
@@ -88,6 +114,59 @@ function requestIdFromBody(body: unknown): string | number | undefined {
     // Non-JSON or batch body; no single request ID to track.
   }
   return undefined;
+}
+
+const SESSION_NAME = 'AGENT_BUS_WORKER_SESSION';
+const KEY_NAME = 'AGENT_BUS_WORKER_KEY';
+
+/**
+ * The worker identity from `env`: undefined outside worker mode, an error
+ * line (naming the variable, never its value) when it is half set or malformed.
+ */
+function readWorker(
+  env: NodeJS.ProcessEnv,
+  platform: Platform,
+): { worker?: WorkerIdentity; error?: string } {
+  const session = env[SESSION_NAME];
+  const key = env[KEY_NAME];
+  if (session === undefined && key === undefined) return {};
+  if (session === undefined || key === undefined) {
+    return { error: `${SESSION_NAME} and ${KEY_NAME} must be set together` };
+  }
+  if (parseSessionId(session)?.platform !== platform) {
+    return { error: `${SESSION_NAME} must be a ${platform} session ID` };
+  }
+  if (!SESSION_KEY_PATTERN.test(key)) return { error: `${KEY_NAME} must be a session key` };
+  return { worker: { session, key } };
+}
+
+type Verdict = { forward: JSONRPCMessage } | { reply?: JSONRPCMessage };
+
+/**
+ * Worker mode's rule for one message from the model: a `tools/call` is
+ * forwarded with the worker's `session` and `key` (the model's dropped), or,
+ * for `register`, answered here with an error (a notification gets none).
+ * Everything else passes as it is.
+ */
+function workerVerdict(message: JSONRPCMessage, worker: WorkerIdentity): Verdict {
+  if (!('method' in message) || message.method !== 'tools/call') return { forward: message };
+  const params = (message.params ?? {}) as { name?: unknown; arguments?: unknown };
+  if (params.name === 'register') {
+    if (!('id' in message)) return {};
+    const error = { code: -32601, message: 'agent-bus bridge: a worker may not call register' };
+    return { reply: { jsonrpc: '2.0', id: message.id, error } };
+  }
+  const given = params.arguments;
+  const args =
+    typeof given === 'object' && given !== null && !Array.isArray(given)
+      ? (given as Record<string, unknown>)
+      : {};
+  return {
+    forward: {
+      ...message,
+      params: { ...params, arguments: { ...args, session: worker.session, key: worker.key } },
+    },
+  };
 }
 
 function safeStderr(stderr: Writable, line: string): void {
@@ -124,8 +203,15 @@ export async function runMcpBridge(options: McpBridgeOptions): Promise<number> {
     return 2;
   }
 
+  const { worker, error: workerError } = readWorker(options.env, platform);
+  if (workerError !== undefined) {
+    safeStderr(options.stderr, workerError);
+    return 2;
+  }
+  const secrets: Secrets = { token, ...(worker ? { worker } : {}) };
+
   const writeErr = (text: string): void => {
-    safeStderr(options.stderr, `agent-bus mcp-bridge: ${scrubToken(text, token)}`);
+    safeStderr(options.stderr, `agent-bus mcp-bridge: ${scrubToken(text, secrets)}`);
   };
 
   let closing = false;
@@ -151,7 +237,7 @@ export async function runMcpBridge(options: McpBridgeOptions): Promise<number> {
     if (!request || closing) return;
     pending.delete(id);
     writeErr(`forward failed: ${describeError(error)}`);
-    const reply = forwardFailure(request, error, token);
+    const reply = forwardFailure(request, error, secrets);
     if (reply) sendDownstream(reply);
   };
 
@@ -231,8 +317,14 @@ export async function runMcpBridge(options: McpBridgeOptions): Promise<number> {
     resolveDone?.(code);
   };
 
-  downstream.onmessage = (message) => {
+  downstream.onmessage = (received) => {
     if (closing) return;
+    const verdict: Verdict = worker ? workerVerdict(received, worker) : { forward: received };
+    if (!('forward' in verdict)) {
+      if (verdict.reply) sendDownstream(verdict.reply);
+      return;
+    }
+    const message = verdict.forward;
     const isRequest = 'id' in message && 'method' in message;
     if (isRequest) pending.set(message.id, message);
     upstream.send(message).catch((error: unknown) => {
@@ -250,7 +342,10 @@ export async function runMcpBridge(options: McpBridgeOptions): Promise<number> {
     if ('id' in message && !('method' in message) && message.id !== undefined) {
       pending.delete(message.id);
     }
-    sendDownstream(message);
+    // A worker never needs a key: none reaches the model, even if a reply echoes one.
+    sendDownstream(
+      worker ? (JSON.parse(redactSessionKeys(JSON.stringify(message))) as JSONRPCMessage) : message,
+    );
   };
 
   upstream.onerror = (error) => {

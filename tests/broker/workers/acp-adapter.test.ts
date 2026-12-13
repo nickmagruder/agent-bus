@@ -34,12 +34,20 @@ import { directSpawn } from './direct-spawn.ts';
 const OWN = 'abk_own-token-for-claude';
 const COPILOT_TOKEN = 'abk_copilot-token-value';
 const SLACK = 'xoxb-fake-slack-bot-token';
-const SECRETS = [OWN, COPILOT_TOKEN, SLACK];
+/** A canary worker identity (D-H): never a real session or key. */
+const WORKER = {
+  session: 'claude/example/c0ffee',
+  key: `abk_${'workerCanaryKey'.padEnd(43, '0')}`,
+};
+const SECRETS = [OWN, COPILOT_TOKEN, SLACK, WORKER.key];
 const BRIDGE = MCP_BRIDGE_ENTRY;
 const TOKEN_ENTRY = { name: 'AGENT_BUS_TOKEN_CLAUDE', value: OWN };
 const PORT_ENTRY = { name: 'AGENT_BUS_PORT', value: '47100' };
+const SESSION_ENTRY = { name: 'AGENT_BUS_WORKER_SESSION', value: WORKER.session };
+const KEY_ENTRY = { name: 'AGENT_BUS_WORKER_KEY', value: WORKER.key };
+const WORKER_ENTRIES = [SESSION_ENTRY, KEY_ENTRY];
 
-const bus = (): AcpMcpServer => agentBusMcpServer('claude', OWN, BRIDGE, 47_100);
+const bus = (): AcpMcpServer => agentBusMcpServer('claude', OWN, BRIDGE, 47_100, WORKER);
 const other = (patch: Partial<AcpMcpServer> = {}): AcpMcpServer => ({
   name: 'docs',
   command: '/usr/bin/docs-server',
@@ -104,10 +112,11 @@ describe('assertMcpServersClean', () => {
     server.env = [
       { name: 'AGENT_BUS_TOKEN_CLAUDE', value: OWN },
       { name: 'AGENT_BUS_PORT', value: OWN },
+      ...WORKER_ENTRIES,
     ];
     expect(refusal([server])).toMatch(/mcpServers\[0\]\.env/);
     const named = bus();
-    named.env = [TOKEN_ENTRY, { name: OWN, value: '47100' }];
+    named.env = [TOKEN_ENTRY, { name: OWN, value: '47100' }, ...WORKER_ENTRIES];
     expect(refusal([named])).toMatch(/mcpServers\[0\]\.env/);
   });
 
@@ -124,6 +133,7 @@ describe('assertMcpServersClean', () => {
     server.env = [
       { name: 'AGENT_BUS_TOKEN_COPILOT', value: OWN },
       { name: 'AGENT_BUS_PORT', value: '47100' },
+      ...WORKER_ENTRIES,
     ];
     expect(refusal([server])).toMatch(/mcpServers\[0\]\.env/);
     expect(
@@ -149,7 +159,11 @@ describe('assertMcpServersClean', () => {
 
   it('refuses a wrong own-token value under its own name', () => {
     const server = bus();
-    server.env = [{ name: 'AGENT_BUS_TOKEN_CLAUDE', value: 'abk_wrong' }, PORT_ENTRY];
+    server.env = [
+      { name: 'AGENT_BUS_TOKEN_CLAUDE', value: 'abk_wrong' },
+      PORT_ENTRY,
+      ...WORKER_ENTRIES,
+    ];
     expect(refusal([server])).toMatch(/mcpServers\[0\]\.env/);
   });
 
@@ -157,14 +171,14 @@ describe('assertMcpServersClean', () => {
     'refuses the port %j',
     (port) => {
       const server = bus();
-      server.env = [TOKEN_ENTRY, { name: 'AGENT_BUS_PORT', value: port }];
+      server.env = [TOKEN_ENTRY, { name: 'AGENT_BUS_PORT', value: port }, ...WORKER_ENTRIES];
       expect(refusal([server])).toMatch(/AGENT_BUS_PORT/);
     },
   );
 
   it('accepts the edge ports', () => {
     for (const port of [1, 65_535]) {
-      const server = agentBusMcpServer('claude', OWN, BRIDGE, port);
+      const server = agentBusMcpServer('claude', OWN, BRIDGE, port, WORKER);
       expect(() => assertMcpServersClean([server], 'claude', OWN, SECRETS)).not.toThrow();
     }
   });
@@ -189,7 +203,7 @@ describe('assertMcpServersClean', () => {
   it("refuses the Slack token or another platform's token under the own token's name", () => {
     for (const value of [SLACK, COPILOT_TOKEN, `${OWN}${SLACK}`]) {
       const server = bus();
-      server.env = [{ name: 'AGENT_BUS_TOKEN_CLAUDE', value }, PORT_ENTRY];
+      server.env = [{ name: 'AGENT_BUS_TOKEN_CLAUDE', value }, PORT_ENTRY, ...WORKER_ENTRIES];
       expect(refusal([server])).toMatch(/mcpServers\[0\]\.env/);
     }
   });
@@ -270,6 +284,88 @@ describe('assertMcpServersClean: review fixes (#215)', () => {
     expect(() => assertMcpServersClean([bus()], 'claude', OWN, [OWN, part])).toThrow(
       /mcpServers\[0\]\.env\[0\]\.value holds a broker secret/,
     );
+  });
+});
+
+describe('assertMcpServersClean: the worker identity (#177 D-H)', () => {
+  it('agentBusMcpServer adds the worker entries', () => {
+    expect(bus().env).toEqual([TOKEN_ENTRY, PORT_ENTRY, ...WORKER_ENTRIES]);
+    expect(JSON.stringify([bus().command, bus().args])).not.toContain(WORKER.key);
+    expect(() => assertMcpServersClean([bus(), other()], 'claude', OWN, SECRETS)).not.toThrow();
+  });
+
+  it('refuses the worker key outside the agent-bus item', () => {
+    expect(refusal([bus(), other({ name: WORKER.key })])).toMatch(/mcpServers\[1\]\.name/);
+    expect(refusal([bus(), other({ args: [`--key=${WORKER.key}`] })])).toMatch(
+      /mcpServers\[1\]\.args/,
+    );
+    expect(refusal([bus(), other({ env: [{ name: 'K', value: WORKER.key }] })])).toMatch(
+      /mcpServers\[1\]\.env/,
+    );
+    const inArgs = bus();
+    inArgs.args = [BRIDGE, 'claude', WORKER.key];
+    expect(refusal([inArgs])).toMatch(/mcpServers\[0\]\.args/);
+    const inSession = bus();
+    inSession.env = [TOKEN_ENTRY, PORT_ENTRY, { ...SESSION_ENTRY, value: WORKER.key }, KEY_ENTRY];
+    expect(refusal([inSession])).toMatch(/mcpServers\[0\]\.env\[2\]/);
+    // Even when the caller left it out of the secrets.
+    const secrets = SECRETS.filter((s) => s !== WORKER.key);
+    expect(() =>
+      assertMcpServersClean([other({ args: [WORKER.key] }), bus()], 'claude', OWN, secrets),
+    ).toThrow(/mcpServers\[0\]\.args/);
+  });
+
+  it.each(['AGENT_BUS_WORKER_SESSION', 'AGENT_BUS_WORKER_KEY', 'agent_bus_worker_key'])(
+    'refuses %s on another item',
+    (name) => {
+      expect(refusal([bus(), other({ env: [{ name, value: 'x' }] })])).toMatch(
+        /mcpServers\[1\]\.env\[0\]\.name is a worker identity name/,
+      );
+    },
+  );
+
+  it.each([
+    ['neither', [TOKEN_ENTRY, PORT_ENTRY]],
+    ['only the session', [TOKEN_ENTRY, PORT_ENTRY, SESSION_ENTRY]],
+    ['only the key', [TOKEN_ENTRY, PORT_ENTRY, KEY_ENTRY]],
+    ['the session twice', [TOKEN_ENTRY, PORT_ENTRY, SESSION_ENTRY, SESSION_ENTRY]],
+  ])('refuses an agent-bus item with %s of the worker entries', (_label, env) => {
+    const server = bus();
+    server.env = env;
+    expect(refusal([server])).toMatch(/mcpServers\[0\]\.env must hold exactly .*WORKER/);
+  });
+
+  it.each([
+    ['a key that is not a session key', { ...KEY_ENTRY, value: 'abk_short' }, /WORKER_KEY/],
+    ['the own token as the key', { ...KEY_ENTRY, value: OWN }, /own token/],
+    ['the Slack token as the key', { ...KEY_ENTRY, value: SLACK }, /WORKER_KEY/],
+    ['another platform session', { ...SESSION_ENTRY, value: 'codex/x/abcd' }, /WORKER_SESSION/],
+    ['a session that is not an ID', { ...SESSION_ENTRY, value: 'me' }, /WORKER_SESSION/],
+  ])('refuses %s', (_label, entry, message) => {
+    const server = bus();
+    server.env = server.env.map((e) => (e.name === entry.name ? entry : e));
+    expect(refusal([server])).toMatch(message);
+  });
+
+  it('refuses a worker key the caller left out of the secrets', () => {
+    const secrets = SECRETS.filter((s) => s !== WORKER.key);
+    expect(() => assertMcpServersClean([bus()], 'claude', OWN, secrets)).toThrow(
+      /AGENT_BUS_WORKER_KEY is not among the secrets/,
+    );
+  });
+
+  it.each([
+    ['without the worker entries', [TOKEN_ENTRY, PORT_ENTRY]],
+    ['with only the session', [TOKEN_ENTRY, PORT_ENTRY, SESSION_ENTRY]],
+    ['with only the key', [TOKEN_ENTRY, PORT_ENTRY, KEY_ENTRY]],
+  ])('start refuses an agent-bus item %s', async (_label, env) => {
+    const h = harness();
+    const server = bus();
+    server.env = env;
+    const failure = await failureOf(h.adapter.start(options({ mcpServers: [server] })));
+    expect(failure).toMatchObject({ reason: 'refused' });
+    expect(failure.message).toMatch(/WORKER/);
+    expect(h.spawn).not.toHaveBeenCalled();
   });
 });
 
@@ -371,7 +467,8 @@ const SEEDED: Record<string, string> = {
   AGENT_BUS_GITHUB_TOKEN: 'ghp_fake-github-token',
   AGENT_BUS_COPILOT_BILLING_TOKEN: 'github_pat_fake-billing-token',
 };
-const ALL_SECRETS = Object.values(SEEDED);
+// The worker key is a secret too (D-H), but never in an environment.
+const ALL_SECRETS = [...Object.values(SEEDED), WORKER.key];
 // What no error may repeat: worker stderr and text (the fake's markers) and any secret.
 const LEAKS = ['STDERR-LEAK', 'WORKER-TEXT', 'job-spawn', ...ALL_SECRETS];
 /** Building the adapter: `new`, a subclass or `Reflect.construct`. */
@@ -734,6 +831,7 @@ describe('AcpWorkerAdapter session', () => {
       await h.adapter.start(options({ resumeSessionId: resume }));
       await h.adapter.close();
       expect(readFileSync(h.log, 'utf8').split(OWN)).toHaveLength(2);
+      expect(readFileSync(h.log, 'utf8').split(WORKER.key)).toHaveLength(2);
       const session = h.lines().find((l) => l.method === (resume ? 'session/load' : 'session/new'));
       const servers = session?.params?.mcpServers as AcpMcpServer[];
       expect(servers[0]?.env[0]).toEqual(TOKEN_ENTRY);
@@ -743,7 +841,7 @@ describe('AcpWorkerAdapter session', () => {
   it('agentBusMcpServer carries the configured port end to end', async () => {
     const h = fakeWorker('happy');
     await h.adapter.start(
-      options({ mcpServers: [agentBusMcpServer('claude', OWN, BRIDGE, 51_234)] }),
+      options({ mcpServers: [agentBusMcpServer('claude', OWN, BRIDGE, 51_234, WORKER)] }),
     );
     await h.adapter.close();
     const servers = h.lines()[1]?.params?.mcpServers as AcpMcpServer[];

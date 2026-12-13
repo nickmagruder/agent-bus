@@ -469,3 +469,166 @@ describe('runMcpBridge', () => {
     expect(await run).toBe(0);
   });
 });
+
+// --- Worker mode (#177 D-H) ---------------------------------------------------
+
+/** A canary worker identity: never a real session or key. */
+const WORKER = {
+  AGENT_BUS_WORKER_SESSION: 'claude/example/c0ffee',
+  AGENT_BUS_WORKER_KEY: `abk_${'bridgeCanaryKey'.padEnd(43, '0')}`,
+};
+const MODEL_KEY = `abk_${'modelSentKey'.padEnd(43, '1')}`;
+
+/** A fake broker: records each request body and answers it with an empty result. */
+function recordingBroker() {
+  const bodies: Record<string, unknown>[] = [];
+  const fetch: typeof globalThis.fetch = (_input, init) => {
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    bodies.push(body);
+    if (!('id' in body)) return Promise.resolve(new Response(null, { status: 202 }));
+    const reply = { jsonrpc: '2.0', id: body.id, result: { content: [] } };
+    return Promise.resolve(
+      new Response(JSON.stringify(reply), { headers: { 'content-type': 'application/json' } }),
+    );
+  };
+  return { bodies, fetch };
+}
+
+function workerBridge(s: ReturnType<typeof createStreams>, fetch?: typeof globalThis.fetch) {
+  return runMcpBridge({
+    argv: ['claude'],
+    env: { AGENT_BUS_TOKEN_CLAUDE: TOKENS.claude, AGENT_BUS_PORT: '47100', ...WORKER },
+    stdin: s.stdin,
+    stdout: s.stdout,
+    stderr: s.stderr,
+    ...(fetch ? { fetch } : {}),
+  });
+}
+
+const call = (id: number, name: string, args?: unknown): string =>
+  JSON.stringify({
+    jsonrpc: '2.0',
+    id,
+    method: 'tools/call',
+    params: { name, ...(args === undefined ? {} : { arguments: args }) },
+  }) + '\n';
+
+describe('runMcpBridge worker mode', () => {
+  it("stamps session and key over the model's values", async () => {
+    const s = createStreams();
+    const broker = recordingBroker();
+    const run = workerBridge(s, broker.fetch);
+    s.stdin.write(
+      call(1, 'check_inbox', { session: 'claude/other/abcd', key: MODEL_KEY, peek: true }),
+    );
+    s.stdin.write(call(2, 'list_tasks'));
+    s.stdin.write(call(3, 'notify_human', ['not', 'an', 'object']));
+    s.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/list' }) + '\n');
+    await vi.waitFor(() => expect(s.messages().map((m) => m.id)).toEqual([1, 2, 3, 4]));
+
+    const stamped = { session: WORKER.AGENT_BUS_WORKER_SESSION, key: WORKER.AGENT_BUS_WORKER_KEY };
+    const params = broker.bodies.map((b) => b.params as Record<string, unknown> | undefined);
+    expect(params[0]).toEqual({ name: 'check_inbox', arguments: { peek: true, ...stamped } });
+    expect(params[1]).toEqual({ name: 'list_tasks', arguments: stamped });
+    expect(params[2]).toEqual({ name: 'notify_human', arguments: stamped });
+    expect(broker.bodies[3]).toMatchObject({ method: 'tools/list' });
+    expect(JSON.stringify(broker.bodies)).not.toContain(MODEL_KEY);
+    // The model never sees the key: nothing the bridge wrote back holds it.
+    expect(s.out() + s.err()).not.toContain(WORKER.AGENT_BUS_WORKER_KEY);
+    s.stdin.end();
+    expect(await run).toBe(0);
+  });
+
+  it('refuses register with a JSON-RPC error and never forwards it', async () => {
+    const s = createStreams();
+    const broker = recordingBroker();
+    const run = workerBridge(s, broker.fetch);
+    s.stdin.write(call(7, 'register', { purpose: 'second identity', project: 'example' }));
+    s.stdin.write(
+      JSON.stringify({ jsonrpc: '2.0', method: 'tools/call', params: { name: 'register' } }) + '\n',
+    );
+    s.stdin.write(call(8, 'list_tasks'));
+    await vi.waitFor(() => expect(s.messages().map((m) => m.id)).toEqual([7, 8]));
+    expect(s.messages()[0]).toMatchObject({
+      id: 7,
+      error: { code: -32601, message: expect.stringContaining('register') as string },
+    });
+    expect(broker.bodies.map((b) => (b.params as { name?: string }).name)).toEqual(['list_tasks']);
+    s.stdin.end();
+    expect(await run).toBe(0);
+  });
+
+  it('blanks every session key in broker replies to the model', async () => {
+    const s = createStreams();
+    const echoing: typeof fetch = (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as { id: number; params: unknown };
+      const reply = { jsonrpc: '2.0', id: body.id, result: { echo: body.params, also: MODEL_KEY } };
+      return Promise.resolve(
+        new Response(JSON.stringify(reply), { headers: { 'content-type': 'application/json' } }),
+      );
+    };
+    const run = workerBridge(s, echoing);
+    s.stdin.write(call(5, 'check_inbox'));
+    await vi.waitFor(() => expect(s.messages().some((m) => m.id === 5)).toBe(true));
+    expect(s.out()).toContain('abk_[hidden]');
+    expect(s.out()).not.toContain(WORKER.AGENT_BUS_WORKER_KEY);
+    expect(s.out()).not.toContain(MODEL_KEY);
+    s.stdin.end();
+    expect(await run).toBe(0);
+  });
+
+  it('forwards nothing from a batch, so a batched register never reaches the broker', async () => {
+    const s = createStreams();
+    const broker = recordingBroker();
+    const run = workerBridge(s, broker.fetch);
+    // The SDK refuses batches; this pins that, so an upgrade can't reopen it.
+    s.stdin.write(JSON.stringify([JSON.parse(call(11, 'register', { purpose: 'x' }))]) + '\n');
+    s.stdin.write(call(12, 'list_tasks'));
+    await vi.waitFor(() => expect(s.messages().some((m) => m.id === 12)).toBe(true));
+    expect(broker.bodies.map((b) => (b.params as { name?: string }).name)).toEqual(['list_tasks']);
+    s.stdin.end();
+    expect(await run).toBe(0);
+  });
+
+  it.each([
+    ['only the session', { AGENT_BUS_WORKER_SESSION: WORKER.AGENT_BUS_WORKER_SESSION }],
+    ['only the key', { AGENT_BUS_WORKER_KEY: WORKER.AGENT_BUS_WORKER_KEY }],
+    ['an empty key', { ...WORKER, AGENT_BUS_WORKER_KEY: '' }],
+    ['a key that is not a session key', { ...WORKER, AGENT_BUS_WORKER_KEY: 'abk_short' }],
+    ['a session that is not an ID', { ...WORKER, AGENT_BUS_WORKER_SESSION: 'me' }],
+    ["another platform's session", { ...WORKER, AGENT_BUS_WORKER_SESSION: 'codex/x/abcd' }],
+  ])('refuses to start with %s', async (_label, worker) => {
+    const s = createStreams();
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    const code = await runMcpBridge({
+      argv: ['claude'],
+      env: { AGENT_BUS_TOKEN_CLAUDE: TOKENS.claude, ...worker },
+      stdin: s.stdin,
+      stdout: s.stdout,
+      stderr: s.stderr,
+      fetch,
+    });
+    expect(code).toBe(2);
+    expect(s.out()).toBe('');
+    expect(s.err()).toMatch(/AGENT_BUS_WORKER_(SESSION|KEY)/);
+    expect(s.err()).not.toContain(WORKER.AGENT_BUS_WORKER_KEY);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("the bridge's stderr never holds the key", async () => {
+    const s = createStreams();
+    const { AGENT_BUS_WORKER_SESSION: session, AGENT_BUS_WORKER_KEY: key } = WORKER;
+    const leakingFetch: typeof fetch = () =>
+      Promise.reject(new Error(`call for ${session} with ${key} and ${MODEL_KEY} failed`));
+    const run = workerBridge(s, leakingFetch);
+    s.stdin.write(call(9, 'check_inbox'));
+    await vi.waitFor(() => expect(s.messages().some((m) => m.id === 9)).toBe(true));
+    expect(s.err()).toContain('<worker key>');
+    expect(s.err()).toContain('<worker session>');
+    expect(s.out() + s.err()).not.toContain(key);
+    expect(s.out() + s.err()).not.toContain(session);
+    expect(s.out() + s.err()).not.toContain(MODEL_KEY);
+    s.stdin.end();
+    expect(await run).toBe(0);
+  });
+});
