@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.29.34 · [MIT license](LICENSE)
+**Version:** 0.29.37 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -436,10 +436,23 @@ place of `claude` and the same timeouts, `PermissionRequest`'s 720 s included (t
 asks you to
 review and trust the hooks once (Settings › Hooks).
 
-Codex CLI 0.174.0 reported the CLI surface with `--no-daemon` and
-`AGENT_BUS_HOOK_SURFACE=cli` set in the launch shell. Daemon 0.177.4 still
-reported Desktop with the marker ([#258](https://github.com/nickmagruder/agent-bus/issues/258)).
-See the [Phase 5 live checks](docs/phase-5.md#attended-capabilities).
+For a new attended Codex CLI session on Windows, run the launcher from the
+project directory. Use the same hook JSON as Desktop.
+
+```powershell
+& "<repo>\scripts\run-codex-cli.ps1"
+```
+
+The launcher runs `codex --no-daemon` with `AGENT_BUS_HOOK_SURFACE=cli` scoped
+to the invocation. It forwards interactive flags such as `-m <model>`. This
+combination was observed with CLI 0.174.0. Use a CLI version that exposes
+`--no-daemon` in `codex --help`. A shared daemon can inherit a different
+environment. With daemon 0.177.4, the CLI session was recorded as Desktop.
+
+For attended task routing, confirm the launch for the exact session. Exclude
+Codex CLI sessions using the shared daemon and sessions with an unknown launch
+path, even when the broker shows a surface. See the
+[Phase 5 live checks](docs/phase-5.md#attended-capabilities).
 
 ```toml
 [mcp_servers.agent-bus]
@@ -616,6 +629,12 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.29.37 (2026-12-14)
+
+- Add a non-daemon launcher for attended Codex CLI sessions and exclude
+  shared-daemon and unknown launches from surface-based routing
+  ([#258](https://github.com/nickmagruder/agent-bus/issues/258)).
 
 ### 0.29.34 (2026-12-13)
 

@@ -17,6 +17,8 @@ The skill and its executors are vendored in `.github/skills/` from
 
 Newest first; status lives in each plan's issue.
 
+- [Codex CLI launch attribution](2026-12-14-codex-cli-launch.md) covers the
+  non-daemon launcher and routing exclusion ([#258](https://github.com/nickmagruder/agent-bus/issues/258)).
 - [Codex integration](2026-12-12-codex-integration.md) covers attended routing,
   quota-aware selection and the gates for native workers ([#240](https://github.com/nickmagruder/agent-bus/issues/240)).
 - [`2026-12-12-phase-5-wave-2-read-only-workers.md`](2026-12-12-phase-5-wave-2-read-only-workers.md): D2 Spawn Read-Only workers, hibernation and auto-resume ([#177](https://github.com/nickmagruder/agent-bus/issues/177))
