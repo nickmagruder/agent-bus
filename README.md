@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.29.34 · [MIT license](LICENSE)
+**Version:** 0.29.35 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -616,6 +616,13 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.29.35 (2026-12-14)
+
+- **Share worker eligibility and adapter creation**
+  ([#239](https://github.com/nickmagruder/agent-bus/issues/239)). The factory
+  exposes the verification check for supervisor admission and preserves the
+  existing ACP launch checks.
 
 ### 0.29.34 (2026-12-13)
 
