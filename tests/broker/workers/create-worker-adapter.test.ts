@@ -1,21 +1,23 @@
-/**
- * `createWorkerAdapter` past its first gate (#175 Task 5b-1): Claude, the one
- * verified profile since 6b, reaches the command check and the environment it
- * builds.
- */
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UnverifiedPlatformError, type WorkerCommand } from '../../../src/broker/exe-resolve.ts';
+import { agentBusMcpServer, MCP_BRIDGE_ENTRY } from '../../../src/broker/workers/acp-adapter.ts';
 import {
-  agentBusMcpServer,
   createWorkerAdapter,
-  MCP_BRIDGE_ENTRY,
-} from '../../../src/broker/workers/acp-adapter.ts';
+  isVerifiedWorker,
+  type AdapterFactory,
+} from '../../../src/broker/workers/factory.ts';
 import type { PolicyReport } from '../../../src/broker/workers/managed-policy.ts';
 import type { SpawnOptions, SpawnWorker } from '../../../src/broker/workers/spawn.ts';
 import { WorkerFailure } from '../../../src/broker/workers/types.ts';
+import {
+  WORKER_PLATFORMS,
+  type Platform,
+  type WorkerPlatform,
+} from '../../../src/shared/platform.ts';
 
 // Fake values only: none of these is a real credential.
 const OWN = 'abk_own-token-for-claude';
@@ -47,6 +49,71 @@ beforeEach(() => {
   dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'create-adapter-')));
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+describe('isVerifiedWorker', () => {
+  it.each([
+    ['claude', true],
+    ['antigravity', false],
+    ['copilot', false],
+    ['codex', false],
+    ['__proto__', false],
+    ['toString', false],
+  ] as const)('reports %s as verified: %s', (platform, verified) => {
+    expect(isVerifiedWorker(platform as Platform)).toBe(verified);
+  });
+});
+
+/** Building the adapter: `new`, a subclass or `Reflect.construct`. */
+const BUILDS_ADAPTER =
+  /new\s+AcpWorkerAdapter\b|extends\s+AcpWorkerAdapter\b|Reflect\s*\.\s*construct\s*\(\s*AcpWorkerAdapter\b/g;
+describe('createWorkerAdapter', () => {
+  it.each(WORKER_PLATFORMS.filter((p) => p !== 'claude'))(
+    'refuses %s as unverified, before resolving or spawning',
+    async (platform) => {
+      const resolve = vi.fn((p: WorkerPlatform) => Promise.resolve({ ...COMMAND, platform: p }));
+      const spawn = vi.fn<SpawnWorker>();
+      await expect(createWorkerAdapter(platform, { spawn, resolve })).rejects.toBeInstanceOf(
+        UnverifiedPlatformError,
+      );
+      expect(resolve).not.toHaveBeenCalled();
+      expect(spawn).not.toHaveBeenCalled();
+    },
+  );
+
+  it('accepts claude, the one verified platform, without spawning yet', async () => {
+    const resolve = vi.fn(() => Promise.resolve(COMMAND));
+    const spawn = vi.fn<SpawnWorker>();
+    const create: AdapterFactory = (platform) => createWorkerAdapter(platform, { spawn, resolve });
+    const adapter = await create('claude');
+    expect(adapter.platform).toBe('claude');
+    expect(resolve).toHaveBeenCalledWith('claude', {});
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it.each(['codex', '__proto__', 'toString'])('refuses an unknown platform %s', async (name) => {
+    const resolve = vi.fn();
+    const spawn = vi.fn<SpawnWorker>();
+    const platform = name as (typeof WORKER_PLATFORMS)[number];
+    await expect(createWorkerAdapter(platform, { spawn, resolve })).rejects.toBeInstanceOf(
+      UnverifiedPlatformError,
+    );
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it('src/ has no new AcpWorkerAdapter outside createWorkerAdapter', () => {
+    const src = fileURLToPath(new URL('../../../src/', import.meta.url));
+    const found: string[] = [];
+    for (const file of readdirSync(src, { recursive: true, encoding: 'utf8' })) {
+      if (!file.endsWith('.ts')) continue;
+      const count = readFileSync(path.join(src, file), 'utf8').match(BUILDS_ADAPTER)?.length ?? 0;
+      found.push(...Array<string>(count).fill(file.replaceAll('\\', '/')));
+    }
+    expect(found).toEqual(['broker/workers/factory.ts']);
+    const factory = readFileSync(path.join(src, 'broker/workers/factory.ts'), 'utf8');
+    const create = factory.slice(factory.indexOf('export async function createWorkerAdapter'));
+    expect(create).toMatch(/new\s+AcpWorkerAdapter\b/);
+  });
+});
 
 describe('createWorkerAdapter for claude', () => {
   it.each([
