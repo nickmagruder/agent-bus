@@ -83,8 +83,9 @@ Reported broker events and database observations from disposable trials on
 | Same-platform refusal | MCP and broker refusal in an earlier trial.                                                                                                                                                                                                                                                                                                                  | Broker refused before queuing approval.                                                                                                            |
 | Attended peer routing | Remains fallback while the open checks and resume issues are unresolved.                                                                                                                                                                                                                                                                                     | Evidence applies to the tested non-daemon launch. Peer routing remains gated.                                                                      |
 
-The hook runner and broker fixtures cover the surface marker and Desktop
-default separately from these live observations.
+The supplied report did not explicitly correlate MCP registration with each
+hook-verified trial session. Surface-marker and Desktop-default fixtures are
+separate from these live observations.
 
 #### Pass criteria
 

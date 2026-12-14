@@ -436,10 +436,10 @@ place of `claude` and the same timeouts, `PermissionRequest`'s 720 s included (t
 asks you to
 review and trust the hooks once (Settings › Hooks).
 
-For an attended CLI launch, set `AGENT_BUS_HOOK_SURFACE=cli` in the
-environment of the CLI process so its hooks report the CLI surface. A new
-session whose hook omits the marker defaults to Desktop. See the
-[Phase 5 live checks](docs/phase-5.md#attended-capabilities) for routing status.
+Codex CLI 0.174.0 reported the CLI surface with `--no-daemon` and
+`AGENT_BUS_HOOK_SURFACE=cli` set in the launch shell. Daemon 0.177.4 still
+reported Desktop with the marker ([#258](https://github.com/nickmagruder/agent-bus/issues/258)).
+See the [Phase 5 live checks](docs/phase-5.md#attended-capabilities).
 
 ```toml
 [mcp_servers.agent-bus]
