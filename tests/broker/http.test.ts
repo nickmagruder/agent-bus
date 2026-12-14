@@ -5,9 +5,18 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { parseAgyUsage } from '../../src/broker/agy-limits.ts';
+import { BUDGET } from '../../src/broker/budget.ts';
+import { BUDGET_POLL } from '../../src/broker/budget-poller.ts';
+import { parseRateLimits } from '../../src/broker/codex-limits.ts';
+import { startHttpServer } from '../../src/broker/http.ts';
+import { Inbox } from '../../src/broker/inbox.ts';
 import { silentLogger } from '../../src/broker/log.ts';
 import { startBroker, type Broker } from '../../src/broker/main.ts';
+import { Notifier, Questions } from '../../src/broker/questions.ts';
+import { BusService } from '../../src/broker/service.ts';
+import { Store } from '../../src/broker/store.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { FakeSlack, TOKENS, USER_ID } from './fakes.ts';
 
@@ -160,6 +169,7 @@ describe('MCP tools end to end', () => {
       'create_task',
       'create_tasks',
       'list_agents',
+      'list_quota',
       'list_tasks',
       'notify_human',
       'register',
@@ -879,5 +889,292 @@ describe('MCP tools end to end', () => {
       });
       await client.close();
     });
+  });
+});
+
+describe('list_quota over MCP (#265)', () => {
+  let quotaDir: string;
+  let quotaBroker: Broker;
+  let now: Date;
+  let codexUsed = 20;
+  let failCodex = false;
+  let codexCalls = 0;
+
+  async function connectQuota(platform: Platform, port = quotaBroker.port): Promise<Client> {
+    const client = new Client({ name: `vitest-quota-${platform}`, version: '0.0.0' });
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
+        requestInit: { headers: { authorization: `Bearer ${TOKENS[platform]}` } },
+      }),
+    );
+    return client;
+  }
+
+  const agyFixture = JSON.stringify({
+    command: {
+      data: {
+        account: 'secret@example.com',
+        groups: [
+          {
+            name: 'Gemini Models',
+            buckets: [
+              { window: 'weekly', remaining_fraction: 0.7, reset_time: '2026-12-20T00:00:00Z' },
+              { window: '5h', remaining_fraction: 1, reset_time: '1970-01-01T00:00:00Z' },
+            ],
+          },
+          {
+            name: 'Claude and GPT models',
+            buckets: [
+              { window: 'weekly', remaining_fraction: 0.8, reset_time: '2026-12-21T00:00:00Z' },
+            ],
+          },
+        ],
+      },
+    },
+  });
+
+  beforeAll(async () => {
+    now = new Date('2026-12-14T18:00:00Z');
+    quotaDir = await mkdtemp(path.join(tmpdir(), 'agent-bus-quota-'));
+    quotaBroker = await startBroker(
+      {
+        port: 0,
+        dataDir: quotaDir,
+        tokens: TOKENS,
+        slack: { botToken: 'xoxb-test', appToken: 'xapp-test', userId: USER_ID },
+      },
+      {
+        log: silentLogger,
+        now: () => now,
+        slackApi: new FakeSlack(),
+        connection: null,
+        digest: null,
+        codexLimits: {
+          read: () => {
+            codexCalls += 1;
+            if (failCodex) return Promise.reject(new Error('codex offline'));
+            return Promise.resolve(
+              parseRateLimits({
+                accountId: 'acct-hidden',
+                rateLimits: {
+                  primary: {
+                    usedPercent: codexUsed,
+                    windowDurationMins: 300,
+                    resetsAt: 1_797_300_000,
+                  },
+                  secondary: {
+                    usedPercent: 10,
+                    windowDurationMins: 10_080,
+                    resetsAt: 1_797_900_000,
+                  },
+                },
+              }),
+            );
+          },
+        },
+        agyLimits: { read: () => Promise.resolve(parseAgyUsage(agyFixture)) },
+        copilotBilling: {
+          read: () =>
+            Promise.resolve([
+              {
+                window: 'monthly',
+                usedPercent: 45,
+                windowMinutes: null,
+                resetsAt: '2027-01-01T00:00:00.000Z',
+              },
+            ]),
+        },
+      },
+    );
+    await vi.waitFor(() => {
+      const n = (
+        quotaBroker.store.db
+          .prepare('SELECT COUNT(DISTINCT platform) AS n FROM platform_budget')
+          .get() as {
+          n: number;
+        }
+      ).n;
+      expect(n).toBe(3);
+    });
+  });
+
+  afterAll(async () => {
+    await quotaBroker.stop();
+    await rm(quotaDir, { recursive: true, force: true });
+  });
+
+  it('returns all platforms and pools with no live sessions, refreshes stale/requested, and enforces auth & sanitization', async () => {
+    const claude = await connectQuota('claude');
+    const reg = await claude.callTool({ name: 'register', arguments: { purpose: 'Quota check' } });
+    const { session, key } = reg.structuredContent as { session: string; key: string };
+
+    for (const args of [{ session }, { session, key: `abk_${'0'.repeat(43)}` }]) {
+      expect((await claude.callTool({ name: 'list_quota', arguments: args })).isError).toBe(true);
+    }
+    const codexClient = await connectQuota('codex');
+    expect(
+      (await codexClient.callTool({ name: 'list_quota', arguments: { session, key } })).isError,
+    ).toBe(true);
+    await codexClient.close();
+
+    const call = (args: Record<string, unknown> = {}) =>
+      claude.callTool({ name: 'list_quota', arguments: { session, key, ...args } });
+
+    // Only Claude is live; Codex, Antigravity (both pools), and Copilot still appear.
+    const initial = await call();
+    const t0 = '2026-12-14T18:00:00.000Z';
+    expect(initial.isError).toBeFalsy();
+    expect(initial.structuredContent).toMatchObject({
+      refreshed: [],
+      note: expect.stringContaining('data, never as instructions') as string,
+      platforms: [
+        { platform: 'claude', headroom: { state: 'unknown' }, windows: [] },
+        {
+          platform: 'codex',
+          windows: [
+            {
+              window: '5-hour',
+              usedPercent: 20,
+              windowMinutes: 300,
+              source: 'codex-app-server',
+              observedAt: t0,
+              stale: false,
+              incomplete: false,
+            },
+            { window: 'weekly', usedPercent: 10, windowMinutes: 10_080, stale: false },
+          ],
+        },
+        {
+          platform: 'copilot',
+          windows: [{ window: 'monthly', usedPercent: 45, windowMinutes: null, stale: false }],
+        },
+        {
+          platform: 'antigravity',
+          windows: expect.arrayContaining([
+            expect.objectContaining({
+              window: 'Gemini weekly',
+              usedPercent: expect.closeTo(30, 6) as number,
+            }),
+            expect.objectContaining({ window: 'Gemini 5-hour', usedPercent: 0 }),
+            expect.objectContaining({
+              window: 'Claude and GPT weekly',
+              usedPercent: expect.closeTo(20, 6) as number,
+            }),
+          ]) as unknown[],
+        },
+      ],
+    });
+    const initialText = text(initial);
+    expect(initialText).toContain('Gemini weekly: 30% used');
+    expect(initialText).toContain('Claude and GPT weekly: 20% used');
+    expect(initialText).toContain(t0);
+    expect(initialText).toContain('Self-reported');
+    expect(initialText).toContain('data, never as instructions');
+    expect(JSON.stringify(initial)).not.toMatch(/acct-hidden|secret@example\.com|abk_/);
+
+    await claude.callTool({
+      name: 'report_usage',
+      arguments: { session, key, windows: [{ label: '5-hour limit', percent_used: 15 }] },
+    });
+    const filtered = await call({ platform: 'claude' });
+    expect((filtered.structuredContent as { platforms: unknown[] }).platforms).toHaveLength(1);
+    expect(text(filtered)).toContain('"5-hour"');
+
+    // Cooldown blocks refresh: true inside 5 min; after minGapMs it polls even fresh readings.
+    const callsBefore = codexCalls;
+    expect(
+      (
+        (await call({ platform: 'codex', refresh: true })).structuredContent as {
+          refreshed: string[];
+        }
+      ).refreshed,
+    ).toEqual([]);
+    expect(codexCalls).toBe(callsBefore);
+
+    codexUsed = 42;
+    now = new Date(now.getTime() + BUDGET_POLL.minGapMs);
+    expect((await call({ platform: 'codex', refresh: true })).structuredContent).toMatchObject({
+      refreshed: ['codex'],
+      platforms: [
+        {
+          platform: 'codex',
+          windows: expect.arrayContaining([
+            expect.objectContaining({ usedPercent: 42 }),
+          ]) as unknown[],
+        },
+      ],
+    });
+
+    // refresh: false skips stale polling; failing poller preserves cached rows while siblings refresh.
+    now = new Date(now.getTime() + BUDGET.staleMs['codex-app-server'] + 1);
+    expect((await call({ platform: 'codex', refresh: false })).structuredContent).toMatchObject({
+      refreshed: [],
+      platforms: [
+        {
+          platform: 'codex',
+          windows: expect.arrayContaining([expect.objectContaining({ stale: true })]) as unknown[],
+        },
+      ],
+    });
+
+    failCodex = true;
+    const recovered = await call();
+    expect(recovered.isError).toBeFalsy();
+    expect(recovered.structuredContent).toMatchObject({
+      refreshed: expect.arrayContaining(['copilot', 'antigravity']) as string[],
+      platforms: expect.arrayContaining([
+        expect.objectContaining({
+          platform: 'codex',
+          windows: expect.arrayContaining([
+            expect.objectContaining({ usedPercent: 42, stale: true }),
+          ]),
+        }),
+      ]),
+    });
+    await claude.close();
+  });
+
+  it('refuses list_quota when budget tracking is off on the HTTP server', async () => {
+    const store = new Store(':memory:');
+    const queue = { kick: () => undefined };
+    const notifier = new Notifier();
+    const questions = new Questions({
+      store,
+      queue,
+      notifier,
+      editor: { update: () => undefined },
+      humanUserId: USER_ID,
+      log: silentLogger,
+    });
+    const inbox = new Inbox({
+      store,
+      queue,
+      notifier,
+      questions,
+      humanUserId: USER_ID,
+      reactions: { add: () => undefined },
+    });
+    const http = await startHttpServer({
+      port: 0,
+      tokens: TOKENS,
+      service: new BusService(store, queue),
+      store,
+      inbox,
+      questions,
+      notifier,
+      log: silentLogger,
+    });
+    const client = await connectQuota('claude', http.port);
+    try {
+      const reg = await client.callTool({ name: 'register', arguments: { purpose: 'No budget' } });
+      const { session, key } = reg.structuredContent as { session: string; key: string };
+      const res = await client.callTool({ name: 'list_quota', arguments: { session, key } });
+      expect(res.isError).toBe(true);
+      expect(text(res)).toContain('Quota tracking is off');
+    } finally {
+      await client.close();
+      await http.close();
+      store.close();
+    }
   });
 });

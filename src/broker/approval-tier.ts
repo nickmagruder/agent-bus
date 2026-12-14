@@ -65,6 +65,7 @@ const OWN_APPROVABLE_NAMES = [
   'ask_human',
   'wait_for_reply',
   'list_agents',
+  'list_quota',
   'list_tasks',
   'report_usage',
 ] as const;

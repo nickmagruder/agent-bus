@@ -4,6 +4,7 @@
  */
 import path from 'node:path';
 import { defaultDataDir, loadBrokerConfig, type BrokerConfig } from '../shared/config.ts';
+import type { Platform } from '../shared/platform.ts';
 import { startHttpServer, type RunningHttpServer } from './http.ts';
 import { createAgyLimitsReader } from './agy-limits.ts';
 import { Budget } from './budget.ts';
@@ -186,6 +187,10 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
       })
     : undefined;
   const pollers = { codex: codexPoller, copilot: copilotPoller, antigravity: agyPoller } as const;
+  const refreshBudget = (target: Platform): Promise<boolean> =>
+    target === 'claude'
+      ? Promise.resolve(false)
+      : (pollers[target]?.refresh() ?? Promise.resolve(false));
   /**
    * Edits a message the bot sent (a question, task, flag or lease DM's
    * outcome) through the outbox, so it's retried and survives a restart
@@ -228,10 +233,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     wake: (sessionId) => notifier.notify(sessionId),
     budget: {
       headroom: (platform) => budget.headroom(platform),
-      refresh: (platform) =>
-        platform === 'claude'
-          ? Promise.resolve(false)
-          : (pollers[platform]?.refresh() ?? Promise.resolve(false)),
+      refresh: refreshBudget,
     },
   });
   const tasks = new TaskService(store, service, undefined, taskSlack, (sessionId) =>
@@ -295,6 +297,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
       taskInbox,
       leases,
       budget,
+      refreshBudget,
       holdMs,
       heartbeatMs: deps.heartbeatMs,
       heldCalls,

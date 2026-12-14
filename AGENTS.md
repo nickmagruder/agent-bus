@@ -101,7 +101,7 @@ into tracked files.
 - `docs/phase-1.md`: Phase 1 plan, decisions, checklist and build notes
 - `src/broker/main.ts`: broker entry (`npm run broker`); wires store, Slack, queue, HTTP
 - `src/broker/service.ts`: register/notify/hook rules, routing, ownership checks, caps and throttles
-- `src/broker/mcp.ts`: MCP tools (`register`, `notify_human`, `check_inbox`, `ask_human`, `wait_for_reply`, `list_agents`, `report_usage`, `create_task`, `create_tasks`, `list_tasks`, `claim_task`, `update_task`, `send_message`, `claim_lease`, `release_lease`)
+- `src/broker/mcp.ts`: MCP tools (`register`, `notify_human`, `check_inbox`, `ask_human`, `wait_for_reply`, `list_agents`, `list_quota`, `report_usage`, `create_task`, `create_tasks`, `list_tasks`, `claim_task`, `update_task`, `send_message`, `claim_lease`, `release_lease`)
 - `src/broker/inbox.ts`: my Slack replies → session inboxes, or both sides of a task when in its thread (sender gating, routing, reactions, DM hint)
 - `src/broker/slack/inbound.ts`: Bolt `message` listener feeding the inbox; question, task (Approve/Cancel) and approval (Approve/Deny) button handlers
 - `src/broker/digest.ts`: daily digest in `#agents` (questions, tasks, merged PRs, `fyi` items, sessions seen; catch-up at start)
@@ -128,7 +128,7 @@ into tracked files.
 - `src/shared/guard.ts`: Host/Origin/per-platform bearer checks
 - `src/shared/session-key.ts`: per-session secret keys (mint, hash, constant-time match; #65)
 - `src/broker/task-store.ts`: Phase 3 tasks and task messages (compare-and-swap moves, audited; #57)
-- `src/broker/budget.ts`: each platform's quota left (#70): readings in `platform_budget`, the tightest window, stale marks, the one-line summary
+- `src/broker/budget.ts`: each platform's quota left (#70, #265): readings in `platform_budget`, per-window queries, tightest window, stale/reset checks, observation-timed summary line
 - `src/broker/workers/factory.ts`: shared worker eligibility and the sole production adapter constructor (#239), which refuses unverified platforms
 - `src/broker/workers/jsonrpc.ts`: JSON-RPC 2.0 over a worker's stdio (#175): `RPC_LIMITS` caps, `RpcFatalError` and `RpcLineReader`, which splits raw bytes on `\n` and fails closed on a malformed, over-long or over-budget line, and `RpcConnection`, which matches responses to requests (schema-checked results, timeouts, `RpcError` with a capped message and no `data`), answers the worker's requests and ends the run on any protocol break or a closed pipe
 - `src/broker/workers/spawn.ts`: how a worker starts (#175): `helperInvocation` (the Job Object helper `job-spawn.ps1` by full PowerShell path, the command as one base64 JSON argument holding env names only), `taskkillInvocation`, `HELPER_EXIT`, `TEARDOWN`, and `spawnInJob`, which refuses a secret in argv, cwd or env before encoding; nothing calls it until Task 5
