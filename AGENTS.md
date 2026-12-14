@@ -100,7 +100,7 @@ into tracked files.
 - `docs/spikes/phase-0.md`: Phase 0 spike runbook and results
 - `docs/phase-1.md`: Phase 1 plan, decisions, checklist and build notes
 - `src/broker/main.ts`: broker entry (`npm run broker`); wires store, Slack, queue, HTTP
-- `src/broker/service.ts`: register/notify/hook rules, routing, ownership checks, caps and throttles
+- `src/broker/service.ts`: register/notify/hook rules, routing, ownership checks, caps and throttles. Codex Desktop resume revokes the key at `SessionStart` and delivers the replacement on `UserPromptSubmit` (#260).
 - `src/broker/mcp.ts`: MCP tools (`register`, `notify_human`, `check_inbox`, `ask_human`, `wait_for_reply`, `list_agents`, `report_usage`, `create_task`, `create_tasks`, `list_tasks`, `claim_task`, `update_task`, `send_message`, `claim_lease`, `release_lease`)
 - `src/broker/inbox.ts`: my Slack replies → session inboxes, or both sides of a task when in its thread (sender gating, routing, reactions, DM hint)
 - `src/broker/slack/inbound.ts`: Bolt `message` listener feeding the inbox; question, task (Approve/Cancel) and approval (Approve/Deny) button handlers

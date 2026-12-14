@@ -87,6 +87,23 @@ The supplied report did not explicitly correlate MCP registration with each
 hook-verified trial session. Surface-marker and Desktop-default fixtures are
 separate from these live observations.
 
+#### Desktop resume authentication ([#260](https://github.com/nickmagruder/agent-bus/issues/260))
+
+The regression test reproduced `bad_key` with the pre-resume key and found
+no credential on the first prompt. With the fix, a Desktop resume revokes
+that key immediately and the first prompt supplies a key that authenticates
+over MCP. The tests cover a missed prompt response and confirm the retry's
+key supersedes the one in that response. The resume hook still carries
+lease notices, and the broker records receipts only for responses with a key.
+
+The 2026-12-14 plan review found zero blockers after moving credential
+delivery to the prompt and excluding lease-only responses from receipts.
+Attended Desktop quit/reopen verification of the fix is still pending. For
+the [#240](https://github.com/nickmagruder/agent-bus/issues/240) follow-up,
+record the Desktop build, resume source, whether the same session resumed,
+whether the first prompt authenticated an MCP call, and whether the old
+key returned `bad_key`. Record outcomes without session IDs or credentials.
+
 #### Pass criteria
 
 1. Use a harmless task in a disposable project for each surface. Match the
