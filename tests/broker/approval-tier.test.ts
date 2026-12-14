@@ -531,6 +531,8 @@ describe('classifyApproval', () => {
     expect(classify('copilot', { toolName: 'Bash', toolSummary: 'git status' })).toBe('deny_only');
     expect(classify('copilot', { toolName: 'mcp__agent-bus__ask_human' })).toBe('deny_only');
     expect(classify('copilot', { toolName: 'mcp__agent_bus__ask_human' })).toBe('deny_only');
+    expect(classify('copilot', { toolName: 'mcp__agent-bus__list_quota' })).toBe('deny_only');
+    expect(classify('copilot', { toolName: 'mcp__agent_bus__list_quota' })).toBe('deny_only');
   });
 
   it('refuses everything on Antigravity', () => {
@@ -539,15 +541,20 @@ describe('classifyApproval', () => {
     );
     expect(classify('antigravity', { toolName: 'call_mcp_tool' })).toBe('deny_only');
     expect(classify('antigravity', { toolName: 'mcp__agent-bus__ask_human' })).toBe('deny_only');
+    expect(classify('antigravity', { toolName: 'mcp__agent-bus__list_quota' })).toBe('deny_only');
   });
 
   it("approves agent-bus's own read and ask tools, matched exactly", () => {
     expect(classify('claude', { toolName: 'mcp__agent-bus__ask_human' })).toBe('approvable');
     expect(classify('claude', { toolName: 'mcp__agent-bus__report_usage' })).toBe('approvable');
+    expect(classify('claude', { toolName: 'mcp__agent-bus__list_quota' })).toBe('approvable');
     expect(classify('codex', { toolName: 'mcp__agent_bus__check_inbox' })).toBe('approvable');
     expect(classify('codex', { toolName: 'mcp__agent_bus__list_tasks' })).toBe('approvable');
+    expect(classify('codex', { toolName: 'mcp__agent_bus__list_quota' })).toBe('approvable');
     expect(classify('claude', { toolName: 'mcp__agent_bus__check_inbox' })).toBe('deny_only');
+    expect(classify('claude', { toolName: 'mcp__agent_bus__list_quota' })).toBe('deny_only');
     expect(classify('codex', { toolName: 'mcp__agent-bus__check_inbox' })).toBe('deny_only');
+    expect(classify('codex', { toolName: 'mcp__agent-bus__list_quota' })).toBe('deny_only');
     expect(classify('claude', { toolName: 'MCP__AGENT-BUS__ask_human' })).toBe('deny_only');
     expect(classify('claude', { toolName: 'mcp__agent-bus__ask_human ' })).toBe('deny_only');
   });
