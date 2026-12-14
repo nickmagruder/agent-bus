@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.29.33 · [MIT license](LICENSE)
+**Version:** 0.29.35 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -436,6 +436,11 @@ place of `claude` and the same timeouts, `PermissionRequest`'s 720 s included (t
 asks you to
 review and trust the hooks once (Settings › Hooks).
 
+Codex CLI 0.174.0 reported the CLI surface with `--no-daemon` and
+`AGENT_BUS_HOOK_SURFACE=cli` set in the launch shell. Daemon 0.177.4 still
+reported Desktop with the marker ([#258](https://github.com/nickmagruder/agent-bus/issues/258)).
+See the [Phase 5 live checks](docs/phase-5.md#attended-capabilities).
+
 ```toml
 [mcp_servers.agent-bus]
 url = "http://127.0.0.1:47823/mcp"
@@ -612,12 +617,26 @@ are made.
 
 ## Changelog
 
-### 0.29.33 (2026-12-12)
+### 0.29.35 (2026-12-14)
 
 - **Share worker eligibility and adapter creation**
   ([#239](https://github.com/nickmagruder/agent-bus/issues/239)). The factory
   exposes the verification check for supervisor admission and preserves the
   existing ACP launch checks.
+
+### 0.29.34 (2026-12-13)
+
+- Document the [attended Codex routing decision and verification criteria](docs/phase-5.md#codex-integration-240-2026-12-12)
+  for Desktop and CLI. Cover both surfaces under one Codex identity in broker tests
+  ([#240](https://github.com/nickmagruder/agent-bus/issues/240)).
+
+### 0.29.33 (2026-12-12)
+
+- **Codex quota cards** read the default App Server bucket from either response
+  shape, merge mirrored windows, and preserve distinct windows of equal length.
+  Capped quota readings show incomplete coverage
+  ([#242](https://github.com/nickmagruder/agent-bus/issues/242),
+  [live observations](docs/spikes/codex-quota-pilot.md)).
 
 ### 0.29.32 (2026-12-12)
 

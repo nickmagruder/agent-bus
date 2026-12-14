@@ -36,26 +36,45 @@ const windowSchema = z
   .object({
     usedPercent: z.number().finite(),
     windowDurationMins: z.number().int().positive().nullish(),
-    resetsAt: z.number().int().positive().nullish(),
+    resetsAt: z.number().int().positive().max(8_640_000_000_000).nullish(),
   })
   .nullish();
 
-const resultSchema = z.object({
-  rateLimits: z.object({ primary: windowSchema, secondary: windowSchema }),
+const snapshotSchema = z.object({
+  limitId: z.string().nullish(),
+  primary: windowSchema,
+  secondary: windowSchema,
 });
+
+const resultSchema = z
+  .object({
+    rateLimits: snapshotSchema.optional(),
+    rateLimitsByLimitId: z.object({ codex: snapshotSchema.optional() }).nullish(),
+  })
+  .refine((result) => result.rateLimits || result.rateLimitsByLimitId, 'Missing quota snapshots');
 
 /** The windows in an `account/rateLimits/read` result; throws if it doesn't parse. */
 export function parseRateLimits(result: unknown): BudgetWindow[] {
-  const { rateLimits } = resultSchema.parse(result);
+  const { rateLimits, rateLimitsByLimitId } = resultSchema.parse(result);
+  // The card has no model context. Only the default Codex bucket applies here.
+  const legacy = !rateLimits?.limitId || rateLimits.limitId === 'codex' ? rateLimits : undefined;
+  const mapped = rateLimitsByLimitId?.codex;
+  if (mapped?.limitId && mapped.limitId !== 'codex') {
+    throw new Error('Mismatched default Codex quota bucket');
+  }
+  // The compatibility view can fill an omitted slot. An explicit null in the map wins.
+  const { primary, secondary } = { ...legacy, ...mapped };
+  const sameDuration = primary?.windowDurationMins === secondary?.windowDurationMins;
   const windows: BudgetWindow[] = [];
   for (const [slot, w] of [
-    ['primary', rateLimits.primary],
-    ['secondary', rateLimits.secondary],
+    ['primary', primary],
+    ['secondary', secondary],
   ] as const) {
     if (!w) continue;
     const minutes = w.windowDurationMins ?? null;
+    const label = minutes ? windowName(minutes) : slot;
     windows.push({
-      window: minutes ? windowName(minutes) : slot,
+      window: minutes && sameDuration ? `codex/${slot}/${label}` : label,
       usedPercent: Math.min(100, Math.max(0, w.usedPercent)),
       windowMinutes: minutes,
       resetsAt: w.resetsAt ? new Date(w.resetsAt * 1000).toISOString() : null,

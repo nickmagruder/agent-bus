@@ -351,7 +351,7 @@ async function within<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
  * A read-only ACP client for one worker run (D-A). Every check runs before
  * anything is spawned or written; any failure kills the tree. Errors carry
  * reasons and exit codes, never stderr or anything the worker wrote. Build it
- * through `createWorkerAdapter`, which refuses unverified platforms; the
+ * through `createWorkerAdapter` in `factory.ts`, which refuses unverified platforms; the
  * constructor itself doesn't check `verified`, so tests can use fakes.
  */
 export class AcpWorkerAdapter implements CliWorkerAdapter {

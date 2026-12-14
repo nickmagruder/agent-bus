@@ -35,7 +35,10 @@ Platforms:
 | Claude Code        | Claude desktop app, Code tab  | `claude` CLI + ACP worker via `@agentclientprotocol/claude-agent-acp`   |
 | Google Antigravity | Antigravity 2.0 App, CLI, IDE | `agy` CLI (shared `~/.gemini/config/`) + native `agy acp` worker        |
 | GitHub Copilot     | GitHub Copilot desktop app    | `copilot` CLI (hooks, `--resume`, named tasks) + native `copilot --acp` |
-| OpenAI Codex       | Codex desktop app (fallback)  | Fallback only (`codex app-server` quota reader; CLI deferred)           |
+| OpenAI Codex       | Codex desktop app (fallback)  | Attended CLI qualification pending; App Server reads quota              |
+
+See [Phase 5](phase-5.md#codex-integration-240-2026-12-12) for the attended
+qualification criteria and separate native worker proposal.
 
 ## What each platform can do
 

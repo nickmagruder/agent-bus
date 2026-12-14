@@ -13,7 +13,11 @@ import type { CliWorkerAdapter } from './types.ts';
 
 export type AdapterFactory = (platform: WorkerPlatform) => Promise<CliWorkerAdapter>;
 
-/** Eligibility for worker admission and construction. Unknown names fail closed. */
+/**
+ * Eligibility for worker admission and construction. Unknown names fail closed.
+ * Use the positive result to narrow the platform. A false result can also
+ * mean the platform belongs to WorkerPlatform but its profile is unverified.
+ */
 export function isVerifiedWorker(platform: Platform): platform is WorkerPlatform {
   return (
     Object.hasOwn(PROFILES, platform) && PROFILES[platform as WorkerPlatform].verified === true
