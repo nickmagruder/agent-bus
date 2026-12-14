@@ -17,7 +17,7 @@ export const BUDGET_POLL = {
 
 /**
  * Reads one platform's quota every 30 minutes and on demand (a task for
- * that platform waits for approval), and records it. A failed read is
+ * that platform waits for approval, or `list_quota` asks), and records it. A failed read is
  * logged once until a read works again, and leaves the last reading to go
  * stale. Codex (`codex-limits.ts`), Copilot (`copilot-billing.ts`), and
  * Antigravity (`agy-limits.ts`) each get one.

@@ -1078,7 +1078,7 @@ describe('list_quota over MCP (#265)', () => {
     });
     const filtered = await call({ platform: 'claude' });
     expect((filtered.structuredContent as { platforms: unknown[] }).platforms).toHaveLength(1);
-    expect(text(filtered)).toContain('"5-hour"');
+    expect(text(filtered)).toContain('* "5-hour": 15% used');
 
     // Cooldown blocks refresh: true inside 5 min; after minGapMs it polls even fresh readings.
     const callsBefore = codexCalls;

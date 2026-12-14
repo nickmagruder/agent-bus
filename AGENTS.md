@@ -149,7 +149,7 @@ into tracked files.
 - `src/broker/codex-limits.ts`: reads Codex's rate limits from the Codex app's `codex app-server` (JSON-RPC, zod)
 - `src/broker/agy-limits.ts`: reads Antigravity's quota from `agy usage --json` (no shell, stripped env, zod; #180)
 - `src/broker/copilot-billing.ts`: reads Copilot's AI-credit usage from GitHub's billing API (opt-in token with Plan: read; #121)
-- `src/broker/budget-poller.ts`: reads a platform's quota every 30 min and on a task for it (Codex, Copilot)
+- `src/broker/budget-poller.ts`: reads a platform's quota every 30 min, on a task for it, and on `list_quota` refresh (Codex, Copilot, Antigravity)
 - `src/broker/leases.ts`: repo leases: claim at SessionStart, keep while active, lapse after 2 h idle; contention DM with Break; broken notice on the next prompt (#31)
 - `src/broker/task-slack.ts`: tasks in Slack: approval DM with Approve/Cancel (one DM for a `create_tasks` call, with Approve all/Cancel all, #188), reminder and expiry, task threads in `#agents`, mirrored moves, stuck and unclaimed flags with Cancel/Release DMs (#61)
 - `src/broker/tasks.ts`: Phase 3 task rules: create, list, claim and update; targets, hops, loops, caps, secrets, visibility, roles (#59); `mode`/`model`/`effort` and `MODEL_NAME` (#177)
