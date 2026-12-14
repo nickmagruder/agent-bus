@@ -17,6 +17,8 @@ The skill and its executors are vendored in `.github/skills/` from
 
 Newest first; status lives in each plan's issue.
 
+- [Codex integration](2026-12-12-codex-integration.md) covers attended routing,
+  quota-aware selection and the gates for native workers ([#240](https://github.com/nickmagruder/agent-bus/issues/240)).
 - [`2026-12-12-phase-5-wave-2-read-only-workers.md`](2026-12-12-phase-5-wave-2-read-only-workers.md): D2 Spawn Read-Only workers, hibernation and auto-resume ([#177](https://github.com/nickmagruder/agent-bus/issues/177))
 - [`2026-12-10-phase-5-wave-2-worker-adapter.md`](2026-12-10-phase-5-wave-2-worker-adapter.md): the ACP worker adapter ([#175](https://github.com/nickmagruder/agent-bus/issues/175))
 - [`2026-12-07-batch-task-approvals.md`](2026-12-07-batch-task-approvals.md): batched task approvals ([#188](https://github.com/nickmagruder/agent-bus/issues/188))
