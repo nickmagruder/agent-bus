@@ -626,6 +626,13 @@ are made.
   reopens and delivers the replacement on its first prompt
   ([#260](https://github.com/nickmagruder/agent-bus/issues/260)).
 
+### 0.29.35 (2026-12-14)
+
+- **Share worker eligibility and adapter creation**
+  ([#239](https://github.com/nickmagruder/agent-bus/issues/239)). The factory
+  exposes the verification check for supervisor admission and preserves the
+  existing ACP launch checks.
+
 ### 0.29.34 (2026-12-13)
 
 - Document the [attended Codex routing decision and verification criteria](docs/phase-5.md#codex-integration-240-2026-12-12)
