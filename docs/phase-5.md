@@ -106,15 +106,16 @@ The hook-to-broker fixtures model an absent daemon marker and an inherited
 CLI marker. They produce `desktop` and `cli` respectively. The Windows launcher
 test uses a fake Codex command to check the flag and environment.
 
-For attended routing, confirm the launch of the exact broker session. Use a
-confirmed Desktop session launched from the app or a confirmed interactive
-CLI session launched with [the Windows launcher](../scripts/run-codex-cli.ps1)
-or the equivalent shell-scoped marker and `--no-daemon` flag. Require the
-expected broker label as part of that confirmation. Exclude shared-daemon
-and unknown-launch sessions from both surface candidate lists, regardless
-of the recorded label or hook verification. This operational gate applies
-to the #240 decision. Broker registration and manual bus calls retain their
-existing behavior.
+For attended routing, confirm the current launch of the exact broker session.
+Use a confirmed Desktop session launched from the app or an interactive CLI
+session launched with [the Windows launcher](../scripts/run-codex-cli.ps1) or
+the equivalent shell-scoped marker and `--no-daemon` flag. Require the expected
+broker label as part of that confirmation. Renew confirmation after every
+reopen or resume, including when the broker session ID is reused. A hook that
+omits the marker can leave the earlier surface label in place. Exclude
+shared-daemon and unknown-launch sessions from both surface candidate lists
+regardless of that label or hook verification. This operational gate applies
+to the #240 decision.
 
 #### Pass criteria
 

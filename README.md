@@ -449,9 +449,10 @@ combination was observed with CLI 0.174.0. Use a CLI version that exposes
 `--no-daemon` in `codex --help`. A shared daemon can inherit a different
 environment. With daemon 0.177.4, the CLI session was recorded as Desktop.
 
-For attended task routing, confirm the launch for the exact session. Exclude
-Codex CLI sessions using the shared daemon and sessions with an unknown launch
-path, even when the broker shows a surface. See the
+For attended task routing, confirm the current launch for the exact session.
+Renew that confirmation after reopening or resuming it, even if the session ID
+stays the same. Exclude Codex CLI sessions using the shared daemon and sessions
+whose current launch is unknown, even when the broker shows a surface. See the
 [Phase 5 live checks](docs/phase-5.md#attended-capabilities).
 
 ```toml

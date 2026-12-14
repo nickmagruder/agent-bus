@@ -32,4 +32,6 @@
 - [x] Add a Windows test with a fake Codex command. Check ordinary invocation versus the launcher, including `--no-daemon`, the marker, forwarded args and restoration. Run `npm run test:win -- tests/win/codex-cli-launch.win.ts` and confirm the launcher is missing.
 - [x] Add the launcher and repeat the Windows test. Add hook-to-broker fixtures for no-daemon CLI, daemon without the marker, and Desktop. Require hook verification and the observed stored labels.
 - [x] Document supported versions, explicit attended routing exclusion, and the provenance of the sanitized #240 observations. Record the limits of fixture evidence.
-- [ ] Run coverage and change guards, then request an independent review on the draft PR after pushing. The first Windows coverage run failed in temporary-directory cleanup. Retry with VITEST_MAX_WORKERS=2.
+- [x] Run local checks. `npm run check` and the coverage retry with `VITEST_MAX_WORKERS=2` each passed all 2,235 tests. The first Windows coverage run reported a timeout and a temporary-directory cleanup failure. All 12 Windows tests passed separately. Change guards and the staged secret scan passed.
+- [x] Request independent review on the draft PR. The completed review is recorded on [PR #261](https://github.com/nickmagruder/agent-bus/pull/261#pullrequestreview-6337209711).
+- [ ] Correlate a fresh attended launcher session with the broker events described in the Phase 5 pass criteria.
