@@ -355,6 +355,15 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX worker_runs_active ON worker_runs (state, repo_root);
   CREATE INDEX worker_runs_by_session ON worker_runs (session_id);
   `,
+
+  // v16 (#262): tool identity on held approval DMs so PostToolUse/PreToolUse
+  // only cancels the prompt for the same tool call, plus post_id to edit a
+  // stale plain DM once the session resolves it late.
+  `
+  ALTER TABLE held_pings ADD COLUMN tool_name TEXT;
+  ALTER TABLE held_pings ADD COLUMN tool_summary TEXT;
+  ALTER TABLE held_pings ADD COLUMN post_id INTEGER REFERENCES outbox (id);
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
@@ -401,6 +410,12 @@ export interface HeldPingRecord {
   kind: string;
   /** Slack mrkdwn, already escaped. */
   text: string;
+  /** Tool that asked for permission (for tool-scoped cancellation, #262). */
+  toolName: string | null;
+  /** Redacted, clipped summary of the tool call (for tool-scoped cancellation, #262). */
+  toolSummary: string | null;
+  /** Outbox row of the plain permission DM once sent, cleared once edited (#262). */
+  postId: number | null;
   createdAt: string;
   dueAt: string;
   state: HeldPingState;
@@ -1067,12 +1082,29 @@ export class Store {
 
   // Held pings (approval DMs in their grace period)
 
-  holdPing(ping: { sessionId: string; kind: string; text: string; dueAt: Date }): HeldPingRecord {
+  holdPing(ping: {
+    sessionId: string;
+    kind: string;
+    text: string;
+    dueAt: Date;
+    toolName?: string | null;
+    toolSummary?: string | null;
+  }): HeldPingRecord {
     const result = this.db
       .prepare(
-        'INSERT INTO held_pings (session_id, kind, text, created_at, due_at) VALUES (?, ?, ?, ?, ?)',
+        `INSERT INTO held_pings
+           (session_id, kind, text, tool_name, tool_summary, created_at, due_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(ping.sessionId, ping.kind, ping.text, this.timestamp(), ping.dueAt.toISOString());
+      .run(
+        ping.sessionId,
+        ping.kind,
+        ping.text,
+        ping.toolName ?? null,
+        ping.toolSummary ?? null,
+        this.timestamp(),
+        ping.dueAt.toISOString(),
+      );
     return found(this.heldPing(Number(result.lastInsertRowid)), 'new held ping');
   }
 
@@ -1103,6 +1135,26 @@ export class Store {
       .prepare("UPDATE held_pings SET state = ?, closed_at = ? WHERE id = ? AND state = 'held'")
       .run(state, this.timestamp(), id);
     return Number(result.changes) === 1;
+  }
+
+  /** Links a sent plain permission DM's outbox row (or clears it once edited, #262). */
+  setHeldPingPost(id: number, postId: number | null): void {
+    this.db.prepare('UPDATE held_pings SET post_id = ? WHERE id = ?').run(postId, id);
+  }
+
+  /**
+   * Plain permission DMs for a session sent since `since` that still have
+   * their `post_id` (not yet edited to "Answered in the app", #262).
+   */
+  sentHeldPingsWithPost(sessionId: string, since: Date): HeldPingRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM held_pings
+         WHERE session_id = ? AND state = 'sent' AND post_id IS NOT NULL AND created_at >= ?
+         ORDER BY id`,
+      )
+      .all(sessionId, since.toISOString()) as Row[];
+    return rows.map(toHeldPing);
   }
 
   // Approvals (Phase 4: permission prompts answered from Slack)
@@ -1510,6 +1562,9 @@ function toHeldPing(row: Row): HeldPingRecord {
     sessionId: String(row.session_id),
     kind: String(row.kind),
     text: String(row.text),
+    toolName: nullableString(row.tool_name),
+    toolSummary: nullableString(row.tool_summary),
+    postId: row.post_id === null || row.post_id === undefined ? null : Number(row.post_id),
     createdAt: String(row.created_at),
     dueAt: String(row.due_at),
     state: String(row.state) as HeldPingState,

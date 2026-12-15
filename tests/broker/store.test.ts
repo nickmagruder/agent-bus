@@ -178,13 +178,44 @@ describe('Store migrations', () => {
       );
       const store = new Store(file);
       expect(store.schemaVersion).toBe(SCHEMA_VERSION);
-      expect(SCHEMA_VERSION).toBe(15);
+      expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(15);
       const task = new TaskStore(store).getTask('t-000001');
       expect(task).toMatchObject({ id: 't-000001', mode: 'read_only' });
       expect(task).not.toHaveProperty('model');
       expect(task).not.toHaveProperty('effort');
       expect(store.db.prepare('SELECT COUNT(*) AS n FROM worker_runs').get()).toEqual({ n: 0 });
       store.close();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('v16 adds nullable tool_name, tool_summary and post_id to held_pings', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'agent-bus-store-'));
+    try {
+      const file = path.join(dir, 'bus.db');
+      oldDatabase(
+        file,
+        15,
+        `INSERT INTO sessions (id, platform, project, channel, created_at, last_seen_at)
+         VALUES ('codex/x/0001', 'codex', 'x', 'proj-x', '2026-12-15T10:00:00.000Z', '2026-12-15T10:00:00.000Z');
+         INSERT INTO held_pings (session_id, kind, text, created_at, due_at, state)
+         VALUES ('codex/x/0001', 'permission', 'legacy ping', '2026-12-15T10:00:00.000Z', '2026-12-15T10:01:00.000Z', 'held')`,
+      );
+      const store = new Store(file);
+      try {
+        expect(store.schemaVersion).toBe(SCHEMA_VERSION);
+        expect(SCHEMA_VERSION).toBe(16);
+        const [legacy] = store.heldPings('codex/x/0001');
+        expect(legacy).toMatchObject({
+          toolName: null,
+          toolSummary: null,
+          postId: null,
+        });
+        expect(() => store.setHeldPingPost(legacy?.id ?? -1, 999_999)).toThrow();
+      } finally {
+        store.close();
+      }
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

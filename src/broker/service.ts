@@ -108,6 +108,16 @@ const READ_ONLY_PAIR_MS = 10_000;
 /** Hook events that are the permission prompt itself, not a sign it was answered. */
 const PROMPT_EVENTS: ReadonlySet<string> = new Set(['PermissionRequest', 'Notification']);
 
+/**
+ * Tool-level hook events: when they carry `toolName`, they only cancel held
+ * prompts (and clear sent plain DMs) for the same tool call (#262), so a
+ * different command finishing first cannot cancel a genuine pending approval.
+ */
+const TOOL_EVENTS: ReadonlySet<string> = new Set(['PostToolUse', 'PreToolUse']);
+
+const ANSWER_IN_APP = 'Answer in the app.';
+const ANSWERED_IN_APP = ':ballot_box_with_check: Answered in the app';
+
 const HOUR_MS = 60 * 60_000;
 /** What a DM shows of a summary; the approval tiers use the same limit. */
 const SNIPPET_CHARS = SHOWN_CHARS;
@@ -476,6 +486,13 @@ export class BusService {
     this.approvals = approvals;
   }
 
+  private editor: PlainMessageEditor | undefined;
+
+  /** Edits stale sent plain permission DMs once resolved late (#262). */
+  useEditor(editor: PlainMessageEditor): void {
+    this.editor = editor;
+  }
+
   private budget: { headroom(platform: Platform): Headroom } | undefined;
 
   /** Shows each platform's quota left on agent cards (#70). */
@@ -585,7 +602,7 @@ export class BusService {
 
   notify(input: NotifyInput): { route: Route } {
     const session = this.keyedSession(input.platform, input.session, input.key, 'notify');
-    const route = this.deliver(session, input.urgency, toSlackMrkdwn(input.text), {
+    const { route } = this.deliver(session, input.urgency, toSlackMrkdwn(input.text), {
       source: 'mcp',
       text: input.text,
     });
@@ -695,7 +712,7 @@ export class BusService {
 
     // Anything but the prompt itself means the session moved on: a prompt it
     // was waiting on has been answered in the app, so its held DM is dropped.
-    if (!PROMPT_EVENTS.has(input.event)) this.cancelHeldPings(session, input.event);
+    if (!PROMPT_EVENTS.has(input.event)) this.cancelHeldPings(session, input.event, input);
 
     switch (input.event) {
       case 'SessionStart':
@@ -767,7 +784,7 @@ export class BusService {
             'stop',
             'normal',
             stopText(input, this.store.countUndelivered(session.id)),
-          );
+          ).action;
         }
         break;
     }
@@ -977,6 +994,8 @@ export class BusService {
         kind: 'permission',
         text: permissionText(input, ownTool),
         dueAt: new Date(this.now().getTime() + APPROVAL.graceMs),
+        toolName: input.toolName ?? null,
+        toolSummary: normalizeToolSummary(input.toolSummary),
       });
       this.store.appendEvent({
         kind: 'ping.held',
@@ -1002,22 +1021,81 @@ export class BusService {
     return this.now().getTime() - at <= READ_ONLY_PAIR_MS;
   }
 
-  /** Drops a session's held DMs: it has moved on (`reason` says how). */
-  private cancelHeldPings(session: SessionRecord, reason: string): void {
-    const held = this.store.heldPings(session.id);
+  /**
+   * Drops a session's held DMs and clears recently sent plain permission DMs:
+   * the session moved on (`reason` says how). Tool-level events with
+   * `toolName` only match held pings for the same tool call (#262).
+   */
+  private cancelHeldPings(session: SessionRecord, reason: string, input?: HookInput): void {
+    const toolScope =
+      TOOL_EVENTS.has(reason) && input?.toolName !== undefined
+        ? { toolName: input.toolName, toolSummary: normalizeToolSummary(input.toolSummary) }
+        : undefined;
+    const matches = (ping: HeldPingRecord): boolean =>
+      toolScope === undefined ||
+      (ping.toolName === toolScope.toolName && ping.toolSummary === toolScope.toolSummary);
+    const matchesPingId = toolScope
+      ? (pingId: number) => {
+          const ping = this.store.heldPing(pingId);
+          return ping !== undefined && matches(ping);
+        }
+      : undefined;
+    const held = this.store.heldPings(session.id).filter(matches);
+    const staleSince = new Date(this.now().getTime() - APPROVAL.staleMs);
+    const sentToClear = this.store.sentHeldPingsWithPost(session.id, staleSince).filter(matches);
     // An approval outlives its held DM once the DM is sent, and I may still
     // answer in the app after that (A11), so it's cancelled even with no
     // held DM left. Both close together, or neither does. (Every hook event
-    // comes here; with no held DM, cancelForSession opens no transaction
-    // unless the session has a waiting approval.)
-    if (held.length === 0) {
-      this.approvals?.cancelForSession(session.id, reason);
+    // comes here; with no held DM or sent DM to clear, cancelForSession opens
+    // no transaction unless the session has a waiting approval.)
+    if (held.length === 0 && sentToClear.length === 0) {
+      this.approvals?.cancelForSession(session.id, reason, matchesPingId);
       return;
     }
+    let shouldKick = false;
     this.store.transaction(() => {
-      this.approvals?.cancelForSession(session.id, reason);
+      this.approvals?.cancelForSession(session.id, reason, matchesPingId);
       for (const ping of held) this.closeHeldPing(ping, 'cancelled', reason);
+      for (const ping of sentToClear) {
+        if (this.clearSentHeldPing(ping)) shouldKick = true;
+      }
     });
+    if (shouldKick) this.queue.kick();
+  }
+
+  /**
+   * Updates a plain permission DM that already flushed to Slack (or is still
+   * queued) so it no longer asks to "Answer in the app.", and clears
+   * `post_id` so it edits at most once (#262).
+   */
+  private clearSentHeldPing(ping: HeldPingRecord): boolean {
+    if (ping.postId === null) return false;
+    const post = this.store.getPost(ping.postId);
+    if (!post || post.state === 'failed') {
+      this.store.setHeldPingPost(ping.id, null);
+      return false;
+    }
+    const updated = resolvedPermissionText(post.text);
+    if (this.store.updateQueuedPost(post.id, updated, post.blocks)) {
+      this.store.setHeldPingPost(ping.id, null);
+      return false;
+    }
+    if (post.state === 'sent' && post.slackChannelId && post.slackTs) {
+      if (this.editor) {
+        this.editor.update(post.slackChannelId, post.slackTs, updated, post.blocks);
+        this.store.setHeldPingPost(ping.id, null);
+        return false;
+      }
+      this.store.enqueueEdit({
+        channel: post.slackChannelId,
+        ts: post.slackTs,
+        text: updated,
+        blocks: post.blocks,
+      });
+      this.store.setHeldPingPost(ping.id, null);
+      return true;
+    }
+    return false;
   }
 
   /**
@@ -1051,11 +1129,17 @@ export class BusService {
           this.approvals.close(approval.id, 'expired', 'deadline');
           approval = undefined;
         }
-        const result =
-          this.approvals && approval?.state === 'waiting'
-            ? this.approvals.post(approval, ping, session, this.approvalDmAllowed(session))
-            : this.hookPing(session, 'permission', 'urgent', ping.text);
+        let result: HookAction;
+        let postId: number | undefined;
+        if (this.approvals && approval?.state === 'waiting') {
+          result = this.approvals.post(approval, ping, session, this.approvalDmAllowed(session));
+        } else {
+          ({ action: result, postId } = this.hookPing(session, 'permission', 'urgent', ping.text));
+        }
         this.store.closeHeldPing(ping.id, result === 'sent' ? 'sent' : 'throttled');
+        if (result === 'sent' && postId !== undefined) {
+          this.store.setHeldPingPost(ping.id, postId);
+        }
         this.store.appendEvent({
           kind: 'ping.flushed',
           platform: session.platform,
@@ -1087,7 +1171,7 @@ export class BusService {
     kind: HookKind,
     urgency: Urgency,
     mrkdwn: string,
-  ): HookAction {
+  ): { action: HookAction; postId?: number | undefined } {
     const since = new Date(this.now().getTime() - HOOK_THROTTLE_MS[kind]);
     const recent = this.store.countEvents({
       kind: 'notify',
@@ -1095,12 +1179,14 @@ export class BusService {
       since,
       dataField: { name: 'hook', value: kind },
     });
-    if (recent > 0) return 'throttled';
+    if (recent > 0) return { action: 'throttled' };
     try {
-      this.deliver(session, urgency, mrkdwn, { source: 'hook', hook: kind });
-      return 'sent';
+      const { postId } = this.deliver(session, urgency, mrkdwn, { source: 'hook', hook: kind });
+      return { action: 'sent', postId };
     } catch (error) {
-      if (error instanceof BusError && error.code === 'rate_limited') return 'rate_limited';
+      if (error instanceof BusError && error.code === 'rate_limited') {
+        return { action: 'rate_limited' };
+      }
       throw error;
     }
   }
@@ -1113,9 +1199,10 @@ export class BusService {
     urgency: Urgency,
     mrkdwn: string,
     audit: Record<string, unknown>,
-  ): Route {
+  ): { route: Route; postId?: number | undefined } {
     this.checkCaps(session, urgency, 'notify');
     const route: Route = urgency === 'urgent' ? 'dm' : urgency === 'normal' ? 'thread' : 'digest';
+    let postId: number | undefined;
     this.store.transaction(() => {
       this.store.touchSession(session.id);
       this.store.appendEvent({
@@ -1125,12 +1212,12 @@ export class BusService {
         data: { urgency, route, ...audit },
       });
       if (route === 'dm') {
-        this.store.enqueue({
+        postId = this.store.enqueue({
           target: DM_TARGET,
           sessionId: session.id,
           text: urgentText(session, mrkdwn),
           ...style(session),
-        });
+        }).id;
       } else if (route === 'thread') {
         this.postInThread(session, mrkdwn);
       } else {
@@ -1138,7 +1225,7 @@ export class BusService {
       }
     });
     if (route !== 'digest') this.queue.kick();
-    return route;
+    return { route, postId };
   }
 
   /**
@@ -1430,6 +1517,11 @@ function isCodexDesktopHelperStart(
   );
 }
 
+/** Updates a sent plain Slack message (blocks may be null); fire-and-forget like MessageEditor. */
+export interface PlainMessageEditor {
+  update(channel: string, ts: string, text: string, blocks: unknown[] | null): void;
+}
+
 /** What leases add to a hook's context (#31): see `leases.ts`. */
 export interface LeaseHooks {
   atSessionStart(session: SessionRecord, options?: { passive?: boolean }): string | undefined;
@@ -1473,6 +1565,16 @@ export function stopText(input: HookInput, waiting = 0): string {
       ? `\n_${replies} from you not read yet: they reach it at its next \`check_inbox\` or stop._`
       : '';
   return `:hourglass_flowing_sand: Turn finished; waiting for you${snippet}${unread}`;
+}
+
+function normalizeToolSummary(summary: string | undefined): string | null {
+  return summary === undefined ? null : truncate(redactSessionKeys(summary));
+}
+
+function resolvedPermissionText(text: string): string {
+  return text.endsWith(ANSWER_IN_APP)
+    ? `${text.slice(0, -ANSWER_IN_APP.length)}${ANSWERED_IN_APP}`
+    : text.replace(ANSWER_IN_APP, ANSWERED_IN_APP);
 }
 
 function truncate(text: string, max = SNIPPET_CHARS): string {

@@ -310,6 +310,163 @@ describe('permission pings', () => {
   });
 });
 
+describe('tool-scoped cancellation and stale plain DM cleanup (#262)', () => {
+  function queuedEdits(): { target: string; edit_ts: string; text: string }[] {
+    return store.db
+      .prepare(
+        "SELECT target, edit_ts, text FROM outbox WHERE edit_ts IS NOT NULL AND state = 'queued' ORDER BY id",
+      )
+      .all() as { target: string; edit_ts: string; text: string }[];
+  }
+
+  function markLatestDmSent(channel = 'D_USER', ts = '1700000000.000100'): number {
+    const row = store.db
+      .prepare(
+        'SELECT id FROM outbox WHERE target = ? AND edit_ts IS NULL ORDER BY id DESC LIMIT 1',
+      )
+      .get(DM_TARGET) as { id: number };
+    store.markSent(row.id, channel, ts);
+    return row.id;
+  }
+
+  it('auto-resolves within 60 s grace: Codex PermissionRequest + matching PostToolUse sends 0 DMs', () => {
+    hook({ event: 'PermissionRequest', toolName: 'Bash', toolSummary: 'git status' }, 'codex');
+    advance(3000);
+    hook({ event: 'PostToolUse', toolName: 'Bash', toolSummary: 'git status' }, 'codex');
+    expect(elapse()).toBe(0);
+    expect(queued(DM_TARGET)).toEqual([]);
+    expect(pingStates()).toEqual(['cancelled']);
+  });
+
+  it('keeps cmd A held when a different command or tool finishes first', () => {
+    hook({ event: 'PermissionRequest', toolName: 'Bash', toolSummary: 'npm publish' }, 'codex');
+    advance(5000);
+    hook({ event: 'PostToolUse', toolName: 'Bash', toolSummary: 'git status' }, 'codex');
+    hook({ event: 'PostToolUse', toolName: 'Read', toolSummary: 'README.md' }, 'codex');
+    hook({ event: 'PreToolUse', toolName: 'Bash', toolSummary: 'git diff' }, 'codex');
+    expect(pingStates()).toEqual(['held']);
+    expect(elapse()).toBe(1);
+    expect(queued(DM_TARGET)).toEqual([expect.stringContaining('npm publish')]);
+  });
+
+  it('leaves session A held when PostToolUse arrives for concurrent session B', () => {
+    hook(
+      {
+        event: 'PermissionRequest',
+        appSessionId: 'codex-a',
+        toolName: 'Bash',
+        toolSummary: 'npm test',
+      },
+      'codex',
+    );
+    hook(
+      {
+        event: 'PostToolUse',
+        appSessionId: 'codex-b',
+        toolName: 'Bash',
+        toolSummary: 'npm test',
+      },
+      'codex',
+    );
+    expect(pingStates()).toEqual(['held']);
+    expect(elapse()).toBe(1);
+    expect(queued(DM_TARGET)).toHaveLength(1);
+  });
+
+  it('edits a sent plain DM once on matching PostToolUse and ignores non-matching or repeated events', () => {
+    hook({ event: 'PermissionRequest', toolName: 'Bash', toolSummary: 'npm run build' }, 'codex');
+    expect(elapse()).toBe(1);
+    const postId = markLatestDmSent('D_USER', '1700000000.000101');
+    const [sentPing] = store.db.prepare('SELECT id, post_id FROM held_pings').all() as {
+      id: number;
+      post_id: number | null;
+    }[];
+    expect(sentPing?.post_id).toBe(postId);
+
+    // Non-matching PostToolUse leaves the sent DM untouched and keeps post_id.
+    hook({ event: 'PostToolUse', toolName: 'Bash', toolSummary: 'git status' }, 'codex');
+    expect(queuedEdits()).toEqual([]);
+
+    // Matching PostToolUse queues one edit replacing "Answer in the app." and clears post_id.
+    hook({ event: 'PostToolUse', toolName: 'Bash', toolSummary: 'npm run build' }, 'codex');
+    expect(queuedEdits()).toHaveLength(1);
+    expect(queuedEdits()[0]).toMatchObject({
+      target: 'D_USER',
+      edit_ts: '1700000000.000101',
+    });
+    expect(queuedEdits()[0]?.text).toContain(':ballot_box_with_check: Answered in the app');
+    expect(queuedEdits()[0]?.text).not.toContain('Answer in the app.');
+    const [cleared] = store.db
+      .prepare('SELECT post_id FROM held_pings WHERE id = ?')
+      .all(sentPing?.id ?? -1) as { post_id: number | null }[];
+    expect(cleared?.post_id).toBeNull();
+
+    // A second event (Stop) does not queue a second edit.
+    store.db.prepare("UPDATE outbox SET state = 'sent' WHERE edit_ts IS NOT NULL").run();
+    hook({ event: 'Stop' }, 'codex');
+    expect(queuedEdits()).toEqual([]);
+  });
+
+  it('edits a sent plain DM on turn-advancing Stop and skips DMs older than APPROVAL.staleMs', () => {
+    hook({ event: 'PermissionRequest', toolName: 'Bash', toolSummary: 'npm test' }, 'codex');
+    expect(elapse()).toBe(1);
+    markLatestDmSent('D_USER', '1700000000.000202');
+    hook({ event: 'Stop' }, 'codex');
+    expect(queuedEdits()).toHaveLength(1);
+    expect(queuedEdits()[0]?.text).toContain(':ballot_box_with_check: Answered in the app');
+
+    // A DM older than APPROVAL.staleMs is no longer edited.
+    store.db.prepare("UPDATE outbox SET state = 'sent' WHERE edit_ts IS NOT NULL").run();
+    advance(HOOK_THROTTLE_MS.permission);
+    hook({ event: 'PermissionRequest', toolName: 'Bash', toolSummary: 'npm run lint' }, 'codex');
+    expect(elapse()).toBe(1);
+    markLatestDmSent('D_USER', '1700000000.000303');
+    advance(APPROVAL.staleMs + 1000);
+    hook({ event: 'Stop' }, 'codex');
+    expect(queuedEdits()).toEqual([]);
+  });
+
+  it('preserves backwards-compatible cancellation for PostToolUse without toolName, Stop, UserPromptSubmit, mcp and superseded', () => {
+    hook({ event: 'PermissionRequest', toolName: 'Bash', toolSummary: 'cmd 1' }, 'codex');
+    hook({ event: 'PostToolUse' }, 'codex');
+    expect(elapse()).toBe(0);
+
+    hook({ event: 'PermissionRequest', toolName: 'Bash', toolSummary: 'cmd 2' }, 'codex');
+    hook({ event: 'Stop' }, 'codex');
+    expect(elapse()).toBe(0);
+
+    hook({ event: 'PermissionRequest', toolName: 'Bash', toolSummary: 'cmd 3' }, 'codex');
+    hook({ event: 'UserPromptSubmit' }, 'codex');
+    expect(elapse()).toBe(0);
+
+    const { session } = hook(
+      { event: 'PermissionRequest', toolName: 'Bash', toolSummary: 'cmd 4' },
+      'codex',
+    );
+    service.notify({
+      platform: 'codex',
+      session,
+      key: keyFor(session),
+      text: 'progress',
+      urgency: 'fyi',
+    });
+    expect(elapse()).toBe(0);
+
+    hook({ event: 'PermissionRequest', toolName: 'Bash', toolSummary: 'cmd 5' }, 'codex');
+    hook({ event: 'PermissionRequest', toolName: 'Edit', toolSummary: 'a.ts' }, 'codex');
+    expect(elapse()).toBe(1);
+    expect(queued(DM_TARGET)).toEqual([expect.stringContaining('a.ts')]);
+    expect(pingStates()).toEqual([
+      'cancelled',
+      'cancelled',
+      'cancelled',
+      'cancelled',
+      'cancelled',
+      'sent',
+    ]);
+  });
+});
+
 describe('approval prompts for read-only tools (#27)', () => {
   it.each([
     'Read',
@@ -541,7 +698,10 @@ describe("approval prompts for agent-bus's own tools (#107)", () => {
       toolName: 'mcp__agent_bus__create_task',
       toolSummary: `session: codex/agent-bus/3497; key: ${key}; title: Add tests`,
     });
-    const held = store.db.prepare('SELECT text FROM held_pings').all() as { text: string }[];
+    const held = store.db.prepare('SELECT text, tool_summary FROM held_pings').all() as {
+      text: string;
+      tool_summary: string | null;
+    }[];
     expect(JSON.stringify(held)).not.toContain(key);
     expect(elapse()).toBe(1);
     const [dm] = queued(DM_TARGET);

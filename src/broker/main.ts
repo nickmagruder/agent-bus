@@ -198,13 +198,14 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
    * after it commits, so an edit never shows a change that rolled back (#97).
    */
   const editor = {
-    update(channel: string, ts: string, text: string, blocks: unknown[]) {
+    update(channel: string, ts: string, text: string, blocks: unknown[] | null) {
       store.enqueueEdit({ channel, ts, text, blocks });
       setImmediate(() => {
         queue.kick();
       });
     },
   };
+  service.useEditor(editor);
   // Phase 4: held permission prompts answered from Slack, for enabled platforms.
   const approvals = new Approvals({
     store,
