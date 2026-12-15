@@ -854,6 +854,31 @@ describe('the lease tools over MCP', () => {
     expect(events('lease.contended')).toEqual([]);
     expect(dms()).toEqual([]);
   });
+
+  it('rejects non-boolean ephemeral on POST /hook with HTTP 400 and no session or lease change (#259)', async () => {
+    for (const invalid of ['true', 1]) {
+      const response = await fetch(`http://127.0.0.1:${http.port}/hook`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${TOKENS.codex}`,
+        },
+        body: JSON.stringify({
+          event: 'SessionStart',
+          appSessionId: 'http-invalid-ephemeral',
+          project: 'vault',
+          source: 'startup',
+          ephemeral: invalid,
+        }),
+      });
+      expect(response.status).toBe(400);
+    }
+    expect(store.findByAppSession('codex', 'http-invalid-ephemeral')).toBeUndefined();
+    expect(leases.current('vault')).toBeUndefined();
+    expect(events('lease.claimed')).toEqual([]);
+    expect(events('lease.contended')).toEqual([]);
+    expect(dms()).toEqual([]);
+  });
 });
 
 describe('the digest and config', () => {
