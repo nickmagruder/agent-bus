@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.29.39 · [MIT license](LICENSE)
+**Version:** 0.29.40 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -639,6 +639,13 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.29.40 (2026-12-15)
+
+- **MCP framing** now escapes `U+0085`, `U+2028` and `U+2029` (via shared
+  `jsonLine`) wherever `src/broker/mcp.ts` quotes task briefs and other agents'
+  text, matching `frameBrief` so rare line breaks cannot start a new line
+  ([#216](https://github.com/nickmagruder/agent-bus/issues/216)).
 
 ### 0.29.39 (2026-12-15)
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { defaultDataDir, loadBrokerConfig } from '../../src/shared/config.ts';
+import { jsonLine } from '../../src/shared/json-line.ts';
 import { newSessionId, parseSessionId, projectSlug } from '../../src/shared/session-id.ts';
 import { escapeSlackText } from '../../src/shared/slack-text.ts';
 import { TOKENS, USER_ID } from './fakes.ts';
@@ -227,5 +228,15 @@ describe('escapeSlackText', () => {
 
   it('leaves ordinary formatting alone', () => {
     expect(escapeSlackText('*bold* `code` _it_')).toBe('*bold* `code` _it_');
+  });
+});
+
+describe('jsonLine', () => {
+  it('escapes U+0085, U+2028 and U+2029 while preserving valid JSON', () => {
+    const sample = { text: 'a\u0085b\u2028c\u2029d\ne', links: [] };
+    const encoded = jsonLine(sample);
+    expect(encoded).not.toMatch(/[\u0085\u2028\u2029\n]/);
+    expect(encoded).toBe('{"text":"a\\u0085b\\u2028c\\u2029d\\ne","links":[]}');
+    expect(JSON.parse(encoded)).toEqual(sample);
   });
 });

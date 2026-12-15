@@ -823,4 +823,58 @@ describe('over MCP', () => {
     expect(taskCount()).toBe(3);
     await client.close();
   });
+
+  it('escapes rare line breaks (U+0085, U+2028, U+2029) in list_tasks framing (#216)', async () => {
+    const codex = agent('codex');
+    const claudeClient = await connect('claude');
+    const codexClient = await connect('codex');
+    try {
+      const reg = await claudeClient.callTool({
+        name: 'register',
+        arguments: { purpose: 'Planning', project: 'clankers' },
+      });
+      const { session, key } = reg.structuredContent as { session: string; key: string };
+      const tricky = (label: string) => `${label}\u0085line1\u2028line2\u2029line3`;
+      const created = await claudeClient.callTool({
+        name: 'create_task',
+        arguments: {
+          session,
+          key,
+          title: tricky('title'),
+          brief: tricky('brief'),
+          to_session: codex.id,
+        },
+      });
+      const { task } = created.structuredContent as { task: string };
+      records.decideApproval(task, 'approved', ACTOR.nick);
+      await codexClient.callTool({
+        name: 'claim_task',
+        arguments: { session: codex.id, key: codex.key, task },
+      });
+      await codexClient.callTool({
+        name: 'update_task',
+        arguments: {
+          session: codex.id,
+          key: codex.key,
+          task,
+          state: 'completed',
+          note: tricky('note'),
+          result_text: tricky('result'),
+        },
+      });
+
+      const listed = await claudeClient.callTool({
+        name: 'list_tasks',
+        arguments: { session, key, task },
+      });
+      const text = textOf(listed);
+      expect(text).not.toMatch(/[\u0085\u2028\u2029]/);
+      for (const field of ['title', 'brief', 'note', 'result']) {
+        expect(text).toContain(`"${field}\\u0085line1\\u2028line2\\u2029line3"`);
+      }
+    } finally {
+      await claudeClient.close();
+      await codexClient.close();
+    }
+  });
 });
