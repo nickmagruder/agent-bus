@@ -210,6 +210,8 @@ describe('Store migrations', () => {
         expect(legacy).toMatchObject({
           toolName: null,
           toolSummary: null,
+          toolCallId: null,
+          toolInputHash: null,
           postId: null,
         });
         expect(() => store.setHeldPingPost(legacy?.id ?? -1, 999_999)).toThrow();

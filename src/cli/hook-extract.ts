@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { SESSION_KEY_IN_TEXT } from '../shared/session-key.ts';
 import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
@@ -59,6 +60,7 @@ export function extractHookRequest(
 
   const toolName = dialect.toolName(payload);
   const toolInput = dialect.toolInput(payload);
+  const toolCallId = extractToolCallId(payload);
   const request: HookRequest = {
     event: event.slice(0, 64),
     appSessionId: appSessionId.slice(0, HOOK_LIMITS.id),
@@ -71,6 +73,8 @@ export function extractHookRequest(
     message: clip(str(payload.message), HOOK_LIMITS.text),
     toolName: clip(toolName, HOOK_LIMITS.name),
     toolSummary: clip(summarizeToolInput(toolInput), HOOK_LIMITS.text),
+    toolCallId: clip(toolCallId, HOOK_LIMITS.id),
+    toolInputHash: hashToolInvocation(toolName, toolInput),
     toolAction: computerAction(toolName, toolInput),
     lastMessage: clip(str(payload.last_assistant_message), HOOK_LIMITS.text),
     stopHookActive: dialect.extractStopActive(payload),
@@ -92,6 +96,38 @@ export function extractHookRequest(
 function isCodexEphemeral(platform: Platform | undefined, payload: Payload): true | undefined {
   if (platform !== 'codex' || !('transcript_path' in payload)) return undefined;
   return payload.transcript_path === null || payload.transcript_path === '' ? true : undefined;
+}
+
+function extractToolCallId(payload: Payload): string | undefined {
+  const toolCall = isRecord(payload.toolCall) ? payload.toolCall : undefined;
+  return (
+    str(payload.tool_use_id) ??
+    str(payload.toolUseId) ??
+    str(payload.call_id) ??
+    str(payload.callId) ??
+    str(toolCall?.id)
+  );
+}
+
+/**
+ * Deterministic SHA-256 hex digest of `(toolName, toolInput)` so the broker
+ * can correlate `PermissionRequest` and `PostToolUse` without forwarding raw
+ * tool input or relying on clipped display summaries (#262).
+ */
+function hashToolInvocation(toolName: string | undefined, input: unknown): string | undefined {
+  if (!toolName || input === undefined || input === null) return undefined;
+  if (isRecord(input) && Object.keys(input).length === 0) return undefined;
+  if (typeof input === 'string' && input.length === 0) return undefined;
+  return createHash('sha256').update(canonicalJson({ toolName, input })).digest('hex');
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (isRecord(value)) {
+    const keys = Object.keys(value).sort();
+    return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
 }
 
 /**

@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Approvals } from '../../src/broker/approvals.ts';
 import { Leases } from '../../src/broker/leases.ts';
 import { silentLogger } from '../../src/broker/log.ts';
+import { extractHookRequest } from '../../src/cli/hook-extract.ts';
 import {
   BusError,
   APPROVAL,
@@ -464,6 +466,146 @@ describe('tool-scoped cancellation and stale plain DM cleanup (#262)', () => {
       'cancelled',
       'sent',
     ]);
+  });
+
+  it('redacts session keys in both tool_name and tool_summary before storing or displaying (#262)', () => {
+    const key = `abk_${'B'.repeat(43)}`;
+    hook(
+      {
+        event: 'PermissionRequest',
+        toolName: `mcp__x__${key}`,
+        toolSummary: `cmd --key ${key}`,
+      },
+      'codex',
+    );
+    const rows = store.db.prepare('SELECT text, tool_name, tool_summary FROM held_pings').all() as {
+      text: string;
+      tool_name: string | null;
+      tool_summary: string | null;
+    }[];
+    expect(JSON.stringify(rows)).not.toContain(key);
+    expect(rows[0]?.tool_name).toContain('abk_[hidden]');
+    expect(rows[0]?.tool_summary).toBeNull();
+    expect(elapse()).toBe(1);
+    const [dm] = queued(DM_TARGET);
+    expect(dm).not.toContain(key);
+    expect(dm).toContain('abk_[hidden]');
+  });
+
+  it('does not collide on distinct Bash calls with identical first 299 chars or missing summaries (#262)', () => {
+    const prefix = `echo ${'a'.repeat(295)}`;
+    const reqA = extractHookRequest({
+      hook_event_name: 'PermissionRequest',
+      session_id: 'app-123',
+      tool_name: 'Bash',
+      tool_input: { command: `${prefix}A` },
+    });
+    const postB = extractHookRequest({
+      hook_event_name: 'PostToolUse',
+      session_id: 'app-123',
+      tool_name: 'Bash',
+      tool_input: { command: `${prefix}B` },
+    });
+    expect(reqA?.toolInputHash).toBeDefined();
+    expect(postB?.toolInputHash).toBeDefined();
+    expect(reqA?.toolInputHash).not.toBe(postB?.toolInputHash);
+
+    hook({ ...reqA, event: 'PermissionRequest' }, 'codex');
+    hook({ ...postB, event: 'PostToolUse' }, 'codex');
+    expect(pingStates()).toEqual(['held']);
+
+    // Same clipped summary without toolInputHash is treated as ambiguous and preserved.
+    hook({ event: 'PermissionRequest', toolName: 'Bash', toolSummary: `${prefix}A` }, 'codex');
+    hook({ event: 'PostToolUse', toolName: 'Bash', toolSummary: `${prefix}B` }, 'codex');
+    expect(pingStates()).toEqual(['cancelled', 'held']);
+
+    // Missing summary with toolName (and no callId/hash) is also ambiguous and preserved.
+    hook({ event: 'PermissionRequest', toolName: 'Bash' }, 'codex');
+    hook({ event: 'PostToolUse', toolName: 'Bash' }, 'codex');
+    expect(pingStates()).toEqual(['cancelled', 'cancelled', 'held']);
+    expect(elapse()).toBe(1);
+  });
+
+  it('preserves Phase 4 approval waiter on unrelated PostToolUse and cancels on matching, both during grace and after DM send (#262)', async () => {
+    const edits: { channel: string; ts: string; text: string }[] = [];
+    const approvals = new Approvals({
+      store,
+      clock: () => now,
+      enabled: new Set(['claude']),
+      queue: { kick: () => undefined },
+      humanUserId: USER_ID,
+      editor: {
+        update(channel, ts, text) {
+          edits.push({ channel, ts, text });
+        },
+      },
+    });
+    service.useApprovals(approvals);
+
+    // 1. During 60 s grace period: unrelated PostToolUse leaves waiter open; matching closes it.
+    const first = hook({
+      event: 'PermissionRequest',
+      toolName: 'Bash',
+      toolSummary: 'npm test',
+      toolCallId: 'call-1',
+    });
+    expect(first.approvalId).toBeDefined();
+    const firstAbort = new AbortController();
+    const firstWait = approvals.wait(first.approvalId ?? '', 'claude', firstAbort.signal);
+
+    hook({
+      event: 'PostToolUse',
+      toolName: 'Bash',
+      toolSummary: 'git status',
+      toolCallId: 'call-other',
+    });
+    expect(store.getApproval(first.approvalId ?? '')?.state).toBe('waiting');
+
+    hook({
+      event: 'PostToolUse',
+      toolName: 'Bash',
+      toolSummary: 'npm test',
+      toolCallId: 'call-1',
+    });
+    expect(await firstWait).toBe('cancelled');
+    expect(store.getApproval(first.approvalId ?? '')?.state).toBe('cancelled');
+
+    // 2. After button DM is sent: unrelated PostToolUse leaves waiter open; matching closes and edits DM.
+    const second = hook({
+      event: 'PermissionRequest',
+      toolName: 'Bash',
+      toolSummary: 'npm run build',
+      toolCallId: 'call-2',
+    });
+    expect(second.approvalId).toBeDefined();
+    expect(elapse()).toBe(1);
+    const approvalPostId = store.getApproval(second.approvalId ?? '')?.postId;
+    expect(approvalPostId).not.toBeNull();
+    store.markSent(approvalPostId ?? -1, 'D_USER', '1700000000.000555');
+
+    const secondAbort = new AbortController();
+    const secondWait = approvals.wait(second.approvalId ?? '', 'claude', secondAbort.signal);
+
+    hook({
+      event: 'PostToolUse',
+      toolName: 'Bash',
+      toolSummary: 'npm run lint',
+      toolCallId: 'call-unrelated',
+    });
+    expect(store.getApproval(second.approvalId ?? '')?.state).toBe('waiting');
+    expect(edits).toHaveLength(0);
+
+    hook({
+      event: 'PostToolUse',
+      toolName: 'Bash',
+      toolSummary: 'npm run build',
+      toolCallId: 'call-2',
+    });
+    expect(await secondWait).toBe('cancelled');
+    expect(store.getApproval(second.approvalId ?? '')?.state).toBe('cancelled');
+    await new Promise((resolve) => queueMicrotask(() => resolve(undefined)));
+    expect(edits).toHaveLength(1);
+    expect(edits[0]?.ts).toBe('1700000000.000555');
   });
 });
 

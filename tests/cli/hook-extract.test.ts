@@ -36,6 +36,7 @@ describe('extractHookRequest', () => {
       repoRoot: 'C:/repo',
       toolName: 'PowerShell',
       toolSummary: 'git push',
+      toolInputHash: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
   });
 
@@ -386,6 +387,34 @@ describe('extractHookRequest', () => {
     });
   });
 
+  it('extracts toolCallId and deterministic toolInputHash without forwarding raw tool_input (#262)', () => {
+    const a = extractHookRequest({
+      hook_event_name: 'PermissionRequest',
+      session_id: 's',
+      tool_name: 'Bash',
+      tool_use_id: 'toolu_01ABC',
+      tool_input: { b: 2, a: 'x'.repeat(350) + '1' },
+    });
+    const aReordered = extractHookRequest({
+      hook_event_name: 'PostToolUse',
+      session_id: 's',
+      tool_name: 'Bash',
+      tool_use_id: 'toolu_01ABC',
+      tool_input: { a: 'x'.repeat(350) + '1', b: 2 },
+    });
+    const b = extractHookRequest({
+      hook_event_name: 'PostToolUse',
+      session_id: 's',
+      tool_name: 'Bash',
+      tool_use_id: 'toolu_01DEF',
+      tool_input: { a: 'x'.repeat(350) + '2', b: 2 },
+    });
+    expect(a?.toolCallId).toBe('toolu_01ABC');
+    expect(a?.toolInputHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(a?.toolInputHash).toBe(aReordered?.toolInputHash);
+    expect(a?.toolInputHash).not.toBe(b?.toolInputHash);
+  });
+
   it.each([null, 'text', [], {}, { session_id: 's' }, { hook_event_name: 'Stop' }])(
     'returns undefined for %j',
     (payload) => {
@@ -458,6 +487,7 @@ describe('extractHookRequest with a dialect', () => {
       cwd: 'C:/repo',
       toolName: 'powershell',
       toolSummary: 'git status',
+      toolInputHash: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
   });
 

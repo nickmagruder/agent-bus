@@ -249,8 +249,12 @@ export class PostQueue {
       ...(post.blocks ? { blocks: post.blocks } : {}),
     });
 
+    let reconciled = false;
     this.record(() => {
-      this.store.markSent(post.id, result.channel, result.ts);
+      reconciled = this.store.markSent(post.id, result.channel, result.ts, {
+        text: post.text,
+        blocks: post.blocks,
+      });
       this.store.linkTaskThread(post.id, result.channel, result.ts);
       if (post.inThread && session && !session.threadTs) {
         // The session's first threaded post becomes the thread root.
@@ -262,5 +266,6 @@ export class PostQueue {
         data: { postId: post.id, target: post.target, channel: result.channel, ts: result.ts },
       });
     });
+    if (reconciled) this.kick();
   }
 }

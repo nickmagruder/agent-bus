@@ -362,6 +362,8 @@ export const MIGRATIONS: readonly string[] = [
   `
   ALTER TABLE held_pings ADD COLUMN tool_name TEXT;
   ALTER TABLE held_pings ADD COLUMN tool_summary TEXT;
+  ALTER TABLE held_pings ADD COLUMN tool_call_id TEXT;
+  ALTER TABLE held_pings ADD COLUMN tool_input_hash TEXT;
   ALTER TABLE held_pings ADD COLUMN post_id INTEGER REFERENCES outbox (id);
   `,
 ];
@@ -410,10 +412,14 @@ export interface HeldPingRecord {
   kind: string;
   /** Slack mrkdwn, already escaped. */
   text: string;
-  /** Tool that asked for permission (for tool-scoped cancellation, #262). */
+  /** Tool that asked for permission (redacted; for tool-scoped cancellation, #262). */
   toolName: string | null;
-  /** Redacted, clipped summary of the tool call (for tool-scoped cancellation, #262). */
+  /** Unambiguous summary of the tool call when no hash/call ID is available (#262). */
   toolSummary: string | null;
+  /** Opaque invocation ID (`tool_use_id`, `call_id`, …) for exact correlation (#262). */
+  toolCallId: string | null;
+  /** SHA-256 hex digest of canonical `(toolName, toolInput)` (#262). */
+  toolInputHash: string | null;
   /** Outbox row of the plain permission DM once sent, cleared once edited (#262). */
   postId: number | null;
   createdAt: string;
@@ -1089,12 +1095,15 @@ export class Store {
     dueAt: Date;
     toolName?: string | null;
     toolSummary?: string | null;
+    toolCallId?: string | null;
+    toolInputHash?: string | null;
   }): HeldPingRecord {
     const result = this.db
       .prepare(
         `INSERT INTO held_pings
-           (session_id, kind, text, tool_name, tool_summary, created_at, due_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+           (session_id, kind, text, tool_name, tool_summary, tool_call_id, tool_input_hash,
+            created_at, due_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         ping.sessionId,
@@ -1102,6 +1111,8 @@ export class Store {
         ping.text,
         ping.toolName ?? null,
         ping.toolSummary ?? null,
+        ping.toolCallId ?? null,
+        ping.toolInputHash ?? null,
         this.timestamp(),
         ping.dueAt.toISOString(),
       );
@@ -1485,13 +1496,38 @@ export class Store {
       .run(slackChannelId, slackTs, postId);
   }
 
-  markSent(id: number, slackChannelId: string, slackTs: string): void {
+  /**
+   * Marks a post sent. When `sent` is given and the queued row's text or blocks
+   * were rewritten while delivery was in flight (e.g. a resolved permission DM,
+   * #262), enqueues a corrective edit in the same transaction and returns true.
+   */
+  markSent(
+    id: number,
+    slackChannelId: string,
+    slackTs: string,
+    sent?: { text: string; blocks: unknown[] | null },
+  ): boolean {
+    const current = sent ? this.getPost(id) : undefined;
     this.db
       .prepare(
         `UPDATE outbox SET state = 'sent', attempts = attempts + 1, sent_at = ?,
          slack_channel_id = ?, slack_ts = ?, last_error = NULL WHERE id = ?`,
       )
       .run(this.timestamp(), slackChannelId, slackTs, id);
+    if (
+      sent &&
+      current &&
+      (current.text !== sent.text || slackBlocks(current.blocks) !== slackBlocks(sent.blocks))
+    ) {
+      this.enqueueEdit({
+        channel: slackChannelId,
+        ts: slackTs,
+        text: current.text,
+        blocks: current.blocks,
+      });
+      return true;
+    }
+    return false;
   }
 
   /** Records a failed attempt; `final` gives up on the post; `network` starts its outage clock. */
@@ -1564,6 +1600,8 @@ function toHeldPing(row: Row): HeldPingRecord {
     text: String(row.text),
     toolName: nullableString(row.tool_name),
     toolSummary: nullableString(row.tool_summary),
+    toolCallId: nullableString(row.tool_call_id),
+    toolInputHash: nullableString(row.tool_input_hash),
     postId: row.post_id === null || row.post_id === undefined ? null : Number(row.post_id),
     createdAt: String(row.created_at),
     dueAt: String(row.due_at),

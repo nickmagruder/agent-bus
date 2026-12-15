@@ -220,6 +220,10 @@ export interface HookInput {
   message?: string | undefined;
   toolName?: string | undefined;
   toolSummary?: string | undefined;
+  /** Opaque invocation ID (`tool_use_id`, `call_id`, …) for unambiguous correlation (#262). */
+  toolCallId?: string | undefined;
+  /** SHA-256 hex digest of canonical `(toolName, toolInput)` (#262). */
+  toolInputHash?: string | undefined;
   /** A browser `computer` call's `action` argument (screenshot, left_click, …). */
   toolAction?: string | undefined;
   lastMessage?: string | undefined;
@@ -994,8 +998,10 @@ export class BusService {
         kind: 'permission',
         text: permissionText(input, ownTool),
         dueAt: new Date(this.now().getTime() + APPROVAL.graceMs),
-        toolName: input.toolName ?? null,
-        toolSummary: normalizeToolSummary(input.toolSummary),
+        toolName: normalizeToolName(input.toolName),
+        toolSummary: exactToolSummary(input.toolSummary),
+        toolCallId: normalizeToolName(input.toolCallId),
+        toolInputHash: input.toolInputHash ?? null,
       });
       this.store.appendEvent({
         kind: 'ping.held',
@@ -1027,13 +1033,21 @@ export class BusService {
    * `toolName` only match held pings for the same tool call (#262).
    */
   private cancelHeldPings(session: SessionRecord, reason: string, input?: HookInput): void {
-    const toolScope =
-      TOOL_EVENTS.has(reason) && input?.toolName !== undefined
-        ? { toolName: input.toolName, toolSummary: normalizeToolSummary(input.toolSummary) }
+    const hasToolIdentity =
+      input?.toolName !== undefined ||
+      input?.toolCallId !== undefined ||
+      input?.toolInputHash !== undefined;
+    const toolScope: ToolScope | undefined =
+      TOOL_EVENTS.has(reason) && hasToolIdentity
+        ? {
+            toolName: normalizeToolName(input.toolName),
+            toolSummary: exactToolSummary(input.toolSummary),
+            toolCallId: normalizeToolName(input.toolCallId),
+            toolInputHash: input.toolInputHash ?? null,
+          }
         : undefined;
     const matches = (ping: HeldPingRecord): boolean =>
-      toolScope === undefined ||
-      (ping.toolName === toolScope.toolName && ping.toolSummary === toolScope.toolSummary);
+      toolScope === undefined || matchesToolScope(ping, toolScope);
     const matchesPingId = toolScope
       ? (pingId: number) => {
           const ping = this.store.heldPing(pingId);
@@ -1545,7 +1559,9 @@ export function sessionContext(session: SessionRecord, key: string): string {
 }
 
 export function permissionText(input: HookInput, ownTool = false): string {
-  const tool = input.toolName ? `*${escapeSlackText(input.toolName)}*` : 'a tool';
+  const tool = input.toolName
+    ? `*${escapeSlackText(redactSessionKeys(input.toolName))}*`
+    : 'a tool';
   const raw = input.toolSummary ?? input.message;
   // A session key must never reach Slack, even from an older hook CLI (#107).
   const detail = raw === undefined ? undefined : redactSessionKeys(raw);
@@ -1567,8 +1583,53 @@ export function stopText(input: HookInput, waiting = 0): string {
   return `:hourglass_flowing_sand: Turn finished; waiting for you${snippet}${unread}`;
 }
 
-function normalizeToolSummary(summary: string | undefined): string | null {
-  return summary === undefined ? null : truncate(redactSessionKeys(summary));
+interface ToolScope {
+  toolName: string | null;
+  toolSummary: string | null;
+  toolCallId: string | null;
+  toolInputHash: string | null;
+}
+
+const REDACTED_MARKER = 'abk_[hidden]';
+
+function normalizeToolName(name: string | undefined): string | null {
+  return name === undefined ? null : redactSessionKeys(name);
+}
+
+/**
+ * Keeps an unambiguous tool summary for fallback matching when no `toolCallId`
+ * or `toolInputHash` is present (#262). Clipped, redacted or empty summaries
+ * return `null` so distinct calls never collide on a truncated display tuple.
+ */
+function exactToolSummary(summary: string | undefined): string | null {
+  if (summary === undefined) return null;
+  const trimmed = summary.trim();
+  if (trimmed.length === 0 || trimmed.length > SNIPPET_CHARS || trimmed.endsWith('…')) {
+    return null;
+  }
+  const redacted = redactSessionKeys(trimmed);
+  if (redacted !== trimmed || trimmed.includes(REDACTED_MARKER)) return null;
+  return trimmed;
+}
+
+function matchesToolScope(ping: HeldPingRecord, scope: ToolScope): boolean {
+  if (ping.toolCallId !== null && scope.toolCallId !== null) {
+    return ping.toolCallId === scope.toolCallId;
+  }
+  if (ping.toolInputHash !== null && scope.toolInputHash !== null) {
+    return ping.toolName === scope.toolName && ping.toolInputHash === scope.toolInputHash;
+  }
+  if (
+    ping.toolInputHash === null &&
+    scope.toolInputHash === null &&
+    ping.toolName !== null &&
+    scope.toolName !== null &&
+    ping.toolSummary !== null &&
+    scope.toolSummary !== null
+  ) {
+    return ping.toolName === scope.toolName && ping.toolSummary === scope.toolSummary;
+  }
+  return false;
 }
 
 function resolvedPermissionText(text: string): string {
