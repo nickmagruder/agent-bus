@@ -50,8 +50,18 @@ beforeEach(() => {
 afterEach(() => store.close());
 
 /** A SessionStart hook: the session and the context it hands the agent. */
-function start(platform: Platform, app: string, project = 'code-notes') {
-  const result = service.hook(platform, { event: 'SessionStart', appSessionId: app, project });
+function start(
+  platform: Platform,
+  app: string,
+  project = 'code-notes',
+  extra: { source?: string; surface?: 'desktop' | 'cli' } = {},
+) {
+  const result = service.hook(platform, {
+    event: 'SessionStart',
+    appSessionId: app,
+    project,
+    ...extra,
+  });
   return { id: result.session, context: result.context ?? '' };
 }
 
@@ -121,6 +131,94 @@ describe('SessionStart in a leased repo', () => {
     now = new Date(now.getTime() + HOUR);
     expect(start('claude', 'app-1').context).toContain('you hold the lease');
     expect(leases.current('code-notes')).toMatchObject({ holder: first.id, claimedAt: since });
+  });
+});
+
+describe('Codex Desktop helper sessions (#259)', () => {
+  function end(platform: Platform, app: string) {
+    return service.hook(platform, { event: 'SessionEnd', appSessionId: app, source: 'other' });
+  }
+
+  it('helper-first: a Codex Desktop fork helper does not claim or block the interactive thread', () => {
+    const helper = start('codex', 'helper-1', 'code-notes', { source: 'fork' });
+    expect(leases.current('code-notes')).toBeUndefined();
+    expect(events('lease.claimed')).toEqual([]);
+    expect(events('lease.contended')).toEqual([]);
+    expect(dms()).toEqual([]);
+    expect(helper.context).not.toContain('you hold the lease');
+    expect(helper.context).toContain('claim_lease');
+
+    prompt('codex', 'helper-1');
+    expect(leases.current('code-notes')).toBeUndefined();
+
+    const interactive = start('codex', 'interactive-1', 'code-notes', { source: 'startup' });
+    expect(interactive.context).toContain('you hold the lease on code-notes');
+    expect(leases.current('code-notes')?.holder).toBe(interactive.id);
+    expect(events('lease.contended')).toEqual([]);
+    expect(dms()).toEqual([]);
+
+    expect(end('codex', 'helper-1')).toEqual({ session: helper.id, action: 'ignored' });
+    expect(leases.current('code-notes')?.holder).toBe(interactive.id);
+  });
+
+  it('interactive-first: repeated Codex Desktop fork helpers do not displace or DM on contention', () => {
+    const interactive = start('codex', 'interactive-1', 'code-notes', { source: 'startup' });
+    expect(leases.current('code-notes')?.holder).toBe(interactive.id);
+
+    for (const app of ['helper-1', 'helper-2']) {
+      const helper = start('codex', app, 'code-notes', { source: 'fork' });
+      expect(helper.context).toContain(
+        `code-notes is leased to another session, ${interactive.id}`,
+      );
+      expect(helper.context).not.toContain('Nick has been told');
+      prompt('codex', app);
+      expect(end('codex', app)).toEqual({ session: helper.id, action: 'ignored' });
+    }
+
+    expect(leases.current('code-notes')?.holder).toBe(interactive.id);
+    expect(events('lease.contended')).toEqual([]);
+    expect(dms()).toEqual([]);
+  });
+
+  it('preserves real competing-writer warnings for interactive Desktop, Codex CLI and Claude', () => {
+    const interactive = start('codex', 'interactive-1', 'code-notes', { source: 'startup' });
+
+    const competingDesktop = start('codex', 'interactive-2', 'code-notes', { source: 'startup' });
+    expect(competingDesktop.context).toContain('Nick has been told');
+
+    const competingCli = start('codex', 'cli-fork', 'code-notes', {
+      source: 'fork',
+      surface: 'cli',
+    });
+    expect(competingCli.context).toContain('Nick has been told');
+
+    const competingClaude = start('claude', 'claude-fork', 'code-notes', { source: 'fork' });
+    expect(competingClaude.context).toContain('Nick has been told');
+
+    expect(leases.current('code-notes')?.holder).toBe(interactive.id);
+    expect(events('lease.contended')).toHaveLength(3);
+    expect(dms()).toHaveLength(3);
+  });
+
+  it('still lets a forked Desktop session claim explicitly or on resume, and stays quiet outside leased repos', () => {
+    const interactive = start('codex', 'interactive-1', 'code-notes', { source: 'startup' });
+    const forked = start('codex', 'forked-1', 'code-notes', { source: 'fork' });
+    expect(dms()).toEqual([]);
+
+    // Explicit MCP claim from a real user-forked thread still contends and DMs.
+    const explicit = leases.claim(sessionOf(forked.id), 'code-notes', 'tool');
+    expect(explicit).toMatchObject({ held: false, lease: { holder: interactive.id } });
+    expect(dms()).toHaveLength(1);
+
+    // Once free, resuming the forked thread acquires the lease normally.
+    leases.release(sessionOf(interactive.id), 'code-notes');
+    const resumed = start('codex', 'forked-1', 'code-notes', { source: 'resume' });
+    expect(resumed.context).toContain('you hold the lease on code-notes');
+    expect(leases.current('code-notes')?.holder).toBe(forked.id);
+
+    // Unleased repos stay quiet for fork helpers.
+    const unleased = start('codex', 'helper-unleased', 'agent-bus', { source: 'fork' });
+    expect(unleased.context).not.toContain('lease');
   });
 });
 
@@ -585,6 +683,55 @@ describe('the lease tools over MCP', () => {
     expect(result.structuredContent).toMatchObject({ held: false, holder: holder.id });
     expect(dms()).toHaveLength(1);
     await client.close();
+  });
+
+  it('keeps Codex Desktop fork helpers passive over POST /hook (#259)', async () => {
+    const postHook = async (body: Record<string, unknown>) => {
+      const response = await fetch(`http://127.0.0.1:${http.port}/hook`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${TOKENS.codex}`,
+        },
+        body: JSON.stringify(body),
+      });
+      expect(response.status).toBe(200);
+      return (await response.json()) as { session: string; context?: string };
+    };
+
+    // Helper-first over HTTP: lease stays free for the interactive thread.
+    const helperFirst = await postHook({
+      event: 'SessionStart',
+      appSessionId: 'http-helper-1',
+      project: 'vault',
+      source: 'fork',
+    });
+    expect(helperFirst.context).not.toContain('you hold the lease');
+    expect(leases.current('vault')).toBeUndefined();
+
+    const interactive = await postHook({
+      event: 'SessionStart',
+      appSessionId: 'http-interactive-1',
+      project: 'vault',
+      source: 'startup',
+    });
+    expect(interactive.context).toContain('you hold the lease on vault');
+    expect(leases.current('vault')?.holder).toBe(interactive.session);
+
+    // Interactive-first over HTTP: subsequent fork helper does not contend or DM.
+    const helperSecond = await postHook({
+      event: 'SessionStart',
+      appSessionId: 'http-helper-2',
+      project: 'vault',
+      source: 'fork',
+    });
+    expect(helperSecond.context).toContain(
+      `vault is leased to another session, ${interactive.session}`,
+    );
+    expect(helperSecond.context).not.toContain('Nick has been told');
+    expect(leases.current('vault')?.holder).toBe(interactive.session);
+    expect(events('lease.contended')).toEqual([]);
+    expect(dms()).toEqual([]);
   });
 });
 

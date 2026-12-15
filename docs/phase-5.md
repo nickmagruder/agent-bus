@@ -137,6 +137,20 @@ trial. The automated regression verifies that the broker rejects it with
 `bad_key`. See the [sanitized trial result](https://github.com/nickmagruder/agent-bus/pull/263#issuecomment-7718052892)
 and the [#240 follow-up](https://github.com/nickmagruder/agent-bus/issues/240#issuecomment-7718056030).
 
+#### Desktop helper leases ([#259](https://github.com/nickmagruder/agent-bus/issues/259))
+
+During the 2026-12-13 Desktop 26.1209 trial, short-lived `source=fork` helper
+sessions fired `SessionStart`, `UserPromptSubmit` and `SessionEnd` on turn
+boundaries, claiming the disposable lease when free and sending repeated Break
+DMs when held. With the fix, `SessionStart` with `source=fork` on a
+broker-classified Codex Desktop session stays passive on repo leases: it never
+claims a free lease or records contention, and instead receives a passive
+read-only notice. Unit and HTTP regressions cover both helper-first and
+interactive-first ordering and verify that competing interactive Desktop,
+Codex CLI, Claude and explicit `claim_lease` callers still contend normally.
+Sanitized live verification on Desktop 26.1209 against a disposable leased repo
+is pending before linking the result to #240.
+
 #### Pass criteria
 
 1. Use a harmless task in a disposable project for each surface. Match the

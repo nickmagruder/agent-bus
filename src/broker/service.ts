@@ -715,7 +715,15 @@ export class BusService {
         }
         action = 'context';
         keyContext = sessionContext(session, this.issueKey(session, 'hook'));
-        context = joinContext(keyContext, this.leases?.atSessionStart(session));
+        context = joinContext(
+          keyContext,
+          this.leases?.atSessionStart(
+            session,
+            isCodexDesktopHelperStart(platform, session, input.source)
+              ? { passive: true }
+              : undefined,
+          ),
+        );
         break;
       case 'UserPromptSubmit':
       case 'PreInvocation': {
@@ -1403,9 +1411,23 @@ export function urgentText(session: SessionRecord, mrkdwn: string): string {
   return `:rotating_light: \`${session.id}\` needs you\n${mrkdwn}`;
 }
 
+/**
+ * Codex Desktop 26.1209 spawns short-lived `source: "fork"` helper sessions
+ * (e.g. follow-up prompt suggestions) on turn boundaries (#259). They stay
+ * passive at SessionStart so they cannot claim a free lease ahead of an
+ * interactive thread or send spurious contention DMs.
+ */
+function isCodexDesktopHelperStart(
+  platform: Platform,
+  session: SessionRecord,
+  source: string | undefined,
+): boolean {
+  return platform === 'codex' && session.surface === 'desktop' && source === 'fork';
+}
+
 /** What leases add to a hook's context (#31): see `leases.ts`. */
 export interface LeaseHooks {
-  atSessionStart(session: SessionRecord): string | undefined;
+  atSessionStart(session: SessionRecord, options?: { passive?: boolean }): string | undefined;
   atPrompt(session: SessionRecord): string | undefined;
   /** Releases the ended session's leases; the repos it let go (#100). */
   atSessionEnd(session: SessionRecord): string[];
