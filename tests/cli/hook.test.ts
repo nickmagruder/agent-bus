@@ -43,13 +43,16 @@ function env(platform: 'CLAUDE' | 'CODEX' = 'CLAUDE'): NodeJS.ProcessEnv {
   return { [`AGENT_BUS_TOKEN_${platform}`]: token, AGENT_BUS_PORT: String(broker.port) };
 }
 
-/** Bus-ID deliveries the broker has recorded for a platform. */
-function delivered(platform: 'claude' | 'codex'): number {
+/** Bus-ID deliveries the broker has recorded for one application session. */
+function delivered(platform: 'claude' | 'codex', appSessionId: string): number {
   const row = broker.store.db
     .prepare(
-      "SELECT COUNT(*) AS n FROM events WHERE kind = 'hook.context_delivered' AND platform = ?",
+      `SELECT COUNT(*) AS n
+       FROM events JOIN sessions ON events.session_id = sessions.id
+       WHERE events.kind = 'hook.context_delivered' AND sessions.platform = ?
+         AND sessions.app_session_id = ?`,
     )
-    .get(platform) as { n: number };
+    .get(platform, appSessionId) as { n: number };
   return Number(row.n);
 }
 
@@ -58,6 +61,29 @@ function payload(fields: Record<string, unknown>): string {
 }
 
 describe('runHook against the broker', () => {
+  it.each([
+    { launch: 'non-daemon-cli', marker: 'cli', surface: 'cli' },
+    { launch: 'daemon-without-marker', marker: undefined, surface: 'desktop' },
+    { launch: 'daemon-with-inherited-marker', marker: 'cli', surface: 'cli' },
+    { launch: 'desktop', marker: undefined, surface: 'desktop' },
+  ])('records the observed Codex hook surface for $launch', async ({ launch, marker, surface }) => {
+    await runHook({
+      argv: ['codex'],
+      stdin: payload({
+        session_id: `codex-258-${launch}`,
+        hook_event_name: 'SessionStart',
+        source: 'startup',
+      }),
+      env: { ...env('CODEX'), AGENT_BUS_HOOK_SURFACE: marker },
+      cwd: repoRoot,
+    });
+
+    expect(broker.store.findByAppSession('codex', `codex-258-${launch}`)).toMatchObject({
+      surface,
+      hookVerified: true,
+    });
+  });
+
   it('SessionStart prints the bus ID as added context', async () => {
     const result = await runHook({
       argv: ['claude'],
@@ -390,7 +416,7 @@ describe('runHook against the broker', () => {
     expect(first.hookSpecificOutput.hookEventName).toBe('UserPromptSubmit');
     expect(first.hookSpecificOutput.additionalContext).toMatch(/codex\/agent-bus\/[0-9a-f]{4}/);
     // Recorded (fast) once the response was written; the very next prompt adds nothing.
-    await expect.poll(() => delivered('codex')).toBe(1);
+    await expect.poll(() => delivered('codex', 'app-race')).toBe(1);
     expect((await prompt('app-race')).stdout).toBe('');
     // The prompt itself never reaches the broker.
     const audit = JSON.stringify(broker.store.db.prepare('SELECT data FROM events').all());
@@ -405,9 +431,9 @@ describe('runHook against the broker', () => {
         env: env(),
         cwd: repoRoot,
       });
-    const before = delivered('claude');
+    const before = delivered('claude', 'app-started');
     expect((await run('SessionStart')).stdout).toContain('additionalContext');
-    await expect.poll(() => delivered('claude')).toBe(before + 1);
+    await expect.poll(() => delivered('claude', 'app-started')).toBe(before + 1);
     expect((await run('UserPromptSubmit')).stdout).toBe('');
   });
 

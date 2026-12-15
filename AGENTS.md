@@ -111,6 +111,7 @@ into tracked files.
 - `src/cli/hook.ts`: hook command for Claude Code, Codex, Antigravity and Copilot (always exits 0; `--surface desktop|cli`; silent when `AGENT_BUS_WORKER_HOOK_SKIP=1`); a held `PermissionRequest` (Claude Code / Codex) waits on `/approval` for my Slack answer
 - `src/cli/hook-extract.ts`: picks fields from hook payloads through a dialect, finds repo/branch, renders app output
 - `src/cli/hook-dialect.ts`: `HookDialect` registry (#172): per-platform event mapping, session ID keys, tool fields, subagent predicate, `stop_hook_active`, context/Stop/permission renderers
+- `scripts/run-codex-cli.ps1`: starts the attended CLI with `--no-daemon` and a scoped surface marker (#258)
 - `src/cli/mcp-bridge.ts`: local stdio-to-HTTP MCP bridge reading `AGENT_BUS_TOKEN_<PLATFORM>` from `process.env` (for Antigravity, AG3 / #143); in worker mode (`AGENT_BUS_WORKER_SESSION` and `AGENT_BUS_WORKER_KEY` both set, #177 D-H) it stamps that session and key over every forwarded `tools/call`'s own, refuses `register` and keeps both values out of its output
 - `src/broker/stop-hook.ts`: Stop-hook delivery of my replies and fixed task notices (take, then confirm or put back)
 - `src/broker/task-inbox.ts`: task offers, messages and notices for agents (pool offers once each; take and put back; #60), and my task-thread replies to both sides (#61)

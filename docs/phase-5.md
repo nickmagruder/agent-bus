@@ -87,6 +87,38 @@ The supplied report did not explicitly correlate MCP registration with each
 hook-verified trial session. Surface-marker and Desktop-default fixtures are
 separate from these live observations.
 
+#### Surface evidence and routing exclusion
+
+For [#258](https://github.com/nickmagruder/agent-bus/issues/258), the
+[#240](https://github.com/nickmagruder/agent-bus/issues/240) trial reported
+these sanitized observations. With CLI 0.174.0 and a shell-scoped CLI marker,
+the default launch through daemon 0.177.4 registered `desktop`. The
+`--no-daemon` launch registered `cli`. The separately observed Desktop
+26.1209 session registered `desktop`. In a fresh [attended trial](https://github.com/nickmagruder/agent-bus/pull/261#issuecomment-7718182825)
+on 2026-12-14, the Windows launcher registered as hook-verified `cli`, and
+the plain shared-daemon launch registered as hook-verified `desktop`. See
+the [#240 follow-up](https://github.com/nickmagruder/agent-bus/issues/240#issuecomment-7718187866).
+
+The hook can only see its process environment. A shared daemon can reuse
+the environment of the process that started it across clients. The current
+[Codex hook payload](https://learn.chatgpt.com/docs/hooks#common-input-fields)
+has no client identity. See the
+[upstream daemon report](https://github.com/openai/codex/issues/64518).
+The hook-to-broker fixtures model an absent daemon marker and an inherited
+CLI marker. They produce `desktop` and `cli` respectively. The Windows launcher
+test uses a fake Codex command to check the flag and environment.
+
+For attended routing, confirm the current launch of the exact broker session.
+Use a confirmed Desktop session launched from the app or an interactive CLI
+session launched with [the Windows launcher](../scripts/run-codex-cli.ps1) or
+the equivalent shell-scoped marker and `--no-daemon` flag. Require the expected
+broker label as part of that confirmation. Renew confirmation after every
+reopen or resume, including when the broker session ID is reused. A hook that
+omits the marker can leave the earlier surface label in place. Exclude
+shared-daemon and unknown-launch sessions from both surface candidate lists
+regardless of that label or hook verification. This operational gate applies
+to the #240 decision.
+
 #### Desktop resume authentication ([#260](https://github.com/nickmagruder/agent-bus/issues/260))
 
 The regression test reproduced `bad_key` with the pre-resume key and found
@@ -110,8 +142,8 @@ and the [#240 follow-up](https://github.com/nickmagruder/agent-bus/issues/240#is
 1. Use a harmless task in a disposable project for each surface. Match the
    MCP registration, surface and task transitions to the same session in
    broker events. Require `surface=desktop` for Desktop and `surface=cli`
-   for CLI. Set
-   `AGENT_BUS_HOOK_SURFACE=cli` only in the CLI launch environment. The brief must
+   for CLI. Confirm the launch using the [surface evidence rule](#surface-evidence-and-routing-exclusion).
+   The brief must
    be labelled `untrusted`. Require real human approval, one successful
    claim, a rejected competing claim, a progress note and one completion.
 2. Check that the broker labels the Slack reply `verified-human`. Confirm
