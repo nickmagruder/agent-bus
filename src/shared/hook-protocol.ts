@@ -43,6 +43,8 @@ export const hookRequestSchema = z.strictObject({
   invocationNum: z.number().int().min(0).optional(),
   /** Set by `--surface` (or `AGENT_BUS_HOOK_SURFACE`); absent means the broker keeps what it knows. */
   surface: z.enum(HOOK_SURFACES).optional(),
+  /** Codex `SessionStart` with `transcript_path` `null` or `""` (no rollout file): ephemeral helper (#259). */
+  ephemeral: z.boolean().optional(),
 });
 
 export type HookRequest = z.infer<typeof hookRequestSchema>;

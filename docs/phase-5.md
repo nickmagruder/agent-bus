@@ -142,14 +142,20 @@ and the [#240 follow-up](https://github.com/nickmagruder/agent-bus/issues/240#is
 During the 2026-12-13 Desktop 26.1209 trial, short-lived `source=fork` helper
 sessions fired `SessionStart`, `UserPromptSubmit` and `SessionEnd` on turn
 boundaries, claiming the disposable lease when free and sending repeated Break
-DMs when held. With the fix, `SessionStart` with `source=fork` on a
-broker-classified Codex Desktop session stays passive on repo leases: it never
+DMs when held. A 2026-12-15 live check on `lease-test` confirmed `source=fork`
+stayed passive, while also surfacing an ephemeral `source=startup` Desktop
+background helper (`inState: false`, no rollout file, `transcript_path` `null`
+or `""`). With the follow-up fix, `hook-extract` marks Codex payloads with
+`transcript_path` `null` or `""` as `ephemeral: true` without forwarding the
+path, and `SessionStart` keeps both `source=fork` and `ephemeral: true` on a
+broker-classified Codex Desktop session passive on repo leases: it never
 claims a free lease or records contention, and instead receives a passive
 read-only notice. Unit and HTTP regressions cover both helper-first and
-interactive-first ordering and verify that competing interactive Desktop,
-Codex CLI, Claude and explicit `claim_lease` callers still contend normally.
-Sanitized live verification on Desktop 26.1209 against a disposable leased repo
-is pending before linking the result to #240.
+interactive-first ordering for `source=fork` and `source=startup` (`ephemeral`)
+helpers and verify that persisted interactive Desktop, Codex CLI (even with
+`ephemeral: true`), Claude and explicit `claim_lease` callers still contend
+normally. Sanitized live re-verification on Desktop 26.1209 against a disposable
+leased repo (`lease-test`) is pending before linking the result to #240.
 
 #### Pass criteria
 

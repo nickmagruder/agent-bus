@@ -551,6 +551,64 @@ describe('extractHookRequest with a dialect', () => {
       extractHookRequest({ session_id: 'a' }, { platform: 'antigravity', event: 'Stop' }),
     ).toMatchObject({ appSessionId: 'a' });
   });
+
+  it('marks Codex SessionStart ephemeral when transcript_path is null or empty without forwarding it (#259)', () => {
+    for (const transcriptPath of [null, '']) {
+      const request = extractHookRequest(
+        {
+          hook_event_name: 'SessionStart',
+          session_id: 'cx-helper',
+          source: 'startup',
+          transcript_path: transcriptPath,
+        },
+        { platform: 'codex' },
+      );
+      expect(request).toEqual({
+        event: 'SessionStart',
+        appSessionId: 'cx-helper',
+        source: 'startup',
+        ephemeral: true,
+      });
+      expect(request).not.toHaveProperty('transcript_path');
+    }
+  });
+
+  it('omits ephemeral when Codex transcript_path is non-empty or absent, or on other platforms (#259)', () => {
+    const persisted = extractHookRequest(
+      {
+        hook_event_name: 'SessionStart',
+        session_id: 'cx-main',
+        source: 'startup',
+        transcript_path: 'C:/Users/example/.codex/sessions/rollout.jsonl',
+      },
+      { platform: 'codex' },
+    );
+    expect(persisted).toEqual({
+      event: 'SessionStart',
+      appSessionId: 'cx-main',
+      source: 'startup',
+    });
+    expect(persisted).not.toHaveProperty('ephemeral');
+    expect(persisted).not.toHaveProperty('transcript_path');
+
+    const absent = extractHookRequest(
+      { hook_event_name: 'SessionStart', session_id: 'cx-absent', source: 'startup' },
+      { platform: 'codex' },
+    );
+    expect(absent).toEqual({
+      event: 'SessionStart',
+      appSessionId: 'cx-absent',
+      source: 'startup',
+    });
+    expect(absent).not.toHaveProperty('ephemeral');
+
+    const claudeNull = extractHookRequest(
+      { hook_event_name: 'SessionStart', session_id: 'cl-1', transcript_path: null },
+      { platform: 'claude' },
+    );
+    expect(claudeNull).toEqual({ event: 'SessionStart', appSessionId: 'cl-1' });
+    expect(claudeNull).not.toHaveProperty('ephemeral');
+  });
 });
 
 describe('renderHookOutput', () => {

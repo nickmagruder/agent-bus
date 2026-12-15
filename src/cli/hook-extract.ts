@@ -76,10 +76,22 @@ export function extractHookRequest(
     stopHookActive: dialect.extractStopActive(payload),
     invocationNum: nonNegativeInt(payload.invocationNum),
     surface: options.surface,
+    ephemeral: isCodexEphemeral(options.platform, payload),
   };
   return Object.fromEntries(
     Object.entries(request).filter(([, value]) => value !== undefined),
   ) as HookRequest;
+}
+
+/**
+ * Codex Desktop spawns ephemeral `source: "startup"` background helpers with no
+ * rollout file (`transcript_path` is `null` or `""`), whereas persisted
+ * interactive threads create their rollout file before `SessionStart` (#259).
+ * Never forward `transcript_path` itself; surface only this boolean.
+ */
+function isCodexEphemeral(platform: Platform | undefined, payload: Payload): true | undefined {
+  if (platform !== 'codex' || !('transcript_path' in payload)) return undefined;
+  return payload.transcript_path === null || payload.transcript_path === '' ? true : undefined;
 }
 
 /**
