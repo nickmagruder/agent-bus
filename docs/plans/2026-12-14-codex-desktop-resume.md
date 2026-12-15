@@ -33,9 +33,9 @@
 - [x] Run `npm test -- tests/broker/session-key.test.ts` and observe the missing first-prompt context before changing delivery logic.
 - [x] Clear the key for `codex` + `SessionStart` + `resume` when the saved surface is `desktop`. Use the existing successful-use check and resend path once a key exists. Add coverage for a lease-only response, a missed prompt response, and an already-classified CLI whose resume event has no marker.
 - [x] Run the targeted tests, `npm run check`, change guards and the secret scan. Record attended evidence or the gap in the #240 Phase 5 section, including the resume source, stable session identity, first prompt and MCP authentication outcome. Update the changelog and bump the patch version. The npm lockfile is tool-generated.
-- [ ] Commit `Restore agent-bus keys after Codex Desktop resume`. Request independent review and leave the PR in draft if attended evidence or any other acceptance criterion is outstanding.
+- [x] Commit `Restore agent-bus keys after Codex Desktop resume`. Request independent review and leave the PR in draft if attended evidence or any other acceptance criterion is outstanding.
 
 The branch review led to keeping lease processing outside the revocation
 transaction and asserting that receipt metadata stays off the HTTP wire.
-The full local check passed 2,234 tests with two workers. The attended
-Desktop quit/reopen trial remains pending.
+The initial local check passed 2,234 tests with two workers. The attended
+Desktop quit/reopen result is recorded in the [Phase 5 notes](../phase-5.md#desktop-resume-authentication-260).

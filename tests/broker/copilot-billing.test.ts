@@ -327,8 +327,8 @@ describe('Copilot quota on the budget', () => {
       source: 'github-billing',
       stale: false,
     });
-    expect(headroomLine(headroom, () => 'Dec 1')).toBe(
-      'Copilot: 80% left in its monthly window, resets Dec 1',
+    expect(headroomLine(headroom, (iso) => iso.slice(0, 10))).toBe(
+      'Copilot: 80% left in its monthly window, resets 2026-12-01 (read 2026-11-20)',
     );
     store.close();
   });

@@ -98,11 +98,12 @@ lease notices, and the broker records receipts only for responses with a key.
 
 The 2026-12-14 plan review found zero blockers after moving credential
 delivery to the prompt and excluding lease-only responses from receipts.
-Attended Desktop quit/reopen verification of the fix is still pending. For
-the [#240](https://github.com/nickmagruder/agent-bus/issues/240) follow-up,
-record the Desktop build, resume source, whether the same session resumed,
-whether the first prompt authenticated an MCP call, and whether the old
-key returned `bad_key`. Record outcomes without session IDs or credentials.
+The attended 2026-12-14 quit/reopen trial on `646fe3a` resumed the same
+Desktop thread and authenticated `check_inbox` with the first prompt's
+replacement key. Desktop declined to send the obsolete key in the live
+trial. The automated regression verifies that the broker rejects it with
+`bad_key`. See the [sanitized trial result](https://github.com/nickmagruder/agent-bus/pull/263#issuecomment-7718052892)
+and the [#240 follow-up](https://github.com/nickmagruder/agent-bus/issues/240#issuecomment-7718056030).
 
 #### Pass criteria
 

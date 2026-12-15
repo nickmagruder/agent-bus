@@ -894,6 +894,26 @@ Built (`src/broker/copilot-billing.ts`, `src/broker/budget-poller.ts`):
   answering 400. The token also expires (30 days by default), which shows
   as a 401 warning in the broker log, and Copilot goes back to unknown.
 
+**Full per-window visibility & Claude quota source ([#265](https://github.com/nickmagruder/agent-bus/issues/265), 2026-12-14).**
+An independent `research` subagent reviewed the [`2026-12-14-quota-visibility.md`](plans/2026-12-14-quota-visibility.md)
+plan on 2026-12-14 (2 blockers, 4 should-fix findings, all folded into the plan).
+Checked whether Claude Code can use a broker-side `BudgetPoller` like Codex,
+Antigravity, and Copilot:
+
+- **No standalone CLI or public API quota source:** `claude` / `claude auth`
+  expose no standalone command or local RPC for subscription plan windows, and
+  public Anthropic API rate-limit headers cover pay-as-you-go RPM/TPM rather than
+  Claude.ai Pro/Max 5-hour or weekly windows (`stream-json` reports per-run
+  tokens/cost only). Undocumented or private Claude.ai endpoints are out of scope.
+- **`statusLine.rate_limits` is turn-bound:** Claude Code CLI's `statusLine`
+  stdin payload includes `rate_limits.five_hour` and `rate_limits.seven_day`
+  (`used_percentage`, `resets_at`), but only during an active interactive CLI
+  session after an API response (not on demand when idle, and not in Claude
+  Desktop).
+- **Kept path:** Claude stays `self-reported` via `report_usage` (`staleMs`: 6 h),
+  with explicit `observedAt` timestamps on every reading and `stale` / empty
+  windows in `list_quota` when no Claude session has reported or a reset passed.
+
 ## Live check ([#63](https://github.com/nickmagruder/agent-bus/issues/63), 2026-11-25 to 2026-11-27)
 
 Run on the live broker (0.22.0) with Claude Code, Codex and the Copilot

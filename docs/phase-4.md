@@ -106,7 +106,7 @@ the app; I can still deny them from Slack.
 - **agent-bus's own tools** (#107), matched exactly per platform (Claude
   `mcp__agent-bus__<name>`, Codex `mcp__agent_bus__<name>`): `register`,
   `notify_human`, `check_inbox`, `ask_human`, `wait_for_reply`,
-  `list_agents`, `list_tasks`, `report_usage`. Task, message and lease
+  `list_agents`, `list_quota`, `list_tasks`, `report_usage`. Task, message and lease
   tools reach other agents: app-only.
 
 **Accepted risk:** an approvable source or test edit followed by an

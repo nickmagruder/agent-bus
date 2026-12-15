@@ -101,7 +101,7 @@ into tracked files.
 - `docs/phase-1.md`: Phase 1 plan, decisions, checklist and build notes
 - `src/broker/main.ts`: broker entry (`npm run broker`); wires store, Slack, queue, HTTP
 - `src/broker/service.ts`: register/notify/hook rules, routing, ownership checks, caps and throttles. Codex Desktop resume revokes the key at `SessionStart` and delivers the replacement on `UserPromptSubmit` (#260).
-- `src/broker/mcp.ts`: MCP tools (`register`, `notify_human`, `check_inbox`, `ask_human`, `wait_for_reply`, `list_agents`, `report_usage`, `create_task`, `create_tasks`, `list_tasks`, `claim_task`, `update_task`, `send_message`, `claim_lease`, `release_lease`)
+- `src/broker/mcp.ts`: MCP tools (`register`, `notify_human`, `check_inbox`, `ask_human`, `wait_for_reply`, `list_agents`, `list_quota`, `report_usage`, `create_task`, `create_tasks`, `list_tasks`, `claim_task`, `update_task`, `send_message`, `claim_lease`, `release_lease`)
 - `src/broker/inbox.ts`: my Slack replies → session inboxes, or both sides of a task when in its thread (sender gating, routing, reactions, DM hint)
 - `src/broker/slack/inbound.ts`: Bolt `message` listener feeding the inbox; question, task (Approve/Cancel) and approval (Approve/Deny) button handlers
 - `src/broker/digest.ts`: daily digest in `#agents` (questions, tasks, merged PRs, `fyi` items, sessions seen; catch-up at start)
@@ -128,7 +128,7 @@ into tracked files.
 - `src/shared/guard.ts`: Host/Origin/per-platform bearer checks
 - `src/shared/session-key.ts`: per-session secret keys (mint, hash, constant-time match; #65)
 - `src/broker/task-store.ts`: Phase 3 tasks and task messages (compare-and-swap moves, audited; #57)
-- `src/broker/budget.ts`: each platform's quota left (#70): readings in `platform_budget`, the tightest window, stale marks, the one-line summary
+- `src/broker/budget.ts`: each platform's quota left (#70, #265): readings in `platform_budget`, per-window queries, tightest window, stale/reset checks, observation-timed summary line
 - `src/broker/workers/factory.ts`: shared worker eligibility and the sole production adapter constructor (#239), which refuses unverified platforms
 - `src/broker/workers/jsonrpc.ts`: JSON-RPC 2.0 over a worker's stdio (#175): `RPC_LIMITS` caps, `RpcFatalError` and `RpcLineReader`, which splits raw bytes on `\n` and fails closed on a malformed, over-long or over-budget line, and `RpcConnection`, which matches responses to requests (schema-checked results, timeouts, `RpcError` with a capped message and no `data`), answers the worker's requests and ends the run on any protocol break or a closed pipe
 - `src/broker/workers/spawn.ts`: how a worker starts (#175): `helperInvocation` (the Job Object helper `job-spawn.ps1` by full PowerShell path, the command as one base64 JSON argument holding env names only), `taskkillInvocation`, `HELPER_EXIT`, `TEARDOWN`, and `spawnInJob`, which refuses a secret in argv, cwd or env before encoding; nothing calls it until Task 5
@@ -149,7 +149,7 @@ into tracked files.
 - `src/broker/codex-limits.ts`: reads Codex's rate limits from the Codex app's `codex app-server` (JSON-RPC, zod)
 - `src/broker/agy-limits.ts`: reads Antigravity's quota from `agy usage --json` (no shell, stripped env, zod; #180)
 - `src/broker/copilot-billing.ts`: reads Copilot's AI-credit usage from GitHub's billing API (opt-in token with Plan: read; #121)
-- `src/broker/budget-poller.ts`: reads a platform's quota every 30 min and on a task for it (Codex, Copilot)
+- `src/broker/budget-poller.ts`: reads a platform's quota every 30 min, on a task for it, and on `list_quota` refresh (Codex, Copilot, Antigravity)
 - `src/broker/leases.ts`: repo leases: claim at SessionStart, keep while active, lapse after 2 h idle; contention DM with Break; broken notice on the next prompt (#31)
 - `src/broker/task-slack.ts`: tasks in Slack: approval DM with Approve/Cancel (one DM for a `create_tasks` call, with Approve all/Cancel all, #188), reminder and expiry, task threads in `#agents`, mirrored moves, stuck and unclaimed flags with Cancel/Release DMs (#61)
 - `src/broker/tasks.ts`: Phase 3 task rules: create, list, claim and update; targets, hops, loops, caps, secrets, visibility, roles (#59); `mode`/`model`/`effort` and `MODEL_NAME` (#177)
