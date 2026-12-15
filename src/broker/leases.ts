@@ -82,9 +82,19 @@ export class Leases implements LeaseHooks {
     return this.repos.has(repo);
   }
 
-  /** SessionStart in a leased repo: claim it if free, else warn (Q22). */
-  atSessionStart(session: SessionRecord): string | undefined {
+  /**
+   * SessionStart in a leased repo: claim it if free, else warn (Q22).
+   * When `passive` is set (Codex Desktop `fork` helpers, #259), never claim
+   * or emit a contention DM; return a passive status note instead.
+   */
+  atSessionStart(session: SessionRecord, options?: { passive?: boolean }): string | undefined {
     if (!this.isLeased(session.project)) return undefined;
+    if (options?.passive) {
+      const existing = this.current(session.project);
+      if (existing && existing.holder !== session.id) return passiveContendedText(existing);
+      if (existing?.holder === session.id) return heldText(existing.repo);
+      return passiveFreeText(session.project);
+    }
     return claimText(this.claim(session, session.project, 'hook'));
   }
 
@@ -383,10 +393,23 @@ export function claimText(outcome: ClaimOutcome): string {
 
 /** What a session told off a held lease hears (SessionStart context, claim_lease). */
 export function contendedText(lease: LeaseRecord): string {
+  return `${passiveContendedText(lease)} Nick has been told and can break the lease.`;
+}
+
+/** Passive read-only notice for a Codex Desktop fork helper when another session holds the repo (#259). */
+function passiveContendedText(lease: LeaseRecord): string {
   return (
     `agent-bus: ${lease.repo} is leased to another session, ${lease.holder}, since ` +
     `${lease.claimedAt}. Don't edit files in ${lease.repo} until it's released; read-only ` +
-    'work is fine. Nick has been told and can break the lease.'
+    'work is fine.'
+  );
+}
+
+/** Passive notice for a Codex Desktop fork helper when the repo lease is free (#259). */
+function passiveFreeText(repo: string): string {
+  return (
+    `agent-bus: forked Codex Desktop sessions don't auto-claim the lease on ${repo}. ` +
+    'Call claim_lease before editing there.'
   );
 }
 

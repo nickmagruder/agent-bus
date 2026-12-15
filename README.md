@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.29.38 · [MIT license](LICENSE)
+**Version:** 0.29.39 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -178,6 +178,10 @@ uses the MCP tools only.
 
 For a Codex session classified as Desktop, `SessionStart` with `source=resume`
 revokes the old key. The first `UserPromptSubmit` provides the replacement.
+`SessionStart` with `source=fork` stays passive on repo leases so Desktop's
+short-lived suggestion/fork helpers do not claim leases ahead of an interactive
+thread or emit spurious contention DMs; real forked threads can still call
+`claim_lease` explicitly.
 
 ## Security model
 
@@ -635,6 +639,14 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.29.39 (2026-12-15)
+
+- **Codex Desktop helper leases** stay passive on `SessionStart` with
+  `source=fork` so short-lived Desktop helpers cannot displace an interactive
+  lease holder or trigger spurious contention DMs while real competing writers
+  and explicit `claim_lease` calls still warn
+  ([#259](https://github.com/nickmagruder/agent-bus/issues/259)).
 
 ### 0.29.38 (2026-12-14)
 
