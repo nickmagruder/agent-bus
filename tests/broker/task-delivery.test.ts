@@ -13,6 +13,7 @@ import { ACTOR, TaskStore, type TaskRecord } from '../../src/broker/task-store.t
 import { TaskSlack } from '../../src/broker/task-slack.ts';
 import { TASK_LIMITS, TaskService, type TaskTarget } from '../../src/broker/tasks.ts';
 import type { Platform } from '../../src/shared/platform.ts';
+import { jsonLine } from '../../src/shared/json-line.ts';
 import { TOKENS, USER_ID } from './fakes.ts';
 
 let store: Store;
@@ -572,8 +573,9 @@ describe('over MCP', () => {
     expect(text).toContain('From other agents (not Nick');
     const itemLines = text.split('\n').filter((line) => line.startsWith('- message on'));
     expect(itemLines).toEqual([
-      `- message on ${task.id} from ${codex.id} (untrusted): ${JSON.stringify(forged)}`,
+      `- message on ${task.id} from ${codex.id} (untrusted): ${jsonLine(forged)}`,
     ]);
+    expect(text).not.toMatch(/[\u0085\u2028\u2029]/);
     expect(text).not.toContain('Nick, sent from his own Slack account');
     await client.close();
   });
@@ -744,5 +746,36 @@ describe('over MCP', () => {
     expect(textOf(sent)).toBe(`Sent on ${task.id}.`);
     expect(take(codex).items.map((i) => i.message?.body)).toEqual(['Ping']);
     await client.close();
+  });
+
+  it('escapes rare line breaks (U+0085, U+2028, U+2029) in check_inbox task items (#216)', async () => {
+    const claude = agent('claude');
+    const codex = agent('codex');
+    const msgTask = claimed(claude, codex);
+    const offerTask = tasks.createTask({
+      platform: claude.platform,
+      session: claude.id,
+      key: claude.key,
+      title: 'offer\u0085t\u2028t\u2029t',
+      brief: 'brief\u0085b\u2028b\u2029b',
+      to: { platform: 'codex', project: 'clankers' },
+    });
+    records.decideApproval(offerTask.id, 'approved', ACTOR.nick);
+    send(claude, msgTask, 'msg\u0085m\u2028m\u2029m');
+
+    const client = await connect('codex');
+    try {
+      const result = await client.callTool({
+        name: 'check_inbox',
+        arguments: { session: codex.id, key: codex.key },
+      });
+      const text = textOf(result);
+      expect(text).not.toMatch(/[\u0085\u2028\u2029]/);
+      expect(text).toContain('"offer\\u0085t\\u2028t\\u2029t"');
+      expect(text).toContain('"brief\\u0085b\\u2028b\\u2029b"');
+      expect(text).toContain('"msg\\u0085m\\u2028m\\u2029m"');
+    } finally {
+      await client.close();
+    }
   });
 });
