@@ -607,6 +607,101 @@ describe('tool-scoped cancellation and stale plain DM cleanup (#262)', () => {
     expect(edits).toHaveLength(1);
     expect(edits[0]?.ts).toBe('1700000000.000555');
   });
+
+  it('keeps Phase 4 waiter open for lossy toolCallIds, ID-on-one-side, or disagreeing input hashes (#262)', () => {
+    const approvals = new Approvals({
+      store,
+      clock: () => now,
+      enabled: new Set(['claude']),
+      queue: { kick: () => undefined },
+      humanUserId: USER_ID,
+    });
+    service.useApprovals(approvals);
+
+    const sameHash = 'a'.repeat(64);
+    const otherHash = 'b'.repeat(64);
+
+    // (a1) Over-long toolCallIds that share a 200-char prefix are discarded as ambiguous.
+    const longPrefix = 'id-' + 'x'.repeat(200);
+    const overLong = hook({
+      event: 'PermissionRequest',
+      toolName: 'Bash',
+      toolCallId: `${longPrefix}1`,
+    });
+    hook({
+      event: 'PostToolUse',
+      toolName: 'Bash',
+      toolCallId: `${longPrefix}2`,
+    });
+    expect(store.getApproval(overLong.approvalId ?? '')?.state).toBe('waiting');
+    expect(store.heldPings(overLong.session)).toHaveLength(1);
+
+    // (a2) Session-key-shaped toolCallIds that would collapse under redaction are discarded.
+    const key1 = `call-abk_${'C'.repeat(43)}`;
+    const key2 = `call-abk_${'D'.repeat(43)}`;
+    const keyId = hook({
+      event: 'PermissionRequest',
+      toolName: 'Bash',
+      toolCallId: key1,
+    });
+    hook({
+      event: 'PostToolUse',
+      toolName: 'Bash',
+      toolCallId: key2,
+    });
+    expect(store.getApproval(keyId.approvalId ?? '')?.state).toBe('waiting');
+    expect(store.heldPings(keyId.session)).toHaveLength(1);
+
+    // (b1) Equal toolInputHash with toolCallId only on the held call stays open.
+    const idOnHeldOnly = hook({
+      event: 'PermissionRequest',
+      toolName: 'Bash',
+      toolSummary: 'npm test',
+      toolCallId: 'call-held',
+      toolInputHash: sameHash,
+    });
+    hook({
+      event: 'PostToolUse',
+      toolName: 'Bash',
+      toolSummary: 'npm test',
+      toolInputHash: sameHash,
+    });
+    expect(store.getApproval(idOnHeldOnly.approvalId ?? '')?.state).toBe('waiting');
+    expect(store.heldPings(idOnHeldOnly.session)).toHaveLength(1);
+
+    // (b2) Equal toolInputHash with toolCallId only on the PostToolUse event stays open.
+    const idOnEventOnly = hook({
+      event: 'PermissionRequest',
+      toolName: 'Bash',
+      toolSummary: 'npm test',
+      toolInputHash: sameHash,
+    });
+    hook({
+      event: 'PostToolUse',
+      toolName: 'Bash',
+      toolSummary: 'npm test',
+      toolCallId: 'call-event',
+      toolInputHash: sameHash,
+    });
+    expect(store.getApproval(idOnEventOnly.approvalId ?? '')?.state).toBe('waiting');
+    expect(store.heldPings(idOnEventOnly.session)).toHaveLength(1);
+
+    // (c) Matching toolCallId with disagreeing toolInputHash stays open.
+    const hashMismatch = hook({
+      event: 'PermissionRequest',
+      toolName: 'Bash',
+      toolCallId: 'call-same',
+      toolInputHash: sameHash,
+    });
+    hook({
+      event: 'PostToolUse',
+      toolName: 'Bash',
+      toolCallId: 'call-same',
+      toolInputHash: otherHash,
+    });
+    expect(store.getApproval(hashMismatch.approvalId ?? '')?.state).toBe('waiting');
+    expect(store.heldPings(hashMismatch.session)).toHaveLength(1);
+  });
 });
 
 describe('approval prompts for read-only tools (#27)', () => {

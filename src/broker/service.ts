@@ -1,4 +1,4 @@
-import type { HookSurface } from '../shared/hook-protocol.ts';
+import { HOOK_LIMITS, type HookSurface } from '../shared/hook-protocol.ts';
 import { redactSessionKeys } from '../shared/session-key.ts';
 import { postStyle, type Platform } from '../shared/platform.ts';
 import { newSessionId, NO_PROJECT, projectSlug } from '../shared/session-id.ts';
@@ -1000,7 +1000,7 @@ export class BusService {
         dueAt: new Date(this.now().getTime() + APPROVAL.graceMs),
         toolName: normalizeToolName(input.toolName),
         toolSummary: exactToolSummary(input.toolSummary),
-        toolCallId: normalizeToolName(input.toolCallId),
+        toolCallId: exactToolCallId(input.toolCallId),
         toolInputHash: input.toolInputHash ?? null,
       });
       this.store.appendEvent({
@@ -1042,21 +1042,34 @@ export class BusService {
         ? {
             toolName: normalizeToolName(input.toolName),
             toolSummary: exactToolSummary(input.toolSummary),
-            toolCallId: normalizeToolName(input.toolCallId),
+            toolCallId: exactToolCallId(input.toolCallId),
             toolInputHash: input.toolInputHash ?? null,
           }
         : undefined;
-    const matches = (ping: HeldPingRecord): boolean =>
-      toolScope === undefined || matchesToolScope(ping, toolScope);
+    // Phase 4 approvals and non-Codex pings require strict invocation identity
+    // (an ID on only one side is ambiguous). Codex plain held_pings allow hash/
+    // exact-summary matching when the held PermissionRequest had no tool_use_id
+    // because codex.exe omits tool_use_id on PermissionRequest but sends it on
+    // PostToolUse (#262).
+    const matchesStrict = (ping: HeldPingRecord): boolean =>
+      toolScope === undefined || matchesToolScope(ping, toolScope, false);
+    const matchesPlain = (ping: HeldPingRecord): boolean =>
+      toolScope === undefined || matchesToolScope(ping, toolScope, session.platform === 'codex');
     const matchesPingId = toolScope
       ? (pingId: number) => {
           const ping = this.store.heldPing(pingId);
-          return ping !== undefined && matches(ping);
+          return ping !== undefined && matchesStrict(ping);
         }
       : undefined;
-    const held = this.store.heldPings(session.id).filter(matches);
+    const held = this.store.heldPings(session.id).filter((ping) => {
+      const hasWaitingApproval =
+        this.approvals !== undefined && this.store.approvalForPing(ping.id)?.state === 'waiting';
+      return hasWaitingApproval ? matchesStrict(ping) : matchesPlain(ping);
+    });
     const staleSince = new Date(this.now().getTime() - APPROVAL.staleMs);
-    const sentToClear = this.store.sentHeldPingsWithPost(session.id, staleSince).filter(matches);
+    const sentToClear = this.store
+      .sentHeldPingsWithPost(session.id, staleSince)
+      .filter(matchesPlain);
     // An approval outlives its held DM once the DM is sent, and I may still
     // answer in the app after that (A11), so it's cancelled even with no
     // held DM left. Both close together, or neither does. (Every hook event
@@ -1597,6 +1610,16 @@ function normalizeToolName(name: string | undefined): string | null {
 }
 
 /**
+ * Discards lossy invocation IDs (over-long or session-key-shaped) instead of
+ * clipping or redacting them into a matchable string (#262).
+ */
+function exactToolCallId(id: string | undefined): string | null {
+  if (id === undefined || id.length === 0 || id.length > HOOK_LIMITS.id) return null;
+  if (redactSessionKeys(id) !== id || id.includes(REDACTED_MARKER)) return null;
+  return id;
+}
+
+/**
  * Keeps an unambiguous tool summary for fallback matching when no `toolCallId`
  * or `toolInputHash` is present (#262). Clipped, redacted or empty summaries
  * return `null` so distinct calls never collide on a truncated display tuple.
@@ -1612,10 +1635,19 @@ function exactToolSummary(summary: string | undefined): string | null {
   return trimmed;
 }
 
-function matchesToolScope(ping: HeldPingRecord, scope: ToolScope): boolean {
-  if (ping.toolCallId !== null && scope.toolCallId !== null) {
-    return ping.toolCallId === scope.toolCallId;
+function matchesToolScope(
+  ping: HeldPingRecord,
+  scope: ToolScope,
+  allowHeldWithoutIdFallback: boolean,
+): boolean {
+  if (ping.toolCallId !== null) {
+    if (scope.toolCallId === null || ping.toolCallId !== scope.toolCallId) return false;
+    if (ping.toolInputHash !== null && scope.toolInputHash !== null) {
+      return ping.toolInputHash === scope.toolInputHash;
+    }
+    return true;
   }
+  if (scope.toolCallId !== null && !allowHeldWithoutIdFallback) return false;
   if (ping.toolInputHash !== null && scope.toolInputHash !== null) {
     return ping.toolName === scope.toolName && ping.toolInputHash === scope.toolInputHash;
   }

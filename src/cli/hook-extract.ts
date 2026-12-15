@@ -73,7 +73,7 @@ export function extractHookRequest(
     message: clip(str(payload.message), HOOK_LIMITS.text),
     toolName: clip(toolName, HOOK_LIMITS.name),
     toolSummary: clip(summarizeToolInput(toolInput), HOOK_LIMITS.text),
-    toolCallId: clip(toolCallId, HOOK_LIMITS.id),
+    toolCallId,
     toolInputHash: hashToolInvocation(toolName, toolInput),
     toolAction: computerAction(toolName, toolInput),
     lastMessage: clip(str(payload.last_assistant_message), HOOK_LIMITS.text),
@@ -98,34 +98,61 @@ function isCodexEphemeral(platform: Platform | undefined, payload: Payload): tru
   return payload.transcript_path === null || payload.transcript_path === '' ? true : undefined;
 }
 
+const MAX_HASH_DEPTH = 32;
+
 function extractToolCallId(payload: Payload): string | undefined {
   const toolCall = isRecord(payload.toolCall) ? payload.toolCall : undefined;
-  return (
+  const raw =
     str(payload.tool_use_id) ??
     str(payload.toolUseId) ??
     str(payload.call_id) ??
     str(payload.callId) ??
-    str(toolCall?.id)
-  );
+    str(toolCall?.id);
+  // Never clip or redact an invocation ID into a matchable string: distinct IDs
+  // could collapse to the same value (#262).
+  if (!raw || raw.length > HOOK_LIMITS.id || SESSION_KEY_IN_TEXT.test(raw)) return undefined;
+  return raw;
 }
 
 /**
  * Deterministic SHA-256 hex digest of `(toolName, toolInput)` so the broker
  * can correlate `PermissionRequest` and `PostToolUse` without forwarding raw
- * tool input or relying on clipped display summaries (#262).
+ * tool input or relying on clipped display summaries (#262). Bounded and
+ * contained so deeply nested JSON never throws or suppresses the hook.
  */
 function hashToolInvocation(toolName: string | undefined, input: unknown): string | undefined {
   if (!toolName || input === undefined || input === null) return undefined;
   if (isRecord(input) && Object.keys(input).length === 0) return undefined;
   if (typeof input === 'string' && input.length === 0) return undefined;
-  return createHash('sha256').update(canonicalJson({ toolName, input })).digest('hex');
+  try {
+    const serialized = canonicalJson({ toolName, input }, 0);
+    if (serialized === undefined) return undefined;
+    return createHash('sha256').update(serialized).digest('hex');
+  } catch {
+    return undefined;
+  }
 }
 
-function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+function canonicalJson(value: unknown, depth: number): string | undefined {
+  if (depth > MAX_HASH_DEPTH) return undefined;
+  if (Array.isArray(value)) {
+    const items: string[] = [];
+    for (const item of value) {
+      const part = canonicalJson(item, depth + 1);
+      if (part === undefined) return undefined;
+      items.push(part);
+    }
+    return `[${items.join(',')}]`;
+  }
   if (isRecord(value)) {
     const keys = Object.keys(value).sort();
-    return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(',')}}`;
+    const parts: string[] = [];
+    for (const key of keys) {
+      const part = canonicalJson(value[key], depth + 1);
+      if (part === undefined) return undefined;
+      parts.push(`${JSON.stringify(key)}:${part}`);
+    }
+    return `{${parts.join(',')}}`;
   }
   return JSON.stringify(value) ?? 'null';
 }

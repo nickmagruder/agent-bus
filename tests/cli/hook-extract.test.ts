@@ -415,6 +415,42 @@ describe('extractHookRequest', () => {
     expect(a?.toolInputHash).not.toBe(b?.toolInputHash);
   });
 
+  it('discards over-long or key-shaped toolCallId and bounds deeply nested tool_input (#262)', () => {
+    const overLong = extractHookRequest({
+      hook_event_name: 'PermissionRequest',
+      session_id: 's',
+      tool_name: 'Bash',
+      tool_use_id: 'id-' + 'x'.repeat(210),
+      tool_input: { command: 'git status' },
+    });
+    expect(overLong?.toolCallId).toBeUndefined();
+
+    const keyShaped = extractHookRequest({
+      hook_event_name: 'PermissionRequest',
+      session_id: 's',
+      tool_name: 'Bash',
+      tool_use_id: `call-abk_${'A'.repeat(43)}`,
+      tool_input: { command: 'git status' },
+    });
+    expect(keyShaped?.toolCallId).toBeUndefined();
+
+    let nested: Record<string, unknown> = { leaf: 'ok' };
+    for (let i = 0; i < 60; i++) nested = { child: nested };
+    const deep = extractHookRequest({
+      hook_event_name: 'PermissionRequest',
+      session_id: 's',
+      tool_name: 'Bash',
+      tool_input: { command: 'echo deep', nested },
+    });
+    expect(deep).toMatchObject({
+      event: 'PermissionRequest',
+      appSessionId: 's',
+      toolName: 'Bash',
+      toolSummary: 'echo deep',
+    });
+    expect(deep?.toolInputHash).toBeUndefined();
+  });
+
   it.each([null, 'text', [], {}, { session_id: 's' }, { hook_event_name: 'Stop' }])(
     'returns undefined for %j',
     (payload) => {
