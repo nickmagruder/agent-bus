@@ -382,6 +382,8 @@ export interface HookResult {
   action: HookAction;
   /** Text for the app to add to the model's context (SessionStart, UserPromptSubmit, PreInvocation). */
   context?: string;
+  /** For HTTP delivery tracking. Lease notices alone cannot confirm key delivery. */
+  contextHasKey?: true;
   /** Why the agent must keep going (Stop, action `blocked`): my replies, labelled as mine. */
   reason?: string;
   /** A PermissionRequest that opened an approval (Phase 4): the hook waits on it. */
@@ -685,6 +687,7 @@ export class BusService {
     }
     let action: HookAction = 'ignored';
     let context: string | undefined;
+    let keyContext: string | undefined;
     let reason: string | undefined;
     let approvalId: string | undefined;
 
@@ -694,11 +697,25 @@ export class BusService {
 
     switch (input.event) {
       case 'SessionStart':
+        if (platform === 'codex' && session.surface === 'desktop' && input.source === 'resume') {
+          // Desktop can retain the old model context after reopening a thread.
+          // Revoke now and hand over one replacement on the first prompt.
+          this.store.transaction(() => {
+            this.store.clearSessionKey(session.id);
+            this.auditHook(platform, session, input, 'context');
+          });
+          // Lease claims can enqueue messages. Let them commit before the
+          // queue starts delivery.
+          const leaseContext = this.leases?.atSessionStart(session);
+          return {
+            session: session.id,
+            action: 'context',
+            ...(leaseContext ? { context: leaseContext } : {}),
+          };
+        }
         action = 'context';
-        context = joinContext(
-          sessionContext(session, this.issueKey(session, 'hook')),
-          this.leases?.atSessionStart(session),
-        );
+        keyContext = sessionContext(session, this.issueKey(session, 'hook'));
+        context = joinContext(keyContext, this.leases?.atSessionStart(session));
         break;
       case 'UserPromptSubmit':
       case 'PreInvocation': {
@@ -707,12 +724,11 @@ export class BusService {
         // invocationNum fails closed to avoid rotating an active key mid-turn
         // or consuming lease notices mid-turn (AG5).
         if (input.event === 'PreInvocation' && input.invocationNum !== 0) break;
-        // The sign-in race: SessionStart ran before the broker was up, so the
-        // agent never got its bus ID. Hand it over on the first prompt instead.
-        const id = this.contextDelivered(session)
+        // Give the agent credentials after a missed or deferred SessionStart.
+        keyContext = this.contextDelivered(session)
           ? undefined
           : sessionContext(session, this.issueKey(session, 'hook'));
-        context = joinContext(id, this.leases?.atPrompt(session));
+        context = joinContext(keyContext, this.leases?.atPrompt(session));
         if (context) action = 'context';
         break;
       }
@@ -753,6 +769,7 @@ export class BusService {
       session: session.id,
       action,
       ...(context ? { context } : {}),
+      ...(keyContext ? { contextHasKey: true } : {}),
       ...(reason ? { reason } : {}),
       ...(approvalId ? { approvalId } : {}),
     };
@@ -824,6 +841,7 @@ export class BusService {
    * quickly, or enough slow ones were written that one surely got through.
    */
   private contextDelivered(session: SessionRecord): boolean {
+    if (!this.store.sessionKeyHash(session.id)) return false;
     const start = this.store.latestEvent({
       kind: 'hook',
       sessionId: session.id,

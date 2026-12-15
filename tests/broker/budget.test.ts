@@ -164,10 +164,26 @@ describe('Budget', () => {
 describe('headroomLine', () => {
   const time = (iso: string) => `<${iso.slice(11, 16)}>`;
 
-  it('names the platform, percent left, window and reset', () => {
+  it('names the platform, percent left, window, reset, and observation time', () => {
     budget.record('codex', 'codex-app-server', [windowOf('30-day', 24)]);
     expect(headroomLine(budget.headroom('codex'), time)).toBe(
-      'Codex: 76% left in its 30-day window, resets <21:00>',
+      'Codex: 76% left in its 30-day window, resets <21:00> (read <20:00>)',
+    );
+  });
+
+  it('shows the observation time on a 20-minute-old reading without a stale warning', () => {
+    budget.record('codex', 'codex-app-server', [windowOf('5-hour', 35, 3 * 3_600_000)]);
+    now = new Date(now.getTime() + 20 * 60_000);
+    const line = headroomLine(budget.headroom('codex'), time);
+    expect(line).toBe('Codex: 65% left in its 5-hour window, resets <23:00> (read <20:00>)');
+    expect(line).not.toContain('stale');
+  });
+
+  it('places observation time before incomplete coverage on fresh capped readings', () => {
+    const many = Array.from({ length: BUDGET.maxWindows }, (_, i) => windowOf(`w${i}`, 10));
+    budget.record('codex', 'codex-app-server', [...many, windowOf('exhausted', 100)]);
+    expect(headroomLine(budget.headroom('codex'), time)).toBe(
+      'Codex: 0% left in its exhausted window, resets <21:00> (read <20:00>) (incomplete coverage)',
     );
   });
 
@@ -685,5 +701,89 @@ describe('report caps', () => {
     expect(budget.reportsSince('claude/x/0002', 2)).toBe(false);
     now = new Date(now.getTime() + 60 * 60_000 + 1);
     expect(budget.reportsSince('claude/x/0001', 1)).toBe(false);
+  });
+});
+
+describe('Budget.quota and allQuota', () => {
+  it('returns all platforms with empty windows when nothing is stored, and flags needsRefresh', () => {
+    expect(budget.allQuota()).toEqual([
+      { platform: 'claude', headroom: { platform: 'claude', state: 'unknown' }, windows: [] },
+      { platform: 'codex', headroom: { platform: 'codex', state: 'unknown' }, windows: [] },
+      { platform: 'copilot', headroom: { platform: 'copilot', state: 'unknown' }, windows: [] },
+      {
+        platform: 'antigravity',
+        headroom: { platform: 'antigravity', state: 'unknown' },
+        windows: [],
+      },
+    ]);
+    expect(budget.needsRefresh('codex')).toBe(true);
+    budget.record('codex', 'codex-app-server', []);
+    expect(budget.quota('codex').windows).toEqual([]);
+    expect(budget.needsRefresh('codex')).toBe(true);
+  });
+
+  it('returns every stored window with metadata, stale/reset state, and incomplete flag', () => {
+    const t0 = now.toISOString();
+    budget.record('codex', 'codex-app-server', [
+      { window: '5-hour', usedPercent: 30, windowMinutes: 300, resetsAt: later(60_000) },
+      { window: 'weekly', usedPercent: 80, windowMinutes: 10_080, resetsAt: later(86_400_000) },
+    ]);
+    expect(budget.needsRefresh('codex')).toBe(false);
+    expect(budget.quota('codex').windows).toEqual([
+      {
+        window: 'weekly',
+        usedPercent: 80,
+        windowMinutes: 10_080,
+        resetsAt: later(86_400_000),
+        source: 'codex-app-server',
+        observedAt: t0,
+        stale: false,
+        incomplete: false,
+      },
+      {
+        window: '5-hour',
+        usedPercent: 30,
+        windowMinutes: 300,
+        resetsAt: later(60_000),
+        source: 'codex-app-server',
+        observedAt: t0,
+        stale: false,
+        incomplete: false,
+      },
+    ]);
+    now = new Date(now.getTime() + 120_000);
+    expect(budget.needsRefresh('codex')).toBe(true);
+    const afterPartialReset = budget.quota('codex');
+    expect(afterPartialReset.headroom).toMatchObject({ state: 'known', window: 'weekly' });
+    expect(afterPartialReset.windows.find((w) => w.window === '5-hour')?.stale).toBe(true);
+    expect(afterPartialReset.windows.find((w) => w.window === 'weekly')?.stale).toBe(false);
+  });
+
+  it('keeps unused buckets with resetsAt <= observedAt non-stale and retains stale rows when headroom is unknown', () => {
+    budget.record('antigravity', 'agy-usage', [
+      { window: 'Gemini 5-hour', usedPercent: 0, windowMinutes: 300, resetsAt: later(-60_000) },
+      {
+        window: 'Gemini weekly',
+        usedPercent: 40,
+        windowMinutes: 10_080,
+        resetsAt: later(3_600_000),
+      },
+    ]);
+    expect(budget.needsRefresh('antigravity')).toBe(false);
+    expect(budget.quota('antigravity').windows.every((w) => !w.stale)).toBe(true);
+    expect(budget.headroom('antigravity')).toMatchObject({
+      state: 'known',
+      window: 'Gemini weekly',
+    });
+
+    budget.record('claude', 'self-reported', [windowOf('5-hour', 90, 60_000)]);
+    now = new Date(now.getTime() + 120_000);
+    expect(budget.headroom('claude')).toEqual({ platform: 'claude', state: 'unknown' });
+    expect(budget.quota('claude').windows).toHaveLength(1);
+    expect(budget.quota('claude').windows[0]?.stale).toBe(true);
+
+    const many = Array.from({ length: BUDGET.maxWindows }, (_, i) => windowOf(`w${i}`, 10));
+    budget.record('copilot', 'github-billing', many);
+    expect(budget.quota('copilot').windows.every((w) => w.incomplete)).toBe(true);
   });
 });

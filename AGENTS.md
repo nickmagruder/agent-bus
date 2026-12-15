@@ -100,8 +100,8 @@ into tracked files.
 - `docs/spikes/phase-0.md`: Phase 0 spike runbook and results
 - `docs/phase-1.md`: Phase 1 plan, decisions, checklist and build notes
 - `src/broker/main.ts`: broker entry (`npm run broker`); wires store, Slack, queue, HTTP
-- `src/broker/service.ts`: register/notify/hook rules, routing, ownership checks, caps and throttles
-- `src/broker/mcp.ts`: MCP tools (`register`, `notify_human`, `check_inbox`, `ask_human`, `wait_for_reply`, `list_agents`, `report_usage`, `create_task`, `create_tasks`, `list_tasks`, `claim_task`, `update_task`, `send_message`, `claim_lease`, `release_lease`)
+- `src/broker/service.ts`: register/notify/hook rules, routing, ownership checks, caps and throttles. Codex Desktop resume revokes the key at `SessionStart` and delivers the replacement on `UserPromptSubmit` (#260).
+- `src/broker/mcp.ts`: MCP tools (`register`, `notify_human`, `check_inbox`, `ask_human`, `wait_for_reply`, `list_agents`, `list_quota`, `report_usage`, `create_task`, `create_tasks`, `list_tasks`, `claim_task`, `update_task`, `send_message`, `claim_lease`, `release_lease`)
 - `src/broker/inbox.ts`: my Slack replies → session inboxes, or both sides of a task when in its thread (sender gating, routing, reactions, DM hint)
 - `src/broker/slack/inbound.ts`: Bolt `message` listener feeding the inbox; question, task (Approve/Cancel) and approval (Approve/Deny) button handlers
 - `src/broker/digest.ts`: daily digest in `#agents` (questions, tasks, merged PRs, `fyi` items, sessions seen; catch-up at start)
@@ -111,6 +111,7 @@ into tracked files.
 - `src/cli/hook.ts`: hook command for Claude Code, Codex, Antigravity and Copilot (always exits 0; `--surface desktop|cli`; silent when `AGENT_BUS_WORKER_HOOK_SKIP=1`); a held `PermissionRequest` (Claude Code / Codex) waits on `/approval` for my Slack answer
 - `src/cli/hook-extract.ts`: picks fields from hook payloads through a dialect, finds repo/branch, renders app output
 - `src/cli/hook-dialect.ts`: `HookDialect` registry (#172): per-platform event mapping, session ID keys, tool fields, subagent predicate, `stop_hook_active`, context/Stop/permission renderers
+- `scripts/run-codex-cli.ps1`: starts the attended CLI with `--no-daemon` and a scoped surface marker (#258)
 - `src/cli/mcp-bridge.ts`: local stdio-to-HTTP MCP bridge reading `AGENT_BUS_TOKEN_<PLATFORM>` from `process.env` (for Antigravity, AG3 / #143); in worker mode (`AGENT_BUS_WORKER_SESSION` and `AGENT_BUS_WORKER_KEY` both set, #177 D-H) it stamps that session and key over every forwarded `tools/call`'s own, refuses `register` and keeps both values out of its output
 - `src/broker/stop-hook.ts`: Stop-hook delivery of my replies and fixed task notices (take, then confirm or put back)
 - `src/broker/task-inbox.ts`: task offers, messages and notices for agents (pool offers once each; take and put back; #60), and my task-thread replies to both sides (#61)
@@ -128,7 +129,8 @@ into tracked files.
 - `src/shared/guard.ts`: Host/Origin/per-platform bearer checks
 - `src/shared/session-key.ts`: per-session secret keys (mint, hash, constant-time match; #65)
 - `src/broker/task-store.ts`: Phase 3 tasks and task messages (compare-and-swap moves, audited; #57)
-- `src/broker/budget.ts`: each platform's quota left (#70): readings in `platform_budget`, the tightest window, stale marks, the one-line summary
+- `src/broker/budget.ts`: each platform's quota left (#70, #265): readings in `platform_budget`, per-window queries, tightest window, stale/reset checks, observation-timed summary line
+- `src/broker/workers/factory.ts`: shared worker eligibility and the sole production adapter constructor (#239), which refuses unverified platforms
 - `src/broker/workers/jsonrpc.ts`: JSON-RPC 2.0 over a worker's stdio (#175): `RPC_LIMITS` caps, `RpcFatalError` and `RpcLineReader`, which splits raw bytes on `\n` and fails closed on a malformed, over-long or over-budget line, and `RpcConnection`, which matches responses to requests (schema-checked results, timeouts, `RpcError` with a capped message and no `data`), answers the worker's requests and ends the run on any protocol break or a closed pipe
 - `src/broker/workers/spawn.ts`: how a worker starts (#175): `helperInvocation` (the Job Object helper `job-spawn.ps1` by full PowerShell path, the command as one base64 JSON argument holding env names only), `taskkillInvocation`, `HELPER_EXIT`, `TEARDOWN`, and `spawnInJob`, which refuses a secret in argv, cwd or env before encoding; nothing calls it until Task 5
 - `src/broker/workers/types.ts`: worker adapter types (#175): `WORKER_LIMITS`, `AGENT_BUS_MCP_NAME`, `AcpMcpServer`, `WorkerBrief`, `WorkerFailure`, `WorkerProfile` `WorkerStartOptions`, `WorkerUpdate`, `WorkerTurnResult` and `CliWorkerAdapter`
@@ -136,7 +138,7 @@ into tracked files.
 - `src/broker/workers/run-store.ts`: worker runs (#177, v15): `WORKER_RUN_STATES`, `RESUME_TRIGGERS`, `WORKER_RUN_MOVES` and `WorkerRunStore`, whose `move` is a compare-and-swap that refuses an unlisted move (`WorkerRunMoveError`), stamps `ended_at` on a final state and audits `worker.<state>`; records and events never carry `cli_session_id`, which only `cliSessionId` reads (D-S)
 - `src/broker/workers/profiles.ts`: `unverifiedProfile` and the frozen `PROFILES`: Claude's is `claudeProfile` (verified since Task 6b); `antigravity` and `copilot` stay unverified
 - `src/broker/workers/claude-profile.ts`: Claude's #174 lockdowns (#175, Task 6): the deep-frozen `CLAUDE_SESSION_META`, `enforceDefaultMode` (forces the mode option to `default`, fails closed unless confirmed or if `bypassPermissions` is offered), `ACP_MODE_UPDATE_KINDS` and `claudeProfile`, whose `onSessionUpdate` flags any mode update off `default` (the adapter also feeds it the model and effort answers)
-- `src/broker/workers/acp-adapter.ts`: `agentBusMcpServer`, `assertMcpServersClean` (the worker's own token, session and key only in the `agent-bus` item's env, no other secret anywhere, D-F, D-H) and `frameBrief` (a brief as untrusted data); `AcpWorkerAdapter`, whose `start` runs every gate before spawning, then opens or resumes the session read-only, `prompt` runs a turn (permission requests answered `reject_once` or `cancelled`, every other request refused, idle and wall-clock limits), `cancel` and `close` stop it with a 5 s grace before the tree is killed, and `createWorkerAdapter`, the only production path, which refuses unverified platforms
+- `src/broker/workers/acp-adapter.ts`: `agentBusMcpServer`, `assertMcpServersClean` (the worker's own token, session and key only in the `agent-bus` item's env, no other secret anywhere, D-F, D-H) and `frameBrief` (a brief as untrusted data); `AcpWorkerAdapter`, whose `start` runs every gate before spawning, then opens or resumes the session read-only, `prompt` runs a turn (permission requests answered `reject_once` or `cancelled`, every other request refused, idle and wall-clock limits), `cancel` and `close` stop it with a 5 s grace before the tree is killed
 - `src/broker/workers/job-spawn.ps1`: the Job Object helper (#175, D-C): C# compiled by `Add-Type`; starts the worker suspended in a `KILL_ON_JOB_CLOSE` job, passes only the three std handles and exactly the named env vars, exits with the worker's code or 71–74 (`HELPER_EXIT`)
 - `vitest.win.config.ts`, `tests/win/`: Windows-only tests (`npm run test:win`: the Job Object helper and tree teardown), not in `npm run check` or CI; `CONTRIBUTING.md` says when to run them
 - `vitest.live.config.ts`, `tests/live/claude-acp.live.ts`: live checks against the real Claude worker (`npm run test:live`, Windows with Claude signed in and `AGENT_BUS_CLAUDE_EXE` set), not in `npm run check` or CI: the #174 lockdowns (Task 7a), then the secret route (D-F: canary secrets, the real bridge against a stand-in broker, command lines and files), cancel, load and teardown (Task 7b); results in `docs/phase-5.md`. `tests/fixtures/probe-mcp.ts` is the stdio MCP server they use to see which servers start and what env names (never values) they get
@@ -148,7 +150,7 @@ into tracked files.
 - `src/broker/codex-limits.ts`: reads Codex's rate limits from the Codex app's `codex app-server` (JSON-RPC, zod)
 - `src/broker/agy-limits.ts`: reads Antigravity's quota from `agy usage --json` (no shell, stripped env, zod; #180)
 - `src/broker/copilot-billing.ts`: reads Copilot's AI-credit usage from GitHub's billing API (opt-in token with Plan: read; #121)
-- `src/broker/budget-poller.ts`: reads a platform's quota every 30 min and on a task for it (Codex, Copilot)
+- `src/broker/budget-poller.ts`: reads a platform's quota every 30 min, on a task for it, and on `list_quota` refresh (Codex, Copilot, Antigravity)
 - `src/broker/leases.ts`: repo leases: claim at SessionStart, keep while active, lapse after 2 h idle; contention DM with Break; broken notice on the next prompt (#31)
 - `src/broker/task-slack.ts`: tasks in Slack: approval DM with Approve/Cancel (one DM for a `create_tasks` call, with Approve all/Cancel all, #188), reminder and expiry, task threads in `#agents`, mirrored moves, stuck and unclaimed flags with Cancel/Release DMs (#61)
 - `src/broker/tasks.ts`: Phase 3 task rules: create, list, claim and update; targets, hops, loops, caps, secrets, visibility, roles (#59); `mode`/`model`/`effort` and `MODEL_NAME` (#177)

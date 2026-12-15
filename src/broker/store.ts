@@ -717,6 +717,12 @@ export class Store {
       .run(keyHash, this.timestamp(), id);
   }
 
+  clearSessionKey(id: string): void {
+    this.db
+      .prepare('UPDATE sessions SET key_hash = NULL, key_issued_at = NULL WHERE id = ?')
+      .run(id);
+  }
+
   /** A session's current key hash; undefined when it has none yet. */
   sessionKeyHash(id: string): string | undefined {
     const row = this.db.prepare('SELECT key_hash FROM sessions WHERE id = ?').get(id) as

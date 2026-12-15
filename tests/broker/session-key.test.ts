@@ -8,6 +8,7 @@ import { silentLogger } from '../../src/broker/log.ts';
 import { Notifier, Questions } from '../../src/broker/questions.ts';
 import { BusError, BusService, sessionContext } from '../../src/broker/service.ts';
 import { Store } from '../../src/broker/store.ts';
+import { runHook } from '../../src/cli/hook.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import {
   hashSessionKey,
@@ -47,7 +48,7 @@ function registered(platform: Platform = 'codex'): { id: string; key: string } {
 /** The key a hook's context hands over. */
 function keyFrom(context: string | undefined): string {
   const match = /Its secret key is (abk_[A-Za-z0-9_-]{43}):/.exec(context ?? '');
-  if (!match?.[1]) throw new Error(`no key in context: ${context ?? ''}`);
+  if (!match?.[1]) throw new Error('no key in context');
   return match[1];
 }
 
@@ -128,6 +129,17 @@ describe('issuing keys', () => {
     const later = service.hook('claude', { event: 'UserPromptSubmit', appSessionId: 'app-2' });
     expect(later.context).toBeUndefined();
     service.requireKeyedSession('claude', start.session, promptKey, 'test');
+  });
+
+  it('keeps the usual resume delivery for an already classified Codex CLI session', () => {
+    const appSessionId = 'cli-resume';
+    service.hook('codex', { event: 'SessionStart', appSessionId, surface: 'cli' });
+    const start = service.hook('codex', { event: 'SessionStart', source: 'resume', appSessionId });
+    const key = keyFrom(start.context);
+    service.markContextDelivered('codex', start.session, 'SessionStart', 20);
+    const prompt = service.hook('codex', { event: 'UserPromptSubmit', appSessionId });
+    expect(prompt.context === undefined).toBe(true);
+    expect(service.requireKeyedSession('codex', start.session, key, 'test').surface).toBe('cli');
   });
 
   it('audits each key issued, without the key', () => {
@@ -555,6 +567,7 @@ describe('over HTTP', () => {
       context?: string;
     };
     expect(body.session).toMatch(/^codex\//);
+    expect(Object.hasOwn(body, 'contextHasKey')).toBe(false);
     const key = keyFrom(body.context);
     service.requireKeyedSession('codex', body.session, key, 'x');
     expectBusError(
@@ -562,6 +575,79 @@ describe('over HTTP', () => {
       'wrong_platform',
     );
   });
+
+  it.each([false, true])(
+    'restores MCP auth after Desktop resume (missed prompt: %s)',
+    async (missedPrompt) => {
+      const appSessionId = 'desktop-resume';
+      const desktopHook = async (hookEvent: string, source?: string): Promise<string> => {
+        const result = await runHook({
+          argv: ['codex'],
+          stdin: JSON.stringify({
+            hook_event_name: hookEvent,
+            session_id: appSessionId,
+            source,
+          }),
+          cwd: process.cwd(),
+          env: { AGENT_BUS_PORT: String(http.port), AGENT_BUS_TOKEN_CODEX: TOKENS.codex },
+        });
+        return result.stdout;
+      };
+      const leaseNotice = 'Lease renewed.';
+      const leaseTransactions: boolean[] = [];
+      service.useLeases({
+        atSessionStart: () => {
+          leaseTransactions.push(store.db.isTransaction);
+          return leaseNotice;
+        },
+        atPrompt: () => undefined,
+        atSessionEnd: () => [],
+      });
+      const start = await desktopHook('SessionStart', 'startup');
+      const contextOf = (output: string): string | undefined =>
+        output
+          ? (JSON.parse(output) as { hookSpecificOutput: { additionalContext: string } })
+              .hookSpecificOutput.additionalContext
+          : undefined;
+      const stale = keyFrom(contextOf(start));
+      const session = store.findByAppSession('codex', appSessionId)?.id;
+      if (!session) throw new Error('no Desktop session');
+
+      const client = await connect('codex');
+      const inbox = (key: string) =>
+        client.callTool({ name: 'check_inbox', arguments: { session, key } });
+      try {
+        expect(Boolean((await inbox(stale)).isError)).toBe(false);
+        const resume = await desktopHook('SessionStart', 'resume');
+        expect((await inbox(stale)).isError).toBe(true);
+        expect(denials().map(({ reason }) => reason)).toEqual(['bad_key']);
+
+        // In the lost response case the broker handled the prompt, but there is
+        // no HTTP finish to record for it. The resume's lease notice did finish.
+        const missed = missedPrompt
+          ? keyFrom(service.hook('codex', { event: 'UserPromptSubmit', appSessionId }).context)
+          : undefined;
+        const prompt = contextOf(await desktopHook('UserPromptSubmit'));
+        const current = keyFrom(prompt);
+        expect(contextOf(resume) === leaseNotice).toBe(true);
+        expect(leaseTransactions).toEqual([false, false]);
+        expect((prompt ?? '').includes(session)).toBe(true);
+        expect(Boolean((await inbox(current)).isError)).toBe(false);
+        expect((await inbox(stale)).isError).toBe(true);
+        expect(denials().map(({ reason }) => reason)).toEqual(['bad_key', 'bad_key']);
+        if (missed) {
+          expect((await inbox(missed)).isError).toBe(true);
+          expect(denials().at(-1)?.reason).toBe('bad_key');
+        }
+        expect((await desktopHook('UserPromptSubmit')) === '').toBe(true);
+        expect(Boolean((await inbox(current)).isError)).toBe(false);
+        const persisted = everythingStored() + logs.join('\n');
+        expect([stale, current, missed].some((key) => key && persisted.includes(key))).toBe(false);
+      } finally {
+        await client.close();
+      }
+    },
+  );
 
   it('known scope: /hook trusts the platform token, so a caller with the token and the app session ID gets a new key', async () => {
     // Documented in README "Per-session keys" and docs/phase-3.md (T14): the
