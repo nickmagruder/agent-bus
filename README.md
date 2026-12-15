@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.29.36 · [MIT license](LICENSE)
+**Version:** 0.29.37 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -175,6 +175,9 @@ never register as separate sessions or steal parent replies.
 A session's thread root is posted on its first thread post, so short sessions
 that never post stay out of Slack. Copilot's desktop app has no hooks, so it
 uses the MCP tools only.
+
+For a Codex session classified as Desktop, `SessionStart` with `source=resume`
+revokes the old key. The first `UserPromptSubmit` provides the replacement.
 
 ## Security model
 
@@ -618,6 +621,12 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.29.37 (2026-12-14)
+
+- **Codex Desktop resume** revokes the obsolete agent-bus key when a thread
+  reopens and delivers the replacement on its first prompt
+  ([#260](https://github.com/nickmagruder/agent-bus/issues/260)).
 
 ### 0.29.36 (2026-12-14)
 

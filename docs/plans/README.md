@@ -17,6 +17,7 @@ The skill and its executors are vendored in `.github/skills/` from
 
 Newest first; status lives in each plan's issue.
 
+- [Codex Desktop resume](2026-12-14-codex-desktop-resume.md) covers credential delivery after reopening a thread ([#260](https://github.com/nickmagruder/agent-bus/issues/260)).
 - [`2026-12-14-quota-visibility.md`](2026-12-14-quota-visibility.md): full per-window quota visibility, card observation timestamps, and Claude source notes ([#265](https://github.com/nickmagruder/agent-bus/issues/265)).
 - [Codex integration](2026-12-12-codex-integration.md) covers attended routing,
   quota-aware selection and the gates for native workers ([#240](https://github.com/nickmagruder/agent-bus/issues/240)).

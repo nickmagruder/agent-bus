@@ -7,7 +7,6 @@ import {
   hookRequestSchema,
   type ApprovalOutcome,
   type ApprovalResponse,
-  type HookResponse,
 } from '../shared/hook-protocol.ts';
 import type { Platform } from '../shared/platform.ts';
 import type { Approvals } from './approvals.ts';
@@ -157,7 +156,7 @@ async function handle(
     const delivery = new StopDelivery(options.inbox, options.store, options.taskInbox);
     // A hook that already gave up (timed out, closed) can't be handed replies,
     // but its event still settles the last offer.
-    const result: HookResponse = options.service.hook(
+    const { contextHasKey, ...result } = options.service.hook(
       verdict.platform,
       parsed.data,
       req.socket.destroyed ? undefined : delivery.check,
@@ -182,7 +181,7 @@ async function handle(
     );
     // The bus ID: UserPromptSubmit / PreInvocation re-sends it until the broker can tell the
     // agent has it (see BusService.markContextDelivered).
-    if (result.context) {
+    if (contextHasKey) {
       const { session } = result;
       const { event } = parsed.data;
       res.once(

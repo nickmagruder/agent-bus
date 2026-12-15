@@ -211,6 +211,9 @@ Decided with Nick before building (all as recommended):
   that replaces the last; a holder of an older key gets `bad_key` telling it
   to use the newest. A subagent still holding a replaced key is refused the
   same way.
+- **Codex Desktop resume** ([#260](https://github.com/nickmagruder/agent-bus/issues/260))
+  revokes the previous key at `SessionStart` and issues its replacement on
+  `UserPromptSubmit`. Only a response carrying a key can confirm key delivery.
 - **`register` on an existing session** hands out a new key only when given
   the current one. Without a key it still updates the purpose (Phase 1–2
   behaviour until #66) and returns none, so a same-platform session can't

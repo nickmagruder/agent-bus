@@ -87,6 +87,24 @@ The supplied report did not explicitly correlate MCP registration with each
 hook-verified trial session. Surface-marker and Desktop-default fixtures are
 separate from these live observations.
 
+#### Desktop resume authentication ([#260](https://github.com/nickmagruder/agent-bus/issues/260))
+
+The regression test reproduced `bad_key` with the pre-resume key and found
+no credential on the first prompt. With the fix, a Desktop resume revokes
+that key immediately and the first prompt supplies a key that authenticates
+over MCP. The tests cover a missed prompt response and confirm the retry's
+key supersedes the one in that response. The resume hook still carries
+lease notices, and the broker records receipts only for responses with a key.
+
+The 2026-12-14 plan review found zero blockers after moving credential
+delivery to the prompt and excluding lease-only responses from receipts.
+The attended 2026-12-14 quit/reopen trial on `646fe3a` resumed the same
+Desktop thread and authenticated `check_inbox` with the first prompt's
+replacement key. Desktop declined to send the obsolete key in the live
+trial. The automated regression verifies that the broker rejects it with
+`bad_key`. See the [sanitized trial result](https://github.com/nickmagruder/agent-bus/pull/263#issuecomment-7718052892)
+and the [#240 follow-up](https://github.com/nickmagruder/agent-bus/issues/240#issuecomment-7718056030).
+
 #### Pass criteria
 
 1. Use a harmless task in a disposable project for each surface. Match the
