@@ -94,8 +94,10 @@ For [#258](https://github.com/nickmagruder/agent-bus/issues/258), the
 these sanitized observations. With CLI 0.174.0 and a shell-scoped CLI marker,
 the default launch through daemon 0.177.4 registered `desktop`. The
 `--no-daemon` launch registered `cli`. The separately observed Desktop
-26.1209 session registered `desktop`. The original trial is the source for
-those live results. A fresh attended run of the launcher remains outstanding.
+26.1209 session registered `desktop`. In a fresh [attended trial](https://github.com/nickmagruder/agent-bus/pull/261#issuecomment-7718182825)
+on 2026-12-14, the Windows launcher registered as hook-verified `cli`, and
+the plain shared-daemon launch registered as hook-verified `desktop`. See
+the [#240 follow-up](https://github.com/nickmagruder/agent-bus/issues/240#issuecomment-7718187866).
 
 The hook can only see its process environment. A shared daemon can reuse
 the environment of the process that started it across clients. The current
@@ -116,6 +118,24 @@ omits the marker can leave the earlier surface label in place. Exclude
 shared-daemon and unknown-launch sessions from both surface candidate lists
 regardless of that label or hook verification. This operational gate applies
 to the #240 decision.
+
+#### Desktop resume authentication ([#260](https://github.com/nickmagruder/agent-bus/issues/260))
+
+The regression test reproduced `bad_key` with the pre-resume key and found
+no credential on the first prompt. With the fix, a Desktop resume revokes
+that key immediately and the first prompt supplies a key that authenticates
+over MCP. The tests cover a missed prompt response and confirm the retry's
+key supersedes the one in that response. The resume hook still carries
+lease notices, and the broker records receipts only for responses with a key.
+
+The 2026-12-14 plan review found zero blockers after moving credential
+delivery to the prompt and excluding lease-only responses from receipts.
+The attended 2026-12-14 quit/reopen trial on `646fe3a` resumed the same
+Desktop thread and authenticated `check_inbox` with the first prompt's
+replacement key. Desktop declined to send the obsolete key in the live
+trial. The automated regression verifies that the broker rejects it with
+`bad_key`. See the [sanitized trial result](https://github.com/nickmagruder/agent-bus/pull/263#issuecomment-7718052892)
+and the [#240 follow-up](https://github.com/nickmagruder/agent-bus/issues/240#issuecomment-7718056030).
 
 #### Pass criteria
 

@@ -15,7 +15,7 @@
 - Keep Codex Desktop's hook setup, resume, authentication, and approval policy intact.
 - Keep peer routing gated. Exclude daemon-backed and unknown-launch sessions from use as attended routing candidates.
 - Do not start, stop, or reconfigure the shared daemon.
-- Reserve 0.29.35 for #252 and 0.29.36 for #260. Use 0.29.37 on this branch and refresh main before merge.
+- Use 0.29.38 after #263 ships at 0.29.37.
 - Size excludes the npm-generated `package-lock.json` changes.
 
 ## Review focus
@@ -34,4 +34,4 @@
 - [x] Document supported versions, explicit attended routing exclusion, and the provenance of the sanitized #240 observations. Record the limits of fixture evidence.
 - [x] Run local checks. `npm run check` and the coverage retry with `VITEST_MAX_WORKERS=2` each passed all 2,235 tests. The first Windows coverage run reported a timeout and a temporary-directory cleanup failure. All 12 Windows tests passed separately. Change guards and the staged secret scan passed.
 - [x] Request independent review on the draft PR. The completed review is recorded on [PR #261](https://github.com/nickmagruder/agent-bus/pull/261#pullrequestreview-6337209711).
-- [ ] Correlate a fresh attended launcher session with the broker events described in the Phase 5 pass criteria.
+- [x] Correlate a fresh attended launcher session and a shared-daemon launch with their broker registrations. See the [Phase 5 trial notes](../phase-5.md#surface-evidence-and-routing-exclusion).

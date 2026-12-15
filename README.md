@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.29.37 · [MIT license](LICENSE)
+**Version:** 0.29.38 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -80,6 +80,7 @@ and decisions) is in [docs/design.md](docs/design.md).
 | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `register(purpose, project?, branch?, session?, key?)`                            | Announces a session in `#proj-<project>` (or `#agents`) and returns its ID (`platform/project/xxxx`) and a new secret session key. With `session` it needs that session's current `key`, and swaps it for a new one. Warns on a project no session has used before                                                                                |
 | `list_agents(session, key, project?, platform?)`                                  | Cards (platform, project, branch, purpose, last seen, and the quota its platform has left) of other sessions seen in the last 2 hours, on every platform, most recent first (Phase 3)                                                                                                                                                             |
+| `list_quota(session, key, platform?, refresh?)`                                   | All stored quota windows (used percent, length, reset, source, observation time, stale/incomplete flags) for Claude Code, Codex, Copilot and Antigravity (both pools), even with no live sessions; triggers on-demand refresh for polled platforms                                                                                                |
 | `report_usage(session, key, windows)`                                             | Claude Code only: a session passes its plan windows (label, percent used, reset) from the desktop app's `get_usage`, so cards and approval DMs show Claude Code's quota left, marked self-reported. Plain-text labels, at most 6 windows, 12 reports per session per hour (Phase 3)                                                               |
 | `create_task(session, key, title, brief, to_session or to_platform + to_project)` | Hands a task to another platform's session, or to any session of a platform in a project (Copilot only this way). Waits for my approval; hop, loop, cap, size and secret checks (Phase 3)                                                                                                                                                         |
 | `create_tasks(session, key, tasks)`                                               | Opens 1 to 5 tasks in one call, each as `create_task` would (same checks, counting the earlier ones against the caps; if one is refused none is created). I get one approval DM for the set, with a row per task and Approve all / Cancel all. **An Orchestrator round that dispatches more than one task should use this, so I tap once** (#188) |
@@ -174,6 +175,9 @@ never register as separate sessions or steal parent replies.
 A session's thread root is posted on its first thread post, so short sessions
 that never post stay out of Slack. Copilot's desktop app has no hooks, so it
 uses the MCP tools only.
+
+For a Codex session classified as Desktop, `SessionStart` with `source=resume`
+revokes the old key. The first `UserPromptSubmit` provides the replacement.
 
 ## Security model
 
@@ -487,6 +491,7 @@ Claude-only `report_usage`):
         "ask_human": { "eager": true },
         "wait_for_reply": { "eager": true },
         "list_agents": { "eager": true },
+        "list_quota": { "eager": true },
         "create_task": { "eager": true },
         "list_tasks": { "eager": true },
         "claim_task": { "eager": true },
@@ -631,11 +636,27 @@ are made.
 
 ## Changelog
 
-### 0.29.37 (2026-12-14)
+### 0.29.38 (2026-12-14)
 
 - Add a non-daemon launcher for attended Codex CLI sessions and exclude
   shared-daemon and unknown launches from surface-based routing
   ([#258](https://github.com/nickmagruder/agent-bus/issues/258)).
+
+### 0.29.37 (2026-12-14)
+
+- **Codex Desktop resume** revokes the obsolete agent-bus key when a thread
+  reopens and delivers the replacement on its first prompt
+  ([#260](https://github.com/nickmagruder/agent-bus/issues/260)).
+
+### 0.29.36 (2026-12-14)
+
+- **Full per-window quota visibility and observation timestamps**
+  ([#265](https://github.com/nickmagruder/agent-bus/issues/265)): new
+  read-only `list_quota` MCP tool returns all stored `platform_budget` windows
+  across all four platforms (even with no live sessions) and triggers
+  on-demand `BudgetPoller` refreshes; `headroomLine()` now shows observation
+  times on fresh quota cards too, and [docs/phase-3.md](docs/phase-3.md)
+  documents why Claude Code stays on `report_usage`.
 
 ### 0.29.35 (2026-12-14)
 
