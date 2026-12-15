@@ -218,6 +218,8 @@ export interface HookInput {
   invocationNum?: number | undefined;
   /** Where the hook's app runs, when its hook command said (`--surface`). */
   surface?: HookSurface | undefined;
+  /** True when a Codex hook payload had `transcript_path` `null` or `""` (ephemeral helper, #259). */
+  ephemeral?: boolean | undefined;
 }
 
 export type HookAction =
@@ -719,9 +721,7 @@ export class BusService {
           keyContext,
           this.leases?.atSessionStart(
             session,
-            isCodexDesktopHelperStart(platform, session, input.source)
-              ? { passive: true }
-              : undefined,
+            isCodexDesktopHelperStart(platform, session, input) ? { passive: true } : undefined,
           ),
         );
         break;
@@ -1412,17 +1412,22 @@ export function urgentText(session: SessionRecord, mrkdwn: string): string {
 }
 
 /**
- * Codex Desktop 26.1209 spawns short-lived `source: "fork"` helper sessions
- * (e.g. follow-up prompt suggestions) on turn boundaries (#259). They stay
- * passive at SessionStart so they cannot claim a free lease ahead of an
- * interactive thread or send spurious contention DMs.
+ * Codex Desktop 26.1209 spawns short-lived `source: "fork"` helpers (e.g.
+ * follow-up prompt suggestions) and ephemeral `source: "startup"` background
+ * helpers (`ephemeral: true`, no rollout file) (#259). Both stay passive at
+ * SessionStart so they cannot claim a free lease ahead of an interactive thread
+ * or send spurious contention DMs.
  */
 function isCodexDesktopHelperStart(
   platform: Platform,
   session: SessionRecord,
-  source: string | undefined,
+  input: Pick<HookInput, 'source' | 'ephemeral'>,
 ): boolean {
-  return platform === 'codex' && session.surface === 'desktop' && source === 'fork';
+  return (
+    platform === 'codex' &&
+    session.surface === 'desktop' &&
+    (input.source === 'fork' || input.ephemeral === true)
+  );
 }
 
 /** What leases add to a hook's context (#31): see `leases.ts`. */

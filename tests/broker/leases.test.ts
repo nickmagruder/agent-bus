@@ -54,7 +54,7 @@ function start(
   platform: Platform,
   app: string,
   project = 'code-notes',
-  extra: { source?: string; surface?: 'desktop' | 'cli' } = {},
+  extra: { source?: string; surface?: 'desktop' | 'cli'; ephemeral?: boolean } = {},
 ) {
   const result = service.hook(platform, {
     event: 'SessionStart',
@@ -219,6 +219,77 @@ describe('Codex Desktop helper sessions (#259)', () => {
     // Unleased repos stay quiet for fork helpers.
     const unleased = start('codex', 'helper-unleased', 'agent-bus', { source: 'fork' });
     expect(unleased.context).not.toContain('lease');
+  });
+
+  it('helper-first: an ephemeral Codex Desktop startup helper does not claim or block the interactive thread', () => {
+    const helper = start('codex', 'ephemeral-1', 'code-notes', {
+      source: 'startup',
+      ephemeral: true,
+    });
+    expect(leases.current('code-notes')).toBeUndefined();
+    expect(events('lease.claimed')).toEqual([]);
+    expect(events('lease.contended')).toEqual([]);
+    expect(dms()).toEqual([]);
+    expect(helper.context).not.toContain('you hold the lease');
+    expect(helper.context).toContain('ephemeral');
+    expect(helper.context).toContain('claim_lease');
+
+    prompt('codex', 'ephemeral-1');
+    expect(leases.current('code-notes')).toBeUndefined();
+
+    const interactive = start('codex', 'interactive-1', 'code-notes', {
+      source: 'startup',
+      ephemeral: false,
+    });
+    expect(interactive.context).toContain('you hold the lease on code-notes');
+    expect(leases.current('code-notes')?.holder).toBe(interactive.id);
+    expect(events('lease.contended')).toEqual([]);
+    expect(dms()).toEqual([]);
+  });
+
+  it('interactive-first: ephemeral Codex Desktop startup helpers do not displace or DM, while real writers and explicit claim_lease still contend', () => {
+    const interactive = start('codex', 'interactive-1', 'code-notes', { source: 'startup' });
+    expect(leases.current('code-notes')?.holder).toBe(interactive.id);
+
+    const ephemeralHelper = start('codex', 'ephemeral-1', 'code-notes', {
+      source: 'startup',
+      ephemeral: true,
+    });
+    expect(ephemeralHelper.context).toContain(
+      `code-notes is leased to another session, ${interactive.id}`,
+    );
+    expect(ephemeralHelper.context).not.toContain('Nick has been told');
+    expect(events('lease.contended')).toEqual([]);
+    expect(dms()).toEqual([]);
+
+    // Explicit claim_lease from the helper session still contends and DMs.
+    const explicit = leases.claim(sessionOf(ephemeralHelper.id), 'code-notes', 'tool');
+    expect(explicit).toMatchObject({ held: false, lease: { holder: interactive.id } });
+    expect(dms()).toHaveLength(1);
+
+    // Persisted Desktop (ephemeral: false), Codex CLI (even ephemeral), and Claude all contend.
+    const persistedDesktop = start('codex', 'interactive-2', 'code-notes', {
+      source: 'startup',
+      ephemeral: false,
+    });
+    expect(persistedDesktop.context).toContain('Nick has been told');
+
+    const codexCli = start('codex', 'cli-1', 'code-notes', {
+      source: 'startup',
+      surface: 'cli',
+      ephemeral: true,
+    });
+    expect(codexCli.context).toContain('Nick has been told');
+
+    const claudeSession = start('claude', 'claude-1', 'code-notes', {
+      source: 'startup',
+      ephemeral: true,
+    });
+    expect(claudeSession.context).toContain('Nick has been told');
+
+    expect(leases.current('code-notes')?.holder).toBe(interactive.id);
+    expect(events('lease.contended')).toHaveLength(4);
+    expect(dms()).toHaveLength(4);
   });
 });
 
@@ -730,6 +801,81 @@ describe('the lease tools over MCP', () => {
     );
     expect(helperSecond.context).not.toContain('Nick has been told');
     expect(leases.current('vault')?.holder).toBe(interactive.session);
+    expect(events('lease.contended')).toEqual([]);
+    expect(dms()).toEqual([]);
+  });
+
+  it('keeps Codex Desktop ephemeral startup helpers passive over POST /hook (#259)', async () => {
+    const postHook = async (body: Record<string, unknown>) => {
+      const response = await fetch(`http://127.0.0.1:${http.port}/hook`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${TOKENS.codex}`,
+        },
+        body: JSON.stringify(body),
+      });
+      expect(response.status).toBe(200);
+      return (await response.json()) as { session: string; context?: string };
+    };
+
+    const helperFirst = await postHook({
+      event: 'SessionStart',
+      appSessionId: 'http-ephemeral-1',
+      project: 'vault',
+      source: 'startup',
+      ephemeral: true,
+    });
+    expect(helperFirst.context).not.toContain('you hold the lease');
+    expect(helperFirst.context).toContain('ephemeral');
+    expect(leases.current('vault')).toBeUndefined();
+
+    const interactive = await postHook({
+      event: 'SessionStart',
+      appSessionId: 'http-persisted-1',
+      project: 'vault',
+      source: 'startup',
+    });
+    expect(interactive.context).toContain('you hold the lease on vault');
+    expect(leases.current('vault')?.holder).toBe(interactive.session);
+
+    const helperSecond = await postHook({
+      event: 'SessionStart',
+      appSessionId: 'http-ephemeral-2',
+      project: 'vault',
+      source: 'startup',
+      ephemeral: true,
+    });
+    expect(helperSecond.context).toContain(
+      `vault is leased to another session, ${interactive.session}`,
+    );
+    expect(helperSecond.context).not.toContain('Nick has been told');
+    expect(leases.current('vault')?.holder).toBe(interactive.session);
+    expect(events('lease.contended')).toEqual([]);
+    expect(dms()).toEqual([]);
+  });
+
+  it('rejects non-boolean ephemeral on POST /hook with HTTP 400 and no session or lease change (#259)', async () => {
+    for (const invalid of ['true', 1]) {
+      const response = await fetch(`http://127.0.0.1:${http.port}/hook`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${TOKENS.codex}`,
+        },
+        body: JSON.stringify({
+          event: 'SessionStart',
+          appSessionId: 'http-invalid-ephemeral',
+          project: 'vault',
+          source: 'startup',
+          ephemeral: invalid,
+        }),
+      });
+      expect(response.status).toBe(400);
+    }
+    expect(store.findByAppSession('codex', 'http-invalid-ephemeral')).toBeUndefined();
+    expect(leases.current('vault')).toBeUndefined();
+    expect(events('lease.claimed')).toEqual([]);
     expect(events('lease.contended')).toEqual([]);
     expect(dms()).toEqual([]);
   });

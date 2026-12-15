@@ -84,8 +84,8 @@ export class Leases implements LeaseHooks {
 
   /**
    * SessionStart in a leased repo: claim it if free, else warn (Q22).
-   * When `passive` is set (Codex Desktop `fork` helpers, #259), never claim
-   * or emit a contention DM; return a passive status note instead.
+   * When `passive` is set (Codex Desktop `fork` or ephemeral helpers, #259),
+   * never claim or emit a contention DM; return a passive status note instead.
    */
   atSessionStart(session: SessionRecord, options?: { passive?: boolean }): string | undefined {
     if (!this.isLeased(session.project)) return undefined;
@@ -396,7 +396,7 @@ export function contendedText(lease: LeaseRecord): string {
   return `${passiveContendedText(lease)} Nick has been told and can break the lease.`;
 }
 
-/** Passive read-only notice for a Codex Desktop fork helper when another session holds the repo (#259). */
+/** Passive read-only notice for a Codex Desktop helper when another session holds the repo (#259). */
 function passiveContendedText(lease: LeaseRecord): string {
   return (
     `agent-bus: ${lease.repo} is leased to another session, ${lease.holder}, since ` +
@@ -405,10 +405,10 @@ function passiveContendedText(lease: LeaseRecord): string {
   );
 }
 
-/** Passive notice for a Codex Desktop fork helper when the repo lease is free (#259). */
+/** Passive notice for a Codex Desktop helper when the repo lease is free (#259). */
 function passiveFreeText(repo: string): string {
   return (
-    `agent-bus: forked Codex Desktop sessions don't auto-claim the lease on ${repo}. ` +
+    `agent-bus: forked and ephemeral Codex Desktop sessions don't auto-claim the lease on ${repo}. ` +
     'Call claim_lease before editing there.'
   );
 }
