@@ -158,6 +158,7 @@ into tracked files.
 - `src/shared/config.ts`: zod-validated environment; `brokerSecrets` lists every secret in it
 - `src/shared/child-env.ts`: the stripped environment children get (`childEnv`, used by the Codex, PowerShell and `agy` readers) and a worker CLI's (`workerEnv`: no `AGENT_BUS_TOKEN_*`, D-F), with `assertWorkerEnvClean`/`assertArgvClean` (#175)
 - `src/shared/slack-text.ts`: escaping and Markdown → Slack mrkdwn for agent text
+- `src/shared/json-line.ts`: `jsonLine` escapes U+0085, U+2028 and U+2029 inside `JSON.stringify` so framed agent text stays on one line
 - `src/broker/log.ts`: JSON-lines logger and daily log files (`--log-to-file`)
 - `scripts/install-task.ps1`: registers the "agent-bus broker" logon task
 - `scripts/run-broker.ps1`: launcher the task runs; restarts after crashes, stops on exit 78

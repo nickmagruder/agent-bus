@@ -402,4 +402,29 @@ describe('over MCP', () => {
     expect(result.structuredContent).toMatchObject({ agents: [] });
     await client.close();
   });
+
+  it('escapes rare line breaks (U+0085, U+2028, U+2029) in branch and purpose (#216)', async () => {
+    service.register({
+      platform: 'codex',
+      purpose: 'purpose\u0085p\u2028p\u2029p',
+      project: 'clankers',
+      branch: 'branch\u0085b\u2028b\u2029b',
+    });
+    const client = await connect('claude');
+    try {
+      const reg = await client.callTool({
+        name: 'register',
+        arguments: { purpose: 'Reading', project: 'clankers' },
+      });
+      const { session, key } = reg.structuredContent as { session: string; key: string };
+      const text = textOf(
+        await client.callTool({ name: 'list_agents', arguments: { session, key } }),
+      );
+      expect(text).not.toMatch(/[\u0085\u2028\u2029]/);
+      expect(text).toContain('"branch\\u0085b\\u2028b\\u2029b"');
+      expect(text).toContain('"purpose\\u0085p\\u2028p\\u2029p"');
+    } finally {
+      await client.close();
+    }
+  });
 });

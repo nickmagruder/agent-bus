@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { assertWorkerEnvClean, assertWorkerEnvForced } from '../../shared/child-env.ts';
+import { jsonLine } from '../../shared/json-line.ts';
 import type { WorkerPlatform } from '../../shared/platform.ts';
 import { parseSessionId } from '../../shared/session-id.ts';
 import { SESSION_KEY_PATTERN } from '../../shared/session-key.ts';
@@ -224,17 +225,6 @@ export function frameBrief(b: WorkerBrief): string {
     `title: ${jsonLine(b.title)}`,
     `brief: ${jsonLine(b.brief)}`,
   ].join('\n');
-}
-
-/**
- * `JSON.stringify`, also escaping the line breaks it leaves raw (U+0085,
- * U+2028, U+2029), so no text inside can start a line of its own.
- */
-function jsonLine(value: string): string {
-  return JSON.stringify(value).replace(
-    /[\u0085\u2028\u2029]/g,
-    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
-  );
 }
 
 /** agent-bus's own version, sent as `clientInfo.version`. */
