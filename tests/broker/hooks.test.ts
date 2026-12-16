@@ -859,6 +859,29 @@ describe('tool-scoped cancellation and stale plain DM cleanup (#262)', () => {
         expect(store.getApproval(second.approvalId ?? '')?.state).toBe('waiting');
       });
 
+      it('keeps a Phase 4 wait open when a flushed approval of the same call was superseded', () => {
+        useApprovals();
+        const first = hook(payload('PermissionRequest', undefined, input));
+        expect(elapse()).toBe(1);
+        const second = hook(payload('PermissionRequest', undefined, input));
+        expect(store.getApproval(first.approvalId ?? '')).toMatchObject({
+          state: 'cancelled',
+          reason: 'superseded',
+        });
+        hook(payload('PostToolUse', undefined, input));
+        expect(store.getApproval(second.approvalId ?? '')?.state).toBe('waiting');
+      });
+
+      it('keeps a Phase 4 wait open when a flushed approval of the same call expired', () => {
+        useApprovals();
+        const first = hook(payload('PermissionRequest', undefined, input));
+        expect(elapse()).toBe(1);
+        store.closeApproval(first.approvalId ?? '', 'expired', 'test');
+        const second = hook(payload('PermissionRequest', undefined, input));
+        hook(payload('PostToolUse', undefined, input));
+        expect(store.getApproval(second.approvalId ?? '')?.state).toBe('waiting');
+      });
+
       it('keeps the DM when two pending calls share one fingerprint', () => {
         hook(payload('PermissionRequest', undefined, input), 'codex');
         expect(elapse()).toBe(1);

@@ -654,7 +654,7 @@ are made.
   flagged (`toolIdRejected`, no secret) so it never reads as an event with no
   identity, and a rejected ID matches nothing on either side. A fingerprint
   (tool name plus hash or summary) closes a DM only when it names exactly one
-  held, sent, superseded, throttled or in-flight-approval DM, and the Codex no-ID fallback applies to `PostToolUse` only
+  held, sent, superseded, throttled or in-flight-approval (waiting, approved, expired or superseded) DM, and the Codex no-ID fallback applies to `PostToolUse` only
   ([#262](https://github.com/nickmagruder/agent-bus/issues/262)).
 
 ### 0.29.41 (2026-12-15)

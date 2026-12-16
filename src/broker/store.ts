@@ -1191,7 +1191,8 @@ export class Store {
    * Pings since `since` whose tool call may still be running although no
    * editable alert row is left for it: a plain DM throttled or rate limited
    * (never sent), and a flushed Phase 4 approval (`post_id` unset) whose
-   * approval still waits or was approved in Slack (#262).
+   * approval still waits, was approved in Slack, expired into the app prompt or
+   * was superseded by a later prompt (#262).
    */
   inFlightPings(sessionId: string, since: Date): HeldPingRecord[] {
     const rows = this.db
@@ -1201,7 +1202,9 @@ export class Store {
            hp.state = 'throttled'
            OR (hp.state = 'sent' AND hp.post_id IS NULL AND EXISTS (
              SELECT 1 FROM approvals a
-             WHERE a.held_ping_id = hp.id AND a.state IN ('waiting', 'approved')))
+             WHERE a.held_ping_id = hp.id AND (
+               a.state IN ('waiting', 'approved', 'expired')
+               OR (a.state = 'cancelled' AND a.reason = 'superseded'))))
          )
          ORDER BY hp.id`,
       )
