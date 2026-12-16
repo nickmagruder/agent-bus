@@ -424,6 +424,7 @@ describe('extractHookRequest', () => {
       tool_input: { command: 'git status' },
     });
     expect(overLong?.toolCallId).toBeUndefined();
+    expect(overLong?.toolIdRejected).toBe(true);
 
     const keyShaped = extractHookRequest({
       hook_event_name: 'PermissionRequest',
@@ -433,6 +434,7 @@ describe('extractHookRequest', () => {
       tool_input: { command: 'git status' },
     });
     expect(keyShaped?.toolCallId).toBeUndefined();
+    expect(keyShaped?.toolIdRejected).toBe(true);
 
     let nested: Record<string, unknown> = { leaf: 'ok' };
     for (let i = 0; i < 60; i++) nested = { child: nested };

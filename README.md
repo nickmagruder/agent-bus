@@ -649,7 +649,12 @@ are made.
   Phase 4 approvals (preserving pending waits on unrelated or ambiguous calls),
   and late resolution edits recently sent plain permission DMs once to replace
   `"Answer in the app."` with `":ballot_box_with_check: Answered in the app"`,
-  reconciling outbox rewrites that happen while Slack delivery is in flight
+  reconciling outbox rewrites that happen while Slack delivery is in flight.
+  An invocation ID the hook discards as lossy (over-long or key-shaped) is
+  flagged (`toolIdRejected`, no secret) so it never reads as an event with no
+  identity, and a rejected ID matches nothing on either side. A fingerprint
+  (tool name plus hash or summary) closes a DM only when it names exactly one
+  held or sent DM, and the Codex no-ID fallback applies to `PostToolUse` only
   ([#262](https://github.com/nickmagruder/agent-bus/issues/262)).
 
 ### 0.29.41 (2026-12-15)

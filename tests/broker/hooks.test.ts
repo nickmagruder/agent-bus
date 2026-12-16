@@ -702,6 +702,128 @@ describe('tool-scoped cancellation and stale plain DM cleanup (#262)', () => {
     expect(store.getApproval(hashMismatch.approvalId ?? '')?.state).toBe('waiting');
     expect(store.heldPings(hashMismatch.session)).toHaveLength(1);
   });
+  describe('lossy invocation IDs from extraction to broker (#262)', () => {
+    const lossyA = `id-${'x'.repeat(210)}A`;
+    const lossyB = `id-${'x'.repeat(210)}B`;
+    const keyShaped = `call-abk_${'K'.repeat(43)}`;
+
+    /** A Codex-shaped payload run through the real hook extraction. */
+    function payload(
+      event: string,
+      toolUseId: string | undefined,
+      toolInput: Record<string, unknown> | undefined,
+      toolName: string | null = 'Bash',
+    ): Partial<HookInput> {
+      const request = extractHookRequest(
+        {
+          hook_event_name: event,
+          session_id: 'app-123',
+          ...(toolName === null ? {} : { tool_name: toolName }),
+          ...(toolUseId === undefined ? {} : { tool_use_id: toolUseId }),
+          ...(toolInput === undefined ? {} : { tool_input: toolInput }),
+        },
+        { platform: 'codex' },
+      );
+      expect(request).toBeDefined();
+      return request as Partial<HookInput>;
+    }
+
+    function useApprovals(): Approvals {
+      const approvals = new Approvals({
+        store,
+        clock: () => now,
+        enabled: new Set(['claude']),
+        queue: { kick: () => undefined },
+        humanUserId: USER_ID,
+      });
+      service.useApprovals(approvals);
+      return approvals;
+    }
+
+    it('keeps a Phase 4 wait open when a rejected ID is the only identity on the event', () => {
+      useApprovals();
+      const held = hook(payload('PermissionRequest', 'call-held', { command: 'npm test' }));
+      expect(held.approvalId).toBeDefined();
+
+      // No tool name, input or usable ID: used to read as a legacy session-wide event.
+      for (const id of [lossyA, keyShaped]) {
+        expect(payload('PostToolUse', id, undefined, null)).toMatchObject({
+          toolIdRejected: true,
+        });
+        hook(payload('PostToolUse', id, undefined, null));
+        hook(payload('PreToolUse', id, undefined, null));
+        expect(store.getApproval(held.approvalId ?? '')?.state).toBe('waiting');
+      }
+      expect(store.heldPings(held.session)).toHaveLength(1);
+
+      // An event with no identity at all keeps the legacy session-wide cancel.
+      hook(payload('PostToolUse', undefined, undefined, null));
+      expect(store.getApproval(held.approvalId ?? '')?.state).toBe('cancelled');
+    });
+
+    it('keeps a Phase 4 wait open when both calls had rejected IDs and equal hashes', () => {
+      useApprovals();
+      const input = { command: 'npm test' };
+      const held = hook(payload('PermissionRequest', lossyA, input));
+      const ping = store.heldPings(held.session)[0];
+      expect(ping?.toolInputHash).toMatch(/^[0-9a-f]{64}$/);
+
+      hook(payload('PostToolUse', lossyB, input));
+      hook(payload('PostToolUse', lossyA, input));
+      hook(payload('PostToolUse', keyShaped, input));
+      expect(store.getApproval(held.approvalId ?? '')?.state).toBe('waiting');
+      expect(store.heldPings(held.session)).toHaveLength(1);
+    });
+
+    it('keeps a held Codex DM when a rejected ID meets an absent one with equal hashes', () => {
+      const input = { command: 'npm test' };
+      hook(payload('PermissionRequest', undefined, input), 'codex');
+      hook(payload('PostToolUse', lossyA, input), 'codex');
+      expect(pingStates()).toEqual(['held']);
+
+      hook(payload('PermissionRequest', lossyA, input), 'codex');
+      hook(payload('PostToolUse', lossyB, input), 'codex');
+      hook(payload('PostToolUse', undefined, input), 'codex');
+      expect(pingStates()).toEqual(['cancelled', 'held']);
+    });
+
+    describe('Codex plain DM exception with the real asymmetric payload', () => {
+      const input = { command: 'npm run build' };
+
+      it('closes the DM on its own completion: no ID on the request, an ID on the PostToolUse', () => {
+        hook(payload('PermissionRequest', undefined, input), 'codex');
+        expect(elapse()).toBe(1);
+        markLatestDmSent('D_USER', '1700000000.000201');
+
+        hook(payload('PostToolUse', 'call_codex_1', { command: 'npm run lint' }), 'codex');
+        expect(queuedEdits()).toEqual([]);
+        expect(pingStates()).toEqual(['sent']);
+
+        hook(payload('PostToolUse', 'call_codex_1', input), 'codex');
+        expect(queuedEdits()).toHaveLength(1);
+        expect(queuedEdits()[0]).toMatchObject({ target: 'D_USER', edit_ts: '1700000000.000201' });
+      });
+
+      it("does not let another call's PreToolUse with identical arguments close it", () => {
+        hook(payload('PermissionRequest', undefined, input), 'codex');
+        hook(payload('PreToolUse', 'call_codex_2', input), 'codex');
+        hook(payload('PreToolUse', undefined, input), 'codex');
+        expect(pingStates()).toEqual(['held']);
+        expect(elapse()).toBe(1);
+      });
+
+      it('keeps the DM when two pending calls share one fingerprint', () => {
+        hook(payload('PermissionRequest', undefined, input), 'codex');
+        expect(elapse()).toBe(1);
+        markLatestDmSent('D_USER', '1700000000.000202');
+        hook(payload('PermissionRequest', undefined, input), 'codex');
+
+        hook(payload('PostToolUse', 'call_codex_3', input), 'codex');
+        expect(queuedEdits()).toEqual([]);
+        expect(pingStates()).toEqual(['sent', 'held']);
+      });
+    });
+  });
 });
 
 describe('approval prompts for read-only tools (#27)', () => {

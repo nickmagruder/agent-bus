@@ -222,6 +222,8 @@ export interface HookInput {
   toolSummary?: string | undefined;
   /** Opaque invocation ID (`tool_use_id`, `call_id`, …) for unambiguous correlation (#262). */
   toolCallId?: string | undefined;
+  /** The event supplied an invocation ID that was discarded as lossy (#262). */
+  toolIdRejected?: boolean | undefined;
   /** SHA-256 hex digest of canonical `(toolName, toolInput)` (#262). */
   toolInputHash?: string | undefined;
   /** A browser `computer` call's `action` argument (screenshot, left_click, …). */
@@ -1000,7 +1002,7 @@ export class BusService {
         dueAt: new Date(this.now().getTime() + APPROVAL.graceMs),
         toolName: normalizeToolName(input.toolName),
         toolSummary: exactToolSummary(input.toolSummary),
-        toolCallId: exactToolCallId(input.toolCallId),
+        toolCallId: heldToolCallId(input),
         toolInputHash: input.toolInputHash ?? null,
       });
       this.store.appendEvent({
@@ -1036,6 +1038,7 @@ export class BusService {
     const hasToolIdentity =
       input?.toolName !== undefined ||
       input?.toolCallId !== undefined ||
+      input?.toolIdRejected === true ||
       input?.toolInputHash !== undefined;
     const toolScope: ToolScope | undefined =
       TOOL_EVENTS.has(reason) && hasToolIdentity
@@ -1043,18 +1046,34 @@ export class BusService {
             toolName: normalizeToolName(input.toolName),
             toolSummary: exactToolSummary(input.toolSummary),
             toolCallId: exactToolCallId(input.toolCallId),
+            idRejected: input.toolIdRejected === true || isLossyToolCallId(input.toolCallId),
             toolInputHash: input.toolInputHash ?? null,
           }
         : undefined;
+    const staleSince = new Date(this.now().getTime() - APPROVAL.staleMs);
+    // Every held or sent DM of the session: a fingerprint (name plus hash or
+    // summary) only identifies one invocation when exactly one of them has it.
+    const candidates = new Map<number, HeldPingRecord>();
+    if (toolScope !== undefined) {
+      for (const ping of this.store.heldPings(session.id)) candidates.set(ping.id, ping);
+      for (const ping of this.store.sentHeldPingsWithPost(session.id, staleSince)) {
+        candidates.set(ping.id, ping);
+      }
+    }
+    const siblings = [...candidates.values()];
     // Phase 4 approvals and non-Codex pings require strict invocation identity
     // (an ID on only one side is ambiguous). Codex plain held_pings allow hash/
     // exact-summary matching when the held PermissionRequest had no tool_use_id
     // because codex.exe omits tool_use_id on PermissionRequest but sends it on
-    // PostToolUse (#262).
+    // PostToolUse, so only a completion may use it: another call's PreToolUse
+    // with identical arguments says nothing about this one (#262).
+    const codexCompletion = session.platform === 'codex' && reason === 'PostToolUse';
+    const fingerprintOk = !(session.platform === 'codex' && reason === 'PreToolUse');
     const matchesStrict = (ping: HeldPingRecord): boolean =>
-      toolScope === undefined || matchesToolScope(ping, toolScope, false);
+      toolScope === undefined || matchesToolScope(ping, toolScope, false, siblings, fingerprintOk);
     const matchesPlain = (ping: HeldPingRecord): boolean =>
-      toolScope === undefined || matchesToolScope(ping, toolScope, session.platform === 'codex');
+      toolScope === undefined ||
+      matchesToolScope(ping, toolScope, codexCompletion, siblings, fingerprintOk);
     const matchesPingId = toolScope
       ? (pingId: number) => {
           const ping = this.store.heldPing(pingId);
@@ -1066,7 +1085,6 @@ export class BusService {
         this.approvals !== undefined && this.store.approvalForPing(ping.id)?.state === 'waiting';
       return hasWaitingApproval ? matchesStrict(ping) : matchesPlain(ping);
     });
-    const staleSince = new Date(this.now().getTime() - APPROVAL.staleMs);
     const sentToClear = this.store
       .sentHeldPingsWithPost(session.id, staleSince)
       .filter(matchesPlain);
@@ -1600,6 +1618,8 @@ interface ToolScope {
   toolName: string | null;
   toolSummary: string | null;
   toolCallId: string | null;
+  /** The event supplied an ID that was discarded as lossy: it identifies no call. */
+  idRejected: boolean;
   toolInputHash: string | null;
 }
 
@@ -1616,7 +1636,36 @@ function normalizeToolName(name: string | undefined): string | null {
 function exactToolCallId(id: string | undefined): string | null {
   if (id === undefined || id.length === 0 || id.length > HOOK_LIMITS.id) return null;
   if (redactSessionKeys(id) !== id || id.includes(REDACTED_MARKER)) return null;
-  return id;
+  return id === REJECTED_TOOL_ID ? null : id;
+}
+
+function isLossyToolCallId(id: string | undefined): boolean {
+  return id !== undefined && id.length > 0 && exactToolCallId(id) === null;
+}
+
+/**
+ * Stored as a held DM's `tool_call_id` when its event supplied an ID that had
+ * to be discarded. It matches no event, so such a DM waits for its own
+ * outcome instead of falling back to a hash or summary that another call can
+ * share; absent IDs stay `null` and remain distinct (#262).
+ */
+const REJECTED_TOOL_ID = 'agent-bus:rejected-tool-id';
+
+function heldToolCallId(input: HookInput): string | null {
+  const id = exactToolCallId(input.toolCallId);
+  if (id !== null) return id;
+  return input.toolIdRejected === true || isLossyToolCallId(input.toolCallId)
+    ? REJECTED_TOOL_ID
+    : null;
+}
+
+/** Whether two held DMs name the same tool call fingerprint (name plus hash, or name plus summary). */
+function sameFingerprint(a: HeldPingRecord, b: HeldPingRecord): boolean {
+  if (a.toolName === null || a.toolName !== b.toolName) return false;
+  if (a.toolInputHash !== null || b.toolInputHash !== null) {
+    return a.toolInputHash === b.toolInputHash;
+  }
+  return a.toolSummary !== null && a.toolSummary === b.toolSummary;
 }
 
 /**
@@ -1639,7 +1688,11 @@ function matchesToolScope(
   ping: HeldPingRecord,
   scope: ToolScope,
   allowHeldWithoutIdFallback: boolean,
+  siblings: readonly HeldPingRecord[],
+  fingerprintOk: boolean,
 ): boolean {
+  // A discarded ID identifies nothing, on either side: stay open (#262).
+  if (scope.idRejected || ping.toolCallId === REJECTED_TOOL_ID) return false;
   if (ping.toolCallId !== null) {
     if (scope.toolCallId === null || ping.toolCallId !== scope.toolCallId) return false;
     if (ping.toolInputHash !== null && scope.toolInputHash !== null) {
@@ -1648,6 +1701,10 @@ function matchesToolScope(
     return true;
   }
   if (scope.toolCallId !== null && !allowHeldWithoutIdFallback) return false;
+  // Only a fingerprint left to decide: it must name exactly one held DM, and
+  // Codex preflights never complete anything.
+  if (!fingerprintOk) return false;
+  if (siblings.some((other) => other.id !== ping.id && sameFingerprint(ping, other))) return false;
   if (ping.toolInputHash !== null && scope.toolInputHash !== null) {
     return ping.toolName === scope.toolName && ping.toolInputHash === scope.toolInputHash;
   }

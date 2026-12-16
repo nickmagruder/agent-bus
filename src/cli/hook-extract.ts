@@ -60,7 +60,7 @@ export function extractHookRequest(
 
   const toolName = dialect.toolName(payload);
   const toolInput = dialect.toolInput(payload);
-  const toolCallId = extractToolCallId(payload);
+  const { id: toolCallId, rejected: toolIdRejected } = extractToolCallId(payload);
   const request: HookRequest = {
     event: event.slice(0, 64),
     appSessionId: appSessionId.slice(0, HOOK_LIMITS.id),
@@ -74,6 +74,7 @@ export function extractHookRequest(
     toolName: clip(toolName, HOOK_LIMITS.name),
     toolSummary: clip(summarizeToolInput(toolInput), HOOK_LIMITS.text),
     toolCallId,
+    toolIdRejected,
     toolInputHash: hashToolInvocation(toolName, toolInput),
     toolAction: computerAction(toolName, toolInput),
     lastMessage: clip(str(payload.last_assistant_message), HOOK_LIMITS.text),
@@ -100,7 +101,7 @@ function isCodexEphemeral(platform: Platform | undefined, payload: Payload): tru
 
 const MAX_HASH_DEPTH = 32;
 
-function extractToolCallId(payload: Payload): string | undefined {
+function extractToolCallId(payload: Payload): { id?: string; rejected?: true } {
   const toolCall = isRecord(payload.toolCall) ? payload.toolCall : undefined;
   const raw =
     str(payload.tool_use_id) ??
@@ -108,10 +109,12 @@ function extractToolCallId(payload: Payload): string | undefined {
     str(payload.call_id) ??
     str(payload.callId) ??
     str(toolCall?.id);
+  if (!raw) return {};
   // Never clip or redact an invocation ID into a matchable string: distinct IDs
-  // could collapse to the same value (#262).
-  if (!raw || raw.length > HOOK_LIMITS.id || SESSION_KEY_IN_TEXT.test(raw)) return undefined;
-  return raw;
+  // could collapse to the same value. Flag that one was supplied and dropped so
+  // the broker never reads the event as carrying no identity (#262).
+  if (raw.length > HOOK_LIMITS.id || SESSION_KEY_IN_TEXT.test(raw)) return { rejected: true };
+  return { id: raw };
 }
 
 /**
