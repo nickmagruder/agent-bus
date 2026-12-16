@@ -12,6 +12,8 @@ Status (2026-12-12): #177's Claude-only plan is in [`plans/2026-12-12-phase-5-wa
 
 Review (2026-12-12): A separate Claude Code session reviewed the [Codex integration draft](plans/2026-12-12-codex-integration.md) at baseline `b10816f` and found one blocker, five major issues and four minor issues. The revised draft requires a demonstrated in-memory bridge credential route and isolated authentication before native implementation (D). It separates the shared factory from Codex eligibility (E0/E1), specifies framing, effective policy and resolver checks (D–F), and clarifies quota storage, live checks and estimates. Credential feasibility remains unproven. See the [attended routing decision and native transport proposal](#codex-integration-240-2026-12-12).
 
+Review (2026-12-16): The Phase 5 review record for [#240](https://github.com/nickmagruder/agent-bus/issues/240) is the 2026-12-12 plan review above, two independent Codex reviews of the docs PR ([#253](https://github.com/nickmagruder/agent-bus/pull/253): a documentation finding on `design.md` and the phase text, then a README setup-wording finding, both fixed), and the 2026-12-14 plan review of Desktop resume ([#260](https://github.com/nickmagruder/agent-bus/issues/260), zero blockers). The fixes the trials found are closed: [#258](https://github.com/nickmagruder/agent-bus/issues/258) (CLI attribution), [#259](https://github.com/nickmagruder/agent-bus/issues/259) (Desktop helper leases) and [#260](https://github.com/nickmagruder/agent-bus/issues/260) (Desktop resume keys). The updated [capabilities matrix](#attended-capabilities) lists what each surface verified and what stays untested. Routing policy text outside this repo, and review eligibility, are unchanged.
+
 ## Goals & rollout waves
 
 Desktop apps remain the primary interactive UI on Windows, while standalone CLIs for **Claude Code (`claude`)**, **Google Antigravity (`agy`)**, and **GitHub Copilot (`copilot`)** close desktop capability gaps and let the broker spawn supervised headless workers on human approval. [P5-2](#codex-integration-240-2026-12-12) governs attended **OpenAI Codex** routing:
@@ -87,6 +89,38 @@ The supplied report did not explicitly correlate MCP registration with each
 hook-verified trial session. Surface-marker and Desktop-default fixtures are
 separate from these live observations.
 
+##### Matrix after the fixes (2026-12-16)
+
+The closed follow-ups update the table above; no new live trial was run for
+this update.
+
+- **Surface label:** Desktop `desktop` for an app launch. CLI `cli` for the
+  launcher only; the plain shared-daemon launch registers `desktop` and stays
+  excluded ([#258](https://github.com/nickmagruder/agent-bus/issues/258)).
+- **Resume (Desktop):** the first prompt after reopening delivers a key that
+  authenticates, and the old key is revoked
+  ([#260](https://github.com/nickmagruder/agent-bus/issues/260)).
+- **Lease contention:** Desktop fork and `source=startup` helpers stay passive
+  and a real competing interactive thread still contends
+  ([#259](https://github.com/nickmagruder/agent-bus/issues/259)). CLI refused
+  a competing claim while the lease was held.
+- **Lease release:** Desktop sent no `SessionEnd`, so the lease expires after
+  2 hours idle and another session then acquires it (the safe path). CLI sent
+  `SessionEnd` on Ctrl-C and released the lease.
+- **Still untested:** Desktop, a second claimant against a Desktop-held task
+  and a long-idle `check_inbox` recovery. CLI, the pool brief's trust label
+  and a long-idle `check_inbox` recovery.
+
+**Verified attended paths:** the launches, lease lifecycle, resume and
+human-reply delivery above, for Desktop (app launch) and CLI (launcher with
+`--no-daemon`), each under the existing `codex` identity and the surface
+evidence rule. The untested items are gaps in pass criteria 1 and 2.
+They did not reproduce as a failure in `hooks`, `tasks` or `leases` tests, so
+no test was added; they need an attended trial and are tracked in a follow-up
+issue, and until one runs they are unverified, not passed. Shared-daemon and
+unknown launches remain excluded. Whether peer routing switches on, and for
+which surface, is a routing-policy change in its own rules PR, not this repo.
+
 #### Surface evidence and routing exclusion
 
 For [#258](https://github.com/nickmagruder/agent-bus/issues/258), the
@@ -155,7 +189,11 @@ interactive-first ordering for `source=fork` and `source=startup` (`ephemeral`)
 helpers and verify that persisted interactive Desktop, Codex CLI (even with
 `ephemeral: true`), Claude and explicit `claim_lease` callers still contend
 normally. Sanitized live re-verification on Desktop 26.1209 against a disposable
-leased repo (`lease-test`) is pending before linking the result to #240.
+leased repo (`lease-test`) passed on 2026-12-15 at `84cc242` (`0.29.41`): the
+`source=fork` helpers of two interactive threads stayed passive (no
+`lease.claimed` or `lease.contended` event, no Break DM), while the second
+interactive thread still recorded real contention and sent its Break DM. See
+the [#259 result](https://github.com/nickmagruder/agent-bus/issues/259#issuecomment-7751140391).
 
 #### Pass criteria
 

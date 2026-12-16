@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.29.42 · [MIT license](LICENSE)
+**Version:** 0.29.43 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -639,6 +639,14 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.29.43 (2026-12-16)
+
+- Record the attended Codex capabilities matrix after the #258, #259 and #260
+  fixes, the Phase 5 review record and the untested cells that remain, in
+  [`docs/phase-5.md`](docs/phase-5.md#attended-capabilities). Docs only;
+  routing policy and review eligibility are unchanged
+  ([#240](https://github.com/nickmagruder/agent-bus/issues/240)).
 
 ### 0.29.42 (2026-12-15)
 
