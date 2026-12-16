@@ -109,15 +109,17 @@ this update.
   `SessionEnd` on Ctrl-C and released the lease.
 - **Still untested:** Desktop, a second claimant against a Desktop-held task
   and a long-idle `check_inbox` recovery. CLI, the pool brief's trust label
-  and a long-idle `check_inbox` recovery.
+  and a long-idle `check_inbox` recovery. Both surfaces, the MCP
+  registration of each hook-verified trial session matched to its broker
+  events (pass criterion 1).
 
 **Verified attended paths:** the launches, lease lifecycle, resume and
 human-reply delivery above, for Desktop (app launch) and CLI (launcher with
 `--no-daemon`), each under the existing `codex` identity and the surface
 evidence rule. The untested items are gaps in pass criteria 1 and 2.
 They did not reproduce as a failure in `hooks`, `tasks` or `leases` tests, so
-no test was added; they need an attended trial and are tracked in a follow-up
-issue, and until one runs they are unverified, not passed. Shared-daemon and
+no test was added; they need an attended trial and are tracked in
+[#275](https://github.com/nickmagruder/agent-bus/issues/275), and until one runs they are unverified, not passed. Shared-daemon and
 unknown launches remain excluded. Whether peer routing switches on, and for
 which surface, is a routing-policy change in its own rules PR, not this repo.
 
