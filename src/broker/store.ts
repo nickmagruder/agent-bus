@@ -1168,6 +1168,25 @@ export class Store {
     return rows.map(toHeldPing);
   }
 
+  /**
+   * Pings of a session superseded by a later permission prompt since `since`.
+   * Their tool call may still be running even though no alert row is left for
+   * it, so their fingerprints still count as other invocations (#262).
+   */
+  supersededPings(sessionId: string, since: Date): HeldPingRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT hp.* FROM held_pings hp
+         WHERE hp.session_id = ? AND hp.id IN (
+           SELECT json_extract(e.data, '$.pingId') FROM events e
+           WHERE e.session_id = ? AND e.kind = 'ping.cancelled' AND e.at >= ?
+             AND json_extract(e.data, '$.reason') = 'superseded')
+         ORDER BY hp.id`,
+      )
+      .all(sessionId, sessionId, since.toISOString()) as Row[];
+    return rows.map(toHeldPing);
+  }
+
   // Approvals (Phase 4: permission prompts answered from Slack)
 
   createApproval(a: {

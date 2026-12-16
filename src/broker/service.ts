@@ -1051,12 +1051,16 @@ export class BusService {
           }
         : undefined;
     const staleSince = new Date(this.now().getTime() - APPROVAL.staleMs);
-    // Every held or sent DM of the session: a fingerprint (name plus hash or
-    // summary) only identifies one invocation when exactly one of them has it.
+    // Every held, sent or superseded DM of the session: a fingerprint (name
+    // plus hash or summary) only identifies one invocation when exactly one of
+    // them has it. A superseded one may still be running with no row left.
     const candidates = new Map<number, HeldPingRecord>();
     if (toolScope !== undefined) {
       for (const ping of this.store.heldPings(session.id)) candidates.set(ping.id, ping);
       for (const ping of this.store.sentHeldPingsWithPost(session.id, staleSince)) {
+        candidates.set(ping.id, ping);
+      }
+      for (const ping of this.store.supersededPings(session.id, staleSince)) {
         candidates.set(ping.id, ping);
       }
     }
