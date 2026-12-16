@@ -832,6 +832,33 @@ describe('tool-scoped cancellation and stale plain DM cleanup (#262)', () => {
         expect(store.getApproval(second.approvalId ?? '')?.state).toBe('waiting');
       });
 
+      it('keeps the DM when an overlapping call was throttled and never sent', () => {
+        // An earlier permission DM within the throttle window throttles the next one.
+        hook(payload('PermissionRequest', undefined, { command: 'git status' }), 'codex');
+        expect(elapse()).toBe(1);
+        hook(payload('PermissionRequest', undefined, input), 'codex');
+        expect(elapse()).toBe(0);
+        expect(pingStates()).toEqual(['sent', 'throttled']);
+
+        hook(payload('PermissionRequest', undefined, input), 'codex');
+        hook(payload('PostToolUse', 'call_codex_5', input), 'codex');
+        expect(pingStates()).toEqual(['sent', 'throttled', 'held']);
+      });
+
+      it('keeps a Phase 4 wait open when a flushed approval of the same call is approved and running', () => {
+        useApprovals();
+        const first = hook(payload('PermissionRequest', undefined, input));
+        expect(first.approvalId).toBeDefined();
+        expect(elapse()).toBe(1);
+        expect(store.heldPings(first.session)).toHaveLength(0);
+        store.closeApproval(first.approvalId ?? '', 'approved', 'test');
+
+        const second = hook(payload('PermissionRequest', undefined, input));
+        expect(second.approvalId).toBeDefined();
+        hook(payload('PostToolUse', undefined, input));
+        expect(store.getApproval(second.approvalId ?? '')?.state).toBe('waiting');
+      });
+
       it('keeps the DM when two pending calls share one fingerprint', () => {
         hook(payload('PermissionRequest', undefined, input), 'codex');
         expect(elapse()).toBe(1);

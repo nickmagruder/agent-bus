@@ -1187,6 +1187,28 @@ export class Store {
     return rows.map(toHeldPing);
   }
 
+  /**
+   * Pings since `since` whose tool call may still be running although no
+   * editable alert row is left for it: a plain DM throttled or rate limited
+   * (never sent), and a flushed Phase 4 approval (`post_id` unset) whose
+   * approval still waits or was approved in Slack (#262).
+   */
+  inFlightPings(sessionId: string, since: Date): HeldPingRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT hp.* FROM held_pings hp
+         WHERE hp.session_id = ? AND hp.created_at >= ? AND (
+           hp.state = 'throttled'
+           OR (hp.state = 'sent' AND hp.post_id IS NULL AND EXISTS (
+             SELECT 1 FROM approvals a
+             WHERE a.held_ping_id = hp.id AND a.state IN ('waiting', 'approved')))
+         )
+         ORDER BY hp.id`,
+      )
+      .all(sessionId, since.toISOString()) as Row[];
+    return rows.map(toHeldPing);
+  }
+
   // Approvals (Phase 4: permission prompts answered from Slack)
 
   createApproval(a: {
