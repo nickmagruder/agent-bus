@@ -17,6 +17,7 @@ The skill and its executors are vendored in `.github/skills/` from
 
 Newest first; status lives in each plan's issue.
 
+- [`2026-12-16-typed-review-auto-approval.md`](2026-12-16-typed-review-auto-approval.md): typed review tasks auto-approved and auto-run without Nick ([#200](https://github.com/nickmagruder/agent-bus/issues/200))
 - [Codex CLI launch attribution](2026-12-14-codex-cli-launch.md) covers the
   non-daemon launcher and routing exclusion ([#258](https://github.com/nickmagruder/agent-bus/issues/258)).
 - [Codex Desktop resume](2026-12-14-codex-desktop-resume.md) covers credential delivery after reopening a thread ([#260](https://github.com/nickmagruder/agent-bus/issues/260)).
