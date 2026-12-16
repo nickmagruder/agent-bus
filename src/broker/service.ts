@@ -1035,6 +1035,15 @@ export class BusService {
    * `toolName` only match held pings for the same tool call (#262).
    */
   private cancelHeldPings(session: SessionRecord, reason: string, input?: HookInput): void {
+    const toolCallId = exactToolCallId(input?.toolCallId);
+    // Claude's batch completion does not identify an ID-less PermissionRequest.
+    // Neither it nor a fieldless tool completion can prove the session moved on.
+    if (
+      session.platform === 'claude' &&
+      (reason === 'PostToolBatch' || (reason === 'PostToolUse' && toolCallId === null))
+    ) {
+      return;
+    }
     const hasToolIdentity =
       input?.toolName !== undefined ||
       input?.toolCallId !== undefined ||
@@ -1045,7 +1054,7 @@ export class BusService {
         ? {
             toolName: normalizeToolName(input.toolName),
             toolSummary: exactToolSummary(input.toolSummary),
-            toolCallId: exactToolCallId(input.toolCallId),
+            toolCallId,
             idRejected: input.toolIdRejected === true || isLossyToolCallId(input.toolCallId),
             toolInputHash: input.toolInputHash ?? null,
           }

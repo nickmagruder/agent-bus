@@ -149,7 +149,7 @@ describe('permission pings', () => {
     expect(Object.keys(result).sort()).toEqual(['action', 'session']);
   });
 
-  it.each(['PostToolUse', 'PreToolUse', 'Stop', 'UserPromptSubmit', 'SessionStart'])(
+  it.each(['PreToolUse', 'Stop', 'UserPromptSubmit', 'SessionStart'])(
     'drops the DM when %s shows I answered in the app',
     (event) => {
       hook({ event: 'PermissionRequest', toolName: 'Bash' });
@@ -164,6 +164,21 @@ describe('permission pings', () => {
       expect(JSON.parse(cancelled?.data ?? '{}')).toMatchObject({ reason: event });
     },
   );
+
+  it('drops a Claude plain DM before grace only on an exact PostToolUse match', () => {
+    hook({ event: 'PermissionRequest', toolName: 'Bash', toolCallId: 'call-pending' });
+    advance(5000);
+    hook({ event: 'PostToolUse' });
+    expect(pingStates()).toEqual(['held']);
+    hook({ event: 'PostToolUse', toolName: 'Bash', toolCallId: 'call-pending' });
+    expect(elapse()).toBe(0);
+    expect(queued(DM_TARGET)).toEqual([]);
+    expect(pingStates()).toEqual(['cancelled']);
+    const [cancelled] = store.db
+      .prepare("SELECT data FROM events WHERE kind = 'ping.cancelled'")
+      .all() as { data: string }[];
+    expect(JSON.parse(cancelled?.data ?? '{}')).toMatchObject({ reason: 'PostToolUse' });
+  });
 
   it('drops the DM when the session calls an agent-bus tool (it was answered)', () => {
     const { session } = hook({ event: 'PermissionRequest', toolName: 'Bash' });
@@ -527,7 +542,7 @@ describe('tool-scoped cancellation and stale plain DM cleanup (#262)', () => {
   });
 
   it('preserves Phase 4 approval waiter on unrelated PostToolUse and cancels on matching, both during grace and after DM send (#262)', async () => {
-    const edits: { channel: string; ts: string; text: string }[] = [];
+    const edits: { channel: string; ts: string; text: string; blocks: unknown }[] = [];
     const approvals = new Approvals({
       store,
       clock: () => now,
@@ -535,8 +550,8 @@ describe('tool-scoped cancellation and stale plain DM cleanup (#262)', () => {
       queue: { kick: () => undefined },
       humanUserId: USER_ID,
       editor: {
-        update(channel, ts, text) {
-          edits.push({ channel, ts, text });
+        update(channel, ts, text, blocks) {
+          edits.push({ channel, ts, text, blocks });
         },
       },
     });
@@ -570,13 +585,23 @@ describe('tool-scoped cancellation and stale plain DM cleanup (#262)', () => {
     expect(await firstWait).toBe('cancelled');
     expect(store.getApproval(first.approvalId ?? '')?.state).toBe('cancelled');
 
-    // 2. After button DM is sent: unrelated PostToolUse leaves waiter open; matching closes and edits DM.
-    const second = hook({
-      event: 'PermissionRequest',
-      toolName: 'Bash',
-      toolSummary: 'npm run build',
-      toolCallId: 'call-2',
-    });
+    // A long command can finish after its DM sends. Even identical arguments do not match a different ID.
+    const bashPayload = {
+      session_id: base.appSessionId,
+      tool_name: 'Bash',
+      tool_input: { command: 'npm run build' },
+    };
+    const request = extractHookRequest(
+      { ...bashPayload, hook_event_name: 'PermissionRequest', tool_use_id: 'call-2' },
+      { platform: 'claude' },
+    );
+    expect(request).toMatchObject({ toolInputHash: expect.any(String), toolCallId: 'call-2' });
+    const completion = (toolUseId: string) =>
+      extractHookRequest(
+        { ...bashPayload, hook_event_name: 'PostToolUse', tool_use_id: toolUseId },
+        { platform: 'claude' },
+      );
+    const second = hook(request ?? {});
     expect(second.approvalId).toBeDefined();
     expect(elapse()).toBe(1);
     const approvalPostId = store.getApproval(second.approvalId ?? '')?.postId;
@@ -585,27 +610,27 @@ describe('tool-scoped cancellation and stale plain DM cleanup (#262)', () => {
 
     const secondAbort = new AbortController();
     const secondWait = approvals.wait(second.approvalId ?? '', 'claude', secondAbort.signal);
+    advance(30_000);
 
-    hook({
-      event: 'PostToolUse',
-      toolName: 'Bash',
-      toolSummary: 'npm run lint',
-      toolCallId: 'call-unrelated',
-    });
+    const unrelated = completion('call-unrelated');
+    expect(unrelated).toMatchObject({ toolInputHash: request?.toolInputHash });
+    hook(unrelated ?? {});
     expect(store.getApproval(second.approvalId ?? '')?.state).toBe('waiting');
     expect(edits).toHaveLength(0);
 
-    hook({
-      event: 'PostToolUse',
-      toolName: 'Bash',
-      toolSummary: 'npm run build',
-      toolCallId: 'call-2',
-    });
+    hook(completion('call-2') ?? {});
     expect(await secondWait).toBe('cancelled');
     expect(store.getApproval(second.approvalId ?? '')?.state).toBe('cancelled');
     await new Promise((resolve) => queueMicrotask(() => resolve(undefined)));
     expect(edits).toHaveLength(1);
-    expect(edits[0]?.ts).toBe('1700000000.000555');
+    expect(edits[0]).toMatchObject({ channel: 'D_USER', ts: '1700000000.000555' });
+    expect(edits[0]?.text).toContain('Answered in the app');
+    expect(edits[0]?.blocks).toEqual([
+      expect.objectContaining({ type: 'section' }),
+      expect.objectContaining({ type: 'context' }),
+    ]);
+    hook({ event: 'Stop' });
+    expect(edits).toHaveLength(1);
   });
 
   it('keeps Phase 4 waiter open for lossy toolCallIds, ID-on-one-side, or disagreeing input hashes (#262)', () => {
@@ -740,6 +765,57 @@ describe('tool-scoped cancellation and stale plain DM cleanup (#262)', () => {
       return approvals;
     }
 
+    it('leaves an ID-less Claude approval actionable until Stop after a long command', async () => {
+      const update = vi.fn();
+      service.useApprovals(
+        new Approvals({
+          store,
+          clock: () => now,
+          enabled: new Set(['claude']),
+          queue: { kick: () => undefined },
+          humanUserId: USER_ID,
+          editor: { update },
+        }),
+      );
+
+      const input = { command: 'npm run build' };
+      const request = payload('PermissionRequest', undefined, input);
+      expect(request.toolCallId).toBeUndefined();
+      const held = hook(request);
+      expect(held.approvalId).toBeDefined();
+      const approvalId = held.approvalId ?? '';
+
+      hook({ event: 'PostToolBatch' });
+      expect(store.getApproval(approvalId)?.state).toBe('waiting');
+      hook(payload('PostToolUse', undefined, input));
+      expect(store.getApproval(approvalId)?.state).toBe('waiting');
+      expect(elapse()).toBe(1);
+      const postId = store.getApproval(approvalId)?.postId ?? -1;
+      expect(store.getPost(postId)?.blocks).toEqual(
+        expect.arrayContaining([expect.objectContaining({ type: 'actions' })]),
+      );
+      store.markSent(postId, 'D_USER', '1700000000.000278');
+      advance(30_000);
+
+      hook(payload('PostToolUse', 'call-identical-command', input));
+      hook({ event: 'PostToolBatch' });
+      expect(store.getApproval(approvalId)?.state).toBe('waiting');
+      expect(update).not.toHaveBeenCalled();
+
+      hook({ event: 'Stop' });
+      expect(store.getApproval(approvalId)).toMatchObject({ state: 'cancelled', reason: 'Stop' });
+      await new Promise((resolve) => queueMicrotask(() => resolve(undefined)));
+      expect(update).toHaveBeenCalledExactlyOnceWith(
+        'D_USER',
+        '1700000000.000278',
+        expect.stringContaining('Answered in the app'),
+        [
+          expect.objectContaining({ type: 'section' }),
+          expect.objectContaining({ type: 'context' }),
+        ],
+      );
+    });
+
     it('keeps a Phase 4 wait open when a rejected ID is the only identity on the event', () => {
       useApprovals();
       const held = hook(payload('PermissionRequest', 'call-held', { command: 'npm test' }));
@@ -756,8 +832,10 @@ describe('tool-scoped cancellation and stale plain DM cleanup (#262)', () => {
       }
       expect(store.heldPings(held.session)).toHaveLength(1);
 
-      // An event with no identity at all keeps the legacy session-wide cancel.
+      // A fieldless Claude completion cannot identify the waiting prompt either.
       hook(payload('PostToolUse', undefined, undefined, null));
+      expect(store.getApproval(held.approvalId ?? '')?.state).toBe('waiting');
+      hook({ event: 'Stop' });
       expect(store.getApproval(held.approvalId ?? '')?.state).toBe('cancelled');
     });
 

@@ -139,6 +139,18 @@ added (CONTRIBUTING).
    or agent-bus call from the session cancels the approval (A11) and edits
    the DM. At broker start, approvals still `waiting` are expired.
 
+Claude `PostToolUse` requires the same usable invocation ID as the held
+prompt. A matched event edits a sent DM, including for a tool that ran past
+the grace period. Claude's documented `PermissionRequest` has no invocation
+ID, so those prompts still rely on `Stop` or another session-level signal.
+A `PostToolBatch` cannot tie an ID-less prompt to a completed batch and does
+not clear approvals. See [#278](https://github.com/nickmagruder/agent-bus/issues/278)
+and the approval-time signal research in
+[#281](https://github.com/nickmagruder/agent-bus/issues/281).
+The independent plan review on 2026-12-16 found two blockers. The updated
+plan covers legacy fieldless events and verifies the ID-less prompt after
+the DM is sent.
+
 ## Build notes
 
 Built in eight PRs (#136, #137, #150, #151, #153, #157, #159 and the docs
