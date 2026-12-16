@@ -58,7 +58,7 @@ One task per PR, branched from `origin/main` after its prerequisite merges. Each
 - **No free-text brief or title path:** Auto-approval runs only when `kind === 'review'` with structured `{ repo, prNumber, headSha }`, `mode === 'read_only'` (or omitted), `target.project === projectSlug(repoName)`, and no caller-supplied `title` or `brief`. Any caller-supplied `title`, `brief`, `mode: 'workspace_edit'`, or project mismatch falls back to pending Nick approval (using the broker-built title/brief when omitted so `NOT NULL` columns stay populated). `create_tasks` refuses `kind: 'review'` (`bad_option`).
 - **Author identity & no self-review:** Author platform comes solely from the creator's authenticated session registration (`caller.platform`), never from tool arguments (optional `Co-Authored-By` mismatch logging and optional Orchestrator-lock refusal stay opt-in follow-ups). Same-platform requests remain refused by `resolveTarget`; cross-platform Claude worker fallback is strictly forbidden when `authorPlatform === 'claude'` (2026-12-10 scope note).
 - **Live SHA verification & TOCTOU safety:** Auto-approval requires a live GitHub check confirming `state === 'open'` and exact 40-lowercase-hex `headSha` match. Network errors, 4xx/5xx, closed/merged PRs, or SHA mismatches fail closed to pending Nick approval. All cap, target, and parent checks run inside one post-fetch SQLite transaction.
-- **Honest receiver notices:** Auto-approved reviews never emit `"Nick approved..."`; receivers get a distinct broker-attributed notice (`'auto-approved'`).
+- **Honest receiver notices:** Auto-approved reviews never emit `"Nick approved..."`; keep `'approved'` in `task_inbox.notice` (matching migration v8's `CHECK` constraint without a table rebuild) and pass `autoApproved` into `noticeText(notice, taskId, autoApproved?)` from both `src/broker/mcp.ts` and `src/broker/stop-hook.ts` so receivers see `"agent-bus auto-approved..."`.
 - **Read-only workers only:** Task 5 dispatches through `#177`'s `WorkerSupervisor` (`mode: 'read_only'`, `isVerifiedWorker`, `AGENT_BUS_WORKER_REPOS`). Never bypass `#175`/`#177` gates.
 - **Quota thresholds:** `REVIEW_THRESHOLDS = { maxUsedPercent: 80, claimWindowMs: 2 * 60_000, reviewDeadlineMs: 15 * 60_000, tickMs: 30_000 }`. Decisions use unrounded `usedPercent` from `Budget.quota(p).windows`; unknown/stale quota counts as available and ranks after known fits.
 - **Security & hygiene:** Tests cover every rule and refuse path (`AGENTS.md` "Working rules"). No `.only`/`.skip`, no lint/type suppressions, erasable TypeScript only, `.ts` relative imports, `npm run check` and `npm run guards` green on every commit. Public repo: no tokens, Slack IDs, personal paths, or private-repo names.
@@ -131,20 +131,21 @@ One task per PR, branched from `origin/main` after its prerequisite merges. Each
 **Files:**
 
 - Modify: `src/broker/tasks.ts` (add async `createReviewTask` with post-fetch transactional cap/target/parent checks, skipping `countAwaitingApproval` when auto-approved; keep `createTasks` refusing `kind: 'review'`)
-- Modify: `src/broker/task-store.ts` (add `'auto-approved'` to `TaskNotice` and `insertAutoApprovedTask`)
-- Modify: `src/broker/mcp.ts` (switch `create_task` to `runAsync`; extend schema with optional `kind`, `review: { repo, pr_number, head_sha }`; make `title` and `brief` optional only when `kind === 'review'`; add `'auto-approved'` wording in `noticeText` without `"Nick approved"`)
+- Modify: `src/broker/task-store.ts` (add `insertAutoApprovedTask`; keep `TaskNotice` as `'approved'` to satisfy migration v8's `task_inbox.notice` `CHECK` constraint)
+- Modify: `src/broker/mcp.ts` (switch `create_task` to `runAsync`; extend schema with optional `kind`, `review: { repo, pr_number, head_sha }`; make `title` and `brief` optional only when `kind === 'review'`; pass `item.task.autoApproved` to `noticeText(notice, taskId, autoApproved?)` so auto-approved reviews never say `"Nick approved"`)
+- Modify: `src/broker/stop-hook.ts` (pass `autoApproved` to `noticeText` so Stop-hook notices also say `"agent-bus auto-approved"`)
 - Modify: `src/broker/main.ts` (lift `createGitHubApi` out of `Digest`, instantiated when either `AGENT_BUS_DIGEST_REPOS` or `AGENT_BUS_REVIEW_REPOS` is non-empty, with `BrokerDeps.github` override; pass `github` and `config.reviewRepos` to `TaskService`)
-- Test: `tests/broker/tasks.test.ts`, `tests/broker/mcp.test.ts`
+- Test: `tests/broker/tasks.test.ts`, `tests/broker/mcp.test.ts`, `tests/broker/stop-hook.test.ts`
 
 **Interfaces:**
 
 - Consumes: Task 1's `GitHubApi.getPullRequest`, `config.reviewRepos`; Task 2a's `buildReviewTitle`, `buildReviewBrief`, `evaluateReviewAutoApproval`.
 - Produces:
-  - `TaskService.createReviewTask(input): Promise<TaskRecord>`: fetches PR outside SQLite, then inside one transaction re-runs cap/target/parent checks; auto-approves (`approval = 'approved'`, `autoApproved = true`, `by = ACTOR.broker`) when `evaluateReviewAutoApproval` returns `approved: true`, waking a named target with `'auto-approved'`; otherwise inserts `approval = 'pending'` (using broker-built title/brief for any omitted field) so Nick gets the normal approval DM.
+  - `TaskService.createReviewTask(input): Promise<TaskRecord>`: fetches PR outside SQLite, then inside one transaction re-runs cap/target/parent checks; auto-approves (`approval = 'approved'`, `autoApproved = true`, `by = ACTOR.broker`) when `evaluateReviewAutoApproval` returns `approved: true`, waking a named target with `'approved'` rendered via `autoApproved: true`; otherwise inserts `approval = 'pending'` (using broker-built title/brief for any omitted field) so Nick gets the normal approval DM.
 
-- [ ] **Step 1: Write failing tests** covering: happy path auto-approved without DM and `'auto-approved'` notice (never `"Nick approved"`); each fallback-to-pending case (wrong repo, closed PR, stale SHA, GitHub error, caller `title`, caller `brief`, `mode: 'workspace_edit'`, `to_project` mismatch); same-platform refused (`same_platform`); `create_tasks` rejects `kind: 'review'`; concurrent async `createReviewTask` calls respect `createdPerSessionPerHour` and `openPerTarget`; `AGENT_BUS_REVIEW_REPOS` works with empty `AGENT_BUS_DIGEST_REPOS`.
-- [ ] **Step 2: Run tests to verify failure:** `npx vitest run tests/broker/tasks.test.ts tests/broker/mcp.test.ts` → FAIL.
-- [ ] **Step 3: Implement** `createReviewTask`, `'auto-approved'` notice, `mcp.ts` `runAsync` schema, and `main.ts` GitHub client lift.
+- [ ] **Step 1: Write failing tests** covering: happy path auto-approved without DM and honest auto-approved notice in both MCP (`check_inbox`/`wait_for_reply`) and Stop hook (never `"Nick approved"`); each fallback-to-pending case (wrong repo, closed PR, stale SHA, GitHub error, caller `title`, caller `brief`, `mode: 'workspace_edit'`, `to_project` mismatch); same-platform refused (`same_platform`); `create_tasks` rejects `kind: 'review'`; concurrent async `createReviewTask` calls respect `createdPerSessionPerHour` and `openPerTarget`; `AGENT_BUS_REVIEW_REPOS` works with empty `AGENT_BUS_DIGEST_REPOS`.
+- [ ] **Step 2: Run tests to verify failure:** `npx vitest run tests/broker/tasks.test.ts tests/broker/mcp.test.ts tests/broker/stop-hook.test.ts` → FAIL.
+- [ ] **Step 3: Implement** `createReviewTask`, `noticeText(..., autoApproved?)` in `mcp.ts` and `stop-hook.ts`, `mcp.ts` `runAsync` schema, and `main.ts` GitHub client lift.
 - [ ] **Step 4: Bump MINOR version, update `README.md` changelog, run `npm run check` and `npm run guards`** → PASS.
 - [ ] **Step 5: Commit** (`Wire typed review auto-approval into create_task and MCP`).
 
@@ -154,6 +155,7 @@ One task per PR, branched from `origin/main` after its prerequisite merges. Each
 
 **Files:**
 
+- Modify: `src/broker/service.ts` (add broker-internal `postToSessionThread(sessionId: string, mrkdwn: string)` calling `ensureAnnounced` + `store.enqueue` in-thread, without requiring a plaintext session key or MCP rate limit)
 - Modify: `src/broker/task-store.ts` (add `setThreadPost(taskId: string, threadPostId: number)` so auto-approved tasks don't need non-null approval DM fields)
 - Modify: `src/broker/task-slack.ts` (add `autoApproved(task, rule)`, `reviewFallback(task, from, to, reason)`, and `reviewExhausted(task)` on `TaskEvents` / `TaskSlack`)
 - Modify: `src/broker/tasks.ts` (emit `events.autoApproved(task, rule)` inside the post-fetch transaction)
@@ -162,12 +164,13 @@ One task per PR, branched from `origin/main` after its prerequisite merges. Each
 
 **Interfaces:**
 
-- Consumes: Task 1's `ReviewMetadata`; Task 2b's `createReviewTask`; `BusService.notify` (or creator thread announcement helper).
+- Consumes: Task 1's `ReviewMetadata`; Task 2b's `createReviewTask`.
 - Produces:
+  - `BusService.postToSessionThread(sessionId: string, mrkdwn: string): void` (broker-internal helper that ensures the session is announced and queues an in-thread post)
   - Audit events `task.auto_approved` (`{ task, rule, repo, pr, headSha, reviewer, authorPlatform }`) and `task.review_fallback` (`{ task, from, to, reason }`).
   - `TaskSlack.autoApproved(task, rule)`: creates the `#agents` task thread root (`setThreadPost`), appends a `digest_items` row with `sessionId: task.createdBy` (`fyi`), and queues **no** DM to Nick.
   - `TaskSlack.reviewFallback(task, from, to, reason)`: mirrors one state line to the task thread and appends a `digest_items` row with `sessionId: task.createdBy` (`fyi`); queues **no** DM.
-  - `TaskSlack.reviewExhausted(task)`: mirrors failure to the task thread and posts a `normal` notice to the creator's session thread via `BusService.notify` (ensuring unannounced hook sessions are announced rather than silently dropped).
+  - `TaskSlack.reviewExhausted(task)`: mirrors failure to the task thread and posts a `normal` notice to the creator's session thread via `BusService.postToSessionThread` (ensuring unannounced hook sessions are announced rather than silently dropped).
 
 - [ ] **Step 1: Write failing tests** asserting: auto-approved task queues no DM, stores `threadPostId` without approval post fields, writes `task.auto_approved` audit event, and appears in `Digest.tick()` `fyi` post (`sessionId: task.createdBy`); fallback step writes `task.review_fallback` + `digest_items` with no DM; `reviewExhausted` reaches both announced and unannounced hook creator sessions.
 - [ ] **Step 2: Run tests to verify failure:** `npx vitest run tests/broker/task-slack.test.ts tests/broker/digest.test.ts` → FAIL.
@@ -234,7 +237,8 @@ One task per PR, branched from `origin/main` after its prerequisite merges. Each
 
 **Files:**
 
-- Modify: `src/broker/workers/supervisor.ts` (add `canSpawnApproved(task)`, `spawnApprovedReadOnly(task)` clearing `targetSession` first, and a `beforeComplete` verification hook so auto-reviews verify GitHub before moving to terminal `completed`)
+- Modify: `src/broker/workers/supervisor.ts` (add `canSpawnApproved(task)`, `spawnApprovedReadOnly(task)` clearing `targetSession` first, and a `beforeComplete` verification hook on `end_turn` completion)
+- Modify: `src/broker/tasks.ts` (invoke the same `beforeComplete` check when a `surface === 'worker'` session calls `update_task(completed)` on an auto-approved review task)
 - Modify: `src/broker/review-router.ts` (wire `onClaimTimeout` to `WorkerSupervisor`)
 - Modify: `src/broker/main.ts` (inject `WorkerSupervisor` and `WorkerRepos` into `ReviewRouter`)
 - Test: `tests/broker/review-router-workers.test.ts`
@@ -246,7 +250,7 @@ One task per PR, branched from `origin/main` after its prerequisite merges. Each
   - When an auto-approved review is unclaimed after `claimWindowMs`: if `isVerifiedWorker(task.targetPlatform)`, `WorkerRepos.forProject(task.targetProject)` resolves, `task.targetPlatform !== task.review.authorPlatform`, and `canSpawnApproved(task)` passes, runs `preflight` + `spawnApprovedReadOnly(task)` (no `start_session` card, no Nick DM).
   - For Claude fallback: runs **only** when `authorPlatform !== 'claude'` (2026-12-10 scope note); a Claude-authored PR never spawns a broker Claude worker.
   - Cap or policy refusal (`repo_busy`, `global_cap`, `hourly_cap`, managed-policy refusal D-T, or unverified/unallowlisted repo): records `skipped_unavailable` / `worker_failed` and advances fallback immediately without stalling or retrying.
-  - Pre-completion hook (`beforeComplete`): checks `GitHubApi.listPullRequestReviews` for a non-`PENDING` review carrying `<!-- ai-review -->` at `headSha` _before_ moving the task to terminal `completed`; if missing, releases to `submitted` and advances fallback.
+  - Pre-completion hook (`beforeComplete`): gates **both** worker `update_task(completed)` (`src/broker/tasks.ts`) and `WorkerSupervisor`'s `end_turn` completion path (`src/broker/workers/supervisor.ts`), checking `GitHubApi.listPullRequestReviews` for a non-`PENDING` review carrying `<!-- ai-review -->` at `headSha` _before_ moving the task to terminal `completed`; if missing, refuses completion (or releases to `submitted` on turn end) and advances fallback.
 
 - [ ] **Step 1: Write failing tests** using `#175`'s fake ACP adapter / injected `WorkerSupervisor`: unclaimed review spawns read-only worker and completes only once marked GitHub review appears; missing review on worker exit releases and advances fallback (never prematurely terminal `completed`); Antigravity-authored PR falls back to Claude worker with no `start_session` card; Claude-authored PR never spawns a Claude worker; `WORKER_CAPS` or managed-policy refusal advances fallback immediately.
 - [ ] **Step 2: Run tests to verify failure:** `npx vitest run tests/broker/review-router-workers.test.ts` → FAIL.
