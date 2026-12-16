@@ -28,26 +28,27 @@ the app; I can still deny them from Slack.
   `allow` was never tried live, and whether Codex shows its in-app prompt
   while the hook waits is unknown.
 - Held approval DMs (`held_pings`, `APPROVAL` in `src/broker/service.ts`):
-  60 s grace, cancelled by any later hook event from the session or an
-  agent-bus call from it; read-only prompts are never held (#27).
+  60 s grace, cancelled session-wide by turn/session events or agent-bus
+  calls, and tool-scoped by `PostToolUse`/`PreToolUse` when tool identity is
+  present (#262); read-only prompts are never held (#27).
 - Slack buttons, sender gating to `SLACK_USER_ID`, message edits through the
   outbox (`questions.ts`, `leases.ts`).
 
 ## Decisions (2026-12-02)
 
-| #   | Topic                  | Decision                                                                                                                                                                                                                                                                                      |
-| --- | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A1  | What I can approve     | An allowlist: file edits inside the session's git repo (not its config, build or agent files), a short list of single shell commands, and agent-bus's own non-task tools. Everything else is `deny_only`.                                                                                     |
-| A2  | Deny                   | Every held prompt gets a Deny button. App-only prompts say "approve in the app".                                                                                                                                                                                                              |
-| A3  | How long it waits      | Until the DM's grace (60 s) plus 10 minutes. The hook polls in rounds of at most 50 s (Node's `fetch` drops a response after 300 s), up to 690 s. The hook's own `timeout` in app config is 720 s; with the flag on and a shorter timeout, the app kills the hook and nothing useful happens. |
-| A4  | Switch                 | Opt-in: `AGENT_BUS_REMOTE_APPROVALS` lists the platforms (`claude`, `codex`). Unset or empty means today's notify-only behaviour.                                                                                                                                                             |
-| A5  | What allow means       | Allow this one call. The hook never returns `updatedInput` or `updatedPermissions` ("always allow"), so Slack can't widen a rule.                                                                                                                                                             |
-| A6  | Never allow by default | A timeout, cancel, broker restart, bad response or any error ends in empty output: the app's prompt. Only an `approved` answer for the hook's own approval ID prints allow.                                                                                                                   |
-| A7  | Read-only prompts      | Unchanged: not held, no DM, no wait (#27). Holding them would make every read wait on a hook.                                                                                                                                                                                                 |
-| A8  | One wait per session   | A new `PermissionRequest` supersedes the session's waiting approval (its hook prints nothing), as it supersedes a held DM today. Parallel subagents in one session fall back to the app for the older prompt.                                                                                 |
-| A9  | Tier is the broker's   | The broker classifies from the fields the hook sends; a clipped command or path, or one longer than the DM shows (300 chars), is `deny_only`. The stored tier is checked again when I press Approve.                                                                                          |
-| A10 | Buttons tell the truth | Approve and Deny decide only while a hook is still listening (a poll is open, or one ended under 15 s ago). Otherwise the click closes the approval as expired, the DM says "The app stopped waiting: answer in the app", and nothing is recorded as approved.                                |
-| A11 | Cancels cover the wait | An in-app answer (the session's next hook event or agent-bus call) cancels the approval at any point in the wait, not only during the 60 s grace.                                                                                                                                             |
+| #   | Topic                  | Decision                                                                                                                                                                                                                                                                                                                 |
+| --- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| A1  | What I can approve     | An allowlist: file edits inside the session's git repo (not its config, build or agent files), a short list of single shell commands, and agent-bus's own non-task tools. Everything else is `deny_only`.                                                                                                                |
+| A2  | Deny                   | Every held prompt gets a Deny button. App-only prompts say "approve in the app".                                                                                                                                                                                                                                         |
+| A3  | How long it waits      | Until the DM's grace (60 s) plus 10 minutes. The hook polls in rounds of at most 50 s (Node's `fetch` drops a response after 300 s), up to 690 s. The hook's own `timeout` in app config is 720 s; with the flag on and a shorter timeout, the app kills the hook and nothing useful happens.                            |
+| A4  | Switch                 | Opt-in: `AGENT_BUS_REMOTE_APPROVALS` lists the platforms (`claude`, `codex`). Unset or empty means today's notify-only behaviour.                                                                                                                                                                                        |
+| A5  | What allow means       | Allow this one call. The hook never returns `updatedInput` or `updatedPermissions` ("always allow"), so Slack can't widen a rule.                                                                                                                                                                                        |
+| A6  | Never allow by default | A timeout, cancel, broker restart, bad response or any error ends in empty output: the app's prompt. Only an `approved` answer for the hook's own approval ID prints allow.                                                                                                                                              |
+| A7  | Read-only prompts      | Unchanged: not held, no DM, no wait (#27). Holding them would make every read wait on a hook.                                                                                                                                                                                                                            |
+| A8  | One wait per session   | A new `PermissionRequest` supersedes the session's waiting approval (its hook prints nothing), as it supersedes a held DM today. Parallel subagents in one session fall back to the app for the older prompt.                                                                                                            |
+| A9  | Tier is the broker's   | The broker classifies from the fields the hook sends; a clipped command or path, or one longer than the DM shows (300 chars), is `deny_only`. The stored tier is checked again when I press Approve.                                                                                                                     |
+| A10 | Buttons tell the truth | Approve and Deny decide only while a hook is still listening (a poll is open, or one ended under 15 s ago). Otherwise the click closes the approval as expired, the DM says "The app stopped waiting: answer in the app", and nothing is recorded as approved.                                                           |
+| A11 | Cancels cover the wait | An in-app answer cancels the approval at any point in the wait, not only during the 60 s grace: turn/session events (`Stop`, `UserPromptSubmit`, `SessionStart`, `SessionEnd`) and keyed agent-bus calls cancel session-wide, while `PostToolUse`/`PreToolUse` with tool identity only cancels the matching call (#262). |
 
 ### Approvable (A1)
 
@@ -134,9 +135,9 @@ added (CONTRIBUTING).
    an ephemeral "too late".
 5. The next `/approval` round returns the outcome; the CLI prints allow or
    deny for `approved` / `denied`, nothing otherwise.
-6. Any later hook event from the session or agent-bus call from it cancels
-   the approval (A11) and edits the DM. At broker start, approvals still
-   `waiting` are expired.
+6. A matching `PostToolUse`/`PreToolUse` or any later turn/session hook event
+   or agent-bus call from the session cancels the approval (A11) and edits
+   the DM. At broker start, approvals still `waiting` are expired.
 
 ## Build notes
 

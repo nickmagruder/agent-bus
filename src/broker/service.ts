@@ -1,4 +1,4 @@
-import type { HookSurface } from '../shared/hook-protocol.ts';
+import { HOOK_LIMITS, type HookSurface } from '../shared/hook-protocol.ts';
 import { redactSessionKeys } from '../shared/session-key.ts';
 import { postStyle, type Platform } from '../shared/platform.ts';
 import { newSessionId, NO_PROJECT, projectSlug } from '../shared/session-id.ts';
@@ -108,6 +108,16 @@ const READ_ONLY_PAIR_MS = 10_000;
 /** Hook events that are the permission prompt itself, not a sign it was answered. */
 const PROMPT_EVENTS: ReadonlySet<string> = new Set(['PermissionRequest', 'Notification']);
 
+/**
+ * Tool-level hook events: when they carry `toolName`, they only cancel held
+ * prompts (and clear sent plain DMs) for the same tool call (#262), so a
+ * different command finishing first cannot cancel a genuine pending approval.
+ */
+const TOOL_EVENTS: ReadonlySet<string> = new Set(['PostToolUse', 'PreToolUse']);
+
+const ANSWER_IN_APP = 'Answer in the app.';
+const ANSWERED_IN_APP = ':ballot_box_with_check: Answered in the app';
+
 const HOUR_MS = 60 * 60_000;
 /** What a DM shows of a summary; the approval tiers use the same limit. */
 const SNIPPET_CHARS = SHOWN_CHARS;
@@ -210,6 +220,12 @@ export interface HookInput {
   message?: string | undefined;
   toolName?: string | undefined;
   toolSummary?: string | undefined;
+  /** Opaque invocation ID (`tool_use_id`, `call_id`, …) for unambiguous correlation (#262). */
+  toolCallId?: string | undefined;
+  /** The event supplied an invocation ID that was discarded as lossy (#262). */
+  toolIdRejected?: boolean | undefined;
+  /** SHA-256 hex digest of canonical `(toolName, toolInput)` (#262). */
+  toolInputHash?: string | undefined;
   /** A browser `computer` call's `action` argument (screenshot, left_click, …). */
   toolAction?: string | undefined;
   lastMessage?: string | undefined;
@@ -476,6 +492,13 @@ export class BusService {
     this.approvals = approvals;
   }
 
+  private editor: PlainMessageEditor | undefined;
+
+  /** Edits stale sent plain permission DMs once resolved late (#262). */
+  useEditor(editor: PlainMessageEditor): void {
+    this.editor = editor;
+  }
+
   private budget: { headroom(platform: Platform): Headroom } | undefined;
 
   /** Shows each platform's quota left on agent cards (#70). */
@@ -585,7 +608,7 @@ export class BusService {
 
   notify(input: NotifyInput): { route: Route } {
     const session = this.keyedSession(input.platform, input.session, input.key, 'notify');
-    const route = this.deliver(session, input.urgency, toSlackMrkdwn(input.text), {
+    const { route } = this.deliver(session, input.urgency, toSlackMrkdwn(input.text), {
       source: 'mcp',
       text: input.text,
     });
@@ -695,7 +718,7 @@ export class BusService {
 
     // Anything but the prompt itself means the session moved on: a prompt it
     // was waiting on has been answered in the app, so its held DM is dropped.
-    if (!PROMPT_EVENTS.has(input.event)) this.cancelHeldPings(session, input.event);
+    if (!PROMPT_EVENTS.has(input.event)) this.cancelHeldPings(session, input.event, input);
 
     switch (input.event) {
       case 'SessionStart':
@@ -767,7 +790,7 @@ export class BusService {
             'stop',
             'normal',
             stopText(input, this.store.countUndelivered(session.id)),
-          );
+          ).action;
         }
         break;
     }
@@ -977,6 +1000,10 @@ export class BusService {
         kind: 'permission',
         text: permissionText(input, ownTool),
         dueAt: new Date(this.now().getTime() + APPROVAL.graceMs),
+        toolName: normalizeToolName(input.toolName),
+        toolSummary: exactToolSummary(input.toolSummary),
+        toolCallId: heldToolCallId(input),
+        toolInputHash: input.toolInputHash ?? null,
       });
       this.store.appendEvent({
         kind: 'ping.held',
@@ -1002,22 +1029,125 @@ export class BusService {
     return this.now().getTime() - at <= READ_ONLY_PAIR_MS;
   }
 
-  /** Drops a session's held DMs: it has moved on (`reason` says how). */
-  private cancelHeldPings(session: SessionRecord, reason: string): void {
-    const held = this.store.heldPings(session.id);
+  /**
+   * Drops a session's held DMs and clears recently sent plain permission DMs:
+   * the session moved on (`reason` says how). Tool-level events with
+   * `toolName` only match held pings for the same tool call (#262).
+   */
+  private cancelHeldPings(session: SessionRecord, reason: string, input?: HookInput): void {
+    const hasToolIdentity =
+      input?.toolName !== undefined ||
+      input?.toolCallId !== undefined ||
+      input?.toolIdRejected === true ||
+      input?.toolInputHash !== undefined;
+    const toolScope: ToolScope | undefined =
+      TOOL_EVENTS.has(reason) && hasToolIdentity
+        ? {
+            toolName: normalizeToolName(input.toolName),
+            toolSummary: exactToolSummary(input.toolSummary),
+            toolCallId: exactToolCallId(input.toolCallId),
+            idRejected: input.toolIdRejected === true || isLossyToolCallId(input.toolCallId),
+            toolInputHash: input.toolInputHash ?? null,
+          }
+        : undefined;
+    const staleSince = new Date(this.now().getTime() - APPROVAL.staleMs);
+    // Every held, sent, superseded, throttled or flushed-approval DM of the session: a fingerprint (name
+    // plus hash or summary) only identifies one invocation when exactly one of
+    // them has it. A superseded one may still be running with no row left.
+    const candidates = new Map<number, HeldPingRecord>();
+    if (toolScope !== undefined) {
+      for (const ping of this.store.heldPings(session.id)) candidates.set(ping.id, ping);
+      for (const ping of this.store.sentHeldPingsWithPost(session.id, staleSince)) {
+        candidates.set(ping.id, ping);
+      }
+      for (const ping of this.store.supersededPings(session.id, staleSince)) {
+        candidates.set(ping.id, ping);
+      }
+      for (const ping of this.store.inFlightPings(session.id, staleSince)) {
+        candidates.set(ping.id, ping);
+      }
+    }
+    const siblings = [...candidates.values()];
+    // Phase 4 approvals and non-Codex pings require strict invocation identity
+    // (an ID on only one side is ambiguous). Codex plain held_pings allow hash/
+    // exact-summary matching when the held PermissionRequest had no tool_use_id
+    // because codex.exe omits tool_use_id on PermissionRequest but sends it on
+    // PostToolUse, so only a completion may use it: another call's PreToolUse
+    // with identical arguments says nothing about this one (#262).
+    const codexCompletion = session.platform === 'codex' && reason === 'PostToolUse';
+    const fingerprintOk = !(session.platform === 'codex' && reason === 'PreToolUse');
+    const matchesStrict = (ping: HeldPingRecord): boolean =>
+      toolScope === undefined || matchesToolScope(ping, toolScope, false, siblings, fingerprintOk);
+    const matchesPlain = (ping: HeldPingRecord): boolean =>
+      toolScope === undefined ||
+      matchesToolScope(ping, toolScope, codexCompletion, siblings, fingerprintOk);
+    const matchesPingId = toolScope
+      ? (pingId: number) => {
+          const ping = this.store.heldPing(pingId);
+          return ping !== undefined && matchesStrict(ping);
+        }
+      : undefined;
+    const held = this.store.heldPings(session.id).filter((ping) => {
+      const hasWaitingApproval =
+        this.approvals !== undefined && this.store.approvalForPing(ping.id)?.state === 'waiting';
+      return hasWaitingApproval ? matchesStrict(ping) : matchesPlain(ping);
+    });
+    const sentToClear = this.store
+      .sentHeldPingsWithPost(session.id, staleSince)
+      .filter(matchesPlain);
     // An approval outlives its held DM once the DM is sent, and I may still
     // answer in the app after that (A11), so it's cancelled even with no
     // held DM left. Both close together, or neither does. (Every hook event
-    // comes here; with no held DM, cancelForSession opens no transaction
-    // unless the session has a waiting approval.)
-    if (held.length === 0) {
-      this.approvals?.cancelForSession(session.id, reason);
+    // comes here; with no held DM or sent DM to clear, cancelForSession opens
+    // no transaction unless the session has a waiting approval.)
+    if (held.length === 0 && sentToClear.length === 0) {
+      this.approvals?.cancelForSession(session.id, reason, matchesPingId);
       return;
     }
+    let shouldKick = false;
     this.store.transaction(() => {
-      this.approvals?.cancelForSession(session.id, reason);
+      this.approvals?.cancelForSession(session.id, reason, matchesPingId);
       for (const ping of held) this.closeHeldPing(ping, 'cancelled', reason);
+      for (const ping of sentToClear) {
+        if (this.clearSentHeldPing(ping)) shouldKick = true;
+      }
     });
+    if (shouldKick) this.queue.kick();
+  }
+
+  /**
+   * Updates a plain permission DM that already flushed to Slack (or is still
+   * queued) so it no longer asks to "Answer in the app.", and clears
+   * `post_id` so it edits at most once (#262).
+   */
+  private clearSentHeldPing(ping: HeldPingRecord): boolean {
+    if (ping.postId === null) return false;
+    const post = this.store.getPost(ping.postId);
+    if (!post || post.state === 'failed') {
+      this.store.setHeldPingPost(ping.id, null);
+      return false;
+    }
+    const updated = resolvedPermissionText(post.text);
+    if (this.store.updateQueuedPost(post.id, updated, post.blocks)) {
+      this.store.setHeldPingPost(ping.id, null);
+      return false;
+    }
+    if (post.state === 'sent' && post.slackChannelId && post.slackTs) {
+      if (this.editor) {
+        this.editor.update(post.slackChannelId, post.slackTs, updated, post.blocks);
+        this.store.setHeldPingPost(ping.id, null);
+        return false;
+      }
+      this.store.enqueueEdit({
+        channel: post.slackChannelId,
+        ts: post.slackTs,
+        text: updated,
+        blocks: post.blocks,
+      });
+      this.store.setHeldPingPost(ping.id, null);
+      return true;
+    }
+    return false;
   }
 
   /**
@@ -1051,11 +1181,17 @@ export class BusService {
           this.approvals.close(approval.id, 'expired', 'deadline');
           approval = undefined;
         }
-        const result =
-          this.approvals && approval?.state === 'waiting'
-            ? this.approvals.post(approval, ping, session, this.approvalDmAllowed(session))
-            : this.hookPing(session, 'permission', 'urgent', ping.text);
+        let result: HookAction;
+        let postId: number | undefined;
+        if (this.approvals && approval?.state === 'waiting') {
+          result = this.approvals.post(approval, ping, session, this.approvalDmAllowed(session));
+        } else {
+          ({ action: result, postId } = this.hookPing(session, 'permission', 'urgent', ping.text));
+        }
         this.store.closeHeldPing(ping.id, result === 'sent' ? 'sent' : 'throttled');
+        if (result === 'sent' && postId !== undefined) {
+          this.store.setHeldPingPost(ping.id, postId);
+        }
         this.store.appendEvent({
           kind: 'ping.flushed',
           platform: session.platform,
@@ -1087,7 +1223,7 @@ export class BusService {
     kind: HookKind,
     urgency: Urgency,
     mrkdwn: string,
-  ): HookAction {
+  ): { action: HookAction; postId?: number | undefined } {
     const since = new Date(this.now().getTime() - HOOK_THROTTLE_MS[kind]);
     const recent = this.store.countEvents({
       kind: 'notify',
@@ -1095,12 +1231,14 @@ export class BusService {
       since,
       dataField: { name: 'hook', value: kind },
     });
-    if (recent > 0) return 'throttled';
+    if (recent > 0) return { action: 'throttled' };
     try {
-      this.deliver(session, urgency, mrkdwn, { source: 'hook', hook: kind });
-      return 'sent';
+      const { postId } = this.deliver(session, urgency, mrkdwn, { source: 'hook', hook: kind });
+      return { action: 'sent', postId };
     } catch (error) {
-      if (error instanceof BusError && error.code === 'rate_limited') return 'rate_limited';
+      if (error instanceof BusError && error.code === 'rate_limited') {
+        return { action: 'rate_limited' };
+      }
       throw error;
     }
   }
@@ -1113,9 +1251,10 @@ export class BusService {
     urgency: Urgency,
     mrkdwn: string,
     audit: Record<string, unknown>,
-  ): Route {
+  ): { route: Route; postId?: number | undefined } {
     this.checkCaps(session, urgency, 'notify');
     const route: Route = urgency === 'urgent' ? 'dm' : urgency === 'normal' ? 'thread' : 'digest';
+    let postId: number | undefined;
     this.store.transaction(() => {
       this.store.touchSession(session.id);
       this.store.appendEvent({
@@ -1125,12 +1264,12 @@ export class BusService {
         data: { urgency, route, ...audit },
       });
       if (route === 'dm') {
-        this.store.enqueue({
+        postId = this.store.enqueue({
           target: DM_TARGET,
           sessionId: session.id,
           text: urgentText(session, mrkdwn),
           ...style(session),
-        });
+        }).id;
       } else if (route === 'thread') {
         this.postInThread(session, mrkdwn);
       } else {
@@ -1138,7 +1277,7 @@ export class BusService {
       }
     });
     if (route !== 'digest') this.queue.kick();
-    return route;
+    return { route, postId };
   }
 
   /**
@@ -1430,6 +1569,11 @@ function isCodexDesktopHelperStart(
   );
 }
 
+/** Updates a sent plain Slack message (blocks may be null); fire-and-forget like MessageEditor. */
+export interface PlainMessageEditor {
+  update(channel: string, ts: string, text: string, blocks: unknown[] | null): void;
+}
+
 /** What leases add to a hook's context (#31): see `leases.ts`. */
 export interface LeaseHooks {
   atSessionStart(session: SessionRecord, options?: { passive?: boolean }): string | undefined;
@@ -1453,7 +1597,9 @@ export function sessionContext(session: SessionRecord, key: string): string {
 }
 
 export function permissionText(input: HookInput, ownTool = false): string {
-  const tool = input.toolName ? `*${escapeSlackText(input.toolName)}*` : 'a tool';
+  const tool = input.toolName
+    ? `*${escapeSlackText(redactSessionKeys(input.toolName))}*`
+    : 'a tool';
   const raw = input.toolSummary ?? input.message;
   // A session key must never reach Slack, even from an older hook CLI (#107).
   const detail = raw === undefined ? undefined : redactSessionKeys(raw);
@@ -1473,6 +1619,119 @@ export function stopText(input: HookInput, waiting = 0): string {
       ? `\n_${replies} from you not read yet: they reach it at its next \`check_inbox\` or stop._`
       : '';
   return `:hourglass_flowing_sand: Turn finished; waiting for you${snippet}${unread}`;
+}
+
+interface ToolScope {
+  toolName: string | null;
+  toolSummary: string | null;
+  toolCallId: string | null;
+  /** The event supplied an ID that was discarded as lossy: it identifies no call. */
+  idRejected: boolean;
+  toolInputHash: string | null;
+}
+
+const REDACTED_MARKER = 'abk_[hidden]';
+
+function normalizeToolName(name: string | undefined): string | null {
+  return name === undefined ? null : redactSessionKeys(name);
+}
+
+/**
+ * Discards lossy invocation IDs (over-long or session-key-shaped) instead of
+ * clipping or redacting them into a matchable string (#262).
+ */
+function exactToolCallId(id: string | undefined): string | null {
+  if (id === undefined || id.length === 0 || id.length > HOOK_LIMITS.id) return null;
+  if (redactSessionKeys(id) !== id || id.includes(REDACTED_MARKER)) return null;
+  return id === REJECTED_TOOL_ID ? null : id;
+}
+
+function isLossyToolCallId(id: string | undefined): boolean {
+  return id !== undefined && id.length > 0 && exactToolCallId(id) === null;
+}
+
+/**
+ * Stored as a held DM's `tool_call_id` when its event supplied an ID that had
+ * to be discarded. It matches no event, so such a DM waits for its own
+ * outcome instead of falling back to a hash or summary that another call can
+ * share; absent IDs stay `null` and remain distinct (#262).
+ */
+const REJECTED_TOOL_ID = 'agent-bus:rejected-tool-id';
+
+function heldToolCallId(input: HookInput): string | null {
+  const id = exactToolCallId(input.toolCallId);
+  if (id !== null) return id;
+  return input.toolIdRejected === true || isLossyToolCallId(input.toolCallId)
+    ? REJECTED_TOOL_ID
+    : null;
+}
+
+/** Whether two held DMs name the same tool call fingerprint (name plus hash, or name plus summary). */
+function sameFingerprint(a: HeldPingRecord, b: HeldPingRecord): boolean {
+  if (a.toolName === null || a.toolName !== b.toolName) return false;
+  if (a.toolInputHash !== null || b.toolInputHash !== null) {
+    return a.toolInputHash === b.toolInputHash;
+  }
+  return a.toolSummary !== null && a.toolSummary === b.toolSummary;
+}
+
+/**
+ * Keeps an unambiguous tool summary for fallback matching when no `toolCallId`
+ * or `toolInputHash` is present (#262). Clipped, redacted or empty summaries
+ * return `null` so distinct calls never collide on a truncated display tuple.
+ */
+function exactToolSummary(summary: string | undefined): string | null {
+  if (summary === undefined) return null;
+  const trimmed = summary.trim();
+  if (trimmed.length === 0 || trimmed.length > SNIPPET_CHARS || trimmed.endsWith('…')) {
+    return null;
+  }
+  const redacted = redactSessionKeys(trimmed);
+  if (redacted !== trimmed || trimmed.includes(REDACTED_MARKER)) return null;
+  return trimmed;
+}
+
+function matchesToolScope(
+  ping: HeldPingRecord,
+  scope: ToolScope,
+  allowHeldWithoutIdFallback: boolean,
+  siblings: readonly HeldPingRecord[],
+  fingerprintOk: boolean,
+): boolean {
+  // A discarded ID identifies nothing, on either side: stay open (#262).
+  if (scope.idRejected || ping.toolCallId === REJECTED_TOOL_ID) return false;
+  if (ping.toolCallId !== null) {
+    if (scope.toolCallId === null || ping.toolCallId !== scope.toolCallId) return false;
+    if (ping.toolInputHash !== null && scope.toolInputHash !== null) {
+      return ping.toolInputHash === scope.toolInputHash;
+    }
+    return true;
+  }
+  if (scope.toolCallId !== null && !allowHeldWithoutIdFallback) return false;
+  // Only a fingerprint left to decide: it must name exactly one held DM, and
+  // Codex preflights never complete anything.
+  if (!fingerprintOk) return false;
+  if (siblings.some((other) => other.id !== ping.id && sameFingerprint(ping, other))) return false;
+  if (ping.toolInputHash !== null && scope.toolInputHash !== null) {
+    return ping.toolName === scope.toolName && ping.toolInputHash === scope.toolInputHash;
+  }
+  if (
+    ping.toolInputHash === null &&
+    scope.toolInputHash === null &&
+    ping.toolName !== null &&
+    scope.toolName !== null &&
+    ping.toolSummary !== null &&
+    scope.toolSummary !== null
+  ) {
+    return ping.toolName === scope.toolName && ping.toolSummary === scope.toolSummary;
+  }
+  return false;
+}
+
+function resolvedPermissionText(text: string): string {
+  return text.endsWith(ANSWER_IN_APP)
+    ? `${text.slice(0, -ANSWER_IN_APP.length)}${ANSWERED_IN_APP}`
+    : text.replace(ANSWER_IN_APP, ANSWERED_IN_APP);
 }
 
 function truncate(text: string, max = SNIPPET_CHARS): string {

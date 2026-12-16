@@ -299,8 +299,14 @@ export class Approvals {
   }
 
   /** Cancels a session's waiting approvals: it moved on (`reason` says how). */
-  cancelForSession(sessionId: string, reason: string): void {
-    const waiting = this.store.waitingApprovals(sessionId);
+  cancelForSession(
+    sessionId: string,
+    reason: string,
+    matchesPing?: (pingId: number) => boolean,
+  ): void {
+    const waiting = this.store
+      .waitingApprovals(sessionId)
+      .filter((approval) => !matchesPing || matchesPing(approval.heldPingId));
     if (waiting.length === 0) return;
     this.store.transaction(() => {
       for (const approval of waiting) this.close(approval.id, 'cancelled', reason);

@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.29.41 · [MIT license](LICENSE)
+**Version:** 0.29.42 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -639,6 +639,23 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.29.42 (2026-12-15)
+
+- **Tool-scoped held-ping cancellation and stale plain DM cleanup** (schema
+  v16: `held_pings.tool_name`, `tool_summary`, `tool_call_id`,
+  `tool_input_hash`, `post_id`): `PostToolUse` and `PreToolUse` with tool
+  identity now cancel only unambiguously matching held permission prompts and
+  Phase 4 approvals (preserving pending waits on unrelated or ambiguous calls),
+  and late resolution edits recently sent plain permission DMs once to replace
+  `"Answer in the app."` with `":ballot_box_with_check: Answered in the app"`,
+  reconciling outbox rewrites that happen while Slack delivery is in flight.
+  An invocation ID the hook discards as lossy (over-long or key-shaped) is
+  flagged (`toolIdRejected`, no secret) so it never reads as an event with no
+  identity, and a rejected ID matches nothing on either side. A fingerprint
+  (tool name plus hash or summary) closes a DM only when it names exactly one
+  held, sent, superseded, throttled or in-flight-approval (waiting, approved, expired or superseded) DM, and the Codex no-ID fallback applies to `PostToolUse` only
+  ([#262](https://github.com/nickmagruder/agent-bus/issues/262)).
 
 ### 0.29.41 (2026-12-15)
 

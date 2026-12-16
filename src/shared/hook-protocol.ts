@@ -32,6 +32,15 @@ export const hookRequestSchema = z.strictObject({
   message: text(HOOK_LIMITS.text),
   toolName: text(HOOK_LIMITS.name),
   toolSummary: text(HOOK_LIMITS.text),
+  /** Opaque invocation ID (`tool_use_id`, `call_id`, …) for unambiguous tool correlation (#262). */
+  toolCallId: text(HOOK_LIMITS.id),
+  /** The event supplied an invocation ID the hook had to discard (over-long or key-shaped); nonsecret (#262). */
+  toolIdRejected: z.boolean().optional(),
+  /** SHA-256 hex digest of canonical `(toolName, toolInput)` when input is non-empty (#262). */
+  toolInputHash: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
   /** A browser `computer` call's `action` argument, as given (only for those tools). */
   toolAction: z
     .string()

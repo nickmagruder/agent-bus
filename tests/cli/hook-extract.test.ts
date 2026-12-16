@@ -36,6 +36,7 @@ describe('extractHookRequest', () => {
       repoRoot: 'C:/repo',
       toolName: 'PowerShell',
       toolSummary: 'git push',
+      toolInputHash: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
   });
 
@@ -386,6 +387,72 @@ describe('extractHookRequest', () => {
     });
   });
 
+  it('extracts toolCallId and deterministic toolInputHash without forwarding raw tool_input (#262)', () => {
+    const a = extractHookRequest({
+      hook_event_name: 'PermissionRequest',
+      session_id: 's',
+      tool_name: 'Bash',
+      tool_use_id: 'toolu_01ABC',
+      tool_input: { b: 2, a: 'x'.repeat(350) + '1' },
+    });
+    const aReordered = extractHookRequest({
+      hook_event_name: 'PostToolUse',
+      session_id: 's',
+      tool_name: 'Bash',
+      tool_use_id: 'toolu_01ABC',
+      tool_input: { a: 'x'.repeat(350) + '1', b: 2 },
+    });
+    const b = extractHookRequest({
+      hook_event_name: 'PostToolUse',
+      session_id: 's',
+      tool_name: 'Bash',
+      tool_use_id: 'toolu_01DEF',
+      tool_input: { a: 'x'.repeat(350) + '2', b: 2 },
+    });
+    expect(a?.toolCallId).toBe('toolu_01ABC');
+    expect(a?.toolInputHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(a?.toolInputHash).toBe(aReordered?.toolInputHash);
+    expect(a?.toolInputHash).not.toBe(b?.toolInputHash);
+  });
+
+  it('discards over-long or key-shaped toolCallId and bounds deeply nested tool_input (#262)', () => {
+    const overLong = extractHookRequest({
+      hook_event_name: 'PermissionRequest',
+      session_id: 's',
+      tool_name: 'Bash',
+      tool_use_id: 'id-' + 'x'.repeat(210),
+      tool_input: { command: 'git status' },
+    });
+    expect(overLong?.toolCallId).toBeUndefined();
+    expect(overLong?.toolIdRejected).toBe(true);
+
+    const keyShaped = extractHookRequest({
+      hook_event_name: 'PermissionRequest',
+      session_id: 's',
+      tool_name: 'Bash',
+      tool_use_id: `call-abk_${'A'.repeat(43)}`,
+      tool_input: { command: 'git status' },
+    });
+    expect(keyShaped?.toolCallId).toBeUndefined();
+    expect(keyShaped?.toolIdRejected).toBe(true);
+
+    let nested: Record<string, unknown> = { leaf: 'ok' };
+    for (let i = 0; i < 60; i++) nested = { child: nested };
+    const deep = extractHookRequest({
+      hook_event_name: 'PermissionRequest',
+      session_id: 's',
+      tool_name: 'Bash',
+      tool_input: { command: 'echo deep', nested },
+    });
+    expect(deep).toMatchObject({
+      event: 'PermissionRequest',
+      appSessionId: 's',
+      toolName: 'Bash',
+      toolSummary: 'echo deep',
+    });
+    expect(deep?.toolInputHash).toBeUndefined();
+  });
+
   it.each([null, 'text', [], {}, { session_id: 's' }, { hook_event_name: 'Stop' }])(
     'returns undefined for %j',
     (payload) => {
@@ -458,6 +525,7 @@ describe('extractHookRequest with a dialect', () => {
       cwd: 'C:/repo',
       toolName: 'powershell',
       toolSummary: 'git status',
+      toolInputHash: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
   });
 

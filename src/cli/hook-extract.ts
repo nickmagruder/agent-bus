@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { SESSION_KEY_IN_TEXT } from '../shared/session-key.ts';
 import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
@@ -59,6 +60,7 @@ export function extractHookRequest(
 
   const toolName = dialect.toolName(payload);
   const toolInput = dialect.toolInput(payload);
+  const { id: toolCallId, rejected: toolIdRejected } = extractToolCallId(payload);
   const request: HookRequest = {
     event: event.slice(0, 64),
     appSessionId: appSessionId.slice(0, HOOK_LIMITS.id),
@@ -71,6 +73,9 @@ export function extractHookRequest(
     message: clip(str(payload.message), HOOK_LIMITS.text),
     toolName: clip(toolName, HOOK_LIMITS.name),
     toolSummary: clip(summarizeToolInput(toolInput), HOOK_LIMITS.text),
+    toolCallId,
+    toolIdRejected,
+    toolInputHash: hashToolInvocation(toolName, toolInput),
     toolAction: computerAction(toolName, toolInput),
     lastMessage: clip(str(payload.last_assistant_message), HOOK_LIMITS.text),
     stopHookActive: dialect.extractStopActive(payload),
@@ -92,6 +97,67 @@ export function extractHookRequest(
 function isCodexEphemeral(platform: Platform | undefined, payload: Payload): true | undefined {
   if (platform !== 'codex' || !('transcript_path' in payload)) return undefined;
   return payload.transcript_path === null || payload.transcript_path === '' ? true : undefined;
+}
+
+const MAX_HASH_DEPTH = 32;
+
+function extractToolCallId(payload: Payload): { id?: string; rejected?: true } {
+  const toolCall = isRecord(payload.toolCall) ? payload.toolCall : undefined;
+  const raw =
+    str(payload.tool_use_id) ??
+    str(payload.toolUseId) ??
+    str(payload.call_id) ??
+    str(payload.callId) ??
+    str(toolCall?.id);
+  if (!raw) return {};
+  // Never clip or redact an invocation ID into a matchable string: distinct IDs
+  // could collapse to the same value. Flag that one was supplied and dropped so
+  // the broker never reads the event as carrying no identity (#262).
+  if (raw.length > HOOK_LIMITS.id || SESSION_KEY_IN_TEXT.test(raw)) return { rejected: true };
+  return { id: raw };
+}
+
+/**
+ * Deterministic SHA-256 hex digest of `(toolName, toolInput)` so the broker
+ * can correlate `PermissionRequest` and `PostToolUse` without forwarding raw
+ * tool input or relying on clipped display summaries (#262). Bounded and
+ * contained so deeply nested JSON never throws or suppresses the hook.
+ */
+function hashToolInvocation(toolName: string | undefined, input: unknown): string | undefined {
+  if (!toolName || input === undefined || input === null) return undefined;
+  if (isRecord(input) && Object.keys(input).length === 0) return undefined;
+  if (typeof input === 'string' && input.length === 0) return undefined;
+  try {
+    const serialized = canonicalJson({ toolName, input }, 0);
+    if (serialized === undefined) return undefined;
+    return createHash('sha256').update(serialized).digest('hex');
+  } catch {
+    return undefined;
+  }
+}
+
+function canonicalJson(value: unknown, depth: number): string | undefined {
+  if (depth > MAX_HASH_DEPTH) return undefined;
+  if (Array.isArray(value)) {
+    const items: string[] = [];
+    for (const item of value) {
+      const part = canonicalJson(item, depth + 1);
+      if (part === undefined) return undefined;
+      items.push(part);
+    }
+    return `[${items.join(',')}]`;
+  }
+  if (isRecord(value)) {
+    const keys = Object.keys(value).sort();
+    const parts: string[] = [];
+    for (const key of keys) {
+      const part = canonicalJson(value[key], depth + 1);
+      if (part === undefined) return undefined;
+      parts.push(`${JSON.stringify(key)}:${part}`);
+    }
+    return `{${parts.join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
 }
 
 /**
