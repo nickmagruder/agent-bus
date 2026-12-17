@@ -1,6 +1,6 @@
 import { HOOK_LIMITS, type HookSurface } from '../shared/hook-protocol.ts';
 import { redactSessionKeys } from '../shared/session-key.ts';
-import { postStyle, type Platform } from '../shared/platform.ts';
+import { postStyle, type Platform, type WorkerPlatform } from '../shared/platform.ts';
 import { newSessionId, NO_PROJECT, projectSlug } from '../shared/session-id.ts';
 import { hashSessionKey, mintSessionKey, sessionKeyMatches } from '../shared/session-key.ts';
 import { escapeSlackText, toSlackMrkdwn } from '../shared/slack-text.ts';
@@ -148,7 +148,26 @@ export type BusErrorCode =
   // A task's mode, model or effort (#177)
   | 'bad_option'
   // Repo leases (#31)
-  | 'not_leased';
+  | 'not_leased'
+  // A read-only worker's session calling a tool it may not (#177, D-N)
+  | 'worker_refused';
+
+/**
+ * The tools a read-only worker's session may call (#177, D-N). Every other
+ * tool is refused with `worker_refused` and audited; `update_task` and
+ * `send_message` go only to the task the worker holds.
+ */
+export const WORKER_TOOLS: ReadonlySet<string> = new Set([
+  'notify_human',
+  'ask_human',
+  'check_inbox',
+  'list_tasks',
+  'update_task',
+  'send_message',
+]);
+
+/** The tool an audited action name stands for, where the two differ. */
+const ACTION_TOOL: Readonly<Record<string, string>> = { notify: 'notify_human' };
 
 export interface AskInput {
   platform: Platform;
@@ -542,6 +561,48 @@ export class BusService {
       key: session.key,
       ...(warning ? { warning } : {}),
     };
+  }
+
+  /**
+   * A read-only worker's bus session for one task run (#177, D-H): `surface =
+   * 'worker'`, never hook-verified, with its own key. The spawn caps bound
+   * these, so they aren't counted against `LIMITS.registerPerPlatform` (that
+   * counts only `source: 'mcp'`). Nothing is posted: the worker's thread
+   * starts with its first notification.
+   */
+  registerWorker(input: { platform: WorkerPlatform; project: string; taskId: string }): {
+    session: SessionRecord;
+    key: string;
+  } {
+    const made = this.store.transaction(() => {
+      const record = this.createSession({
+        platform: input.platform,
+        project: input.project,
+        branch: undefined,
+        purpose: `worker for ${input.taskId}`,
+        source: 'worker',
+        surface: 'worker',
+      });
+      return { id: record.id, key: this.issueKey(record, 'worker') };
+    });
+    return { session: this.reload(made.id), key: made.key };
+  }
+
+  /**
+   * Ends a session's key at once (#177): its next keyed call is refused as
+   * `bad_key`. Used when a worker's run ends; audited, never with the key.
+   */
+  revokeKey(sessionId: string): void {
+    const session = this.reload(sessionId);
+    this.store.transaction(() => {
+      this.store.clearSessionKey(session.id);
+      this.store.appendEvent({
+        kind: 'session.key_revoked',
+        platform: session.platform,
+        sessionId: session.id,
+        data: {},
+      });
+    });
   }
 
   /**
@@ -1332,7 +1393,7 @@ export class BusService {
     branch: string | undefined;
     purpose: string | undefined;
     appSessionId?: string;
-    source: 'mcp' | 'hook';
+    source: 'mcp' | 'hook' | 'worker';
     cwd?: string | undefined;
     surface?: SessionSurface;
     hookVerified?: boolean;
@@ -1437,17 +1498,24 @@ export class BusService {
     id: string,
     key: string | undefined,
     action: string,
+    beforeUse?: (session: SessionRecord) => void,
   ): SessionRecord {
-    const session = this.keyedSession(platform, id, key, action);
+    const session = this.keyedSession(platform, id, key, action, beforeUse);
     this.store.touchSession(session.id);
     return session;
   }
 
+  /**
+   * `beforeUse` runs once the key has matched and the worker policy passed,
+   * before anything records the session as active: a refusal it throws
+   * leaves `last_seen_at` and `session.used` as they were (#177 review).
+   */
   private keyedSession(
     platform: Platform,
     id: string,
     key: string | undefined,
     action: string,
+    beforeUse?: (session: SessionRecord) => void,
   ): SessionRecord {
     const session = this.store.getSession(id);
     if (!session) {
@@ -1478,14 +1546,31 @@ export class BusService {
           'gave you (each new one replaces the last); if you have none, call register without a session.',
       );
     }
+    // The worker policy comes after the key, so only the worker itself can
+    // learn what it may not do, and before anything marks the session used.
+    if (session.surface === 'worker' && !WORKER_TOOLS.has(ACTION_TOOL[action] ?? action)) {
+      this.refuseWorker(session, action);
+    }
+    beforeUse?.(session);
     // ownedSession repeats the lookup on purpose: it is the one place that marks
     // the session used and drops held pings, and that must happen only once
     // the key has matched.
     return this.ownedSession(platform, id, action);
   }
 
+  /** Refuses a read-only worker's call and audits it (#177, D-N). */
+  refuseWorker(session: SessionRecord, action: string, why?: string): never {
+    this.deny(session.platform, session.id, 'worker_refused', action);
+    throw new BusError(
+      'worker_refused',
+      why ??
+        `A read-only worker can't call ${ACTION_TOOL[action] ?? action}. It may call only ` +
+          `${[...WORKER_TOOLS].join(', ')}.`,
+    );
+  }
+
   /** Gives a session a new key, replacing any earlier one; returns the key (#65). */
-  private issueKey(session: SessionRecord, source: 'register' | 'hook'): string {
+  private issueKey(session: SessionRecord, source: 'register' | 'hook' | 'worker'): string {
     const key = mintSessionKey();
     this.store.transaction(() => {
       this.store.setSessionKeyHash(session.id, hashSessionKey(key));

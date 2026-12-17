@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.29.45 · [MIT license](LICENSE)
+**Version:** 0.29.46 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -658,6 +658,17 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.29.46 (2026-12-17)
+
+- **Read-only worker identity and tool policy** (Phase 5 Wave 2, Task 3b):
+  `BusService.registerWorker` makes a `surface = 'worker'` session with its
+  own key for one task run (not counted against the register cap), and
+  `revokeKey` ends that key at once. A worker session may call only
+  `notify_human`, `ask_human`, `check_inbox`, `list_tasks`, `update_task`
+  and `send_message`, the last two only on the task it holds; every other
+  tool is refused with `worker_refused` and audited. Nothing spawns workers
+  yet ([#177](https://github.com/nickmagruder/agent-bus/issues/177)).
 
 ### 0.29.45 (2026-12-17)
 
