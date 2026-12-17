@@ -1,11 +1,22 @@
+import { REPO_PATTERN } from '../shared/config.ts';
 import type { Platform } from '../shared/platform.ts';
 import { NO_PROJECT, projectSlug } from '../shared/session-id.ts';
+import type { GitHubApi, PullRequestHead } from './github.ts';
+import {
+  buildReviewBrief,
+  buildReviewTitle,
+  evaluateReviewAutoApproval,
+  HEAD_SHA_PATTERN,
+  type ReviewRef,
+} from './review-tasks.ts';
 import { BusError, type BusErrorCode, type BusService } from './service.ts';
 import type { SessionRecord, Store } from './store.ts';
 import type { TaskEvents } from './task-slack.ts';
 import {
   TASK_MODES,
   TaskStore,
+  type ReviewMetadata,
+  type TaskKind,
   type TaskMessageRecord,
   type TaskMode,
   type TaskRecord,
@@ -104,7 +115,28 @@ export interface CreateTaskInput {
 export type TaskDraft = Pick<
   CreateTaskInput,
   'title' | 'brief' | 'to' | 'forTask' | 'mode' | 'model' | 'effort'
->;
+> & { kind?: TaskKind | undefined };
+
+export interface CreateReviewTaskInput {
+  platform: Platform;
+  session: string;
+  key: string | undefined;
+  review: ReviewRef;
+  /** Caller-supplied title; presence forces pending Nick approval. */
+  title?: string | undefined;
+  /** Caller-supplied brief; presence forces pending Nick approval. */
+  brief?: string | undefined;
+  to: TaskTarget;
+  forTask?: string | undefined;
+  mode?: TaskMode | undefined;
+  model?: string | undefined;
+  effort?: string | undefined;
+}
+
+export interface ReviewTaskOptions {
+  github?: Pick<GitHubApi, 'getPullRequest'> | undefined;
+  reviewRepos?: readonly string[] | undefined;
+}
 
 type ResolvedTarget =
   | { session: string; platform: Platform; project: string }
@@ -174,6 +206,8 @@ export class TaskService {
   private readonly wake: ((sessionId: string) => void) | undefined;
   /** Slack's side of each change (#61), run in the same transaction; none in some tests. */
   private readonly events: TaskEvents | undefined;
+  private readonly github: Pick<GitHubApi, 'getPullRequest'> | undefined;
+  private readonly reviewRepos: readonly string[];
 
   constructor(
     store: Store,
@@ -181,6 +215,7 @@ export class TaskService {
     now: () => Date = service.clock,
     events?: TaskEvents,
     wake?: (sessionId: string) => void,
+    review?: ReviewTaskOptions,
   ) {
     this.wake = wake;
     this.store = store;
@@ -188,6 +223,8 @@ export class TaskService {
     this.tasks = new TaskStore(store, now);
     this.now = now;
     this.events = events;
+    this.github = review?.github;
+    this.reviewRepos = review?.reviewRepos ?? [];
   }
 
   /**
@@ -216,6 +253,108 @@ export class TaskService {
   }
 
   /**
+   * Opens a typed PR review task (#200). Fetches the live PR outside SQLite,
+   * then re-runs target, parent and cap checks inside one transaction. When
+   * every auto-approval rule passes, the task opens approved without DMing
+   * Nick; any failed rule falls back to pending Nick approval.
+   */
+  async createReviewTask(input: CreateReviewTaskInput): Promise<TaskRecord> {
+    const caller = this.service.requireKeyedSession(
+      input.platform,
+      input.session,
+      input.key,
+      'create_task',
+    );
+    const refuse = this.refuser(caller, 'create_task');
+    const repo = input.review.repo.toLowerCase();
+    if (
+      !REPO_PATTERN.test(input.review.repo) ||
+      !Number.isSafeInteger(input.review.prNumber) ||
+      input.review.prNumber < 1 ||
+      !HEAD_SHA_PATTERN.test(input.review.headSha)
+    ) {
+      refuse(
+        'bad_option',
+        'review requires repo (owner/name), positive integer pr_number, and 40-char lowercase hex head_sha.',
+      );
+    }
+    const reviewRef: ReviewRef = {
+      repo,
+      prNumber: input.review.prNumber,
+      headSha: input.review.headSha,
+    };
+    const hasFreeTextTitle = input.title !== undefined;
+    const hasFreeTextBrief = input.brief !== undefined;
+    const title = input.title ?? buildReviewTitle(reviewRef);
+    const brief = input.brief ?? buildReviewBrief(reviewRef);
+    const preTarget = this.resolveTarget(caller, input.to, refuse);
+    const shouldFetch =
+      !hasFreeTextTitle &&
+      !hasFreeTextBrief &&
+      (input.mode ?? 'read_only') === 'read_only' &&
+      preTarget.project === projectSlug(repo.split('/')[1] ?? '') &&
+      this.reviewRepos.some((entry) => entry.toLowerCase() === repo);
+    let pr: PullRequestHead | null = null;
+    let githubError = false;
+    if (shouldFetch) {
+      if (!this.github) githubError = true;
+      else {
+        try {
+          pr = await this.github.getPullRequest(repo, reviewRef.prNumber);
+        } catch {
+          githubError = true;
+        }
+      }
+    }
+
+    let wakeTarget: string | undefined;
+    const task = this.store.transaction(() => {
+      const target = this.resolveTarget(caller, input.to, refuse);
+      const decision = evaluateReviewAutoApproval({
+        callerPlatform: caller.platform,
+        targetPlatform: target.platform,
+        targetProject: target.project,
+        mode: input.mode ?? 'read_only',
+        review: reviewRef,
+        hasFreeTextTitle,
+        hasFreeTextBrief,
+        allowlist: this.reviewRepos,
+        pr,
+        githubError,
+      });
+      const draft = this.prepare(
+        caller,
+        { ...input, title, brief },
+        refuse,
+        [],
+        !decision.approved,
+      );
+      const review: ReviewMetadata = {
+        ...reviewRef,
+        authorPlatform: caller.platform,
+        ...(decision.approved ? { rule: decision.rule } : {}),
+        attempts: [],
+      };
+      const created = this.insert(caller, draft, {
+        kind: 'review',
+        review,
+        autoApproved: decision.approved,
+      });
+      if (decision.approved) {
+        if (created.targetSession !== null) {
+          this.tasks.addNotice(created.targetSession, created.id, 'approved');
+          wakeTarget = created.targetSession;
+        }
+      } else {
+        this.events?.created(created);
+      }
+      return created;
+    });
+    if (wakeTarget) this.wake?.(wakeTarget);
+    return task;
+  }
+
+  /**
    * Opens several tasks at once (#188), so Nick gets one approval DM for the
    * set (display only: each task has its own approval record, expiry and
    * audit). Every task passes the checks `create_task` runs, counting the
@@ -237,7 +376,12 @@ export class TaskService {
       refuse('too_many_tasks', `Send 1 to ${TASK_LIMITS.batchMax} tasks in one create_tasks call.`);
     }
     const drafts: PreparedTask[] = [];
-    for (const task of input.tasks) drafts.push(this.prepare(caller, task, refuse, drafts));
+    for (const task of input.tasks) {
+      if (task.kind === 'review') {
+        refuse('bad_option', 'Typed review tasks must use create_task, not create_tasks.');
+      }
+      drafts.push(this.prepare(caller, task, refuse, drafts));
+    }
     return this.store.transaction(() => {
       const created = drafts.map((draft) => this.insert(caller, draft));
       this.events?.createdMany(created);
@@ -255,6 +399,7 @@ export class TaskService {
     input: TaskDraft,
     refuse: (code: BusErrorCode, message: string) => never,
     earlier: readonly PreparedTask[],
+    checkAwaitingApproval = true,
   ): PreparedTask {
     if (input.title.length > TASK_LIMITS.titleMax || input.brief.length > TASK_LIMITS.textMax) {
       refuse(
@@ -323,8 +468,9 @@ export class TaskService {
       refuse('too_many_tasks', 'Too many open tasks for that target; wait for some to finish.');
     }
     if (
+      checkAwaitingApproval &&
       this.tasks.countAwaitingApproval(caller.platform) + earlier.length >=
-      TASK_LIMITS.awaitingApprovalPerPlatform
+        TASK_LIMITS.awaitingApprovalPerPlatform
     ) {
       refuse(
         'too_many_tasks',
@@ -343,9 +489,13 @@ export class TaskService {
     };
   }
 
-  private insert(caller: SessionRecord, draft: PreparedTask): TaskRecord {
+  private insert(
+    caller: SessionRecord,
+    draft: PreparedTask,
+    extra?: { kind: 'review'; review: ReviewMetadata; autoApproved: boolean },
+  ): TaskRecord {
     const { target } = draft;
-    return this.tasks.insertTask({
+    const row = {
       createdBy: caller.id,
       title: draft.title,
       brief: draft.brief,
@@ -357,7 +507,11 @@ export class TaskService {
       mode: draft.mode,
       ...(draft.model !== undefined && { model: draft.model }),
       ...(draft.effort !== undefined && { effort: draft.effort }),
-    });
+      ...(extra ? { kind: extra.kind, review: extra.review } : {}),
+    };
+    return extra?.autoApproved
+      ? this.tasks.insertAutoApprovedTask(row)
+      : this.tasks.insertTask(row);
   }
 
   /**

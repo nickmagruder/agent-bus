@@ -111,6 +111,8 @@ export interface BrokerDeps {
   copilotBilling?: BudgetReader;
   /** Reads Antigravity's quota left (#180). Unset: not read (the entry point passes the real one). */
   agyLimits?: BudgetReader;
+  /** Read-only GitHub client override (tests); shared by typed reviews and the daily digest. */
+  github?: GitHubApi;
   /** Daily digest settings (tests); `null` turns the scheduler off. */
   digest?: {
     timeZone?: string;
@@ -237,8 +239,20 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
       refresh: refreshBudget,
     },
   });
-  const tasks = new TaskService(store, service, undefined, taskSlack, (sessionId) =>
-    notifier.notify(sessionId),
+  const hasDigestRepos = (config.github?.repos.length ?? 0) > 0;
+  const hasReviewRepos = (config.reviewRepos?.length ?? 0) > 0;
+  const github =
+    deps.github ??
+    (hasDigestRepos || hasReviewRepos
+      ? createGitHubApi({ token: config.github?.token, fetch: deps.digest?.fetch })
+      : undefined);
+  const tasks = new TaskService(
+    store,
+    service,
+    undefined,
+    taskSlack,
+    (sessionId) => notifier.notify(sessionId),
+    { github, reviewRepos: config.reviewRepos },
   );
   const taskInbox = new TaskInbox(store, service.clock);
   const leases = new Leases({
@@ -352,11 +366,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
           log,
           repos: config.github?.repos ?? [],
           leases: () => leases.held(),
-          github:
-            deps.digest?.github ??
-            (config.github?.repos.length
-              ? createGitHubApi({ token: config.github.token, fetch: deps.digest?.fetch })
-              : undefined),
+          github: deps.digest?.github ?? (hasDigestRepos ? github : undefined),
           ...deps.digest,
         });
   digest?.start(deps.digest?.tickMs);

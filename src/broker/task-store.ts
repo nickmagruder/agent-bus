@@ -224,6 +224,15 @@ export class TaskStore {
 
   /** Records a new task (submitted, awaiting my approval) and audits it. */
   insertTask(task: NewTask): TaskRecord {
+    return this.insertRow(task, false);
+  }
+
+  /** Records a new auto-approved task (submitted, approved by broker) and audits it. */
+  insertAutoApprovedTask(task: NewTask): TaskRecord {
+    return this.insertRow(task, true);
+  }
+
+  private insertRow(task: NewTask, autoApproved: boolean): TaskRecord {
     const kind = task.kind ?? 'general';
     const review = task.review ?? null;
     if ((kind === 'review') !== (review !== null)) {
@@ -238,9 +247,9 @@ export class TaskStore {
         .prepare(
           `INSERT INTO tasks
              (id, context_id, parent_id, hops, created_by, title, brief, target_session,
-              target_platform, target_project, approval_expires_at, created_at, updated_at,
-              mode, model, effort, kind, review_json)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              target_platform, target_project, approval, auto_approved, approved_at, open_since,
+              approval_expires_at, created_at, updated_at, mode, model, effort, kind, review_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -253,6 +262,10 @@ export class TaskStore {
           task.targetSession,
           task.targetPlatform,
           task.targetProject,
+          autoApproved ? 'approved' : 'pending',
+          autoApproved ? 1 : 0,
+          autoApproved ? at : null,
+          autoApproved ? at : null,
           task.approvalExpiresAt.toISOString(),
           at,
           at,
@@ -272,6 +285,13 @@ export class TaskStore {
           hops: parent ? parent.hops + 1 : 0,
         },
       });
+      if (autoApproved) {
+        this.store.appendEvent({
+          kind: 'task.approval',
+          sessionId: null,
+          data: { task: id, from: 'pending', to: 'approved', by: ACTOR.broker },
+        });
+      }
       return found(this.getTask(id), id);
     });
   }
