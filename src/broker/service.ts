@@ -1498,17 +1498,24 @@ export class BusService {
     id: string,
     key: string | undefined,
     action: string,
+    beforeUse?: (session: SessionRecord) => void,
   ): SessionRecord {
-    const session = this.keyedSession(platform, id, key, action);
+    const session = this.keyedSession(platform, id, key, action, beforeUse);
     this.store.touchSession(session.id);
     return session;
   }
 
+  /**
+   * `beforeUse` runs once the key has matched and the worker policy passed,
+   * before anything records the session as active: a refusal it throws
+   * leaves `last_seen_at` and `session.used` as they were (#177 review).
+   */
   private keyedSession(
     platform: Platform,
     id: string,
     key: string | undefined,
     action: string,
+    beforeUse?: (session: SessionRecord) => void,
   ): SessionRecord {
     const session = this.store.getSession(id);
     if (!session) {
@@ -1544,6 +1551,7 @@ export class BusService {
     if (session.surface === 'worker' && !WORKER_TOOLS.has(ACTION_TOOL[action] ?? action)) {
       this.refuseWorker(session, action);
     }
+    beforeUse?.(session);
     // ownedSession repeats the lookup on purpose: it is the one place that marks
     // the session used and drops held pings, and that must happen only once
     // the key has matched.

@@ -234,6 +234,74 @@ describe('worker tool policy', () => {
     expect(denials()).toEqual([expect.objectContaining({ reason: 'bad_key' })]);
   });
 
+  it("a refused cross-task call leaves the worker's activity as it was", () => {
+    const codex = agent('codex');
+    const mine = poolTask(codex, 'Mine');
+    const other = poolTask(codex, 'Other');
+    const w = worker(mine.id);
+    holdFor(mine, w);
+    const seen = store.getSession(w.id)?.lastSeenAt;
+    now = new Date(now.getTime() + 60_000);
+    const used = (): number =>
+      store.countEvents({ kind: 'session.used', sessionId: w.id, since: new Date(0) });
+    const usedBefore = used();
+    for (const call of [
+      () =>
+        tasks.updateTask({
+          platform: 'claude',
+          session: w.id,
+          key: w.key,
+          task: other.id,
+          note: 'x',
+        }),
+      () =>
+        tasks.sendMessage({
+          platform: 'claude',
+          session: w.id,
+          key: w.key,
+          task: other.id,
+          body: 'x',
+        }),
+    ]) {
+      expectBusError(call, 'worker_refused');
+    }
+    expect(store.getSession(w.id)?.lastSeenAt).toBe(seen);
+    expect(used()).toBe(usedBefore);
+  });
+
+  it("a worker's notify_human reaches its session thread", () => {
+    const w = worker();
+    const { route } = service.notify({
+      platform: 'claude',
+      session: w.id,
+      key: w.key,
+      urgency: 'normal',
+      text: 'Reading src/broker',
+    });
+    expect(route).toBe('thread');
+    expect(denials()).toEqual([]);
+    const posted = store.db
+      .prepare('SELECT COUNT(*) AS n FROM outbox WHERE session_id = ? AND text LIKE ?')
+      .get(w.id, '%Reading src/broker%') as { n: number };
+    expect(posted.n).toBe(1);
+  });
+
+  it('a worker may ask but not wait on its question', () => {
+    const w = worker();
+    const asked = service.ask({
+      platform: 'claude',
+      session: w.id,
+      key: w.key,
+      question: 'Which file?',
+      defaultAnswer: 'Start with service.ts',
+    });
+    expectBusError(
+      () => service.requireQuestion('claude', w.id, asked.id, w.key),
+      'worker_refused',
+    );
+    expect(denials()).toEqual([{ reason: 'worker_refused', action: 'wait_for_reply' }]);
+  });
+
   it('revokeKey makes the next call fail as an unknown key', () => {
     const w = worker();
     tasks.listTasks({ platform: 'claude', session: w.id, key: w.key });

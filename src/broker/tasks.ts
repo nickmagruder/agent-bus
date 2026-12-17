@@ -576,29 +576,36 @@ export class TaskService {
     action: string,
     also: (task: TaskRecord, caller: SessionRecord) => boolean = () => false,
   ): { caller: SessionRecord; task: TaskRecord } {
+    const task = this.tasks.getTask(input.task);
     const caller = this.service.requireKeyedSession(
       input.platform,
       input.session,
       input.key,
       action,
+      // A read-only worker updates and messages only on the task it holds
+      // (#177, D-N). Checked before the call counts as the worker's activity,
+      // so a refused call doesn't look like progress to the stuck-task flags.
+      // A task it can't see falls through to unknown_task below (T7).
+      (who) => {
+        if (
+          who.surface === 'worker' &&
+          (action === 'update_task' || action === 'send_message') &&
+          task &&
+          (canSee(task, who) || also(task, who)) &&
+          task.holder !== who.id
+        ) {
+          this.service.refuseWorker(
+            who,
+            action,
+            `A read-only worker can ${action === 'update_task' ? 'update' : 'message on'} ` +
+              `only the task it holds, not ${task.id}.`,
+          );
+        }
+      },
     );
-    const task = this.tasks.getTask(input.task);
     if (!task || !(canSee(task, caller) || also(task, caller))) {
       this.deny(caller, 'unknown_task', action);
       throw new BusError('unknown_task', `Unknown task "${input.task.slice(0, 20)}".`);
-    }
-    // A read-only worker updates and messages only on the task it holds (#177, D-N).
-    if (
-      caller.surface === 'worker' &&
-      (action === 'update_task' || action === 'send_message') &&
-      task.holder !== caller.id
-    ) {
-      this.service.refuseWorker(
-        caller,
-        action,
-        `A read-only worker can ${action === 'update_task' ? 'update' : 'message on'} ` +
-          `only the task it holds, not ${task.id}.`,
-      );
     }
     return { caller, task };
   }
