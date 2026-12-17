@@ -14,6 +14,34 @@ import type { Store } from './store.ts';
 
 export type TaskApproval = 'pending' | 'approved' | 'canceled' | 'expired';
 
+export const TASK_KINDS = ['general', 'review'] as const;
+export type TaskKind = (typeof TASK_KINDS)[number];
+
+export interface ReviewAttempt {
+  platform: Platform;
+  route: 'session' | 'worker';
+  startedAt: string;
+  endedAt?: string;
+  outcome?:
+    | 'claimed'
+    | 'completed'
+    | 'skipped_queue'
+    | 'skipped_quota'
+    | 'skipped_unavailable'
+    | 'claim_timeout'
+    | 'review_timeout'
+    | 'worker_failed';
+}
+
+export interface ReviewMetadata {
+  repo: string;
+  prNumber: number;
+  headSha: string;
+  authorPlatform: Platform;
+  rule?: string;
+  attempts: ReviewAttempt[];
+}
+
 /**
  * What the creator says a task needs (#177, v15). Advisory: a spawned
  * worker always runs read-only in Wave 2, whatever this says (P5-7).
@@ -52,6 +80,9 @@ export interface TaskRecord {
   statusMessage: string | null;
   result: TaskResult | null;
   approval: TaskApproval;
+  kind: TaskKind;
+  review: ReviewMetadata | null;
+  autoApproved: boolean;
   approvalExpiresAt: string;
   approvedAt: string | null;
   approvalPostId: number | null;
@@ -99,6 +130,8 @@ export interface NewTask {
   /** The task the creator holds, set by the broker (Q4), never by the agent. */
   parentId?: string | null;
   approvalExpiresAt: Date;
+  kind?: TaskKind;
+  review?: ReviewMetadata;
   /** Checked by create_task (#177); `read_only` when left out. */
   mode?: TaskMode;
   model?: string;
@@ -191,6 +224,11 @@ export class TaskStore {
 
   /** Records a new task (submitted, awaiting my approval) and audits it. */
   insertTask(task: NewTask): TaskRecord {
+    const kind = task.kind ?? 'general';
+    const review = task.review ?? null;
+    if ((kind === 'review') !== (review !== null)) {
+      throw new Error('A task requires review metadata exactly when its kind is review');
+    }
     return this.store.transaction(() => {
       const parent = task.parentId ? this.getTask(task.parentId) : undefined;
       if (task.parentId && !parent) throw new Error(`Unknown parent task ${task.parentId}`);
@@ -201,8 +239,8 @@ export class TaskStore {
           `INSERT INTO tasks
              (id, context_id, parent_id, hops, created_by, title, brief, target_session,
               target_platform, target_project, approval_expires_at, created_at, updated_at,
-              mode, model, effort)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              mode, model, effort, kind, review_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -221,6 +259,8 @@ export class TaskStore {
           task.mode ?? 'read_only',
           task.model ?? null,
           task.effort ?? null,
+          kind,
+          review === null ? null : JSON.stringify(review),
         );
       this.store.appendEvent({
         kind: 'task.created',
@@ -799,6 +839,7 @@ function text(value: unknown): string | null {
 
 function toTask(row: Row): TaskRecord {
   const result = text(row.result);
+  const review = text(row.review_json);
   const model = text(row.model);
   const effort = text(row.effort);
   return {
@@ -817,6 +858,9 @@ function toTask(row: Row): TaskRecord {
     statusMessage: text(row.status_message),
     result: result ? (JSON.parse(result) as TaskResult) : null,
     approval: row.approval as TaskApproval,
+    kind: row.kind as TaskKind,
+    review: review === null ? null : (JSON.parse(review) as ReviewMetadata),
+    autoApproved: row.auto_approved === 1,
     approvalExpiresAt: String(row.approval_expires_at),
     approvedAt: text(row.approved_at),
     approvalPostId: row.approval_post_id === null ? null : Number(row.approval_post_id),

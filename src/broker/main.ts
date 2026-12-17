@@ -117,7 +117,7 @@ export interface BrokerDeps {
     hour?: number;
     tickMs?: number;
     now?: () => Date;
-    github?: GitHubApi;
+    github?: Pick<GitHubApi, 'mergedPullRequests'>;
     /** The `fetch` the real GitHub client uses (tests). */
     fetch?: typeof fetch;
   } | null;

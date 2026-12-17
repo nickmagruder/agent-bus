@@ -669,6 +669,10 @@ are made.
   and `send_message`, the last two only on the task it holds; every other
   tool is refused with `worker_refused` and audited. Nothing spawns workers
   yet ([#177](https://github.com/nickmagruder/agent-bus/issues/177)).
+- Add typed review task storage, a dedicated GitHub repository allowlist, and
+  read-only pull request and review lookups as groundwork for
+  [#200](https://github.com/nickmagruder/agent-bus/issues/200).
+
 
 ### 0.29.44 (2026-12-16)
 

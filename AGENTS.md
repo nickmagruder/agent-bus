@@ -105,7 +105,7 @@ into tracked files.
 - `src/broker/inbox.ts`: my Slack replies → session inboxes, or both sides of a task when in its thread (sender gating, routing, reactions, DM hint)
 - `src/broker/slack/inbound.ts`: Bolt `message` listener feeding the inbox; question, task (Approve/Cancel) and approval (Approve/Deny) button handlers
 - `src/broker/digest.ts`: daily digest in `#agents` (questions, tasks, merged PRs, `fyi` items, sessions seen; catch-up at start)
-- `src/broker/github.ts`: read-only GitHub client for the digest's merged PRs
+- `src/broker/github.ts`: read-only GitHub client for digest PRs, PR heads and submitted reviews (#200)
 - `src/broker/questions.ts`: `ask_human` questions after they're asked (answers, reminder, expiry, outcomes, waiting)
 - `src/broker/http.ts`: `127.0.0.1` HTTP server (`/mcp`, `/hook`, `/approval`, `/health`) behind the guard
 - `src/cli/hook.ts`: hook command for Claude Code, Codex, Antigravity and Copilot (always exits 0; `--surface desktop|cli`; silent when `AGENT_BUS_WORKER_HOOK_SKIP=1`); a held `PermissionRequest` (Claude Code / Codex) waits on `/approval` for my Slack answer
@@ -128,7 +128,7 @@ into tracked files.
 - `src/shared/repo-root.ts`: `isTooWideRoot` (a filesystem root, the home folder or above it; used by the approval tiers and the worker repo allowlist), `isAbsoluteRepoPath` and `WINDOWS_DRIVE`
 - `src/shared/guard.ts`: Host/Origin/per-platform bearer checks
 - `src/shared/session-key.ts`: per-session secret keys (mint, hash, constant-time match; #65)
-- `src/broker/task-store.ts`: Phase 3 tasks and task messages (compare-and-swap moves, audited; #57)
+- `src/broker/task-store.ts`: audited task moves and messages (#57) and typed review metadata (v17, #200)
 - `src/broker/budget.ts`: each platform's quota left (#70, #265): readings in `platform_budget`, per-window queries, tightest window, stale/reset checks, observation-timed summary line
 - `src/broker/workers/factory.ts`: shared worker eligibility and the sole production adapter constructor (#239), which refuses unverified platforms
 - `src/broker/workers/jsonrpc.ts`: JSON-RPC 2.0 over a worker's stdio (#175): `RPC_LIMITS` caps, `RpcFatalError` and `RpcLineReader`, which splits raw bytes on `\n` and fails closed on a malformed, over-long or over-budget line, and `RpcConnection`, which matches responses to requests (schema-checked results, timeouts, `RpcError` with a capped message and no `data`), answers the worker's requests and ends the run on any protocol break or a closed pipe

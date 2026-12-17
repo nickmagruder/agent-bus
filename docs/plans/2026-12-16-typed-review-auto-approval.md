@@ -10,7 +10,7 @@
 
 **Goal:** Auto-approve and auto-run cross-platform PR review tasks that match a strict, broker-verified read-only shape, with capacity-ranked reviewer fallback, `fyi` digest visibility, and headless read-only worker dispatch (including cross-platform Claude fallback without a `start_session` card).
 
-**Architecture:** Add migration v16 (`tasks.kind`, `tasks.review_json`, `tasks.auto_approved`), a dedicated `AGENT_BUS_REVIEW_REPOS` allowlist, and live GitHub PR + review lookups in `src/broker/github.ts`. A pure evaluator (`src/broker/review-tasks.ts`) builds the fixed read-only title and brief and enforces every auto-approval rule fail-closed; a router (`src/broker/review-router.ts`) ranks cross-platform fallback candidates by unrounded quota headroom across live sessions and (once `#177` lands) `WorkerSupervisor` read-only workers, recording every decision in the audit log and daily `#agents` `fyi` digest.
+**Architecture:** Add migration v17 (`tasks.kind`, `tasks.review_json`, `tasks.auto_approved`), a dedicated `AGENT_BUS_REVIEW_REPOS` allowlist, and live GitHub PR + review lookups in `src/broker/github.ts`. A pure evaluator (`src/broker/review-tasks.ts`) builds the fixed read-only title and brief and enforces every auto-approval rule fail-closed; a router (`src/broker/review-router.ts`) ranks cross-platform fallback candidates by unrounded quota headroom across live sessions and (once `#177` lands) `WorkerSupervisor` read-only workers, recording every decision in the audit log and daily `#agents` `fyi` digest.
 
 **Tech Stack:** Node 24 (type stripping), TypeScript, `zod`, `node:sqlite`, Vitest, GitHub REST over `fetch`, `#175` `AcpWorkerAdapter`, `#177` `WorkerSupervisor`.
 
@@ -73,12 +73,12 @@ One task per PR, branched from `origin/main` after its prerequisite merges. Each
 
 ---
 
-### Task 1: Migration v16, `AGENT_BUS_REVIEW_REPOS`, and GitHub PR Lookup
+### Task 1: Migration v17, `AGENT_BUS_REVIEW_REPOS`, and GitHub PR Lookup
 
 **Files:**
 
 - Modify: `src/shared/config.ts` (parameterize `repoList(envName)` so errors name the right var; add `AGENT_BUS_REVIEW_REPOS` → `config.reviewRepos: string[]`)
-- Modify: `src/broker/store.ts` (append migration v16)
+- Modify: `src/broker/store.ts` (append migration v17)
 - Modify: `src/broker/task-store.ts` (extend `TaskRecord`, `NewTask`, add `TASK_KINDS`, `ReviewMetadata`, `ReviewAttempt`, enforce `kind`/`review` pairing)
 - Modify: `src/broker/github.ts` (add `PullRequestHead`, `PullRequestReviewSummary`, `getPullRequest`, paginated `listPullRequestReviews` filtering out `state === 'PENDING'`)
 - Test: `tests/shared/config.test.ts`, `tests/broker/task-store.test.ts`, `tests/broker/github.test.ts`
@@ -92,13 +92,13 @@ One task per PR, branched from `origin/main` after its prerequisite merges. Each
   - `interface ReviewMetadata { repo: string; prNumber: number; headSha: string; authorPlatform: Platform; rule?: string; attempts: ReviewAttempt[] }`
   - `TaskRecord` gains `kind: TaskKind`, `review: ReviewMetadata | null`, `autoApproved: boolean`
   - `GitHubApi.getPullRequest(repo: string, number: number): Promise<PullRequestHead | null>` returning `{ repo, number, state: 'open' | 'closed', headSha: string, url: string }` (null on 404; throws on network/5xx)
-  - `GitHubApi.listPullRequestReviews(repo: string, number: number): Promise<PullRequestReviewSummary[]>` (paginated `per_page=100` up to `GITHUB.maxPages`, excluding `state === 'PENDING'`, returning `{ id, commitId, body, state, submittedAt }[]`)
+  - `GitHubApi.listPullRequestReviews(repo: string, number: number): Promise<PullRequestReviewSummary[]>` (paginated `per_page=100` up to `GITHUB.maxPages`, excluding `state === 'PENDING'`, returning `{ id, commitId, body, state, submittedAt }[]`, with a nullable `commitId` when GitHub no longer has the reviewed commit)
 
-- [ ] **Step 1: Write failing tests** for `AGENT_BUS_REVIEW_REPOS` validation (error names `AGENT_BUS_REVIEW_REPOS`, case-insensitive match rejecting prefix lookalikes), migration v16 column `CHECK`s (including `json_valid(review_json)`) and `TaskStore` `kind`/`review` pairing invariant, `getPullRequest` (open, closed, 404 → null, bad URL dropped, 5xx throws), and `listPullRequestReviews` (pagination, `PENDING` drafts filtered out).
-- [ ] **Step 2: Run tests to verify failure:** `npx vitest run tests/shared/config.test.ts tests/broker/task-store.test.ts tests/broker/github.test.ts` → FAIL.
-- [ ] **Step 3: Implement** `repoList(envName)` + `AGENT_BUS_REVIEW_REPOS` in `src/shared/config.ts`, append migration v16 (`ALTER TABLE tasks ADD COLUMN kind TEXT NOT NULL DEFAULT 'general' CHECK (kind IN ('general', 'review'))`, `ALTER TABLE tasks ADD COLUMN review_json TEXT CHECK (review_json IS NULL OR json_valid(review_json))`, `ALTER TABLE tasks ADD COLUMN auto_approved INTEGER NOT NULL DEFAULT 0 CHECK (auto_approved IN (0, 1))`) in `src/broker/store.ts`, update `src/broker/task-store.ts`, and add `getPullRequest` + `listPullRequestReviews` in `src/broker/github.ts`.
-- [ ] **Step 4: Bump PATCH version, update `README.md` changelog, run `npm run check` and `npm run guards`** → PASS.
-- [ ] **Step 5: Commit** (`Add review task schema, allowlist config, and GitHub PR lookup`).
+- [x] **Step 1: Write failing tests** for `AGENT_BUS_REVIEW_REPOS` validation (error names `AGENT_BUS_REVIEW_REPOS`, case-insensitive match rejecting prefix lookalikes), migration v17 column `CHECK`s (including `json_valid(review_json)`) and `TaskStore` `kind`/`review` pairing invariant, `getPullRequest` (open, closed, 404 → null, bad URL dropped, 5xx throws), and `listPullRequestReviews` (pagination, `PENDING` drafts filtered out).
+- [x] **Step 2: Run tests to verify failure:** `npx vitest run tests/shared/config.test.ts tests/broker/task-store.test.ts tests/broker/github.test.ts` → FAIL.
+- [x] **Step 3: Implement** `repoList(envName)` + `AGENT_BUS_REVIEW_REPOS` in `src/shared/config.ts`, append migration v17 (`ALTER TABLE tasks ADD COLUMN kind TEXT NOT NULL DEFAULT 'general' CHECK (kind IN ('general', 'review'))`, `ALTER TABLE tasks ADD COLUMN review_json TEXT CHECK (review_json IS NULL OR json_valid(review_json))`, `ALTER TABLE tasks ADD COLUMN auto_approved INTEGER NOT NULL DEFAULT 0 CHECK (auto_approved IN (0, 1))`) in `src/broker/store.ts`, update `src/broker/task-store.ts`, and add `getPullRequest` + `listPullRequestReviews` in `src/broker/github.ts`.
+- [x] **Step 4: Bump PATCH version, update `README.md` changelog, run `npm run check` and `npm run guards`** → PASS.
+- [x] **Step 5: Commit** (`Add review task schema, allowlist config, and GitHub PR lookup`).
 
 ---
 
