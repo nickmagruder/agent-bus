@@ -587,6 +587,19 @@ export class TaskService {
       this.deny(caller, 'unknown_task', action);
       throw new BusError('unknown_task', `Unknown task "${input.task.slice(0, 20)}".`);
     }
+    // A read-only worker updates and messages only on the task it holds (#177, D-N).
+    if (
+      caller.surface === 'worker' &&
+      (action === 'update_task' || action === 'send_message') &&
+      task.holder !== caller.id
+    ) {
+      this.service.refuseWorker(
+        caller,
+        action,
+        `A read-only worker can ${action === 'update_task' ? 'update' : 'message on'} ` +
+          `only the task it holds, not ${task.id}.`,
+      );
+    }
     return { caller, task };
   }
 
