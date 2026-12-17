@@ -671,6 +671,11 @@ are made.
   Every other case, including a GitHub error, waits for Nick. Nothing calls
   it yet.
 
+### 0.29.47 (2026-12-17)
+
+- Record completion and verification of the shared worker factory in the
+  [Codex integration plan](docs/plans/2026-12-12-codex-integration.md).
+
 ### 0.29.46 (2026-12-17)
 
 - **Read-only worker identity and tool policy** (Phase 5 Wave 2, Task 3b):

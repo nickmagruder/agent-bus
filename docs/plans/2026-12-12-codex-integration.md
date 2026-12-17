@@ -80,15 +80,20 @@ unsafe live failure for the sake of a red test.
 `src/broker/workers/factory.ts`. Update imports, the factory test and the
 [supervisor plan](2026-12-12-phase-5-wave-2-read-only-workers.md) D-G and Tasks 4a–4c.
 
-- [ ] Pin existing verified, unverified and unknown-platform behavior in
+- [x] Pin existing verified, unverified and unknown-platform behavior in
       `tests/broker/workers/create-worker-adapter.test.ts`. Run that file with
       `npx vitest run` against the proposed exports and confirm missing exports.
-- [ ] Export `isVerifiedWorker(platform: Platform): platform is WorkerPlatform`
+- [x] Export `isVerifiedWorker(platform: Platform): platform is WorkerPlatform`
       and `type AdapterFactory = (platform: WorkerPlatform) => Promise<CliWorkerAdapter>`.
-      Keep the existing async factory signature. Use the predicate in both
-      admission and creation. Keep the final pre-spawn policy check.
-- [ ] Repeat the suite and typecheck. Commit before supervisor integration.
+      Keep the existing async factory signature. Use the predicate in adapter creation and
+      keep the final pre-spawn policy check. Supervisor admission is tracked in
+      [#177 Task 4a](https://github.com/nickmagruder/agent-bus/issues/177).
+- [x] Repeat the suite and typecheck. Commit before supervisor integration.
       This extraction needs no Codex registration or transport approval.
+
+[#239](https://github.com/nickmagruder/agent-bus/issues/239) shipped in
+[#252](https://github.com/nickmagruder/agent-bus/pull/252). The merged PR
+records 2,237 local tests and 14 Windows live ACP tests passing.
 
 ### A. Verify attended operation and publish the routing decision (120–200 lines)
 
