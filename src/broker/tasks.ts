@@ -287,12 +287,12 @@ export class TaskService {
     const hasFreeTextBrief = input.brief !== undefined;
     const title = input.title ?? buildReviewTitle(reviewRef);
     const brief = input.brief ?? buildReviewBrief(reviewRef);
-    const preTarget = this.resolveTarget(caller, input.to, refuse);
+    const preDraft = this.prepare(caller, { ...input, title, brief }, refuse, [], false);
     const shouldFetch =
       !hasFreeTextTitle &&
       !hasFreeTextBrief &&
-      (input.mode ?? 'read_only') === 'read_only' &&
-      preTarget.project === projectSlug(repo.split('/')[1] ?? '') &&
+      preDraft.mode === 'read_only' &&
+      preDraft.target.project === projectSlug(repo.split('/')[1] ?? '') &&
       this.reviewRepos.some((entry) => entry.toLowerCase() === repo);
     let pr: PullRequestHead | null = null;
     let githubError = false;

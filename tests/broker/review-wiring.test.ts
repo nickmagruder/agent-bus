@@ -134,6 +134,86 @@ describe('TaskService.createReviewTask', () => {
     expect(task).toMatchObject({ approval: 'approved', autoApproved: true });
   });
 
+  it('enforces awaitingApprovalPerPlatform cap when a review falls back to pending', async () => {
+    const claude = agent('claude');
+    const tasks = makeTasks(() => Promise.resolve(OPEN_PR));
+    for (let i = 0; i < TASK_LIMITS.awaitingApprovalPerPlatform; i++) {
+      tasks.createTask({
+        platform: claude.platform,
+        session: claude.id,
+        key: claude.key,
+        title: `P${i}`,
+        brief: 'Wait.',
+        to: { platform: 'codex', project: `proj-${i}` },
+      });
+    }
+    await expect(
+      makeTasks(() => Promise.resolve(OPEN_PR), ['other/repo']).createReviewTask(reviewReq(claude)),
+    ).rejects.toMatchObject({ code: 'too_many_tasks' });
+    await expect(
+      tasks.createReviewTask(reviewReq(claude, { title: 'Custom title' })),
+    ).rejects.toMatchObject({ code: 'too_many_tasks' });
+  });
+
+  it.each([
+    ['malformed repo', { ...REVIEW, repo: 'not-a-repo' }],
+    ['nested repo path', { ...REVIEW, repo: 'octo/a/b' }],
+    ['zero pr_number', { ...REVIEW, prNumber: 0 }],
+    ['negative pr_number', { ...REVIEW, prNumber: -1 }],
+    ['fractional pr_number', { ...REVIEW, prNumber: 1.5 }],
+    ['uppercase head_sha', { ...REVIEW, headSha: 'A'.repeat(40) }],
+    ['short head_sha', { ...REVIEW, headSha: 'abc' }],
+  ])('rejects %s with bad_option without calling GitHub', async (_label, badReview) => {
+    const claude = agent('claude');
+    const getPr = vi.fn(() => Promise.resolve(OPEN_PR));
+    await expect(
+      makeTasks(getPr).createReviewTask(reviewReq(claude, { review: badReview })),
+    ).rejects.toMatchObject({ code: 'bad_option' });
+    expect(getPr).not.toHaveBeenCalled();
+    expect(store.db.prepare('SELECT COUNT(*) AS n FROM tasks').get()).toEqual({ n: 0 });
+  });
+
+  it('refuses invalid options or already-full caps before calling GitHub', async () => {
+    const claude = agent('claude');
+    const getPr = vi.fn(() => Promise.resolve(OPEN_PR));
+    const tasks = makeTasks(getPr);
+    await expect(
+      tasks.createReviewTask(reviewReq(claude, { model: 'BAD_MODEL' })),
+    ).rejects.toMatchObject({ code: 'bad_option' });
+    expect(getPr).not.toHaveBeenCalled();
+
+    for (let i = 0; i < TASK_LIMITS.openPerTarget; i++) {
+      tasks.createTask({
+        platform: claude.platform,
+        session: claude.id,
+        key: claude.key,
+        title: `Open ${i}`,
+        brief: 'Wait.',
+        to: { platform: 'antigravity', project: 'agent-bus' },
+      });
+    }
+    await expect(tasks.createReviewTask(reviewReq(claude))).rejects.toMatchObject({
+      code: 'too_many_tasks',
+    });
+    expect(getPr).not.toHaveBeenCalled();
+  });
+
+  it('TaskStore.insertAutoApprovedTask refuses non-review tasks', () => {
+    const claude = agent('claude');
+    expect(() =>
+      records.insertAutoApprovedTask({
+        createdBy: claude.id,
+        title: 'General',
+        brief: 'Not a review.',
+        targetSession: null,
+        targetPlatform: 'antigravity',
+        targetProject: 'agent-bus',
+        parentId: null,
+        approvalExpiresAt: new Date(now.getTime() + 60_000),
+      }),
+    ).toThrow('Only typed review tasks may be inserted as auto-approved');
+  });
+
   it.each([
     ['wrong repo', { allowlist: ['other/repo'] }],
     ['closed PR', { pr: { ...OPEN_PR, state: 'closed' as const } }],

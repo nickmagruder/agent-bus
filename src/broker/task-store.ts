@@ -238,6 +238,9 @@ export class TaskStore {
     if ((kind === 'review') !== (review !== null)) {
       throw new Error('A task requires review metadata exactly when its kind is review');
     }
+    if (autoApproved && kind !== 'review') {
+      throw new Error('Only typed review tasks may be inserted as auto-approved');
+    }
     return this.store.transaction(() => {
       const parent = task.parentId ? this.getTask(task.parentId) : undefined;
       if (task.parentId && !parent) throw new Error(`Unknown parent task ${task.parentId}`);
