@@ -13,8 +13,20 @@ export interface ReviewRef {
   headSha: string;
 }
 
+function assertReviewRef(ref: ReviewRef): void {
+  if (
+    !REPO_PATTERN.test(ref.repo) ||
+    !Number.isSafeInteger(ref.prNumber) ||
+    ref.prNumber < 1 ||
+    !HEAD_SHA_PATTERN.test(ref.headSha)
+  ) {
+    throw new RangeError('invalid review reference');
+  }
+}
+
 /** The broker's own title for a typed review task; never caller text. */
 export function buildReviewTitle(params: ReviewRef): string {
+  assertReviewRef(params);
   return `Review ${params.repo}#${params.prNumber} at ${params.headSha.slice(0, 7)}`;
 }
 
@@ -24,6 +36,7 @@ export function buildReviewTitle(params: ReviewRef): string {
  * add to it.
  */
 export function buildReviewBrief(params: ReviewRef): string {
+  assertReviewRef(params);
   const { repo, prNumber, headSha } = params;
   return [
     'Orient (follow ~/.claude/clankers/prompts/orient.md), then go ahead without waiting.',
@@ -78,6 +91,9 @@ export function evaluateReviewAutoApproval(params: ReviewEvaluationParams): Revi
 
   const repo = params.review.repo.toLowerCase();
   if (!REPO_PATTERN.test(params.review.repo)) return refuse('repo_not_allowlisted');
+  if (!Number.isSafeInteger(params.review.prNumber) || params.review.prNumber < 1) {
+    return refuse('pr_not_found');
+  }
   if (params.targetProject !== projectSlug(repo.split('/')[1] ?? '')) {
     return refuse('project_mismatch');
   }
