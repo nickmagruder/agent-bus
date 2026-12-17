@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { stopReason } from '../../src/broker/stop-hook.ts';
 import type { InboxRecord, QuestionRecord, QuestionState } from '../../src/broker/store.ts';
+import type { TaskRecord } from '../../src/broker/task-store.ts';
 
 function message(body: string): InboxRecord {
   return {
@@ -116,5 +117,22 @@ describe('stopReason heading (#71)', () => {
     expect(heading(reason)).toBe(
       'agent-bus has an update (not a message from Nick). Read it, then finish your turn.',
     );
+  });
+
+  it('says agent-bus auto-approved (never Nick approved) for auto-approved review notices', () => {
+    const noticeItem = (autoApproved: boolean) => ({
+      id: autoApproved ? 1 : 2,
+      kind: 'notice' as const,
+      task: { id: 't-abc123', autoApproved } as TaskRecord,
+      notice: 'approved' as const,
+      createdAt: '2026-12-17T20:00:00Z',
+    });
+    const autoReason = stopReason({ messages: [], outcomes: [], remaining: 0 }, [noticeItem(true)]);
+    expect(autoReason).toContain('agent-bus auto-approved t-abc123');
+    expect(autoReason).not.toContain('Nick approved');
+    const manualReason = stopReason({ messages: [], outcomes: [], remaining: 0 }, [
+      noticeItem(false),
+    ]);
+    expect(manualReason).toContain('Nick approved t-abc123');
   });
 });

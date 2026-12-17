@@ -22,10 +22,10 @@ import {
   type TaskInboxItem,
   type TaskInboxTake,
 } from './task-inbox.ts';
-import { TASK_MODES, type TaskNotice, type TaskRecord } from './task-store.ts';
+import { TASK_KINDS, TASK_MODES, type TaskNotice, type TaskRecord } from './task-store.ts';
 import { TASK_LIMITS, type TaskService, type TaskTarget } from './tasks.ts';
 
-export const SERVER_INFO = { name: 'agent-bus', version: '0.29.48' } as const;
+export const SERVER_INFO = { name: 'agent-bus', version: '0.30.0' } as const;
 
 export interface McpDeps {
   service: BusService;
@@ -368,12 +368,25 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
       inputSchema: {
         session: sessionArg,
         key: keyArg.optional().describe('Your secret session key. Required.'),
-        title: z.string().min(1).max(TASK_LIMITS.titleMax),
+        title: z.string().min(1).max(TASK_LIMITS.titleMax).optional(),
         brief: z
           .string()
           .min(1)
           .max(TASK_LIMITS.textMax)
+          .optional()
           .describe('What to do, where (repo, branch, files), and what done looks like.'),
+        kind: z
+          .enum(TASK_KINDS)
+          .optional()
+          .describe('Task kind: general (default) or review (typed PR review with review object).'),
+        review: z
+          .object({
+            repo: z.string().min(1).max(140).describe('GitHub repo as owner/name.'),
+            pr_number: z.number().int().min(1).describe('Open pull request number.'),
+            head_sha: z.string().min(1).max(64).describe('Exact 40-char lowercase hex head SHA.'),
+          })
+          .optional()
+          .describe('Required when kind is "review"; omit title and brief for auto-approval.'),
         to_session: z.string().max(80).optional().describe('A session ID from list_agents.'),
         to_platform: z
           .enum(PLATFORMS)
@@ -397,6 +410,8 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
       key,
       title,
       brief,
+      kind,
+      review,
       to_session,
       to_platform,
       to_project,
@@ -405,34 +420,68 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
       model,
       effort,
     }) =>
-      run(() => {
+      runAsync(async () => {
         const to = taskTarget(to_session, to_platform, to_project);
-        const task = deps.tasks.createTask({
-          platform,
-          session,
-          key,
-          title,
-          brief,
-          to,
-          forTask: for_task,
-          mode,
-          model,
-          effort,
-        });
+        let task: TaskRecord;
+        if (kind === 'review') {
+          if (!review) {
+            throw new BusError(
+              'bad_option',
+              'Typed review tasks require review ({ repo, pr_number, head_sha }).',
+            );
+          }
+          task = await deps.tasks.createReviewTask({
+            platform,
+            session,
+            key,
+            review: { repo: review.repo, prNumber: review.pr_number, headSha: review.head_sha },
+            title,
+            brief,
+            to,
+            forTask: for_task,
+            mode,
+            model,
+            effort,
+          });
+        } else {
+          if (review !== undefined) {
+            throw new BusError('bad_option', 'review is only valid when kind is "review".');
+          }
+          if (title === undefined || brief === undefined) {
+            throw new BusError(
+              'bad_option',
+              'title and brief are required unless kind is "review".',
+            );
+          }
+          task = deps.tasks.createTask({
+            platform,
+            session,
+            key,
+            title,
+            brief,
+            to,
+            forTask: for_task,
+            mode,
+            model,
+            effort,
+          });
+        }
         const parent = task.parentId ? ` as a sub-task of ${task.parentId}` : '';
+        const statusText = task.autoApproved
+          ? `Auto-approved by agent-bus; the target can see and claim it now. Check it with list_tasks.`
+          : `It waits for Nick's approval (until ${task.approvalExpiresAt}) before the target sees it; check it with list_tasks.`;
         return {
           content: [
             {
               type: 'text',
-              text:
-                `Created ${task.id} for ${targetText(task)}${parent}. It waits for Nick's approval ` +
-                `(until ${task.approvalExpiresAt}) before the target sees it; check it with list_tasks.`,
+              text: `Created ${task.id} for ${targetText(task)}${parent}. ${statusText}`,
             },
           ],
           structuredContent: {
             task: task.id,
             state: task.state,
             approval: task.approval,
+            ...(task.autoApproved ? { autoApproved: true } : {}),
             approvalExpiresAt: task.approvalExpiresAt,
             parent: task.parentId,
             hops: task.hops,
@@ -478,6 +527,7 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
                 .max(20)
                 .optional()
                 .describe('Which held task this is a sub-task of, if you hold more than one.'),
+              kind: z.enum(TASK_KINDS).optional(),
               ...taskOptionArgs,
             }),
           )
@@ -496,6 +546,7 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
             brief: task.brief,
             to: taskTarget(task.to_session, task.to_platform, task.to_project),
             forTask: task.for_task,
+            kind: task.kind,
             mode: task.mode,
             model: task.model,
             effort: task.effort,
@@ -1165,10 +1216,12 @@ export function inboxText(
 }
 
 /** The fixed words for each broker notice (D3, Q21): never agent text. */
-export function noticeText(notice: TaskNotice, taskId: string): string {
+export function noticeText(notice: TaskNotice, taskId: string, autoApproved = false): string {
   switch (notice) {
     case 'approved':
-      return `Nick approved ${taskId} for you: read it with list_tasks, then claim_task or reject it.`;
+      return autoApproved
+        ? `agent-bus auto-approved ${taskId} for you: read it with list_tasks, then claim_task or reject it.`
+        : `Nick approved ${taskId} for you: read it with list_tasks, then claim_task or reject it.`;
     case 'canceled':
       return `${taskId} was canceled: stop working on it.`;
     case 'input-required':
@@ -1194,7 +1247,7 @@ const AGENTS_HEADING =
 function taskItemsText(items: readonly TaskInboxItem[], remaining: number): string {
   const lines = items.map((item) => {
     if (item.kind === 'notice') {
-      return `- agent-bus notice: ${noticeText(item.notice ?? 'approved', item.task.id)}`;
+      return `- agent-bus notice: ${noticeText(item.notice ?? 'approved', item.task.id, item.task.autoApproved)}`;
     }
     if (item.kind === 'message') {
       return (
@@ -1243,7 +1296,7 @@ function taskItemsData(
         notice: item.notice,
         from: FROM.broker,
         trust: TRUST.broker,
-        text: noticeText(item.notice ?? 'approved', item.task.id),
+        text: noticeText(item.notice ?? 'approved', item.task.id, item.task.autoApproved),
       })),
     taskItemsRemaining: remaining,
     tasksNote: TASKS_NOTE,

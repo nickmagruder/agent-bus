@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.29.48 · [MIT license](LICENSE)
+**Version:** 0.30.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -658,6 +658,18 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.30.0 (2026-12-17)
+
+- **Typed review auto-approval wiring** (Part of
+  [#200](https://github.com/nickmagruder/agent-bus/issues/200), Task 2b):
+  `create_task` now accepts `kind: "review"` with structured `{ repo, pr_number, head_sha }`
+  (omitting `title` and `brief`), verifies the live open PR and exact head SHA
+  via a shared GitHub client instantiated when `AGENT_BUS_REVIEW_REPOS` or
+  `AGENT_BUS_DIGEST_REPOS` is set, and auto-approves matching cross-platform
+  reviews without DMing Nick while falling back to pending approval on any rule
+  failure; `create_tasks` refuses `kind: "review"`, and MCP/Stop-hook notices
+  say `"agent-bus auto-approved"` instead of `"Nick approved"`.
 
 ### 0.29.48 (2026-12-17)
 

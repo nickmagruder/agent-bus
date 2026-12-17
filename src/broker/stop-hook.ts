@@ -159,7 +159,9 @@ export function stopReason(take: InboxTake, items: readonly TaskInboxItem[] = []
   if (notices.length > 0) {
     parts.push(
       "Task updates from agent-bus (its own words, not Nick's):\n" +
-        notices.map((n) => `- ${noticeText(n.notice ?? 'approved', n.task.id)}`).join('\n'),
+        notices
+          .map((n) => `- ${noticeText(n.notice ?? 'approved', n.task.id, n.task.autoApproved)}`)
+          .join('\n'),
     );
   }
   return parts.join('\n\n');
