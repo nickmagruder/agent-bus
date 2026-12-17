@@ -17,6 +17,8 @@ import { FakeSlack, TOKENS, USER_ID } from './fakes.ts';
 import { BusService } from '../../src/broker/service.ts';
 import { Store } from '../../src/broker/store.ts';
 
+type DigestGitHub = Pick<GitHubApi, 'mergedPullRequests'>;
+
 const TZ = 'America/Los_Angeles';
 /** 2026-11-18 is in PST (UTC−8): 08:00 local is 16:00Z. */
 const at = (iso: string) => new Date(iso);
@@ -370,7 +372,7 @@ describe('merged PRs', () => {
   /** A fake GitHub: answers per repo, or throws; records the `since` it was asked for. */
   function fakeGitHub(answers: Record<string, Answer>) {
     const asked: { repo: string; since: string }[] = [];
-    const github: GitHubApi = {
+    const github: DigestGitHub = {
       async mergedPullRequests(repo, since) {
         asked.push({ repo, since: since.toISOString() });
         const answer = answers[repo] ?? [];
@@ -382,7 +384,7 @@ describe('merged PRs', () => {
     return { github, asked };
   }
 
-  function digestWith(github: GitHubApi, repos: string[], logs: string[] = []): Digest {
+  function digestWith(github: DigestGitHub, repos: string[], logs: string[] = []): Digest {
     return new Digest({
       store,
       queue: { kick: () => kicks++ },
@@ -473,7 +475,7 @@ describe('merged PRs', () => {
 
   it('never posts one slot twice while GitHub is slow', async () => {
     let release: () => void = () => undefined;
-    const github: GitHubApi = {
+    const github: DigestGitHub = {
       mergedPullRequests: () =>
         new Promise((resolve) => {
           release = () => resolve({ prs: [pr(1)], truncated: false, dropped: 0 });
@@ -503,7 +505,7 @@ describe('merged PRs', () => {
     // must fall in the next window, not between the two.
     let calls = 0;
     const asked: string[] = [];
-    const github: GitHubApi = {
+    const github: DigestGitHub = {
       async mergedPullRequests(_repo, since) {
         asked.push(since.toISOString());
         calls++;
@@ -569,7 +571,7 @@ describe('merged PRs', () => {
 
   it('does nothing after stop() if GitHub answers late (the store may be closed)', async () => {
     let release: () => void = () => undefined;
-    const github: GitHubApi = {
+    const github: DigestGitHub = {
       mergedPullRequests: () =>
         new Promise((resolve) => {
           release = () => resolve({ prs: [pr(1)], truncated: false, dropped: 0 });

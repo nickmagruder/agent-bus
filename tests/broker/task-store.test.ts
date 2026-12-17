@@ -563,3 +563,43 @@ describe('task inbox and leases schema', () => {
     ).toThrow();
   });
 });
+
+describe('review task storage', () => {
+  const review = {
+    repo: 'octo/clankers',
+    prNumber: 42,
+    headSha: 'a'.repeat(40),
+    authorPlatform: 'claude' as const,
+    attempts: [],
+  };
+
+  it('keeps default tasks general and round-trips review metadata without approving it', () => {
+    expect(newTask()).toMatchObject({ kind: 'general', review: null, autoApproved: false });
+    const created = newTask({ kind: 'review', review });
+    expect(tasks.getTask(created.id)).toMatchObject({
+      kind: 'review',
+      review,
+      autoApproved: false,
+      approval: 'pending',
+    });
+  });
+
+  it('rejects missing or unexpected review metadata without writing tasks', () => {
+    expect(() => newTask({ kind: 'review' })).toThrow(/review metadata/);
+    expect(() => newTask({ review })).toThrow(/review metadata/);
+    expect(store.db.prepare('SELECT COUNT(*) AS n FROM tasks').get()).toEqual({ n: 0 });
+  });
+
+  it('enforces the kind, JSON and auto-approval column constraints in SQLite', () => {
+    const { id } = newTask();
+    expect(() => store.db.prepare("UPDATE tasks SET kind = 'other' WHERE id = ?").run(id)).toThrow(
+      /CHECK/,
+    );
+    expect(() =>
+      store.db.prepare("UPDATE tasks SET review_json = 'invalid' WHERE id = ?").run(id),
+    ).toThrow(/CHECK/);
+    expect(() =>
+      store.db.prepare('UPDATE tasks SET auto_approved = 2 WHERE id = ?').run(id),
+    ).toThrow(/CHECK/);
+  });
+});

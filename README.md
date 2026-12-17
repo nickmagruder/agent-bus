@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.29.44 · [MIT license](LICENSE)
+**Version:** 0.29.45 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -658,6 +658,12 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.29.45 (2026-12-17)
+
+- Add typed review task storage, a dedicated GitHub repository allowlist, and
+  read-only pull request and review lookups as groundwork for
+  [#200](https://github.com/nickmagruder/agent-bus/issues/200).
 
 ### 0.29.44 (2026-12-16)
 

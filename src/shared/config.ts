@@ -24,20 +24,21 @@ export const HOLD_SECONDS_RANGE = { min: 30, max: 900 } as const;
 export const REPO_PATTERN =
   /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?\/(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/;
 
-/** `AGENT_BUS_DIGEST_REPOS`: comma-separated `owner/name` list. */
-const repoList = z
-  .string()
-  .optional()
-  .transform((value) =>
-    (value ?? '')
-      .split(',')
-      .map((repo) => repo.trim())
-      .filter((repo) => repo.length > 0),
-  )
-  .refine(
-    (repos) => repos.every((repo) => REPO_PATTERN.test(repo)),
-    'AGENT_BUS_DIGEST_REPOS must be comma-separated owner/name repos',
-  );
+/** A comma-separated `owner/name` list with errors specific to its setting. */
+const repoList = (envName: string) =>
+  z
+    .string()
+    .optional()
+    .transform((value) =>
+      (value ?? '')
+        .split(',')
+        .map((repo) => repo.trim())
+        .filter((repo) => repo.length > 0),
+    )
+    .refine(
+      (repos) => repos.every((repo) => REPO_PATTERN.test(repo)),
+      `${envName} must be comma-separated owner/name repos`,
+    );
 
 /**
  * `AGENT_BUS_LEASE_REPOS` (#31): comma-separated project names (the repo
@@ -136,7 +137,10 @@ const envSchema = z
     AGENT_BUS_TOKEN_ANTIGRAVITY: platformToken('AGENT_BUS_TOKEN_ANTIGRAVITY').optional(),
     AGENT_BUS_PORT: z.coerce.number().int().min(0).max(65535).default(DEFAULT_PORT),
     AGENT_BUS_DATA_DIR: z.string().min(1).optional(),
-    AGENT_BUS_DIGEST_REPOS: repoList,
+    AGENT_BUS_DIGEST_REPOS: repoList('AGENT_BUS_DIGEST_REPOS'),
+    AGENT_BUS_REVIEW_REPOS: repoList('AGENT_BUS_REVIEW_REPOS').transform((repos) =>
+      repos.map((repo) => repo.toLowerCase()),
+    ),
     AGENT_BUS_GITHUB_TOKEN: z.string().min(1).optional(),
     AGENT_BUS_LEASE_REPOS: leaseRepoList,
     AGENT_BUS_REMOTE_APPROVALS: remoteApprovalList,
@@ -185,6 +189,8 @@ export interface BrokerConfig {
   slack: { botToken: string; appToken: string; userId: string };
   /** Repos whose merged PRs the daily digest lists; a read-only token for private ones. */
   github?: { repos: string[]; token?: string | undefined };
+  /** GitHub repos eligible for typed review auto-approval (#200); empty allows none. */
+  reviewRepos?: readonly string[];
   /** ask_human / wait_for_reply hold limit; unset keeps the 150 s default. */
   holdSeconds?: number | undefined;
   /** Project names whose repos are leased (#31); empty: no leases. */
@@ -224,7 +230,9 @@ export function defaultDataDir(localAppData: string | undefined): string {
 }
 
 /** Validates the environment. Error messages name variables, never their values. */
-export function loadBrokerConfig(env: NodeJS.ProcessEnv = process.env): BrokerConfig {
+export function loadBrokerConfig(
+  env: NodeJS.ProcessEnv = process.env,
+): BrokerConfig & { reviewRepos: readonly string[] } {
   const parsed = envSchema.safeParse(env);
   if (!parsed.success) {
     throw new Error(`Invalid environment:\n${z.prettifyError(parsed.error)}`);
@@ -243,6 +251,7 @@ export function loadBrokerConfig(env: NodeJS.ProcessEnv = process.env): BrokerCo
     },
     slack: { botToken: e.SLACK_BOT_TOKEN, appToken: e.SLACK_APP_TOKEN, userId: e.SLACK_USER_ID },
     github: { repos: e.AGENT_BUS_DIGEST_REPOS, token: e.AGENT_BUS_GITHUB_TOKEN },
+    reviewRepos: e.AGENT_BUS_REVIEW_REPOS,
     holdSeconds: e.AGENT_BUS_HOLD_SECONDS,
     leaseRepos: e.AGENT_BUS_LEASE_REPOS,
     remoteApprovals: e.AGENT_BUS_REMOTE_APPROVALS,
