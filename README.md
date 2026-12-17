@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.29.47 · [MIT license](LICENSE)
+**Version:** 0.29.48 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -658,6 +658,18 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.29.48 (2026-12-17)
+
+- **Typed review evaluator** (Part of
+  [#200](https://github.com/nickmagruder/agent-bus/issues/200), Task 2a):
+  `src/broker/review-tasks.ts` builds a review task's title and fixed
+  read-only brief from its repo, PR and head SHA alone, and decides whether
+  it may skip approval: only a structured `read_only` review from another
+  platform, for an allowlisted repo whose project matches, with no
+  caller-written title or brief and an open PR at exactly that head SHA.
+  Every other case, including a GitHub error, waits for Nick. Nothing calls
+  it yet.
 
 ### 0.29.47 (2026-12-17)
 

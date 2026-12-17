@@ -118,11 +118,11 @@ One task per PR, branched from `origin/main` after its prerequisite merges. Each
   - `buildReviewBrief(params: { repo: string; prNumber: number; headSha: string }): string` — fixed read-only reviewer brief matching clankers `standards/git.md` "Briefing the reviewer" (includes `<!-- ai-review -->`, read-only constraint, stop if head changed)
   - `evaluateReviewAutoApproval(params: { callerPlatform: Platform; targetPlatform: Platform; targetProject: string; mode: TaskMode; review: { repo: string; prNumber: number; headSha: string }; hasFreeTextTitle: boolean; hasFreeTextBrief: boolean; allowlist: readonly string[]; pr: PullRequestHead | null; githubError?: boolean }): { approved: true; rule: 'typed_review_v1' } | { approved: false; reason: 'free_text_title' | 'free_text_brief' | 'workspace_edit_mode' | 'project_mismatch' | 'repo_not_allowlisted' | 'pr_not_found' | 'pr_closed' | 'sha_mismatch' | 'same_platform' | 'github_unavailable' }`
 
-- [ ] **Step 1: Write failing tests** covering every positive and refuse case of `evaluateReviewAutoApproval` and verifying `buildReviewTitle` / `buildReviewBrief` contain exact fields, `<!-- ai-review -->`, and no caller text.
-- [ ] **Step 2: Run tests to verify failure:** `npx vitest run tests/broker/review-tasks.test.ts` → FAIL.
-- [ ] **Step 3: Implement** `src/broker/review-tasks.ts`.
-- [ ] **Step 4: Bump PATCH version, update `README.md` changelog, run `npm run check` and `npm run guards`** → PASS.
-- [ ] **Step 5: Commit** (`Add typed review auto-approval evaluator and broker brief builder`).
+- [x] **Step 1: Write failing tests** covering every positive and refuse case of `evaluateReviewAutoApproval` and verifying `buildReviewTitle` / `buildReviewBrief` contain exact fields, `<!-- ai-review -->`, and no caller text.
+- [x] **Step 2: Run tests to verify failure:** `npx vitest run tests/broker/review-tasks.test.ts` → FAIL.
+- [x] **Step 3: Implement** `src/broker/review-tasks.ts`.
+- [x] **Step 4: Bump PATCH version, update `README.md` changelog, run `npm run check` and `npm run guards`** → PASS.
+- [x] **Step 5: Commit** (`Add typed review auto-approval evaluator and broker brief builder`).
 
 ---
 

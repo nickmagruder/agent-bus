@@ -129,6 +129,7 @@ into tracked files.
 - `src/shared/guard.ts`: Host/Origin/per-platform bearer checks
 - `src/shared/session-key.ts`: per-session secret keys (mint, hash, constant-time match; #65)
 - `src/broker/task-store.ts`: audited task moves and messages (#57) and typed review metadata (v17, #200)
+- `src/broker/review-tasks.ts`: typed review tasks (#200): the broker-built title and fixed read-only brief, and the pure `evaluateReviewAutoApproval` rule check (not wired into `create_task` yet)
 - `src/broker/budget.ts`: each platform's quota left (#70, #265): readings in `platform_budget`, per-window queries, tightest window, stale/reset checks, observation-timed summary line
 - `src/broker/workers/factory.ts`: shared worker eligibility and the sole production adapter constructor (#239), which refuses unverified platforms
 - `src/broker/workers/jsonrpc.ts`: JSON-RPC 2.0 over a worker's stdio (#175): `RPC_LIMITS` caps, `RpcFatalError` and `RpcLineReader`, which splits raw bytes on `\n` and fails closed on a malformed, over-long or over-budget line, and `RpcConnection`, which matches responses to requests (schema-checked results, timeouts, `RpcError` with a capped message and no `data`), answers the worker's requests and ends the run on any protocol break or a closed pipe
