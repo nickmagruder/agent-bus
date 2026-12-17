@@ -22,15 +22,35 @@ export interface MergedPrs {
   dropped: number;
 }
 
-/** Read-only GitHub access for the digest (replaced by a fake in tests). */
+export interface PullRequestHead {
+  repo: string;
+  number: number;
+  state: 'open' | 'closed';
+  headSha: string;
+  url: string;
+}
+
+export interface PullRequestReviewSummary {
+  id: number;
+  /** GitHub returns null when the original reviewed commit no longer exists. */
+  commitId: string | null;
+  body: string;
+  state: string;
+  submittedAt: string;
+}
+
+/** Read-only GitHub access for digests and typed reviews. */
 export interface GitHubApi {
   mergedPullRequests(repo: string, since: Date): Promise<MergedPrs>;
+  getPullRequest(repo: string, number: number): Promise<PullRequestHead | null>;
+  listPullRequestReviews(repo: string, number: number): Promise<PullRequestReviewSummary[]>;
 }
 
 export const GITHUB = {
   apiUrl: 'https://api.github.com',
   timeoutMs: 10_000,
   perPage: 50,
+  reviewsPerPage: 100,
   /** Pages of recently updated closed PRs to scan; plenty for one day. */
   maxPages: 3,
 } as const;
@@ -50,6 +70,32 @@ const pullSchema = z.object({
 });
 
 type Pull = z.infer<typeof pullSchema>;
+
+const fullSha = z.string().regex(/^[a-f0-9]{40}$/);
+const pullHeadSchema = z.object({
+  number: z.number().int().positive(),
+  state: z.enum(['open', 'closed']),
+  head: z.object({ sha: fullSha }),
+  html_url: z.string(),
+});
+const submittedReviewSchema = z.object({
+  id: z.number().int().positive(),
+  commit_id: fullSha.nullable(),
+  body: z.string().nullable(),
+  state: z.enum(['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED']),
+  submitted_at: z.iso.datetime({ offset: true }),
+});
+const reviewPageSchema = z.array(z.object({ state: z.string() }).passthrough());
+
+function checkRepo(repo: string): void {
+  if (!REPO_PATTERN.test(repo)) throw new Error(`not a GitHub repo name: ${repo}`);
+}
+
+function pullEndpoint(repo: string, number: number): string {
+  checkRepo(repo);
+  if (!Number.isSafeInteger(number) || number < 1) throw new Error('invalid pull request number');
+  return `/pulls/${number}`;
+}
 
 /**
  * The coding agent behind a PR, from markers the agents themselves add:
@@ -133,19 +179,27 @@ export function createGitHubApi(
   };
   if (options.token) headers.authorization = `Bearer ${options.token}`;
 
-  const fetchPage = async (repo: string, page: number): Promise<Pull[]> => {
-    const url =
-      `${GITHUB.apiUrl}/repos/${repo}/pulls?state=closed&sort=updated&direction=desc` +
-      `&per_page=${GITHUB.perPage}&page=${page}`;
-    const response = await doFetch(url, {
+  const request = (repo: string, endpoint: string, redirect?: RequestInit['redirect']) =>
+    doFetch(`${GITHUB.apiUrl}/repos/${repo}${endpoint}`, {
       headers,
       signal: AbortSignal.timeout(options.timeoutMs ?? GITHUB.timeoutMs),
+      ...(redirect !== undefined && { redirect }),
     });
+
+  const requireOk = (response: Response, repo: string): void => {
     if (!response.ok) {
       throw new Error(
         `GitHub answered ${response.status} for ${repo}${statusHint(response.status)}`,
       );
     }
+  };
+
+  const fetchPage = async (repo: string, page: number): Promise<Pull[]> => {
+    const endpoint =
+      '/pulls?state=closed&sort=updated&direction=desc' +
+      `&per_page=${GITHUB.perPage}&page=${page}`;
+    const response = await request(repo, endpoint);
+    requireOk(response, repo);
     return z.array(pullSchema).parse(await response.json());
   };
 
@@ -158,7 +212,7 @@ export function createGitHubApi(
 
   return {
     async mergedPullRequests(repo, since) {
-      if (!REPO_PATTERN.test(repo)) throw new Error(`not a GitHub repo name: ${repo}`);
+      checkRepo(repo);
       const from = toSecond(since);
       const merged = new Map<number, MergedPr>();
       let dropped = 0;
@@ -194,6 +248,39 @@ export function createGitHubApi(
       }
       const prs = [...merged.values()].sort((a, b) => a.mergedAt.localeCompare(b.mergedAt));
       return { prs, truncated, dropped };
+    },
+
+    async getPullRequest(repo, number) {
+      const response = await request(repo, pullEndpoint(repo, number), 'error');
+      if (response.status === 404) return null;
+      requireOk(response, repo);
+      const pull = pullHeadSchema.parse(await response.json());
+      if (pull.number !== number || !isOwnPrUrl(pull.html_url, repo, number)) return null;
+      return { repo, number, state: pull.state, headSha: pull.head.sha, url: pull.html_url };
+    },
+
+    async listPullRequestReviews(repo, number) {
+      const endpoint = pullEndpoint(repo, number);
+      const reviews = new Map<number, PullRequestReviewSummary>();
+      for (let page = 1; page <= GITHUB.maxPages; page++) {
+        const query = `per_page=${GITHUB.reviewsPerPage}&page=${page}`;
+        const response = await request(repo, `${endpoint}/reviews?${query}`, 'error');
+        requireOk(response, repo);
+        const entries = reviewPageSchema.parse(await response.json());
+        for (const entry of entries) {
+          if (entry.state === 'PENDING') continue;
+          const review = submittedReviewSchema.parse(entry);
+          reviews.set(review.id, {
+            id: review.id,
+            commitId: review.commit_id,
+            body: review.body ?? '',
+            state: review.state,
+            submittedAt: review.submitted_at,
+          });
+        }
+        if (entries.length < GITHUB.reviewsPerPage) break;
+      }
+      return [...reviews.values()];
     },
   };
 }

@@ -289,3 +289,72 @@ describe('isOwnPrUrl', () => {
     expect(isOwnPrUrl(url, repo, number)).toBe(own);
   });
 });
+
+describe('review GitHub lookups', () => {
+  const headSha = 'a'.repeat(40);
+  const url = `https://github.com/${REPO}/pull/42`;
+
+  it.each(['open', 'closed'] as const)('reads the live head of a %s PR', async (state) => {
+    const calls: string[] = [];
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      calls.push(String(input));
+      expect(init?.redirect).toBe('error');
+      return Response.json({ number: 42, state, html_url: url, head: { sha: headSha } });
+    };
+    await expect(createGitHubApi({ fetch }).getPullRequest(REPO, 42)).resolves.toEqual({
+      repo: REPO,
+      number: 42,
+      state,
+      url,
+      headSha,
+    });
+    expect(calls).toEqual([`${GITHUB.apiUrl}/repos/${REPO}/pulls/42`]);
+  });
+
+  it('drops missing PRs or responses with an unrelated URL and throws on server failures', async () => {
+    const api = (status: number, htmlUrl: string = url, sha: string = headSha) =>
+      createGitHubApi({
+        fetch: async () =>
+          Response.json(
+            { number: 42, state: 'open', html_url: htmlUrl, head: { sha } },
+            { status },
+          ),
+      });
+    await expect(api(404).getPullRequest(REPO, 42)).resolves.toBeNull();
+    await expect(api(200, url + '0').getPullRequest(REPO, 42)).resolves.toBeNull();
+    await expect(api(503).getPullRequest(REPO, 42)).rejects.toThrow(/503/);
+    await expect(api(200).getPullRequest(REPO, 41)).resolves.toBeNull();
+    await expect(api(200, url, 'a'.repeat(39)).getPullRequest(REPO, 42)).rejects.toThrow();
+    const { doFetch, calls } = fakeFetch([]);
+    const github = createGitHubApi({ fetch: doFetch });
+    await expect(github.getPullRequest('octo/..', 42)).rejects.toThrow(/repo name/);
+    await expect(github.listPullRequestReviews(REPO, 0)).rejects.toThrow(/request number/);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('reads submitted reviews from multiple pages and excludes pending drafts', async () => {
+    const submittedAt = '2026-12-17T18:00:00Z';
+    const submitted = {
+      id: 101,
+      state: 'COMMENTED',
+      commit_id: headSha,
+      submitted_at: submittedAt,
+      body: 'Review',
+    };
+    const { doFetch, calls } = fakeFetch([
+      Array.from({ length: 100 }, (_, id) => ({ id, state: 'PENDING', submitted_at: null })),
+      [{ ...submitted, id: 100, commit_id: null }, submitted],
+    ]);
+    await expect(
+      createGitHubApi({ fetch: doFetch }).listPullRequestReviews(REPO, 42),
+    ).resolves.toEqual([
+      { id: 100, state: 'COMMENTED', commitId: null, submittedAt, body: 'Review' },
+      { id: 101, state: 'COMMENTED', commitId: headSha, submittedAt, body: 'Review' },
+    ]);
+    expect(calls.map(({ url }) => url)).toEqual(
+      [1, 2].map(
+        (page) => `${GITHUB.apiUrl}/repos/${REPO}/pulls/42/reviews?per_page=100&page=${page}`,
+      ),
+    );
+  });
+});

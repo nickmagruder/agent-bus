@@ -80,7 +80,7 @@ export class Digest {
   private readonly now: () => Date;
   private readonly timeZone: string;
   private readonly hour: number;
-  private readonly github: GitHubApi | undefined;
+  private readonly github: Pick<GitHubApi, 'mergedPullRequests'> | undefined;
   private readonly repos: readonly string[];
   private readonly leases: (() => readonly LeaseRecord[]) | undefined;
   private timer: NodeJS.Timeout | undefined;
@@ -97,7 +97,7 @@ export class Digest {
     hour?: number;
     /** Repos (`owner/name`) whose merged PRs the digest lists. */
     repos?: readonly string[];
-    github?: GitHubApi;
+    github?: Pick<GitHubApi, 'mergedPullRequests'>;
     /** Leases still held (#31), for the digest's Leases section. */
     leases?: () => readonly LeaseRecord[];
   }) {

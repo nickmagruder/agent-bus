@@ -162,7 +162,7 @@ describe('Store migrations', () => {
     }
   });
 
-  it('v15 adds the task columns with their defaults', async () => {
+  it('upgrades legacy tasks with v15 and v17 defaults', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'agent-bus-store-'));
     try {
       const file = path.join(dir, 'bus.db');
@@ -178,9 +178,15 @@ describe('Store migrations', () => {
       );
       const store = new Store(file);
       expect(store.schemaVersion).toBe(SCHEMA_VERSION);
-      expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(15);
+      expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(17);
       const task = new TaskStore(store).getTask('t-000001');
-      expect(task).toMatchObject({ id: 't-000001', mode: 'read_only' });
+      expect(task).toMatchObject({
+        id: 't-000001',
+        mode: 'read_only',
+        kind: 'general',
+        review: null,
+        autoApproved: false,
+      });
       expect(task).not.toHaveProperty('model');
       expect(task).not.toHaveProperty('effort');
       expect(store.db.prepare('SELECT COUNT(*) AS n FROM worker_runs').get()).toEqual({ n: 0 });
@@ -205,7 +211,7 @@ describe('Store migrations', () => {
       const store = new Store(file);
       try {
         expect(store.schemaVersion).toBe(SCHEMA_VERSION);
-        expect(SCHEMA_VERSION).toBe(16);
+        expect(SCHEMA_VERSION).toBe(17);
         const [legacy] = store.heldPings('codex/x/0001');
         expect(legacy).toMatchObject({
           toolName: null,

@@ -366,6 +366,16 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE held_pings ADD COLUMN tool_input_hash TEXT;
   ALTER TABLE held_pings ADD COLUMN post_id INTEGER REFERENCES outbox (id);
   `,
+
+  // v17 (#200): typed review task metadata. Existing tasks stay general.
+  `
+  ALTER TABLE tasks ADD COLUMN kind TEXT NOT NULL DEFAULT 'general'
+    CHECK (kind IN ('general', 'review'));
+  ALTER TABLE tasks ADD COLUMN review_json TEXT
+    CHECK (review_json IS NULL OR json_valid(review_json));
+  ALTER TABLE tasks ADD COLUMN auto_approved INTEGER NOT NULL DEFAULT 0
+    CHECK (auto_approved IN (0, 1));
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

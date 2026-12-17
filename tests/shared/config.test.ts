@@ -51,3 +51,26 @@ describe('loadBrokerConfig: AGENT_BUS_WORKER_REPOS', () => {
     expect(() => load(paths(21))).toThrow(/AGENT_BUS_WORKER_REPOS lists at most 20 repos/);
   });
 });
+
+describe('loadBrokerConfig: AGENT_BUS_REVIEW_REPOS', () => {
+  it('defaults to no review repos even when digest repos are configured', () => {
+    expect(
+      loadBrokerConfig({ ...validEnv, AGENT_BUS_DIGEST_REPOS: 'octo/digest' }).reviewRepos,
+    ).toEqual([]);
+  });
+
+  it('normalizes case and only includes exact configured repo names', () => {
+    const { reviewRepos } = loadBrokerConfig({
+      ...validEnv,
+      AGENT_BUS_REVIEW_REPOS: ' Octo/Example , org/Other ',
+    });
+    expect(reviewRepos).toEqual(['octo/example', 'org/other']);
+    expect(reviewRepos).not.toContain('octo/example-evil');
+  });
+
+  it('names the review setting when a repo is invalid', () => {
+    expect(() => loadBrokerConfig({ ...validEnv, AGENT_BUS_REVIEW_REPOS: 'octo/..' })).toThrow(
+      'AGENT_BUS_REVIEW_REPOS must be comma-separated owner/name repos',
+    );
+  });
+});
