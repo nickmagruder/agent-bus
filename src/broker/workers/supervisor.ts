@@ -3,13 +3,21 @@ import type { WorkerPlatform } from '../../shared/platform.ts';
 import type { Logger } from '../log.ts';
 import type { BusService } from '../service.ts';
 import type { Store } from '../store.ts';
-import { TaskStore, type TaskRecord } from '../task-store.ts';
-import type { TaskService } from '../tasks.ts';
+import { agentText, type TaskSlack } from '../task-slack.ts';
+import { TaskStore, type TaskRecord, type TaskResult } from '../task-store.ts';
+import { holdsSecret, TASK_LIMITS, type TaskService } from '../tasks.ts';
 import { agentBusMcpServer } from './acp-adapter.ts';
 import { isVerifiedWorker, type AdapterFactory } from './factory.ts';
 import type { WorkerRepo, WorkerRepos } from './repos.ts';
 import type { WorkerRunState, WorkerRunStore } from './run-store.ts';
-import { WORKER_CAPS, WorkerFailure, type CliWorkerAdapter } from './types.ts';
+import {
+  WORKER_CAPS,
+  WORKER_LIMITS,
+  WORKER_MILESTONES,
+  WorkerFailure,
+  type CliWorkerAdapter,
+  type WorkerUpdate,
+} from './types.ts';
 
 /** Why a task can't get a worker now (D-J: a click spawns or refuses, never queues). */
 export type SpawnRefusal =
@@ -35,6 +43,7 @@ export interface SupervisorDeps {
   store: Store;
   runs: WorkerRunStore;
   tasks: TaskService;
+  taskSlack: TaskSlack;
   service: BusService;
   repos: WorkerRepos;
   config: BrokerConfig;
@@ -47,16 +56,21 @@ export interface SupervisorDeps {
   log: Logger;
 }
 
-/** The task's failure note when a turn ends with the task still open (4b completes it instead). */
-export const NO_RESULT = 'worker ended its turn without a result';
-
 const HOUR_MS = 60 * 60_000;
+const MAX_RESULT_LINKS = 20;
 
 /** A run with a process (or one being made) in this broker. */
 interface LiveRun {
   runId: string;
   taskId: string;
   sessionId: string;
+  platform: WorkerPlatform;
+  startedAt: number;
+  turns: number;
+  usage: { used: number; size: number } | undefined;
+  milestoneAt: number | undefined;
+  result: TaskResult | undefined;
+  secrets: string[];
   adapter: CliWorkerAdapter | undefined;
   /**
    * The run's one teardown, set by whatever ends it first; everything else
@@ -68,10 +82,10 @@ interface LiveRun {
 }
 
 /**
- * Owns every worker run (#177, Task 4a): admits a task against the caps
+ * Owns every worker run (#177, Tasks 4a–b): admits a task against the caps
  * (D-M), registers the worker's bus session (D-H), claims the task for it,
  * starts the adapter read-only in the task's repo, runs the first turn, and
- * ends the run (adapter closed, key revoked, task failed if still open).
+ * ends the run (adapter closed, key revoked, task result and usage recorded).
  * Hibernation and resume come in Tasks 6 and 7.
  */
 export class WorkerSupervisor {
@@ -82,6 +96,10 @@ export class WorkerSupervisor {
   constructor(deps: SupervisorDeps) {
     this.deps = deps;
     this.records = new TaskStore(deps.store, deps.now);
+    deps.tasks.setWorkerTextGuard((sessionId, text) => {
+      const live = [...this.live.values()].find((run) => run.sessionId === sessionId);
+      return live !== undefined && sensitive(text, live.secrets);
+    });
   }
 
   /** Why `task` can't get a worker at click time (its approval still pending), if it can't. */
@@ -126,6 +144,13 @@ export class WorkerSupervisor {
       runId: made.run.id,
       taskId: current.id,
       sessionId: made.run.sessionId,
+      platform,
+      startedAt: this.deps.now().getTime(),
+      turns: 0,
+      usage: undefined,
+      milestoneAt: undefined,
+      result: undefined,
+      secrets: [...brokerSecrets(this.deps.config), made.key],
       adapter: undefined,
       finishing: undefined,
       closed: undefined,
@@ -233,6 +258,7 @@ export class WorkerSupervisor {
       });
       if (this.stopped(live)) return;
       this.deps.runs.setCliSessionId(live.runId, sessionId);
+      live.secrets.push(sessionId);
       if (!this.deps.runs.move(live.runId, 'starting', 'running')) return this.abandon(live);
     } catch (error) {
       if (!this.stopped(live)) {
@@ -241,20 +267,51 @@ export class WorkerSupervisor {
       return;
     }
     try {
-      const result = await adapter.prompt({
-        taskId: task.id,
-        fromSession: task.createdBy,
-        title: task.title,
-        brief: task.brief,
-      });
+      live.turns++;
+      const result = await adapter.prompt(
+        { taskId: task.id, fromSession: task.createdBy, title: task.title, brief: task.brief },
+        (update) => this.onUpdate(live, update),
+      );
       if (this.stopped(live)) return;
-      if (result.stopReason === 'end_turn') await this.finish(live, 'completed', 'turn ended');
-      else await this.finish(live, 'failed', `worker stopped: ${result.stopReason}`);
+      if (result.stopReason !== 'end_turn') {
+        return await this.finish(live, 'failed', `worker stopped: ${result.stopReason}`);
+      }
+      const state = this.records.getTask(task.id)?.state;
+      if (state === 'input-required') {
+        return await this.finish(live, 'failed', 'worker ended its turn without a result');
+      }
+      if (state === 'working') {
+        const recorded = workerResult(result.text);
+        if ([result.text, ...recorded.links].some((text) => sensitive(text, live.secrets))) {
+          return await this.finish(live, 'failed', 'worker result contained sensitive data');
+        }
+        live.result = recorded;
+      }
+      await this.finish(live, 'completed', 'turn ended');
     } catch (error) {
       if (!this.stopped(live)) {
         await this.finish(live, 'failed', `worker failed: ${reasonOf(error)}`);
       }
     }
+  }
+
+  private onUpdate(live: LiveRun, update: WorkerUpdate): void {
+    if (live.finishing) return;
+    if (update.kind === 'usage') {
+      live.usage = { used: update.used, size: update.size };
+      return;
+    }
+    if (update.kind !== 'denied' && (update.kind !== 'tool' || update.status !== 'completed'))
+      return;
+    const now = this.deps.now().getTime();
+    if (live.milestoneAt !== undefined && now - live.milestoneAt < WORKER_MILESTONES.minGapMs)
+      return;
+    if (sensitive(update.title, live.secrets)) return;
+    const task = this.records.getTask(live.taskId);
+    if (task?.state !== 'working' || task.holder !== live.sessionId) return;
+    live.milestoneAt = now;
+    const prefix = update.kind === 'denied' ? ':no_entry: denied:' : ':gear:';
+    this.deps.taskSlack.workerLine(task, prefix + agentText(update.title, 80));
   }
 
   /**
@@ -303,7 +360,7 @@ export class WorkerSupervisor {
   }
 
   /**
-   * Moves the run to `to`, revokes the key at once, fails the task if the
+   * Moves the run to `to`, revokes the key at once, closes the task if the
    * worker still holds it, then cancels the turn (when asked and running)
    * and closes the process. Each step runs even if an earlier one throws,
    * so a failed bookkeeping write never leaves a live key or process.
@@ -353,13 +410,29 @@ export class WorkerSupervisor {
     }
     if (owned) {
       this.guard(live, 'key revoke', () => this.deps.service.revokeKey(live.sessionId));
-      this.guard(live, 'task close', () =>
-        this.deps.tasks.failForWorker(
-          live.taskId,
-          live.sessionId,
-          to === 'completed' ? NO_RESULT : reason,
-        ),
-      );
+      this.guard(live, 'task close', () => {
+        if (to === 'completed') {
+          if (live.result)
+            this.deps.tasks.completeForWorker(live.taskId, live.sessionId, live.result);
+        } else {
+          this.deps.tasks.failForWorker(live.taskId, live.sessionId, reason);
+        }
+      });
+      this.guard(live, 'usage audit', () => {
+        this.deps.store.appendEvent({
+          kind: 'worker.usage',
+          platform: live.platform,
+          data: {
+            runId: live.runId,
+            taskId: live.taskId,
+            platform: live.platform,
+            turns: live.turns,
+            used: live.usage?.used ?? null,
+            size: live.usage?.size ?? null,
+            durationMs: Math.max(0, this.deps.now().getTime() - live.startedAt),
+          },
+        });
+      });
     }
     if (to === 'failed') this.deps.log('warn', 'worker run failed', { runId: live.runId, reason });
     // An unreadable state may be running: cancel its turn too (fail closed).
@@ -401,4 +474,47 @@ function reasonOf(error: unknown): string {
 
 function nameOf(error: unknown): string {
   return error instanceof Error ? error.name : 'unknown';
+}
+
+/** Result and milestone text are worker data, never a route for secrets or the CLI session ID. */
+function sensitive(text: string, secrets: readonly string[]): boolean {
+  return holdsSecret(text) || secrets.some((secret) => secret !== '' && text.includes(secret));
+}
+
+/** Apply the worker's D-O result bounds without changing the attended-task limits. */
+function workerResult(text: string): TaskResult {
+  const bounded = text.slice(0, WORKER_LIMITS.maxResultChars);
+  const links: string[] = [];
+  for (const match of bounded.matchAll(/https:\/\/[^\s<>"'`]+/g)) {
+    let candidate = match[0].replace(/[.,;!?]+$/, '');
+    for (const [open, close] of [
+      ['(', ')'],
+      ['[', ']'],
+      ['{', '}'],
+    ] as const) {
+      while (
+        candidate.endsWith(close) &&
+        candidate.split(close).length > candidate.split(open).length
+      ) {
+        candidate = candidate.slice(0, -1);
+      }
+    }
+    const plain = [...candidate].every((char) => {
+      const code = char.codePointAt(0) ?? 0;
+      return code > 0x1f && code !== 0x7f;
+    });
+    if (candidate.length > TASK_LIMITS.linkMax || !plain) continue;
+    const url = URL.parse(candidate);
+    if (
+      !url ||
+      url.protocol !== 'https:' ||
+      url.username ||
+      url.password ||
+      url.href.length > TASK_LIMITS.linkMax
+    )
+      continue;
+    links.push(url.href);
+    if (links.length === MAX_RESULT_LINKS) break;
+  }
+  return { text: bounded, links };
 }

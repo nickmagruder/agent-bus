@@ -3,6 +3,7 @@ import { silentLogger } from '../../../src/broker/log.ts';
 import { BusService } from '../../../src/broker/service.ts';
 import { Store } from '../../../src/broker/store.ts';
 import { ACTOR, TaskStore, type NewTask, type TaskRecord } from '../../../src/broker/task-store.ts';
+import { TASK_SLACK, TaskSlack } from '../../../src/broker/task-slack.ts';
 import { TaskService } from '../../../src/broker/tasks.ts';
 import { WORKER_KEY_NAME, WORKER_SESSION_NAME } from '../../../src/broker/workers/acp-adapter.ts';
 import { WorkerRepos } from '../../../src/broker/workers/repos.ts';
@@ -12,7 +13,7 @@ import {
   type WorkerRunState,
 } from '../../../src/broker/workers/run-store.ts';
 import { WorkerSupervisor, type SpawnRefusal } from '../../../src/broker/workers/supervisor.ts';
-import { WORKER_CAPS, WorkerFailure } from '../../../src/broker/workers/types.ts';
+import { WORKER_CAPS, WORKER_LIMITS, WorkerFailure } from '../../../src/broker/workers/types.ts';
 import type { BrokerConfig } from '../../../src/shared/config.ts';
 import { FakeAdapter, type FakeScript } from './fake-adapter.ts';
 import { TOKENS, USER_ID } from '../fakes.ts';
@@ -35,6 +36,7 @@ const CONFIG: BrokerConfig = {
 let store: Store;
 let service: BusService;
 let tasks: TaskService;
+let taskSlack: TaskSlack;
 let records: TaskStore;
 let runs: WorkerRunStore;
 let supervisor: WorkerSupervisor;
@@ -48,7 +50,16 @@ beforeEach(() => {
   now = new Date('2026-12-17T20:00:00Z');
   store = new Store(':memory:', { now: () => now });
   service = new BusService(store, { kick: () => undefined }, () => now);
-  tasks = new TaskService(store, service, () => now);
+  taskSlack = new TaskSlack({
+    store,
+    service,
+    queue: { kick: () => undefined },
+    editor: { update: () => undefined },
+    humanUserId: USER_ID,
+    log: silentLogger,
+    now: () => now,
+  });
+  tasks = new TaskService(store, service, () => now, taskSlack);
   records = new TaskStore(store, () => now);
   runs = new WorkerRunStore(store, () => now);
   const made = service.register({ platform: 'codex', purpose: 'Planning', project: 'agent-bus' });
@@ -56,10 +67,11 @@ beforeEach(() => {
   creatorKey = made.key;
   scripts = [];
   adapters = [];
-  supervisor = new WorkerSupervisor({
+  const deps = {
     store,
     runs,
     tasks,
+    taskSlack,
     service,
     repos: new WorkerRepos([
       { root: REPO, project: 'agent-bus' },
@@ -76,7 +88,8 @@ beforeEach(() => {
     bridgeEntry: BRIDGE,
     port: CONFIG.port,
     log: silentLogger,
-  });
+  };
+  supervisor = new WorkerSupervisor(deps);
 });
 
 afterEach(async () => {
@@ -86,7 +99,7 @@ afterEach(async () => {
 
 /** A pending pool task for claude in `project`. */
 function newTask(overrides: Partial<NewTask> = {}): TaskRecord {
-  return records.insertTask({
+  const made = records.insertTask({
     createdBy: creator,
     title: 'Read the code',
     brief: 'Read src/broker and report.',
@@ -96,6 +109,8 @@ function newTask(overrides: Partial<NewTask> = {}): TaskRecord {
     approvalExpiresAt: new Date(now.getTime() + 8 * 60 * 60_000),
     ...overrides,
   });
+  taskSlack.created(made);
+  return records.getTask(made.id) as TaskRecord;
 }
 
 function approved(task: TaskRecord): TaskRecord {
@@ -159,6 +174,14 @@ function everything(): string {
   const task = store.db.prepare('SELECT status_message, result FROM tasks').all();
   const run = store.db.prepare('SELECT last_error FROM worker_runs').all();
   return JSON.stringify([events, task, run]);
+}
+
+function threadLines(task: TaskRecord): string[] {
+  return (
+    store.db
+      .prepare('SELECT text FROM outbox WHERE reply_to = ? ORDER BY id')
+      .all(task.threadPostId) as { text: string }[]
+  ).map((row) => row.text);
 }
 
 async function settled(runId: string, state: WorkerRunState): Promise<WorkerRunRecord> {
@@ -352,14 +375,23 @@ describe('cancel and the end of a run', () => {
         const env = new Map(
           adapters[0]?.startOptions?.mcpServers[0]?.env.map((e) => [e.name, e.value]),
         );
-        tasks.updateTask({
-          platform: 'claude',
+        const args = {
+          platform: 'claude' as const,
           session: env.get(WORKER_SESSION_NAME) ?? '',
           key: env.get(WORKER_KEY_NAME),
           task: completedTask.id,
-          state: 'completed',
-          result: { text: 'All read.', links: [] },
-        });
+        };
+        expect(() => tasks.updateTask({ ...args, note: 'cli-session-1' })).toThrow('sensitive');
+        const resultCases = [
+          { text: TOKENS.claude, links: [] },
+          { text: 'done', links: ['https://example.com/cli-session-1'] },
+        ];
+        for (const result of resultCases) {
+          expect(() => tasks.updateTask({ ...args, state: 'completed', result })).toThrow(
+            'sensitive',
+          );
+        }
+        tasks.updateTask({ ...args, state: 'completed', result: { text: 'All read.', links: [] } });
       },
     });
     const completedTask = approved(newTask());
@@ -367,6 +399,10 @@ describe('cancel and the end of a run', () => {
     const done = await settled(completed, 'completed');
     expect(records.getTask(completedTask.id)?.result).toEqual({ text: 'All read.', links: [] });
     expect(keyRevoked(done.sessionId)).toBe(true);
+    expect(threadLines(completedTask).join(' ')).toContain(
+      `node scripts/resume-worker.ts ${completedTask.id}`,
+    );
+    expect(threadLines(completedTask).join(' ')).not.toContain('cli-session-1');
 
     scripts.push({ start: new WorkerFailure('protocol', 'bad frame') });
     const failed = await settled(supervisor.spawn(approved(newTask())).runId, 'failed');
@@ -378,15 +414,137 @@ describe('cancel and the end of a run', () => {
     await settled(canceledId, 'running');
     await supervisor.cancelForTask(canceledTask.id, 'canceled by Nick');
     expect(keyRevoked((await settled(canceledId, 'canceled')).sessionId)).toBe(true);
+    expect(eventKinds().filter((kind) => kind === 'worker.usage')).toHaveLength(3);
   });
 
-  it("a turn that ends with the task still open fails it: the result isn't the worker's to skip", async () => {
+  it('an end_turn completes a still-working task with bounded text and valid https links', async () => {
+    const special = ['https://example.com/wiki/Foo_(bar)', 'https://[2001:db8::1]/a'];
+    const links = [
+      ...special,
+      ...Array.from({ length: 22 }, (_, index) => `https://example.com/${index}`),
+    ];
+    const text =
+      `http://example.com/no https://user:pass@example.com/no [label](${special[0]}) ${special[1]}. ${links.slice(2).join(' ')} ` +
+      '&'.repeat(WORKER_LIMITS.maxResultChars);
+    scripts.push({ prompt: { ...END, text } });
     const task = approved(newTask());
     const run = await settled(supervisor.spawn(task).runId, 'completed');
     const after = records.getTask(task.id);
-    expect(after?.state).toBe('failed');
-    expect(after?.statusMessage).toBe('worker ended its turn without a result');
+    expect(after?.state).toBe('completed');
+    expect(after?.result).toEqual({
+      text: text.slice(0, WORKER_LIMITS.maxResultChars),
+      links: links.slice(0, 20),
+    });
+    expect(after?.statusMessage).toContain('broker');
+    const line = threadLines(task).find((line) => line.startsWith(':white_check_mark:'));
+    expect(line?.length).toBeLessThan(40_000);
+    expect(line).toContain(`node scripts/resume-worker.ts ${task.id}`);
+    expect(line).toContain('recorded by the broker');
+    expect(line).not.toContain('cli-session-1');
     expect(keyRevoked(run.sessionId)).toBe(true);
+  });
+
+  it('refuses sensitive worker result text and does not mirror sensitive milestone titles', async () => {
+    scripts.push({
+      onPrompt: (_brief, update) => {
+        update({ kind: 'denied', title: 'cli-session-1' });
+        update({ kind: 'tool', title: TOKENS.claude, status: 'completed' });
+      },
+      prompt: { ...END, text: 'cli-session-1' },
+    });
+    const task = approved(newTask());
+    await settled(supervisor.spawn(task).runId, 'failed');
+    expect(records.getTask(task.id)?.statusMessage).toBe('worker result contained sensitive data');
+    expect(everything()).not.toContain('cli-session-1');
+    expect(threadLines(task).join(' ')).not.toContain('cli-session-1');
+    expect(threadLines(task).join(' ')).not.toContain(TOKENS.claude);
+  });
+
+  it('refuses a fallback result whose normalized link exposes the CLI session ID', async () => {
+    scripts.push({
+      start: { sessionId: 'example.com' },
+      prompt: { ...END, text: 'https://EXAMPLE.COM/path' },
+    });
+    const task = approved(newTask());
+    await settled(supervisor.spawn(task).runId, 'failed');
+    expect(records.getTask(task.id)?.result).toBeNull();
+    expect(everything()).not.toContain('example.com');
+  });
+
+  it('a non-end_turn stop fails with its reason, never the text', async () => {
+    scripts.push({ prompt: { stopReason: 'max_tokens', text: ADAPTER_TEXT, truncated: false } });
+    const task = approved(newTask());
+    const run = await settled(supervisor.spawn(task).runId, 'failed');
+    expect(run.lastError).toBe('worker stopped: max_tokens');
+    expect(records.getTask(task.id)?.statusMessage).toBe('worker stopped: max_tokens');
+    expect(everything()).not.toContain(ADAPTER_TEXT);
+  });
+
+  it('milestones qualify by kind, are escaped and cut, and rate-limited per task', async () => {
+    scripts.push({
+      onPrompt: (_brief, update) => {
+        update({ kind: 'tool', title: 'pending', status: 'pending' });
+        update({ kind: 'tool', title: '<@everyone>' + 'z'.repeat(100), status: 'completed' });
+        update({ kind: 'denied', title: 'too soon' });
+        now = new Date(now.getTime() + 30_000);
+        update({ kind: 'denied', title: 'write' });
+      },
+    });
+    const task = approved(newTask());
+    await settled(supervisor.spawn(task).runId, 'completed');
+    const lines = threadLines(task).filter((line) => /^:(gear|no_entry):/.test(line));
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain('&lt;@everyone&gt;');
+    expect(lines[0]?.length).toBeLessThan(100);
+    expect(lines[1]).toContain('denied:');
+    expect(lines[1]).toContain('write');
+  });
+
+  it('milestones stop at the thread budget and leave room for completion', async () => {
+    scripts.push({
+      onPrompt: (_brief, update) => {
+        for (let i = 0; i < TASK_SLACK.mirrorPerTask + 5; i++) {
+          update({ kind: 'denied', title: 'write' });
+          now = new Date(now.getTime() + 30_000);
+        }
+      },
+    });
+    const task = approved(newTask());
+    await settled(supervisor.spawn(task).runId, 'completed');
+    const lines = threadLines(task);
+    expect(lines.filter((line) => line.startsWith(':no_entry:'))).toHaveLength(
+      TASK_SLACK.mirrorPerTask - TASK_SLACK.reservedForStates - 1,
+    );
+    expect(lines.join(' ')).toContain('Completed');
+    expect(lines.length).toBeLessThanOrEqual(TASK_SLACK.mirrorPerTask);
+  });
+
+  it('audits the latest usage exactly once per run without the CLI session ID', async () => {
+    scripts.push({
+      onPrompt: (_brief, update) => {
+        update({ kind: 'usage', used: 1, size: 100 });
+        update({ kind: 'usage', used: 2, size: 100 });
+        now = new Date(now.getTime() + 1_000);
+      },
+    });
+    const task = approved(newTask());
+    const { runId } = supervisor.spawn(task);
+    await settled(runId, 'completed');
+    await supervisor.stopAll();
+    const rows = store.db.prepare("SELECT data FROM events WHERE kind = 'worker.usage'").all() as {
+      data: string;
+    }[];
+    expect(rows).toHaveLength(1);
+    expect(JSON.parse(rows[0]?.data ?? '{}')).toEqual({
+      runId,
+      taskId: task.id,
+      platform: 'claude',
+      turns: 1,
+      used: 2,
+      size: 100,
+      durationMs: 1000,
+    });
+    expect(rows[0]?.data).not.toContain('cli-session-1');
   });
 
   it('tick cancels a run whose task was canceled', async () => {

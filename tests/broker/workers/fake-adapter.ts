@@ -5,6 +5,7 @@ import {
   type WorkerBrief,
   type WorkerStartOptions,
   type WorkerTurnResult,
+  type WorkerUpdate,
 } from '../../../src/broker/workers/types.ts';
 
 /**
@@ -19,7 +20,7 @@ export interface FakeScript {
   start?: Step<{ sessionId: string }>;
   prompt?: Step<WorkerTurnResult>;
   /** Runs when the prompt arrives, before its step: what the worker does in its turn. */
-  onPrompt?: (brief: WorkerBrief) => void;
+  onPrompt?: (brief: WorkerBrief, update: (u: WorkerUpdate) => void) => void;
   /** `close()` resolves only once this does (a slow teardown). */
   closeWhen?: Promise<void>;
 }
@@ -55,10 +56,13 @@ export class FakeAdapter implements CliWorkerAdapter {
     return this.step('start', this.script.start ?? { sessionId: 'cli-session-1' });
   }
 
-  async prompt(brief: WorkerBrief): Promise<WorkerTurnResult> {
+  async prompt(
+    brief: WorkerBrief,
+    onUpdate?: (u: WorkerUpdate) => void,
+  ): Promise<WorkerTurnResult> {
     this.calls.push('prompt');
     this.briefs.push(brief);
-    this.script.onPrompt?.(brief);
+    this.script.onPrompt?.(brief, (u) => onUpdate?.(u));
     return this.step('prompt', this.script.prompt ?? END_TURN);
   }
 

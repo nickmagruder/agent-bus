@@ -209,6 +209,7 @@ export class TaskService {
   private readonly events: TaskEvents | undefined;
   private readonly github: Pick<GitHubApi, 'getPullRequest'> | undefined;
   private readonly reviewRepos: readonly string[];
+  private workerTextGuard?: (sessionId: string, text: string) => boolean;
 
   constructor(
     store: Store,
@@ -226,6 +227,11 @@ export class TaskService {
     this.events = events;
     this.github = review?.github;
     this.reviewRepos = review?.reviewRepos ?? [];
+  }
+
+  /** The supervisor checks private per-run values for worker-authored updates (D-S). */
+  setWorkerTextGuard(guard: (sessionId: string, text: string) => boolean): void {
+    this.workerTextGuard = guard;
   }
 
   /**
@@ -600,21 +606,45 @@ export class TaskService {
    * Undefined when the worker no longer holds it (it closed the task itself).
    */
   failForWorker(taskId: string, sessionId: string, reason: string): TaskRecord | undefined {
+    return this.closeForWorker(taskId, sessionId, 'failed', reason);
+  }
+
+  /** Records a broker result only while the worker still holds a working task (D-O). */
+  completeForWorker(taskId: string, sessionId: string, result: TaskResult): TaskRecord | undefined {
+    return this.closeForWorker(
+      taskId,
+      sessionId,
+      'completed',
+      'Result recorded by the broker.',
+      result,
+    );
+  }
+
+  private closeForWorker(
+    taskId: string,
+    sessionId: string,
+    to: 'failed' | 'completed',
+    note: string,
+    result?: TaskResult,
+  ): TaskRecord | undefined {
     const task = this.tasks.getTask(taskId);
     if (!task || task.holder !== sessionId) return undefined;
-    if (task.state !== 'working' && task.state !== 'input-required') return undefined;
+    if (task.state !== 'working' && (to === 'completed' || task.state !== 'input-required')) {
+      return undefined;
+    }
     let recipient: string | undefined;
     const moved = this.store.transaction(() => {
       const after = this.tasks.moveTask(taskId, {
         from: task.state,
-        to: 'failed',
+        to,
         by: ACTOR.broker,
         expectedHolder: sessionId,
-        statusMessage: reason,
+        statusMessage: note,
+        ...(result ? { result } : {}),
       });
       if (after) {
-        recipient = this.notify(after, 'failed', sessionId);
-        this.events?.moved(after, task.state, ACTOR.broker, reason);
+        recipient = this.notify(after, to, sessionId);
+        this.events?.moved(after, task.state, ACTOR.broker, note);
       }
       return after;
     });
@@ -632,6 +662,12 @@ export class TaskService {
       return refuse('bad_result', 'A result goes only with state completed.');
     }
     const result = input.result ? this.checkResult(input.result, refuse) : undefined;
+    if (caller.surface === 'worker') {
+      const fields = [note, result?.text, ...(input.result?.links ?? []), ...(result?.links ?? [])];
+      if (fields.some((text) => text !== undefined && this.workerTextGuard?.(caller.id, text))) {
+        return refuse('secret_in_text', 'The worker update contains sensitive data.');
+      }
+    }
     const isHolder = task.holder === caller.id;
     const notHolder = (): never =>
       refuse('not_allowed', `Only the session working on ${task.id} can do that.`);
