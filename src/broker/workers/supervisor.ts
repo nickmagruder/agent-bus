@@ -281,7 +281,7 @@ export class WorkerSupervisor {
         return await this.finish(live, 'failed', 'worker ended its turn without a result');
       }
       if (state === 'working') {
-        const recorded = workerResult(result.text);
+        const recorded = workerResult(result.text, result.truncated);
         if ([result.text, ...recorded.links].some((text) => sensitive(text, live.secrets))) {
           return await this.finish(live, 'failed', 'worker result contained sensitive data');
         }
@@ -482,10 +482,12 @@ function sensitive(text: string, secrets: readonly string[]): boolean {
 }
 
 /** Apply the worker's D-O result bounds without changing the attended-task limits. */
-function workerResult(text: string): TaskResult {
+function workerResult(text: string, truncated: boolean): TaskResult {
   const bounded = text.slice(0, WORKER_LIMITS.maxResultChars);
   const links: string[] = [];
+  const clipped = truncated || text.length > bounded.length;
   for (const match of bounded.matchAll(/https:\/\/[^\s<>"'`]+/g)) {
+    if (clipped && match.index + match[0].length === bounded.length) break;
     let candidate = match[0].replace(/[.,;!?]+$/, '');
     for (const [open, close] of [
       ['(', ')'],

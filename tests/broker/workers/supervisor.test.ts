@@ -444,6 +444,17 @@ describe('cancel and the end of a run', () => {
     expect(keyRevoked(run.sessionId)).toBe(true);
   });
 
+  it.each([true, false])('omits a clipped final URL (adapter truncated: %s)', async (truncated) => {
+    const complete = 'https://example.com/complete';
+    const partial = 'https://example.com/clip';
+    const filler = 'z'.repeat(WORKER_LIMITS.maxResultChars - complete.length - partial.length - 2);
+    const clipped = `${complete} ${filler} ${partial}`;
+    scripts.push({ prompt: { ...END, text: truncated ? clipped : clipped + 'ped', truncated } });
+    const task = approved(newTask());
+    await settled(supervisor.spawn(task).runId, 'completed');
+    expect(records.getTask(task.id)?.result).toEqual({ text: clipped, links: [complete] });
+  });
+
   it('refuses sensitive worker result text and does not mirror sensitive milestone titles', async () => {
     scripts.push({
       onPrompt: (_brief, update) => {
