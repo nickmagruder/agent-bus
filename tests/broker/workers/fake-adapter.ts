@@ -8,17 +8,20 @@ import {
 } from '../../../src/broker/workers/types.ts';
 
 /**
- * One scripted step: a value to return, an error to throw, or `'hang'` to
- * wait until `cancel()` (a prompt ends `cancelled`) or `close()` (anything
- * pending rejects as `exited`), as the real adapter does.
+ * One scripted step: a value to return, an error to throw, a promise the
+ * test settles, or `'hang'` to wait until `cancel()` (a prompt ends
+ * `cancelled`) or `close()` (anything pending rejects as `exited`), as the
+ * real adapter does.
  */
-export type Step<T> = T | Error | 'hang';
+export type Step<T> = T | Error | Promise<T> | 'hang';
 
 export interface FakeScript {
   start?: Step<{ sessionId: string }>;
   prompt?: Step<WorkerTurnResult>;
   /** Runs when the prompt arrives, before its step: what the worker does in its turn. */
   onPrompt?: (brief: WorkerBrief) => void;
+  /** `close()` resolves only once this does (a slow teardown). */
+  closeWhen?: Promise<void>;
 }
 
 const END_TURN: WorkerTurnResult = {
@@ -75,6 +78,7 @@ export class FakeAdapter implements CliWorkerAdapter {
       this.pending = undefined;
       reject(new WorkerFailure('exited', 'The worker was closed.'));
     }
+    await this.script.closeWhen;
     return { code: 0 };
   }
 
@@ -84,6 +88,7 @@ export class FakeAdapter implements CliWorkerAdapter {
 
   private step<T>(kind: 'start' | 'prompt', step: Step<T>): Promise<T> {
     if (step instanceof Error) return Promise.reject(step);
+    if (step instanceof Promise) return step;
     if (step !== 'hang') return Promise.resolve(step);
     return new Promise<T>((resolve, reject) => {
       this.pending = { kind, resolve: resolve as (value: never) => void, reject };
