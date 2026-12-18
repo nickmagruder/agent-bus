@@ -13,6 +13,7 @@ import { BusError, type BusErrorCode, type BusService } from './service.ts';
 import type { SessionRecord, Store } from './store.ts';
 import type { TaskEvents } from './task-slack.ts';
 import {
+  ACTOR,
   TASK_MODES,
   TaskStore,
   type ReviewMetadata,
@@ -571,6 +572,52 @@ export class TaskService {
         ? `${task.id} was already claimed by ${now.holder}.`
         : `${task.id} can't be claimed: it's ${now?.state ?? 'gone'}.`,
     );
+  }
+
+  /**
+   * Claims an approved pool task for the worker session the broker just
+   * registered for it (#177, Task 4a). Broker-only: a worker's tool policy
+   * refuses claim_task (D-N). Undefined when it's no longer open to claim.
+   */
+  claimForWorker(taskId: string, sessionId: string): TaskRecord | undefined {
+    return this.store.transaction(() => {
+      const after = this.tasks.moveTask(taskId, {
+        from: 'submitted',
+        to: 'working',
+        by: sessionId,
+        holder: sessionId,
+      });
+      if (after) this.events?.moved(after, 'submitted', sessionId);
+      return after;
+    });
+  }
+
+  /**
+   * Fails a task its worker still holds when the worker's run ends (#177,
+   * D-O), by the broker, with a broker reason: never the worker's text.
+   * Undefined when the worker no longer holds it (it closed the task itself).
+   */
+  failForWorker(taskId: string, sessionId: string, reason: string): TaskRecord | undefined {
+    const task = this.tasks.getTask(taskId);
+    if (!task || task.holder !== sessionId) return undefined;
+    if (task.state !== 'working' && task.state !== 'input-required') return undefined;
+    let recipient: string | undefined;
+    const moved = this.store.transaction(() => {
+      const after = this.tasks.moveTask(taskId, {
+        from: task.state,
+        to: 'failed',
+        by: ACTOR.broker,
+        expectedHolder: sessionId,
+        statusMessage: reason,
+      });
+      if (after) {
+        recipient = this.notify(after, 'failed', sessionId);
+        this.events?.moved(after, task.state, ACTOR.broker, reason);
+      }
+      return after;
+    });
+    if (moved && recipient) this.wake?.(recipient);
+    return moved;
   }
 
   /** Moves or annotates a task, by the rules on UpdateTaskInput. */

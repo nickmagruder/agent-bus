@@ -25,7 +25,7 @@ import {
 import { TASK_KINDS, TASK_MODES, type TaskNotice, type TaskRecord } from './task-store.ts';
 import { TASK_LIMITS, type TaskService, type TaskTarget } from './tasks.ts';
 
-export const SERVER_INFO = { name: 'agent-bus', version: '0.30.0' } as const;
+export const SERVER_INFO = { name: 'agent-bus', version: '0.30.1' } as const;
 
 export interface McpDeps {
   service: BusService;
