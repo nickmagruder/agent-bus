@@ -1,0 +1,515 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { silentLogger } from '../../../src/broker/log.ts';
+import { BusService } from '../../../src/broker/service.ts';
+import { Store } from '../../../src/broker/store.ts';
+import { ACTOR, TaskStore, type NewTask, type TaskRecord } from '../../../src/broker/task-store.ts';
+import { TaskService } from '../../../src/broker/tasks.ts';
+import { WORKER_KEY_NAME, WORKER_SESSION_NAME } from '../../../src/broker/workers/acp-adapter.ts';
+import { WorkerRepos } from '../../../src/broker/workers/repos.ts';
+import {
+  WorkerRunStore,
+  type WorkerRunRecord,
+  type WorkerRunState,
+} from '../../../src/broker/workers/run-store.ts';
+import { WorkerSupervisor, type SpawnRefusal } from '../../../src/broker/workers/supervisor.ts';
+import { WORKER_CAPS, WorkerFailure } from '../../../src/broker/workers/types.ts';
+import type { BrokerConfig } from '../../../src/shared/config.ts';
+import { FakeAdapter, type FakeScript } from './fake-adapter.ts';
+import { TOKENS, USER_ID } from '../fakes.ts';
+
+// #177 Task 4a: the worker supervisor's spawn, caps, first turn, cancel and run ends.
+
+const REPO = 'C:\\repos\\example';
+const OTHER = 'C:\\repos\\other';
+const THIRD = 'C:\\repos\\third';
+const BRIDGE = 'C:\\repos\\agent-bus\\src\\cli\\mcp-bridge.ts';
+const ADAPTER_TEXT = 'adapter says C:\\Users\\someone\\secret.txt';
+
+const CONFIG: BrokerConfig = {
+  port: 4123,
+  dataDir: 'C:\\data',
+  tokens: { claude: TOKENS.claude, codex: TOKENS.codex },
+  slack: { botToken: 'xoxb-test-bot', appToken: 'xapp-test-app', userId: USER_ID },
+};
+
+let store: Store;
+let service: BusService;
+let tasks: TaskService;
+let records: TaskStore;
+let runs: WorkerRunStore;
+let supervisor: WorkerSupervisor;
+let now: Date;
+let creator: string;
+let creatorKey: string;
+let scripts: FakeScript[];
+let adapters: FakeAdapter[];
+
+beforeEach(() => {
+  now = new Date('2026-12-17T20:00:00Z');
+  store = new Store(':memory:', { now: () => now });
+  service = new BusService(store, { kick: () => undefined }, () => now);
+  tasks = new TaskService(store, service, () => now);
+  records = new TaskStore(store, () => now);
+  runs = new WorkerRunStore(store, () => now);
+  const made = service.register({ platform: 'codex', purpose: 'Planning', project: 'agent-bus' });
+  creator = made.session.id;
+  creatorKey = made.key;
+  scripts = [];
+  adapters = [];
+  supervisor = new WorkerSupervisor({
+    store,
+    runs,
+    tasks,
+    service,
+    repos: new WorkerRepos([
+      { root: REPO, project: 'agent-bus' },
+      { root: OTHER, project: 'other' },
+      { root: THIRD, project: 'third' },
+    ]),
+    config: CONFIG,
+    factory: async () => {
+      const adapter = new FakeAdapter(scripts.shift() ?? {});
+      adapters.push(adapter);
+      return adapter;
+    },
+    now: () => now,
+    bridgeEntry: BRIDGE,
+    port: CONFIG.port,
+    log: silentLogger,
+  });
+});
+
+afterEach(async () => {
+  await supervisor.stopAll();
+  store.close();
+});
+
+/** A pending pool task for claude in `project`. */
+function newTask(overrides: Partial<NewTask> = {}): TaskRecord {
+  return records.insertTask({
+    createdBy: creator,
+    title: 'Read the code',
+    brief: 'Read src/broker and report.',
+    targetSession: null,
+    targetPlatform: 'claude',
+    targetProject: 'agent-bus',
+    approvalExpiresAt: new Date(now.getTime() + 8 * 60 * 60_000),
+    ...overrides,
+  });
+}
+
+function approved(task: TaskRecord): TaskRecord {
+  const after = records.decideApproval(task.id, 'approved', ACTOR.nick);
+  if (!after) throw new Error('approval failed');
+  return after;
+}
+
+/** A run recorded straight in the store (no process), moved through `path`. */
+function storedRun(repoRoot: string, path: WorkerRunState[] = []): WorkerRunRecord {
+  const task = newTask({ targetProject: 'other' });
+  const { session } = service.registerWorker({
+    platform: 'claude',
+    project: 'other',
+    taskId: task.id,
+  });
+  let run = runs.insert({
+    taskId: task.id,
+    sessionId: session.id,
+    platform: 'claude',
+    mode: 'read_only',
+    repoRoot,
+  });
+  for (const to of path) {
+    const patch = to === 'hibernated' ? { hibernateExpiresAt: new Date(now.getTime() + 1) } : {};
+    const moved = runs.move(run.id, run.state, to, patch);
+    if (!moved) throw new Error(`move to ${to} failed`);
+    run = moved;
+  }
+  return run;
+}
+
+const END = { stopReason: 'end_turn', text: 'done', truncated: false } as const;
+
+function cancelByCreator(taskId: string): void {
+  tasks.updateTask({
+    platform: 'codex',
+    session: creator,
+    key: creatorKey,
+    task: taskId,
+    state: 'canceled',
+  });
+}
+
+function keyRevoked(sessionId: string): boolean {
+  const row = store.db
+    .prepare(
+      "SELECT COUNT(*) AS n FROM events WHERE kind = 'session.key_revoked' AND session_id = ?",
+    )
+    .get(sessionId) as { n: number };
+  return Number(row.n) > 0;
+}
+
+function eventKinds(): string[] {
+  const rows = store.db.prepare('SELECT kind FROM events ORDER BY id').all() as { kind: string }[];
+  return rows.map((row) => row.kind);
+}
+
+function everything(): string {
+  const events = store.db.prepare('SELECT data FROM events').all() as { data: string }[];
+  const task = store.db.prepare('SELECT status_message, result FROM tasks').all();
+  const run = store.db.prepare('SELECT last_error FROM worker_runs').all();
+  return JSON.stringify([events, task, run]);
+}
+
+async function settled(runId: string, state: WorkerRunState): Promise<WorkerRunRecord> {
+  await vi.waitFor(() => expect(runs.get(runId)?.state).toBe(state));
+  return runs.get(runId) as WorkerRunRecord;
+}
+
+describe('canSpawn', () => {
+  it('returns each SpawnRefusal in turn, and undefined for an eligible task', () => {
+    const refusals: [SpawnRefusal, () => TaskRecord][] = [
+      ['not_verified', () => newTask({ targetPlatform: 'copilot' })],
+      ['not_pool', () => newTask({ targetSession: creator })],
+      ['no_repo', () => newTask({ targetProject: 'nowhere' })],
+      ['not_pending', () => approved(newTask())],
+    ];
+    for (const [refusal, make] of refusals) expect(supervisor.canSpawn(make())).toBe(refusal);
+    expect(supervisor.canSpawn(newTask())).toBeUndefined();
+  });
+
+  it('refuses a busy repo', () => {
+    storedRun(REPO, ['running']);
+    expect(supervisor.canSpawn(newTask())).toBe('repo_busy');
+    expect(supervisor.canSpawn(newTask({ targetProject: 'third' }))).toBeUndefined();
+  });
+
+  it('refuses a third active run', () => {
+    storedRun(OTHER);
+    storedRun(THIRD, ['running', 'hibernating']);
+    expect(supervisor.canSpawn(newTask())).toBe('global_cap');
+  });
+
+  it('refuses a seventh start within the hour', () => {
+    for (let i = 0; i < WORKER_CAPS.startsPerHour; i++) storedRun(OTHER, ['failed']);
+    expect(supervisor.canSpawn(newTask())).toBe('hourly_cap');
+    now = new Date(now.getTime() + 60 * 60_000 + 1);
+    expect(supervisor.canSpawn(newTask())).toBeUndefined();
+  });
+
+  it("a hibernated run doesn't count toward the caps", () => {
+    storedRun(REPO, ['running', 'hibernating', 'hibernated']);
+    storedRun(OTHER, ['running', 'hibernating', 'hibernated']);
+    expect(supervisor.canSpawn(newTask())).toBeUndefined();
+  });
+
+  it('a resume counts toward startsPerHour', () => {
+    for (let i = 0; i < WORKER_CAPS.startsPerHour - 2; i++) storedRun(OTHER, ['failed']);
+    const run = storedRun(OTHER, ['running', 'hibernating', 'hibernated']);
+    expect(supervisor.canSpawn(newTask())).toBeUndefined();
+    expect(runs.move(run.id, 'hibernated', 'resuming')).toBeDefined();
+    runs.move(run.id, 'resuming', 'hibernated', {
+      hibernateExpiresAt: new Date(now.getTime() + 1),
+    });
+    expect(supervisor.canSpawn(newTask())).toBe('hourly_cap');
+  });
+});
+
+describe('spawn', () => {
+  it('starts the adapter read-only in the repo with the worker identity', async () => {
+    const task = approved(newTask({ model: 'opus', effort: 'high' }));
+    const { runId } = supervisor.spawn(task);
+    const run = await settled(runId, 'completed');
+    const [adapter] = adapters;
+    const options = adapter?.startOptions;
+    expect(options?.mode).toBe('read_only');
+    expect(options?.cwd).toBe(REPO);
+    expect(options?.model).toBe('opus');
+    expect(options?.effort).toBe('high');
+    expect(options?.ownToken).toBe(TOKENS.claude);
+    const env = new Map(options?.mcpServers[0]?.env.map((entry) => [entry.name, entry.value]));
+    expect(env.get(WORKER_SESSION_NAME)).toBe(run.sessionId);
+    const key = env.get(WORKER_KEY_NAME) ?? '';
+    expect(key).toMatch(/^abk_/);
+    expect(options?.secrets).toEqual(
+      expect.arrayContaining([key, TOKENS.claude, TOKENS.codex, 'xoxb-test-bot', 'xapp-test-app']),
+    );
+    expect(options?.mcpServers[0]?.args).toEqual([BRIDGE, 'claude']);
+    expect(adapter?.briefs).toEqual([
+      { taskId: task.id, fromSession: creator, title: task.title, brief: task.brief },
+    ]);
+    expect(runs.cliSessionId(runId)).toBe('cli-session-1');
+    expect(run.repoRoot).toBe(REPO);
+    expect(run.mode).toBe('read_only');
+  });
+
+  it('claims the task for the worker session and approves nothing itself', async () => {
+    scripts.push({ prompt: 'hang' });
+    const task = approved(newTask());
+    const { runId } = supervisor.spawn(task);
+    const run = await settled(runId, 'running');
+    const after = records.getTask(task.id);
+    expect(after?.state).toBe('working');
+    expect(after?.holder).toBe(run.sessionId);
+  });
+
+  it("refuses a task that isn't approved, or that a cap blocks", () => {
+    const pending = newTask();
+    expect(() => supervisor.spawn(pending)).toThrow(/not_pending/);
+    storedRun(REPO, ['running']);
+    const capped = approved(newTask());
+    expect(() => supervisor.spawn(capped)).toThrow(/repo_busy/);
+    for (const task of [pending, capped]) {
+      expect(runs.forTask(task.id)).toEqual([]);
+      expect(records.getTask(task.id)?.state).toBe('submitted');
+      expect(records.getTask(task.id)?.holder).toBeNull();
+    }
+    expect(records.getTask(pending.id)?.approval).toBe('pending');
+    expect(adapters).toEqual([]);
+  });
+
+  it('a start that fails moves the run to failed and the task to failed with the reason, never adapter text', async () => {
+    scripts.push({ start: new WorkerFailure('timeout', ADAPTER_TEXT) });
+    const task = approved(newTask());
+    const { runId } = supervisor.spawn(task);
+    const run = await settled(runId, 'failed');
+    expect(run.lastError).toBe('worker start failed: timeout');
+    const after = records.getTask(task.id);
+    expect(after?.state).toBe('failed');
+    expect(after?.statusMessage).toBe('worker start failed: timeout');
+    expect(adapters[0]?.closed).toBe(true);
+    expect(everything()).not.toContain('secret.txt');
+  });
+
+  it('a spawn whose first prompt fails goes to failed, never hibernated', async () => {
+    scripts.push({ prompt: new WorkerFailure('exited', ADAPTER_TEXT) });
+    const task = approved(newTask());
+    const { runId } = supervisor.spawn(task);
+    const run = await settled(runId, 'failed');
+    expect(run.lastError).toBe('worker failed: exited');
+    expect(records.getTask(task.id)?.state).toBe('failed');
+    expect(eventKinds()).not.toContain('worker.hibernated');
+    expect(everything()).not.toContain('secret.txt');
+  });
+
+  it('a turn that stops for another reason fails the run and task with the reason', async () => {
+    scripts.push({ prompt: { stopReason: 'max_tokens', text: ADAPTER_TEXT, truncated: false } });
+    const task = approved(newTask());
+    const run = await settled(supervisor.spawn(task).runId, 'failed');
+    expect(run.lastError).toBe('worker stopped: max_tokens');
+    expect(records.getTask(task.id)?.statusMessage).toBe('worker stopped: max_tokens');
+    expect(everything()).not.toContain('secret.txt');
+  });
+  it('a spawn rolled back with its click transaction starts no worker', async () => {
+    const task = newTask();
+    expect(() =>
+      store.transaction(() => {
+        supervisor.spawn(approved(task));
+        throw new Error('click failed');
+      }),
+    ).toThrow('click failed');
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+    expect(adapters).toEqual([]);
+    expect(runs.forTask(task.id)).toEqual([]);
+    expect(records.getTask(task.id)?.approval).toBe('pending');
+  });
+});
+
+describe('cancel and the end of a run', () => {
+  it('cancelForTask during starting abandons the start: tree closed, run canceled, key revoked', async () => {
+    scripts.push({ start: 'hang' });
+    const task = approved(newTask());
+    const { runId } = supervisor.spawn(task);
+    await vi.waitFor(() => expect(adapters[0]?.calls).toEqual(['start']));
+    await supervisor.cancelForTask(task.id, 'canceled by Nick');
+    const run = await settled(runId, 'canceled');
+    expect(adapters[0]?.calls).toEqual(['start', 'close']);
+    expect(keyRevoked(run.sessionId)).toBe(true);
+    expect(runs.cliSessionId(runId)).toBeUndefined();
+    // The abandoned start's rejection changes nothing, and no prompt follows.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(runs.get(runId)?.state).toBe('canceled');
+    expect(adapters[0]?.briefs).toEqual([]);
+  });
+
+  it('cancelForTask during running cancels the turn then closes', async () => {
+    scripts.push({ prompt: 'hang' });
+    const task = approved(newTask());
+    const { runId } = supervisor.spawn(task);
+    await settled(runId, 'running');
+    await vi.waitFor(() => expect(adapters[0]?.calls).toEqual(['start', 'prompt']));
+    await supervisor.cancelForTask(task.id, 'canceled by Nick');
+    const run = await settled(runId, 'canceled');
+    expect(adapters[0]?.calls).toEqual(['start', 'prompt', 'cancel', 'close']);
+    expect(keyRevoked(run.sessionId)).toBe(true);
+    expect(records.getTask(task.id)?.statusMessage).toBe('canceled by Nick');
+  });
+
+  it('every final state revokes the key', async () => {
+    // completed: the worker records its own result in its turn, as itself.
+    scripts.push({
+      onPrompt: () => {
+        const env = new Map(
+          adapters[0]?.startOptions?.mcpServers[0]?.env.map((e) => [e.name, e.value]),
+        );
+        tasks.updateTask({
+          platform: 'claude',
+          session: env.get(WORKER_SESSION_NAME) ?? '',
+          key: env.get(WORKER_KEY_NAME),
+          task: completedTask.id,
+          state: 'completed',
+          result: { text: 'All read.', links: [] },
+        });
+      },
+    });
+    const completedTask = approved(newTask());
+    const completed = supervisor.spawn(completedTask).runId;
+    const done = await settled(completed, 'completed');
+    expect(records.getTask(completedTask.id)?.result).toEqual({ text: 'All read.', links: [] });
+    expect(keyRevoked(done.sessionId)).toBe(true);
+
+    scripts.push({ start: new WorkerFailure('protocol', 'bad frame') });
+    const failed = await settled(supervisor.spawn(approved(newTask())).runId, 'failed');
+    expect(keyRevoked(failed.sessionId)).toBe(true);
+
+    scripts.push({ prompt: 'hang' });
+    const canceledTask = approved(newTask());
+    const canceledId = supervisor.spawn(canceledTask).runId;
+    await settled(canceledId, 'running');
+    await supervisor.cancelForTask(canceledTask.id, 'canceled by Nick');
+    expect(keyRevoked((await settled(canceledId, 'canceled')).sessionId)).toBe(true);
+  });
+
+  it("a turn that ends with the task still open fails it: the result isn't the worker's to skip", async () => {
+    const task = approved(newTask());
+    const run = await settled(supervisor.spawn(task).runId, 'completed');
+    const after = records.getTask(task.id);
+    expect(after?.state).toBe('failed');
+    expect(after?.statusMessage).toBe('worker ended its turn without a result');
+    expect(keyRevoked(run.sessionId)).toBe(true);
+  });
+
+  it('tick cancels a run whose task was canceled', async () => {
+    scripts.push({ prompt: 'hang' });
+    const task = approved(newTask());
+    const { runId } = supervisor.spawn(task);
+    await settled(runId, 'running');
+    tasks.updateTask({
+      platform: 'codex',
+      session: creator,
+      key: creatorKey,
+      task: task.id,
+      state: 'canceled',
+    });
+    supervisor.tick();
+    const run = await settled(runId, 'canceled');
+    expect(adapters[0]?.closed).toBe(true);
+    expect(keyRevoked(run.sessionId)).toBe(true);
+    expect(records.getTask(task.id)?.state).toBe('canceled');
+  });
+
+  it('a task canceled before the tick abandons a deferred start', async () => {
+    let release: (value: { sessionId: string }) => void = () => undefined;
+    scripts.push({ start: new Promise((resolve) => (release = resolve)) });
+    const task = approved(newTask());
+    const { runId } = supervisor.spawn(task);
+    await vi.waitFor(() => expect(adapters[0]?.calls).toEqual(['start']));
+    cancelByCreator(task.id);
+    release({ sessionId: 'cli-session-1' });
+    const run = await settled(runId, 'canceled');
+    await vi.waitFor(() => expect(adapters[0]?.closed).toBe(true));
+    expect(adapters[0]?.briefs).toEqual([]);
+    expect(keyRevoked(run.sessionId)).toBe(true);
+  });
+
+  it('a task canceled during the turn ends the run canceled, not completed', async () => {
+    let release: (value: typeof END) => void = () => undefined;
+    scripts.push({ prompt: new Promise((resolve) => (release = resolve)) });
+    const task = approved(newTask());
+    const { runId } = supervisor.spawn(task);
+    await vi.waitFor(() => expect(adapters[0]?.calls).toEqual(['start', 'prompt']));
+    cancelByCreator(task.id);
+    release(END);
+    const run = await settled(runId, 'canceled');
+    await vi.waitFor(() => expect(adapters[0]?.closed).toBe(true));
+    expect(keyRevoked(run.sessionId)).toBe(true);
+    expect(records.getTask(task.id)?.state).toBe('canceled');
+  });
+
+  it('the key is revoked and the process closed even when closing the task fails', async () => {
+    vi.spyOn(tasks, 'failForWorker').mockImplementation(() => {
+      throw new Error('outbox down');
+    });
+    scripts.push({ start: new WorkerFailure('timeout', ADAPTER_TEXT) });
+    const run = await settled(supervisor.spawn(approved(newTask())).runId, 'failed');
+    await vi.waitFor(() => expect(adapters[0]?.closed).toBe(true));
+    expect(keyRevoked(run.sessionId)).toBe(true);
+  });
+
+  it('a failed run read while canceling still revokes the key and closes the process', async () => {
+    scripts.push({ prompt: 'hang' });
+    const task = approved(newTask());
+    const { runId } = supervisor.spawn(task);
+    const run = await settled(runId, 'running');
+    await vi.waitFor(() => expect(adapters[0]?.calls).toEqual(['start', 'prompt']));
+    vi.spyOn(runs, 'get').mockImplementationOnce(() => {
+      throw new Error('database is locked');
+    });
+    await supervisor.cancelForTask(task.id, 'canceled by Nick');
+    expect(keyRevoked(run.sessionId)).toBe(true);
+    expect(adapters[0]?.calls).toEqual(['start', 'prompt', 'cancel', 'close']);
+    // The store recovered: the dead run is final and holds no cap slot.
+    expect(runs.get(runId)?.state).toBe('canceled');
+    expect(supervisor.canSpawn(newTask())).toBeUndefined();
+  });
+
+  it('a failed run read before the start fails the run without starting it', async () => {
+    const task = approved(newTask());
+    const { runId } = supervisor.spawn(task);
+    vi.spyOn(runs, 'get').mockImplementationOnce(() => {
+      throw new Error('database is locked');
+    });
+    // drive() reads the run after its first await: let it, before the test reads.
+    await new Promise((resolve) => setImmediate(resolve));
+    const run = await settled(runId, 'failed');
+    expect(run.lastError).toBe('worker failed: store error');
+    expect(keyRevoked(run.sessionId)).toBe(true);
+    expect(adapters).toEqual([]);
+  });
+
+  it('stopAll waits for a teardown already under way', async () => {
+    let releaseClose: () => void = () => undefined;
+    scripts.push({ prompt: 'hang', closeWhen: new Promise((resolve) => (releaseClose = resolve)) });
+    const task = approved(newTask());
+    const { runId } = supervisor.spawn(task);
+    await vi.waitFor(() => expect(adapters[0]?.calls).toEqual(['start', 'prompt']));
+    const canceling = supervisor.cancelForTask(task.id, 'canceled by Nick');
+    let stopped = false;
+    const stopping = supervisor.stopAll().then(() => {
+      stopped = true;
+    });
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+    expect(adapters[0]?.calls).toContain('close');
+    expect(stopped).toBe(false);
+    releaseClose();
+    await Promise.all([canceling, stopping]);
+    expect(stopped).toBe(true);
+    expect(runs.get(runId)?.state).toBe('canceled');
+  });
+
+  it('stopAll closes every live adapter', async () => {
+    scripts.push({ prompt: 'hang' }, { start: 'hang' });
+    const first = supervisor.spawn(approved(newTask())).runId;
+    await settled(first, 'running');
+    const second = supervisor.spawn(approved(newTask({ targetProject: 'other' }))).runId;
+    await vi.waitFor(() => expect(adapters).toHaveLength(2));
+    await supervisor.stopAll();
+    expect(adapters.every((adapter) => adapter.closed)).toBe(true);
+    for (const id of [first, second]) {
+      const run = runs.get(id);
+      expect(run?.state).toBe('failed');
+      expect(run?.lastError).toBe('broker stopped');
+      expect(keyRevoked(run?.sessionId ?? '')).toBe(true);
+    }
+  });
+});

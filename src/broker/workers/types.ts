@@ -11,6 +11,19 @@ export const WORKER_LIMITS = {
   maxResultChars: 20_000,
 } as const;
 
+/**
+ * How many workers may run (#177, P5-8, D-M): active runs per repo and in
+ * total, process starts an hour (spawns and resumes), resume attempts, and
+ * how long a hibernated run waits.
+ */
+export const WORKER_CAPS = {
+  perRepo: 1,
+  global: 2,
+  startsPerHour: 6,
+  maxResumeAttempts: 2,
+  hibernateTtlMs: 24 * 60 * 60_000,
+} as const;
+
 /** The name of the one `mcpServers` item that may carry the worker's own bus token (D-F). */
 export const AGENT_BUS_MCP_NAME = 'agent-bus';
 
