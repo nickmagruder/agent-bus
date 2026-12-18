@@ -131,7 +131,11 @@ export class WorkerSupervisor {
       closed: undefined,
     };
     this.live.set(live.runId, live);
-    void this.drive(live, current, platform, repo.root, made.key);
+    this.drive(live, current, platform, repo.root, made.key).catch((error: unknown) => {
+      // Only a store read can get here: end the run fail-closed.
+      this.deps.log('error', 'worker run failed', { runId: live.runId, error: nameOf(error) });
+      void this.finish(live, 'failed', 'worker failed: store error');
+    });
     return { runId: made.run.id };
   }
 
@@ -259,7 +263,19 @@ export class WorkerSupervisor {
    */
   private stopped(live: LiveRun): boolean {
     if (live.finishing) return true;
-    if (this.records.getTask(live.taskId)?.state !== 'canceled') return false;
+    let canceled: boolean;
+    try {
+      canceled = this.records.getTask(live.taskId)?.state === 'canceled';
+    } catch (error) {
+      // Fail closed: a task that can't be read ends the run.
+      this.deps.log('error', 'worker task read failed', {
+        runId: live.runId,
+        error: nameOf(error),
+      });
+      void this.finish(live, 'failed', 'worker failed: store error');
+      return true;
+    }
+    if (!canceled) return false;
     void this.finish(live, 'canceled', 'task canceled', true);
     return true;
   }
@@ -298,8 +314,15 @@ export class WorkerSupervisor {
     reason: string,
     cancelTurn: boolean,
   ): Promise<void> {
-    const from = this.deps.runs.get(live.runId)?.state;
-    let owned = from === 'starting' || from === 'running';
+    let from: WorkerRunState | undefined;
+    // Fail closed: a run whose state can't be read is treated as this broker's.
+    let owned = true;
+    try {
+      from = this.deps.runs.get(live.runId)?.state;
+      owned = from === 'starting' || from === 'running';
+    } catch (error) {
+      this.deps.log('error', 'worker read failed', { runId: live.runId, error: nameOf(error) });
+    }
     if (from === 'starting' || from === 'running') {
       try {
         const patch = { ...(to === 'failed' ? { lastError: reason } : {}), reason };
@@ -320,7 +343,8 @@ export class WorkerSupervisor {
       );
     }
     if (to === 'failed') this.deps.log('warn', 'worker run failed', { runId: live.runId, reason });
-    if (cancelTurn && from === 'running' && live.adapter) {
+    // An unreadable state may be running: cancel its turn too (fail closed).
+    if (cancelTurn && from !== 'starting' && live.adapter) {
       await live.adapter.cancel().catch((error: unknown) => {
         this.deps.log('warn', 'worker cancel failed', { runId: live.runId, error: nameOf(error) });
       });

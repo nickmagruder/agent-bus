@@ -446,6 +446,34 @@ describe('cancel and the end of a run', () => {
     expect(keyRevoked(run.sessionId)).toBe(true);
   });
 
+  it('a failed run read while canceling still revokes the key and closes the process', async () => {
+    scripts.push({ prompt: 'hang' });
+    const task = approved(newTask());
+    const { runId } = supervisor.spawn(task);
+    const run = await settled(runId, 'running');
+    await vi.waitFor(() => expect(adapters[0]?.calls).toEqual(['start', 'prompt']));
+    vi.spyOn(runs, 'get').mockImplementationOnce(() => {
+      throw new Error('database is locked');
+    });
+    await supervisor.cancelForTask(task.id, 'canceled by Nick');
+    expect(keyRevoked(run.sessionId)).toBe(true);
+    expect(adapters[0]?.calls).toEqual(['start', 'prompt', 'cancel', 'close']);
+  });
+
+  it('a failed run read before the start fails the run without starting it', async () => {
+    const task = approved(newTask());
+    const { runId } = supervisor.spawn(task);
+    vi.spyOn(runs, 'get').mockImplementationOnce(() => {
+      throw new Error('database is locked');
+    });
+    // drive() reads the run after its first await: let it, before the test reads.
+    await new Promise((resolve) => setImmediate(resolve));
+    const run = await settled(runId, 'failed');
+    expect(run.lastError).toBe('worker failed: store error');
+    expect(keyRevoked(run.sessionId)).toBe(true);
+    expect(adapters).toEqual([]);
+  });
+
   it('stopAll waits for a teardown already under way', async () => {
     let releaseClose: () => void = () => undefined;
     scripts.push({ prompt: 'hang', closeWhen: new Promise((resolve) => (releaseClose = resolve)) });
