@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { silentLogger } from '../../src/broker/log.ts';
 import { BusService } from '../../src/broker/service.ts';
 import { ChannelDirectory } from '../../src/broker/slack/directory.ts';
@@ -26,6 +26,7 @@ beforeEach(() => {
   edits = [];
   slackTasks = new TaskSlack({
     store,
+    service,
     queue: { kick: () => undefined },
     editor: { update: (channel, ts, text, blocks) => edits.push({ channel, ts, text, blocks }) },
     humanUserId: USER_ID,
@@ -90,6 +91,136 @@ function dm(task: TaskRecord): OutboxRecord {
   if (!post) throw new Error('no DM');
   return post;
 }
+
+const REVIEW = { repo: 'octo/clankers', prNumber: 42, headSha: 'a'.repeat(40) };
+
+async function reviewTask(from: Agent): Promise<TaskRecord> {
+  const reviews = new TaskService(store, service, () => now, slackTasks, undefined, {
+    reviewRepos: [REVIEW.repo],
+    github: {
+      getPullRequest: () =>
+        Promise.resolve({
+          repo: REVIEW.repo,
+          number: REVIEW.prNumber,
+          state: 'open',
+          headSha: REVIEW.headSha,
+          url: 'https://github.com/octo/clankers/pull/42',
+        }),
+    },
+  });
+  return reviews.createReviewTask({
+    platform: from.platform,
+    session: from.id,
+    key: from.key,
+    review: REVIEW,
+    to: { platform: 'codex', project: 'clankers' },
+  });
+}
+
+describe('auto-approved reviews', () => {
+  it('records a thread, audit event and FYI item without approval DM fields', async () => {
+    const from = agent('claude');
+    const task = await reviewTask(from);
+    expect(task).toMatchObject({
+      threadPostId: expect.any(Number),
+      approvalPostId: null,
+      approvalRemindAt: null,
+    });
+    expect(fresh(task)).toEqual(task);
+    expect(store.getPost(fresh(task).threadPostId ?? -1)?.text).toContain('Auto-approved');
+    expect(posts((post) => post.target === DM_TARGET)).toEqual([]);
+    expect(store.latestEventOfKind('task.auto_approved')?.data).toEqual({
+      task: task.id,
+      rule: 'typed_review_v1',
+      repo: REVIEW.repo,
+      pr: 42,
+      headSha: REVIEW.headSha,
+      reviewer: 'codex',
+      authorPlatform: 'claude',
+    });
+    expect(store.pendingDigestItems()).toEqual([
+      expect.objectContaining({
+        sessionId: from.id,
+        text: expect.stringContaining('Auto-approved review octo/clankers#42'),
+      }),
+    ]);
+  });
+
+  it('records fallback in the audit log, thread and FYI item without a DM', async () => {
+    const from = agent('claude');
+    const task = await reviewTask(from);
+    slackTasks.reviewFallback(fresh(task), 'codex', 'antigravity', 'claim_timeout');
+    expect(store.latestEventOfKind('task.review_fallback')?.data).toEqual({
+      task: task.id,
+      from: 'codex',
+      to: 'antigravity',
+      reason: 'claim_timeout',
+    });
+    expect(threadLines(task)).toEqual([expect.stringContaining('codex → antigravity')]);
+    expect(store.pendingDigestItems()).toEqual([
+      expect.objectContaining({ sessionId: from.id }),
+      expect.objectContaining({
+        sessionId: from.id,
+        text: expect.stringContaining('claim_timeout'),
+      }),
+    ]);
+    expect(posts((post) => post.target === DM_TARGET)).toEqual([]);
+  });
+
+  it('rolls back the approved task and its audit and Slack posts if the FYI write fails', async () => {
+    const creator = agent('claude');
+    const before = posts();
+    const write = vi.spyOn(store, 'addDigestItem').mockImplementation(() => {
+      throw new Error('digest write failed');
+    });
+    try {
+      await expect(reviewTask(creator)).rejects.toThrow('digest write failed');
+      expect(store.db.prepare('SELECT id FROM tasks').all()).toEqual([]);
+      expect(store.latestEventOfKind('task.auto_approved')).toBeUndefined();
+      expect(posts()).toEqual(before);
+    } finally {
+      write.mockRestore();
+    }
+  });
+
+  it.each([true, false])(
+    'notifies the creator of exhaustion (previously announced: %s)',
+    async (announced) => {
+      const creator = announced
+        ? agent('claude').id
+        : service.hook('claude', {
+            event: 'SessionStart',
+            appSessionId: 'hook-creator',
+            project: 'clankers',
+          }).session;
+      const task = records.insertAutoApprovedTask({
+        createdBy: creator,
+        title: 'Review',
+        brief: 'Review',
+        targetSession: null,
+        targetProject: 'clankers',
+        targetPlatform: 'codex',
+        approvalExpiresAt: now,
+        kind: 'review',
+        review: {
+          ...REVIEW,
+          authorPlatform: 'claude',
+          rule: 'typed_review_v1',
+          attempts: [],
+        },
+      });
+      slackTasks.autoApproved(task, 'typed_review_v1');
+      expect(Boolean(store.getSession(creator)?.announcedAt)).toBe(announced);
+      slackTasks.reviewExhausted(fresh(task));
+      expect(store.getSession(creator)?.announcedAt).not.toBeNull();
+      const creatorPosts = posts((post) => post.sessionId === creator && post.inThread);
+      expect(creatorPosts).toHaveLength(2);
+      expect(creatorPosts.at(-1)?.text).toContain('Review exhausted');
+      expect(threadLines(task)).toEqual([expect.stringContaining('Review exhausted')]);
+      expect(posts((post) => post.target === DM_TARGET)).toEqual([]);
+    },
+  );
+});
 
 describe('a new task', () => {
   it('gets a thread root in #agents, an approval DM with buttons, and a line in the creator’s thread', () => {

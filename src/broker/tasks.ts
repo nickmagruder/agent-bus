@@ -342,6 +342,7 @@ export class TaskService {
         autoApproved: decision.approved,
       });
       if (decision.approved) {
+        this.events?.autoApproved(created, decision.rule);
         if (created.targetSession !== null) {
           this.tasks.addNotice(created.targetSession, created.id, 'approved');
           wakeTarget = created.targetSession;
@@ -349,7 +350,8 @@ export class TaskService {
       } else {
         this.events?.created(created);
       }
-      return created;
+      // The Slack event records the review's thread root in this transaction.
+      return this.tasks.getTask(created.id) ?? created;
     });
     if (wakeTarget) this.wake?.(wakeTarget);
     return task;

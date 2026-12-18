@@ -241,6 +241,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
   });
   const taskSlack = new TaskSlack({
     store,
+    service,
     queue,
     editor,
     humanUserId: config.slack.userId,

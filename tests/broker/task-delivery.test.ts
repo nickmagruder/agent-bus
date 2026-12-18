@@ -239,6 +239,7 @@ describe('the task inbox, after the #89 review', () => {
     const slackWoken: string[] = [];
     const slack = new TaskSlack({
       store,
+      service,
       queue: { kick: () => undefined },
       editor: { update: () => undefined },
       humanUserId: USER_ID,

@@ -1447,6 +1447,12 @@ export class BusService {
     this.store.markAnnounced(session.id);
   }
 
+  /** Posts a broker-owned notice, including to previously unannounced hook sessions. */
+  postToSessionThread(sessionId: string, mrkdwn: string): void {
+    this.store.transaction(() => this.postInThread(this.reload(sessionId), mrkdwn));
+    queueMicrotask(() => this.queue.kick());
+  }
+
   private postInThread(session: SessionRecord, mrkdwn: string): void {
     this.announce(this.reload(session.id));
     this.store.enqueue({

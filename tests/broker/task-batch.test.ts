@@ -33,6 +33,7 @@ beforeEach(() => {
   edits = [];
   slackTasks = new TaskSlack({
     store,
+    service,
     queue: { kick: () => undefined },
     editor: { update: (channel, ts, text, blocks) => edits.push({ channel, ts, text, blocks }) },
     humanUserId: USER_ID,
@@ -489,6 +490,7 @@ describe('Approve all and Cancel all', () => {
     const woken: string[] = [];
     const wakingSlack = new TaskSlack({
       store,
+      service,
       queue: { kick: () => undefined },
       editor: { update: () => undefined },
       humanUserId: USER_ID,

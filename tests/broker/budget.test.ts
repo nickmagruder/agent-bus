@@ -563,6 +563,7 @@ describe('the approval DM', () => {
     const service = new BusService(store, { kick: () => undefined }, () => now);
     const slack = new TaskSlack({
       store,
+      service,
       queue: { kick: () => undefined },
       editor: { update: () => undefined },
       humanUserId: USER_ID,

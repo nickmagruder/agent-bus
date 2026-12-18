@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.30.0 · [MIT license](LICENSE)
+**Version:** 0.30.2 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -658,6 +658,15 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.30.2 (2026-12-17)
+
+- **Typed review audit and Slack visibility** (Part of
+  [#200](https://github.com/nickmagruder/agent-bus/issues/200), Task 3):
+  auto-approved reviews now create an `#agents` task thread, an audit record,
+  and an FYI digest item in the same transaction. Broker fallback and
+  exhaustion notices support the upcoming reviewer router, including a
+  session-thread notice when all reviewers are exhausted.
 
 ### 0.30.1 (2026-12-17)
 

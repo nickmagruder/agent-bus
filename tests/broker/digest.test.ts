@@ -16,6 +16,8 @@ import { startBroker } from '../../src/broker/main.ts';
 import { FakeSlack, TOKENS, USER_ID } from './fakes.ts';
 import { BusService } from '../../src/broker/service.ts';
 import { Store } from '../../src/broker/store.ts';
+import { TaskSlack } from '../../src/broker/task-slack.ts';
+import { TaskStore } from '../../src/broker/task-store.ts';
 
 type DigestGitHub = Pick<GitHubApi, 'mergedPullRequests'>;
 
@@ -591,6 +593,47 @@ describe('merged PRs', () => {
 describe('digest content', () => {
   beforeEach(async () => {
     await digestedAt('2026-11-17T16:00:00Z');
+  });
+
+  it('shows broker review FYI items with fixed metadata and no agent task text', async () => {
+    const creator = register('Reviews');
+    const records = new TaskStore(store, () => now);
+    const slack = new TaskSlack({
+      store,
+      service,
+      queue: { kick: () => undefined },
+      editor: { update: () => undefined },
+      humanUserId: USER_ID,
+      log: silentLogger,
+      now: () => now,
+    });
+    const task = records.insertAutoApprovedTask({
+      createdBy: creator,
+      title: 'Untrusted title',
+      brief: 'Untrusted brief',
+      targetSession: null,
+      targetPlatform: 'codex',
+      targetProject: 'clankers',
+      approvalExpiresAt: now,
+      kind: 'review',
+      review: {
+        repo: 'octo/clankers',
+        prNumber: 42,
+        headSha: 'a'.repeat(40),
+        authorPlatform: 'claude',
+        rule: 'typed_review_v1',
+        attempts: [],
+      },
+    });
+    slack.autoApproved(task, 'typed_review_v1');
+    slack.reviewFallback(task, 'codex', 'antigravity', 'claim_timeout');
+    now = at('2026-11-18T16:00:00Z');
+    expect(await digest.tick()).toBe('sent');
+    const [post = ''] = posts();
+    expect(post).toContain('*FYI* (2)');
+    expect(post).toContain('Auto-approved review octo/clankers#42');
+    expect(post).toContain('codex → antigravity');
+    expect(post).not.toContain('Untrusted');
   });
 
   it('groups fyi items by session, with its purpose, and lists sessions seen', async () => {

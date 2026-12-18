@@ -1,6 +1,7 @@
 import { escapeSlackText } from '../shared/slack-text.ts';
 import type { GitHubApi, MergedPr } from './github.ts';
 import { errorMessage, type Logger } from './log.ts';
+import { buildReviewTitle } from './review-tasks.ts';
 import { FALLBACK_CHANNEL } from './slack/directory.ts';
 import type { DigestItemRecord, QuestionRecord, SessionRecord, Store } from './store.ts';
 import type { LeaseRecord } from './leases.ts';
@@ -425,7 +426,8 @@ function byUrgency(a: TaskRecord, b: TaskRecord): number {
  */
 function taskLine(task: TaskRecord, timeZone: string): string {
   const to = task.targetSession ?? `any ${task.targetPlatform} session in ${task.targetProject}`;
-  const head = `\`${task.id}\` *${taskTitle(task)}* (\`${task.createdBy}\` → \`${to}\`)`;
+  const title = task.autoApproved && task.review ? buildReviewTitle(task.review) : taskTitle(task);
+  const head = `\`${task.id}\` *${title}* (\`${task.createdBy}\` → \`${to}\`)`;
   const holder = task.holder ? `\`${task.holder}\`` : 'its holder';
   const since = (iso: string) => formatTime(new Date(iso), timeZone);
   switch (standing(task)) {
