@@ -351,6 +351,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     store,
     runs: new WorkerRunStore(store, now),
     tasks,
+    taskSlack,
     service,
     repos: workerRepos,
     config,

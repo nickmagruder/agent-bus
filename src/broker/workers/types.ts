@@ -24,6 +24,9 @@ export const WORKER_CAPS = {
   hibernateTtlMs: 24 * 60 * 60_000,
 } as const;
 
+/** Gap between milestones mirrored to a task thread (#177, 4b). */
+export const WORKER_MILESTONES = { minGapMs: 30_000 } as const;
+
 /** The name of the one `mcpServers` item that may carry the worker's own bus token (D-F). */
 export const AGENT_BUS_MCP_NAME = 'agent-bus';
 

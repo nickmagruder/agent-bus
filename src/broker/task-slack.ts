@@ -247,7 +247,11 @@ export class TaskSlack implements TaskEvents {
 
   /** A state change, mirrored into the task's thread (and the holder's thread when it claims). */
   moved(task: TaskRecord, from: TaskState, by: string, note?: string): void {
-    this.mirror(task, moveLine(task, from, by, note), 'state');
+    const workerCompletion =
+      task.state === 'completed' &&
+      task.holder !== null &&
+      this.store.getSession(task.holder)?.surface === 'worker';
+    this.mirror(task, moveLine(task, from, by, note, workerCompletion), 'state');
     if (from === 'submitted' && task.state === 'working' && task.holder) {
       this.sessionLine(
         task.holder,
@@ -266,6 +270,12 @@ export class TaskSlack implements TaskEvents {
       `:speech_balloon: \`${message.fromSession ?? 'Nick'}\` on \`${task.id}\`:${agentText(message.body)}`,
       'note',
     );
+    this.kickAfterCommit();
+  }
+
+  /** A broker-formatted worker milestone, subject to the ordinary note budget. */
+  workerLine(task: TaskRecord, text: string): void {
+    this.store.transaction(() => this.mirror(task, text, 'note'));
     this.kickAfterCommit();
   }
 
@@ -845,9 +855,15 @@ function threadRootText(task: TaskRecord): string {
   );
 }
 
-function moveLine(task: TaskRecord, from: TaskState, by: string, given?: string): string {
+function moveLine(
+  task: TaskRecord,
+  from: TaskState,
+  by: string,
+  given?: string,
+  workerCompletion = false,
+): string {
   // Only the note given with this move: the task keeps older notes.
-  const note = given ? agentText(given) : '';
+  const note = given ? agentText(given, workerCompletion ? 5_000 : undefined) : '';
   switch (task.state) {
     case 'working':
       return from === 'submitted'
@@ -858,11 +874,17 @@ function moveLine(task: TaskRecord, from: TaskState, by: string, given?: string)
     case 'completed': {
       // Links stay unquoted so Slack makes them clickable: they are https only,
       // checked and parsed by update_task (T12), and escaped here.
-      const links = (task.result?.links ?? []).map((link) => `\n• ${escapeSlackText(link)}`);
-      return (
-        `:white_check_mark: Completed by \`${by}\`:` +
-        `${agentText(task.result?.text ?? '')}${links.join('')}${note}`
-      );
+      let links = '';
+      for (const link of task.result?.links ?? []) {
+        const line = `\n• ${escapeSlackText(link)}`;
+        if (workerCompletion && links.length + line.length > 10_000) break;
+        links += line;
+      }
+      const takeover = workerCompletion
+        ? `\nLocal takeover: \`node scripts/resume-worker.ts ${task.id}\`.`
+        : '';
+      const text = agentText(task.result?.text ?? '', workerCompletion ? 20_000 : undefined);
+      return `:white_check_mark: Completed by \`${by}\`:${takeover}${text}${links}${note}`;
     }
     case 'failed':
       return `:x: Failed (\`${by}\`):${note}`;

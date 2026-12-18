@@ -659,6 +659,15 @@ are made.
 
 ## Changelog
 
+### 0.30.3 (2026-12-17)
+
+- **Worker supervisor results and usage** (Part of
+  [#177](https://github.com/nickmagruder/agent-bus/issues/177), Task 4b):
+  the broker records a still-working worker's end-turn result with bounded
+  text and HTTPS links, mirrors rate-limited milestones into its task
+  thread, adds the local takeover command to completion posts and audits
+  usage once when the run ends.
+
 ### 0.30.2 (2026-12-17)
 
 - **Typed review audit and Slack visibility** (Part of
