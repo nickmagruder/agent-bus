@@ -553,6 +553,13 @@ export class TaskStore {
       .run(posts.threadPostId, posts.approvalPostId, posts.approvalRemindAt.toISOString(), id);
   }
 
+  /** Auto-approved tasks have a thread root without an approval DM or reminder. */
+  setThreadPost(taskId: string, threadPostId: number): void {
+    this.store.db
+      .prepare('UPDATE tasks SET thread_post_id = ? WHERE id = ?')
+      .run(threadPostId, taskId);
+  }
+
   /** Every task shown on one approval DM (one, unless batched), in creation order. */
   tasksOnApprovalPost(postId: number): TaskRecord[] {
     const rows = this.store.db

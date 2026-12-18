@@ -4,12 +4,13 @@ import type { TaskState } from '../shared/task-states.ts';
 import { headroomLine, shortTime, type Headroom } from './budget.ts';
 import { errorMessage, type Logger } from './log.ts';
 import type { MessageEditor } from './questions.ts';
-import { AGENT_CARDS } from './service.ts';
+import { AGENT_CARDS, type BusService } from './service.ts';
 import { FALLBACK_CHANNEL } from './slack/directory.ts';
 import { DM_TARGET, type Store } from './store.ts';
 import {
   ACTOR,
   TaskStore,
+  type ReviewAttempt,
   type TaskFlag,
   type TaskMessageRecord,
   type TaskRecord,
@@ -75,6 +76,14 @@ export type FlagClickOutcome = 'canceled' | 'released' | 'unflagged' | 'not_huma
 /** What the task rules tell Slack about, inside the same transaction as the change. */
 export interface TaskEvents {
   created(task: TaskRecord): void;
+  autoApproved(task: TaskRecord, rule: string): void;
+  reviewFallback(
+    task: TaskRecord,
+    from: Platform,
+    to: Platform,
+    reason: NonNullable<ReviewAttempt['outcome']>,
+  ): void;
+  reviewExhausted(task: TaskRecord): void;
   /** Tasks opened together by create_tasks (#188): one approval DM for the set. */
   createdMany(tasks: TaskRecord[]): void;
   /** `note`: the note given with this move, if any (the task keeps older ones). */
@@ -92,6 +101,7 @@ export interface TaskBudget {
 
 export class TaskSlack implements TaskEvents {
   private readonly store: Store;
+  private readonly service: BusService;
   private readonly tasks: TaskStore;
   private readonly queue: { kick(): void };
   private readonly editor: MessageEditor;
@@ -104,6 +114,7 @@ export class TaskSlack implements TaskEvents {
 
   constructor(options: {
     store: Store;
+    service: BusService;
     queue: { kick(): void };
     editor: MessageEditor;
     humanUserId: string;
@@ -117,6 +128,7 @@ export class TaskSlack implements TaskEvents {
     this.wake = options.wake;
     this.budget = options.budget;
     this.store = options.store;
+    this.service = options.service;
     this.queue = options.queue;
     this.editor = options.editor;
     this.humanUserId = options.humanUserId;
@@ -140,6 +152,64 @@ export class TaskSlack implements TaskEvents {
   /** A new task: its thread root in #agents, my approval DM, and a line in the creator's thread. */
   created(task: TaskRecord): void {
     this.createdMany([task]);
+  }
+
+  /** Auto-approval is broker-owned and visible without an approval DM. */
+  autoApproved(task: TaskRecord, rule: string): void {
+    const review = task.review;
+    if (!task.autoApproved || !review) throw new Error('Expected an auto-approved review');
+    const line = `Auto-approved review ${review.repo}#${review.prNumber} at ${review.headSha.slice(0, 7)} for ${task.targetPlatform} (\`${task.id}\`).`;
+    this.store.transaction(() => {
+      const root = this.store.enqueue({ target: FALLBACK_CHANNEL, text: `:clipboard: ${line}` });
+      this.tasks.setThreadPost(task.id, root.id);
+      this.store.appendEvent({
+        kind: 'task.auto_approved',
+        sessionId: task.createdBy,
+        data: {
+          task: task.id,
+          rule,
+          repo: review.repo,
+          pr: review.prNumber,
+          headSha: review.headSha,
+          reviewer: task.targetPlatform,
+          authorPlatform: review.authorPlatform,
+        },
+      });
+      this.store.addDigestItem(task.createdBy, line);
+    });
+    this.kickAfterCommit();
+  }
+
+  reviewFallback(
+    task: TaskRecord,
+    from: Platform,
+    to: Platform,
+    reason: NonNullable<ReviewAttempt['outcome']>,
+  ): void {
+    const review = task.review;
+    if (!task.autoApproved || !review) throw new Error('Expected an auto-approved review');
+    const line = `Review fallback ${review.repo}#${review.prNumber} (\`${task.id}\`): ${from} → ${to} (${reason}).`;
+    this.store.transaction(() => {
+      this.store.appendEvent({
+        kind: 'task.review_fallback',
+        sessionId: task.createdBy,
+        data: { task: task.id, from, to, reason },
+      });
+      this.mirror(task, line, 'state');
+      this.store.addDigestItem(task.createdBy, line);
+    });
+    this.kickAfterCommit();
+  }
+
+  reviewExhausted(task: TaskRecord): void {
+    const review = task.review;
+    if (!task.autoApproved || !review) throw new Error('Expected an auto-approved review');
+    const line = `:x: Review exhausted for ${review.repo}#${review.prNumber} (\`${task.id}\`): no reviewer completed it.`;
+    this.store.transaction(() => {
+      this.mirror(task, line, 'state');
+      this.service.postToSessionThread(task.createdBy, line);
+    });
+    this.kickAfterCommit();
   }
 
   /**

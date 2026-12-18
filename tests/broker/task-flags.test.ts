@@ -31,6 +31,7 @@ beforeEach(() => {
   woken = [];
   slackTasks = new TaskSlack({
     store,
+    service,
     queue: { kick: () => undefined },
     editor: { update: (_channel, ts, text, blocks) => edits.push({ ts, text, blocks }) },
     humanUserId: USER_ID,

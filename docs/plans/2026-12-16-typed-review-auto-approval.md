@@ -172,11 +172,11 @@ One task per PR, branched from `origin/main` after its prerequisite merges. Each
   - `TaskSlack.reviewFallback(task, from, to, reason)`: mirrors one state line to the task thread and appends a `digest_items` row with `sessionId: task.createdBy` (`fyi`); queues **no** DM.
   - `TaskSlack.reviewExhausted(task)`: mirrors failure to the task thread and posts a `normal` notice to the creator's session thread via `BusService.postToSessionThread` (ensuring unannounced hook sessions are announced rather than silently dropped).
 
-- [ ] **Step 1: Write failing tests** asserting: auto-approved task queues no DM, stores `threadPostId` without approval post fields, writes `task.auto_approved` audit event, and appears in `Digest.tick()` `fyi` post (`sessionId: task.createdBy`); fallback step writes `task.review_fallback` + `digest_items` with no DM; `reviewExhausted` reaches both announced and unannounced hook creator sessions.
-- [ ] **Step 2: Run tests to verify failure:** `npx vitest run tests/broker/task-slack.test.ts tests/broker/digest.test.ts` → FAIL.
-- [ ] **Step 3: Implement** `setThreadPost`, `TaskEvents`/`TaskSlack` methods, `TaskService` event wiring, and digest formatting.
-- [ ] **Step 4: Bump PATCH version, update `README.md` changelog, run `npm run check` and `npm run guards`** → PASS.
-- [ ] **Step 5: Commit** (`Record auto-approved review audit events and fyi digest items`).
+- [x] **Step 1: Write failing tests** asserting: auto-approved task queues no DM, stores `threadPostId` without approval post fields, writes `task.auto_approved` audit event, and appears in `Digest.tick()` `fyi` post (`sessionId: task.createdBy`); fallback step writes `task.review_fallback` + `digest_items` with no DM; `reviewExhausted` reaches both announced and unannounced hook creator sessions.
+- [x] **Step 2: Run tests to verify failure:** `npx vitest run tests/broker/task-slack.test.ts tests/broker/digest.test.ts` → FAIL.
+- [x] **Step 3: Implement** `setThreadPost`, `TaskEvents`/`TaskSlack` methods, `TaskService` event wiring, and digest formatting.
+- [x] **Step 4: Bump PATCH version, update `README.md` changelog, run `npm run check` and `npm run guards`** → PASS (67 files, 2,395 tests; Windows junction tests required execution outside the sandbox).
+- [x] **Step 5: Commit** (`Record auto-approved review audit events and fyi digest items`).
 
 ---
 
