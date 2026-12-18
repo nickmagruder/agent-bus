@@ -458,6 +458,9 @@ describe('cancel and the end of a run', () => {
     await supervisor.cancelForTask(task.id, 'canceled by Nick');
     expect(keyRevoked(run.sessionId)).toBe(true);
     expect(adapters[0]?.calls).toEqual(['start', 'prompt', 'cancel', 'close']);
+    // The store recovered: the dead run is final and holds no cap slot.
+    expect(runs.get(runId)?.state).toBe('canceled');
+    expect(supervisor.canSpawn(newTask())).toBeUndefined();
   });
 
   it('a failed run read before the start fails the run without starting it', async () => {

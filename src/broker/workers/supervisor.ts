@@ -317,19 +317,38 @@ export class WorkerSupervisor {
     let from: WorkerRunState | undefined;
     // Fail closed: a run whose state can't be read is treated as this broker's.
     let owned = true;
+    let readFailed = false;
     try {
       from = this.deps.runs.get(live.runId)?.state;
       owned = from === 'starting' || from === 'running';
     } catch (error) {
+      readFailed = true;
       this.deps.log('error', 'worker read failed', { runId: live.runId, error: nameOf(error) });
     }
+    const patch = { ...(to === 'failed' ? { lastError: reason } : {}), reason };
     if (from === 'starting' || from === 'running') {
       try {
-        const patch = { ...(to === 'failed' ? { lastError: reason } : {}), reason };
         owned = this.deps.runs.move(live.runId, from, to, patch) !== undefined;
       } catch (error) {
         // The run's state is unknown now: still revoke and close below.
         this.deps.log('error', 'worker move failed', { runId: live.runId, error: nameOf(error) });
+      }
+    } else if (readFailed) {
+      // The read may have failed only once: try the final move from each
+      // state this broker can leave a run in, so a dead run doesn't hold a
+      // cap slot (D-M) until the broker restarts.
+      const candidates: WorkerRunState[] =
+        to === 'completed' ? ['running'] : ['running', 'starting'];
+      for (const state of candidates) {
+        try {
+          if (this.deps.runs.move(live.runId, state, to, patch)) {
+            from = state;
+            break;
+          }
+        } catch (error) {
+          this.deps.log('error', 'worker move failed', { runId: live.runId, error: nameOf(error) });
+          break;
+        }
       }
     }
     if (owned) {
