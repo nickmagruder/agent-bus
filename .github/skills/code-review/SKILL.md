@@ -32,7 +32,6 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 -->
 
-
 # Two-axis pull request review
 
 Review the pull request's diff along two axes and report them separately:
