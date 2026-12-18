@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.30.1 · [MIT license](LICENSE)
+**Version:** 0.30.2 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -659,7 +659,7 @@ are made.
 
 ## Changelog
 
-### 0.30.1 (2026-12-17)
+### 0.30.2 (2026-12-17)
 
 - **Typed review audit and Slack visibility** (Part of
   [#200](https://github.com/nickmagruder/agent-bus/issues/200), Task 3):
@@ -667,6 +667,20 @@ are made.
   and an FYI digest item in the same transaction. Broker fallback and
   exhaustion notices support the upcoming reviewer router, including a
   session-thread notice when all reviewers are exhausted.
+
+### 0.30.1 (2026-12-17)
+
+- **Worker supervisor: runs and caps** (Part of
+  [#177](https://github.com/nickmagruder/agent-bus/issues/177), Task 4a):
+  `src/broker/workers/supervisor.ts` admits a pool task to a read-only
+  worker against `WORKER_CAPS` (1 active run per repo, 2 in all, 6 process
+  starts an hour), registers the worker's bus session, claims the task for
+  it, starts the adapter read-only in the task's repo with that identity
+  only in the `agent-bus` item, runs the first turn, and ends the run with
+  the process closed, the key revoked and the task failed with a broker
+  reason if the worker left it open. Canceling the task cancels the run.
+  The broker builds it with `createWorkerAdapter`; nothing spawns a worker
+  until Task 5's button.
 
 ### 0.30.0 (2026-12-17)
 

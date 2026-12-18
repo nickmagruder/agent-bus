@@ -36,9 +36,14 @@ import { makeShutdown } from './shutdown.ts';
 import { SlackWatchdog } from './slack/watchdog.ts';
 import { Store } from './store.ts';
 import { TaskInbox } from './task-inbox.ts';
-import { TaskSlack } from './task-slack.ts';
+import { TASK_SLACK, TaskSlack } from './task-slack.ts';
 import { TaskService } from './tasks.ts';
+import { MCP_BRIDGE_ENTRY } from './workers/acp-adapter.ts';
+import { createWorkerAdapter, type AdapterFactory } from './workers/factory.ts';
 import { resolveWorkerRepos, WorkerRepos, WorkerReposError } from './workers/repos.ts';
+import { WorkerRunStore } from './workers/run-store.ts';
+import { spawnInJob } from './workers/spawn.ts';
+import { WorkerSupervisor } from './workers/supervisor.ts';
 
 /**
  * Exit code for problems a restart can't fix (invalid environment, port
@@ -68,10 +73,17 @@ export interface Broker {
   approvals: Approvals;
   /** The folders read-only workers may run in (#177), resolved at start. */
   workerRepos: WorkerRepos;
+  /** Read-only worker runs (#177). */
+  workers: WorkerSupervisor;
   stop: () => Promise<void>;
 }
 
 export interface BrokerDeps {
+  /**
+   * Builds read-only workers (#177). Unset: `createWorkerAdapter` with the
+   * Job Object spawn; tests inject a fake.
+   */
+  workerFactory?: AdapterFactory;
   /** Overrides the SQLite file path (tests pass `':memory:'` to skip disk I/O). */
   dbFile?: string;
   /** The broker's clock (tests drive time with it); defaults to the real one. */
@@ -335,6 +347,30 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     throw error;
   }
 
+  const workers = new WorkerSupervisor({
+    store,
+    runs: new WorkerRunStore(store, now),
+    tasks,
+    service,
+    repos: workerRepos,
+    config,
+    factory:
+      deps.workerFactory ?? ((platform) => createWorkerAdapter(platform, { spawn: spawnInJob })),
+    now,
+    bridgeEntry: MCP_BRIDGE_ENTRY,
+    port: http.port,
+    log,
+  });
+  const tickWorkers = () => {
+    try {
+      workers.tick();
+    } catch (error) {
+      log('error', 'worker tick failed', { error: errorMessage(error) });
+    }
+  };
+  const workerTimer = setInterval(tickWorkers, deps.tickMs ?? TASK_SLACK.tickMs);
+  workerTimer.unref();
+
   // Lets new sessions pick #agents up front when their project has no channel.
   directory.refresh().catch((error: unknown) => {
     log('warn', 'could not load the Slack channel list', { error: errorMessage(error) });
@@ -400,7 +436,11 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     heldCalls,
     approvals,
     workerRepos,
+    workers,
     async stop() {
+      // Before the store closes: each live run fails as "broker stopped".
+      clearInterval(workerTimer);
+      await workers.stopAll();
       approvals.stop();
       questions.stop();
       taskSlack.stop();
