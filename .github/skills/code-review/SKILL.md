@@ -32,6 +32,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 -->
 
+
 # Two-axis pull request review
 
 Review the pull request's diff along two axes and report them separately:
@@ -153,3 +154,8 @@ In the review summary, give the two reports under `## Standards` and
 `## Spec`. Don't merge or rerank findings across axes. End with one line:
 the number of findings per axis and the worst issue within each axis (if
 any). Don't pick a single winner across axes.
+
+When a local session posts the review through the repo owner's `gh` login
+(not GitHub's own reviewer), put the line `<!-- ai-review -->` in its body
+so the merge guard hook recognises it as an AI review (clankers
+`standards/git.md`, "PR review policy").
