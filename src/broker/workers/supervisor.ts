@@ -1,0 +1,304 @@
+import { brokerSecrets, type BrokerConfig } from '../../shared/config.ts';
+import type { WorkerPlatform } from '../../shared/platform.ts';
+import type { Logger } from '../log.ts';
+import type { BusService } from '../service.ts';
+import type { Store } from '../store.ts';
+import { TaskStore, type TaskRecord } from '../task-store.ts';
+import type { TaskService } from '../tasks.ts';
+import { agentBusMcpServer } from './acp-adapter.ts';
+import { isVerifiedWorker, type AdapterFactory } from './factory.ts';
+import type { WorkerRepo, WorkerRepos } from './repos.ts';
+import type { WorkerRunState, WorkerRunStore } from './run-store.ts';
+import { WORKER_CAPS, WorkerFailure, type CliWorkerAdapter } from './types.ts';
+
+/** Why a task can't get a worker now (D-J: a click spawns or refuses, never queues). */
+export type SpawnRefusal =
+  | 'not_verified'
+  | 'not_pool'
+  | 'no_repo'
+  | 'repo_busy'
+  | 'global_cap'
+  | 'hourly_cap'
+  | 'not_pending';
+
+export class SpawnRefusedError extends Error {
+  readonly refusal: SpawnRefusal;
+
+  constructor(refusal: SpawnRefusal) {
+    super(`The worker can't start: ${refusal}.`);
+    this.name = 'SpawnRefusedError';
+    this.refusal = refusal;
+  }
+}
+
+export interface SupervisorDeps {
+  store: Store;
+  runs: WorkerRunStore;
+  tasks: TaskService;
+  service: BusService;
+  repos: WorkerRepos;
+  config: BrokerConfig;
+  /** Production: `createWorkerAdapter` with the Job Object spawn; tests inject a fake. */
+  factory: AdapterFactory;
+  now: () => Date;
+  /** The stdio bridge the worker's `agent-bus` item starts, and the broker's port. */
+  bridgeEntry: string;
+  port: number;
+  log: Logger;
+}
+
+/** The task's failure note when a turn ends with the task still open (4b completes it instead). */
+export const NO_RESULT = 'worker ended its turn without a result';
+
+const HOUR_MS = 60 * 60_000;
+
+/** A run with a process (or one being made) in this broker. */
+interface LiveRun {
+  runId: string;
+  taskId: string;
+  sessionId: string;
+  adapter: CliWorkerAdapter | undefined;
+  /** Set once something ends the run; after it, the run's own turn moves nothing. */
+  ending: boolean;
+  closed: Promise<void> | undefined;
+}
+
+/**
+ * Owns every worker run (#177, Task 4a): admits a task against the caps
+ * (D-M), registers the worker's bus session (D-H), claims the task for it,
+ * starts the adapter read-only in the task's repo, runs the first turn, and
+ * ends the run (adapter closed, key revoked, task failed if still open).
+ * Hibernation and resume come in Tasks 6 and 7.
+ */
+export class WorkerSupervisor {
+  private readonly deps: SupervisorDeps;
+  private readonly records: TaskStore;
+  private readonly live = new Map<string, LiveRun>();
+
+  constructor(deps: SupervisorDeps) {
+    this.deps = deps;
+    this.records = new TaskStore(deps.store, deps.now);
+  }
+
+  /** Why `task` can't get a worker at click time (its approval still pending), if it can't. */
+  canSpawn(task: TaskRecord): SpawnRefusal | undefined {
+    return this.refusal(task, 'pending');
+  }
+
+  /**
+   * Starts a worker for a task just approved (Task 5 calls it inside the
+   * click's transaction): registers its session, records the run, claims
+   * the task for it, then starts the adapter without waiting. Throws
+   * SpawnRefusedError, changing nothing, if the task or the caps refuse.
+   */
+  spawn(task: TaskRecord): { runId: string } {
+    const current = this.records.getTask(task.id) ?? task;
+    const refusal = this.refusal(current, 'approved');
+    if (refusal) throw new SpawnRefusedError(refusal);
+    const platform = current.targetPlatform as WorkerPlatform;
+    const repo = this.deps.repos.forProject(current.targetProject) as WorkerRepo;
+    const made = this.deps.store.transaction(() => {
+      const { session, key } = this.deps.service.registerWorker({
+        platform,
+        project: current.targetProject,
+        taskId: current.id,
+      });
+      const run = this.deps.runs.insert({
+        taskId: current.id,
+        sessionId: session.id,
+        platform,
+        mode: 'read_only',
+        model: current.model ?? null,
+        effort: current.effort ?? null,
+        repoRoot: repo.root,
+      });
+      if (!this.deps.tasks.claimForWorker(current.id, session.id)) {
+        throw new SpawnRefusedError('not_pending');
+      }
+      return { run, key };
+    });
+    const live: LiveRun = {
+      runId: made.run.id,
+      taskId: current.id,
+      sessionId: made.run.sessionId,
+      adapter: undefined,
+      ending: false,
+      closed: undefined,
+    };
+    this.live.set(live.runId, live);
+    void this.drive(live, current, platform, repo.root, made.key);
+    return { runId: made.run.id };
+  }
+
+  /** Ends a task's live run as canceled: the turn canceled, the process closed, the key revoked. */
+  async cancelForTask(taskId: string, reason: string): Promise<void> {
+    for (const live of [...this.live.values()]) {
+      if (live.taskId === taskId) await this.finish(live, 'canceled', reason, true);
+    }
+  }
+
+  /** Cancels a live run whose task was canceled meanwhile (by Nick or its creator). */
+  tick(): void {
+    for (const live of [...this.live.values()]) {
+      if (live.ending || this.records.getTask(live.taskId)?.state !== 'canceled') continue;
+      this.cancelForTask(live.taskId, 'task canceled').catch((error: unknown) => {
+        this.deps.log('error', 'worker cancel failed', { runId: live.runId, error: nameOf(error) });
+      });
+    }
+  }
+
+  /** Broker shutdown: every live run fails as `broker stopped` and its process is closed. */
+  async stopAll(): Promise<void> {
+    await Promise.all(
+      [...this.live.values()].map((live) => this.finish(live, 'failed', 'broker stopped', false)),
+    );
+  }
+
+  private refusal(task: TaskRecord, approval: 'pending' | 'approved'): SpawnRefusal | undefined {
+    if (!isVerifiedWorker(task.targetPlatform)) return 'not_verified';
+    if (task.targetSession !== null) return 'not_pool';
+    const repo = this.deps.repos.forProject(task.targetProject);
+    if (!repo) return 'no_repo';
+    if (task.approval !== approval || task.state !== 'submitted' || task.holder !== null) {
+      return 'not_pending';
+    }
+    const active = this.deps.runs.active();
+    const root = repo.root.toLowerCase();
+    const inRepo = active.filter((run) => run.repoRoot.toLowerCase() === root).length;
+    if (inRepo >= WORKER_CAPS.perRepo) return 'repo_busy';
+    if (active.length >= WORKER_CAPS.global) return 'global_cap';
+    if (this.startsThisHour() >= WORKER_CAPS.startsPerHour) return 'hourly_cap';
+    return undefined;
+  }
+
+  /** Process starts in the last hour: spawns (`worker.starting`) and resumes (`worker.resuming`). */
+  private startsThisHour(): number {
+    const since = new Date(this.deps.now().getTime() - HOUR_MS);
+    return ['worker.starting', 'worker.resuming'].reduce(
+      (sum, kind) => sum + this.deps.store.countEvents({ kind, since }),
+      0,
+    );
+  }
+
+  /** Starts the adapter and runs the first turn; whatever ends it goes through `finish`. */
+  private async drive(
+    live: LiveRun,
+    task: TaskRecord,
+    platform: WorkerPlatform,
+    cwd: string,
+    key: string,
+  ): Promise<void> {
+    let adapter: CliWorkerAdapter;
+    try {
+      const ownToken = this.deps.config.tokens[platform];
+      if (!ownToken) throw new WorkerFailure('refused', `No bus token for ${platform}.`);
+      adapter = await this.deps.factory(platform);
+      live.adapter = adapter;
+      if (live.ending) return await this.close(live);
+      const { sessionId } = await adapter.start({
+        cwd,
+        mode: 'read_only',
+        mcpServers: [
+          agentBusMcpServer(platform, ownToken, this.deps.bridgeEntry, this.deps.port, {
+            session: live.sessionId,
+            key,
+          }),
+        ],
+        ...(task.model === undefined ? {} : { model: task.model }),
+        ...(task.effort === undefined ? {} : { effort: task.effort }),
+        ownToken,
+        secrets: [...brokerSecrets(this.deps.config), key],
+      });
+      if (live.ending) return;
+      this.deps.runs.setCliSessionId(live.runId, sessionId);
+      if (!this.deps.runs.move(live.runId, 'starting', 'running')) return;
+    } catch (error) {
+      if (!live.ending)
+        await this.finish(live, 'failed', `worker start failed: ${reasonOf(error)}`);
+      return;
+    }
+    try {
+      const result = await adapter.prompt({
+        taskId: task.id,
+        fromSession: task.createdBy,
+        title: task.title,
+        brief: task.brief,
+      });
+      if (live.ending) return;
+      if (result.stopReason === 'end_turn') await this.finish(live, 'completed', 'turn ended');
+      else await this.finish(live, 'failed', `worker stopped: ${result.stopReason}`);
+    } catch (error) {
+      if (!live.ending) await this.finish(live, 'failed', `worker failed: ${reasonOf(error)}`);
+    }
+  }
+
+  /**
+   * Ends a run once (D-O): moves it to `to`, fails its task if the worker
+   * still holds it, revokes the key at once, then cancels the turn (when
+   * asked and running) and closes the process. `reason` is a broker label,
+   * never adapter or worker text.
+   */
+  private async finish(
+    live: LiveRun,
+    to: Extract<WorkerRunState, 'completed' | 'failed' | 'canceled'>,
+    reason: string,
+    cancelTurn = false,
+  ): Promise<void> {
+    if (live.ending) return;
+    live.ending = true;
+    const run = this.deps.runs.get(live.runId);
+    const from = run?.state;
+    const moved =
+      from === 'starting' || from === 'running'
+        ? this.deps.runs.move(live.runId, from, to, {
+            ...(to === 'failed' ? { lastError: reason } : {}),
+            reason,
+          })
+        : undefined;
+    try {
+      if (moved) {
+        this.deps.tasks.failForWorker(
+          live.taskId,
+          live.sessionId,
+          to === 'completed' ? NO_RESULT : reason,
+        );
+        this.deps.service.revokeKey(live.sessionId);
+      }
+      if (to === 'failed')
+        this.deps.log('warn', 'worker run failed', { runId: live.runId, reason });
+      if (cancelTurn && from === 'running' && live.adapter) {
+        await live.adapter.cancel().catch((error: unknown) => {
+          this.deps.log('warn', 'worker cancel failed', {
+            runId: live.runId,
+            error: nameOf(error),
+          });
+        });
+      }
+      await this.close(live);
+    } finally {
+      this.live.delete(live.runId);
+    }
+  }
+
+  /** Closes the run's process once it has one (stdin, grace, then the tree). */
+  private async close(live: LiveRun): Promise<void> {
+    const adapter = live.adapter;
+    if (!adapter) return;
+    live.closed ??= adapter.close().then(
+      () => undefined,
+      (error: unknown) => {
+        this.deps.log('warn', 'worker close failed', { runId: live.runId, error: nameOf(error) });
+      },
+    );
+    await live.closed;
+  }
+}
+
+/** A failure's reason word, never its message (which may name paths or settings, D-T). */
+function reasonOf(error: unknown): string {
+  return error instanceof WorkerFailure ? error.reason : 'error';
+}
+
+function nameOf(error: unknown): string {
+  return error instanceof Error ? error.name : 'unknown';
+}

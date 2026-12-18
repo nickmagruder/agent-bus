@@ -1,0 +1,92 @@
+import type { WorkerPlatform } from '../../../src/shared/platform.ts';
+import {
+  WorkerFailure,
+  type CliWorkerAdapter,
+  type WorkerBrief,
+  type WorkerStartOptions,
+  type WorkerTurnResult,
+} from '../../../src/broker/workers/types.ts';
+
+/**
+ * One scripted step: a value to return, an error to throw, or `'hang'` to
+ * wait until `cancel()` (a prompt ends `cancelled`) or `close()` (anything
+ * pending rejects as `exited`), as the real adapter does.
+ */
+export type Step<T> = T | Error | 'hang';
+
+export interface FakeScript {
+  start?: Step<{ sessionId: string }>;
+  prompt?: Step<WorkerTurnResult>;
+  /** Runs when the prompt arrives, before its step: what the worker does in its turn. */
+  onPrompt?: (brief: WorkerBrief) => void;
+}
+
+const END_TURN: WorkerTurnResult = {
+  stopReason: 'end_turn',
+  text: 'done',
+  truncated: false,
+};
+
+/**
+ * A scripted `CliWorkerAdapter` for supervisor tests (#177): it records
+ * every call and the start options, and never starts a process. The fake
+ * ACP server stays for adapter-level tests.
+ */
+export class FakeAdapter implements CliWorkerAdapter {
+  readonly platform: WorkerPlatform = 'claude';
+  readonly calls: string[] = [];
+  readonly briefs: WorkerBrief[] = [];
+  startOptions: WorkerStartOptions | undefined;
+  private readonly script: FakeScript;
+  private pending:
+    | { kind: 'start' | 'prompt'; resolve: (value: never) => void; reject: (error: Error) => void }
+    | undefined;
+
+  constructor(script: FakeScript = {}) {
+    this.script = script;
+  }
+
+  async start(options: WorkerStartOptions): Promise<{ sessionId: string }> {
+    this.calls.push('start');
+    this.startOptions = options;
+    return this.step('start', this.script.start ?? { sessionId: 'cli-session-1' });
+  }
+
+  async prompt(brief: WorkerBrief): Promise<WorkerTurnResult> {
+    this.calls.push('prompt');
+    this.briefs.push(brief);
+    this.script.onPrompt?.(brief);
+    return this.step('prompt', this.script.prompt ?? END_TURN);
+  }
+
+  async cancel(): Promise<void> {
+    this.calls.push('cancel');
+    if (this.pending?.kind === 'prompt') {
+      const { resolve } = this.pending;
+      this.pending = undefined;
+      resolve({ stopReason: 'cancelled', text: '', truncated: false } as never);
+    }
+  }
+
+  async close(): Promise<{ code: number | null }> {
+    this.calls.push('close');
+    if (this.pending) {
+      const { reject } = this.pending;
+      this.pending = undefined;
+      reject(new WorkerFailure('exited', 'The worker was closed.'));
+    }
+    return { code: 0 };
+  }
+
+  get closed(): boolean {
+    return this.calls.includes('close');
+  }
+
+  private step<T>(kind: 'start' | 'prompt', step: Step<T>): Promise<T> {
+    if (step instanceof Error) return Promise.reject(step);
+    if (step !== 'hang') return Promise.resolve(step);
+    return new Promise<T>((resolve, reject) => {
+      this.pending = { kind, resolve: resolve as (value: never) => void, reject };
+    });
+  }
+}
