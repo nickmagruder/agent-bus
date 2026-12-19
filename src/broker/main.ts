@@ -39,7 +39,7 @@ import { TaskInbox } from './task-inbox.ts';
 import { TASK_SLACK, TaskSlack } from './task-slack.ts';
 import { TaskService } from './tasks.ts';
 import { MCP_BRIDGE_ENTRY } from './workers/acp-adapter.ts';
-import { createWorkerAdapter, type AdapterFactory } from './workers/factory.ts';
+import { checkWorkerPolicy, createWorkerAdapter, type AdapterFactory } from './workers/factory.ts';
 import { resolveWorkerRepos, WorkerRepos, WorkerReposError } from './workers/repos.ts';
 import { WorkerRunStore } from './workers/run-store.ts';
 import { spawnInJob } from './workers/spawn.ts';
@@ -347,6 +347,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     throw error;
   }
 
+  const workerDeps = { spawn: spawnInJob, from: process.env };
   const workers = new WorkerSupervisor({
     store,
     runs: new WorkerRunStore(store, now),
@@ -355,8 +356,8 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     service,
     repos: workerRepos,
     config,
-    factory:
-      deps.workerFactory ?? ((platform) => createWorkerAdapter(platform, { spawn: spawnInJob })),
+    factory: deps.workerFactory ?? ((platform) => createWorkerAdapter(platform, workerDeps)),
+    checkPolicy: (platform) => checkWorkerPolicy(platform, workerDeps),
     now,
     bridgeEntry: MCP_BRIDGE_ENTRY,
     port: http.port,

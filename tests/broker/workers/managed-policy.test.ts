@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { WorkerCommand } from '../../../src/broker/exe-resolve.ts';
 import {
   assertNoManagedPolicy,
+  ManagedPolicyError,
   type PolicyReport,
   readManagedPolicy,
 } from '../../../src/broker/workers/managed-policy.ts';
@@ -91,6 +92,22 @@ describe('assertNoManagedPolicy', () => {
     expect(() =>
       assertNoManagedPolicy({ didNotLoad: ['registry'], sources: [], effective: [] }),
     ).toThrow('managed policy did not load from registry');
+  });
+
+  it('distinguishes present and unreadable reports without inspecting messages', () => {
+    const cases: [PolicyReport, ManagedPolicyError['kind']][] = [
+      [report('hkcu', ['permissions']), 'present'],
+      [{ didNotLoad: ['registry'], sources: [], effective: [] }, 'unreadable'],
+    ];
+    for (const [value, kind] of cases) {
+      try {
+        assertNoManagedPolicy(value);
+        throw new Error('expected refusal');
+      } catch (error) {
+        expect(error).toBeInstanceOf(ManagedPolicyError);
+        expect(error).toHaveProperty('kind', kind);
+      }
+    }
   });
 });
 

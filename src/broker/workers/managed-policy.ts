@@ -26,6 +26,16 @@ export type ReadManagedPolicy = (
   env: NodeJS.ProcessEnv,
 ) => Promise<PolicyReport>;
 
+export class ManagedPolicyError extends Error {
+  readonly kind: 'present' | 'unreadable';
+
+  constructor(kind: 'present' | 'unreadable', message: string) {
+    super(message);
+    this.name = 'ManagedPolicyError';
+    this.kind = kind;
+  }
+}
+
 /**
  * Runs in a child with the worker's own environment, so the SDK resolves the
  * policy exactly as `claude-agent-acp`'s `applyManagedPolicyEnv()` will: the
@@ -52,7 +62,10 @@ function sdkEntry(command: WorkerCommand): string {
   try {
     return createRequire(adapter ?? '').resolve('@anthropic-ai/claude-agent-sdk');
   } catch {
-    throw new Error('managed policy could not be read: no SDK next to the adapter');
+    throw new ManagedPolicyError(
+      'unreadable',
+      'managed policy could not be read: no SDK next to the adapter',
+    );
   }
 }
 
@@ -70,7 +83,12 @@ export const readManagedPolicy: ReadManagedPolicy = async (command, env) => {
       { env, shell: false, windowsHide: true, timeout: 30_000, maxBuffer: 1024 * 1024 },
       (error, out) =>
         error
-          ? reject(new Error('managed policy could not be read: the reader failed'))
+          ? reject(
+              new ManagedPolicyError(
+                'unreadable',
+                'managed policy could not be read: the reader failed',
+              ),
+            )
           : resolve(out),
     );
   });
@@ -78,10 +96,10 @@ export const readManagedPolicy: ReadManagedPolicy = async (command, env) => {
   try {
     parsed = JSON.parse(stdout);
   } catch {
-    throw new Error(UNREADABLE);
+    throw new ManagedPolicyError('unreadable', UNREADABLE);
   }
   const report = policyReport.safeParse(parsed);
-  if (!report.success) throw new Error(UNREADABLE);
+  if (!report.success) throw new ManagedPolicyError('unreadable', UNREADABLE);
   return report.data;
 };
 
@@ -104,7 +122,10 @@ const ORIGINS: Record<string, string> = {
  */
 export function assertNoManagedPolicy(report: PolicyReport): void {
   if (report.didNotLoad.length > 0) {
-    throw new Error(`managed policy did not load from ${report.didNotLoad.join(', ')}`);
+    throw new ManagedPolicyError(
+      'unreadable',
+      `managed policy did not load from ${report.didNotLoad.join(', ')}`,
+    );
   }
   const all = [
     ...report.sources,
@@ -113,7 +134,7 @@ export function assertNoManagedPolicy(report: PolicyReport): void {
   for (const { origin, path, keys } of all) {
     if (keys.length === 0) continue;
     const where = `${ORIGINS[origin] ?? origin}${path === undefined ? '' : ` ${path}`}`;
-    throw new Error(`managed policy (${where}) sets ${describeKeys(keys)}`);
+    throw new ManagedPolicyError('present', `managed policy (${where}) sets ${describeKeys(keys)}`);
   }
 }
 

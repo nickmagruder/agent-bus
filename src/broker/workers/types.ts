@@ -66,11 +66,13 @@ export type WorkerFailureReason =
 /** Why a worker run ended badly. Messages carry reasons and exit codes, never worker text. */
 export class WorkerFailure extends Error {
   readonly reason: WorkerFailureReason;
+  readonly refusal?: 'policy_present' | 'policy_unreadable' | 'env_forced';
 
-  constructor(reason: WorkerFailureReason, message: string) {
+  constructor(reason: WorkerFailureReason, message: string, refusal?: WorkerFailure['refusal']) {
     super(message);
     this.name = 'WorkerFailure';
     this.reason = reason;
+    if (refusal !== undefined) this.refusal = refusal;
   }
 }
 

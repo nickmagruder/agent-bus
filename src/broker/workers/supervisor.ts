@@ -8,6 +8,7 @@ import { TaskStore, type TaskRecord, type TaskResult } from '../task-store.ts';
 import { holdsSecret, TASK_LIMITS, type TaskService } from '../tasks.ts';
 import { agentBusMcpServer } from './acp-adapter.ts';
 import { isVerifiedWorker, type AdapterFactory } from './factory.ts';
+import { ManagedPolicyError } from './managed-policy.ts';
 import type { WorkerRepo, WorkerRepos } from './repos.ts';
 import type { WorkerRunState, WorkerRunStore } from './run-store.ts';
 import {
@@ -49,6 +50,7 @@ export interface SupervisorDeps {
   config: BrokerConfig;
   /** Production: `createWorkerAdapter` with the Job Object spawn; tests inject a fake. */
   factory: AdapterFactory;
+  checkPolicy: (platform: WorkerPlatform) => Promise<void>;
   now: () => Date;
   /** The stdio bridge the worker's `agent-bus` item starts, and the broker's port. */
   bridgeEntry: string;
@@ -105,6 +107,23 @@ export class WorkerSupervisor {
   /** Why `task` can't get a worker at click time (its approval still pending), if it can't. */
   canSpawn(task: TaskRecord): SpawnRefusal | undefined {
     return this.refusal(task, 'pending');
+  }
+
+  /** Before approval: only the ephemeral reply may carry details from the typed refusal. */
+  async preflight(task: TaskRecord): Promise<{ refused: string } | undefined> {
+    if (!isVerifiedWorker(task.targetPlatform)) return undefined;
+    try {
+      await this.deps.checkPolicy(task.targetPlatform);
+    } catch (error) {
+      const policy = error instanceof ManagedPolicyError ? error : undefined;
+      const reason =
+        policy?.kind === 'present' ? 'managed policy present' : 'managed policy unreadable';
+      const data = { taskId: task.id, reason };
+      this.deps.store.appendEvent({ kind: 'worker.spawn_refused', data });
+      this.deps.log('warn', 'worker spawn refused', data);
+      return { refused: policy?.message ?? reason };
+    }
+    return undefined;
   }
 
   /**
@@ -262,7 +281,7 @@ export class WorkerSupervisor {
       if (!this.deps.runs.move(live.runId, 'starting', 'running')) return this.abandon(live);
     } catch (error) {
       if (!this.stopped(live)) {
-        await this.finish(live, 'failed', `worker start failed: ${reasonOf(error)}`);
+        await this.finish(live, 'failed', startFailureReason(error));
       }
       return;
     }
@@ -470,6 +489,15 @@ export class WorkerSupervisor {
 /** A failure's reason word, never its message (which may name paths or settings, D-T). */
 function reasonOf(error: unknown): string {
   return error instanceof WorkerFailure ? error.reason : 'error';
+}
+
+function startFailureReason(error: unknown): string {
+  if (!(error instanceof WorkerFailure) || error.reason !== 'refused') {
+    return `worker start failed: ${reasonOf(error)}`;
+  }
+  if (error.refusal === 'policy_present') return 'managed policy present';
+  if (error.refusal === 'policy_unreadable') return 'managed policy unreadable';
+  return 'worker start refused';
 }
 
 function nameOf(error: unknown): string {

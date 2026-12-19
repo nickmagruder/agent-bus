@@ -576,7 +576,9 @@ describe('AcpWorkerAdapter start gates', () => {
       { cwd: fileURLToPath(import.meta.url) },
     ];
     for (const patch of bad) {
-      expect((await failureOf(h.adapter.start(options(patch)))).reason).toBe('refused');
+      const failure = await failureOf(h.adapter.start(options(patch)));
+      expect(failure.reason).toBe('refused');
+      expect(failure.refusal).toBeUndefined();
     }
     expect(h.spawn).not.toHaveBeenCalled();
   });
@@ -627,6 +629,7 @@ describe('AcpWorkerAdapter start gates', () => {
     const failure = await failureOf(h.adapter.start(options()));
     expect(failure).toMatchObject({
       reason: 'refused',
+      refusal: 'env_forced',
       message: 'worker environment must set ENABLE_CLAUDEAI_MCP_SERVERS=false',
     });
     expect(h.spawn).not.toHaveBeenCalled();
@@ -665,7 +668,12 @@ type Logged = {
  */
 function fakeWorker(
   scenario: string,
-  o: { profile?: WorkerProfile; env?: NodeJS.ProcessEnv; timings?: Partial<AdapterTimings> } = {},
+  o: {
+    profile?: WorkerProfile;
+    env?: NodeJS.ProcessEnv;
+    timings?: Partial<AdapterTimings>;
+    checkPolicy?: () => Promise<void>;
+  } = {},
 ) {
   const log = path.join(dir, 'log.jsonl');
   const calls = { spawned: 0, killed: 0, dead: false, deadAtReject: false, sent: [] as string[] };
@@ -694,6 +702,7 @@ function fakeWorker(
     command,
     env,
     spawn,
+    ...(o.checkPolicy ? { checkPolicy: o.checkPolicy } : {}),
     ...(o.timings ? { timings: o.timings } : {}),
   });
   const start = (opts: WorkerStartOptions) =>
@@ -713,6 +722,29 @@ function fakeWorker(
 }
 
 describe('AcpWorkerAdapter session', () => {
+  it('refuses an unexpected policy check error without repeating its text', async () => {
+    const checkPolicy = () => Promise.reject(new Error('private policy output'));
+    const h = fakeWorker('happy', { checkPolicy });
+    await expect(h.start(options())).rejects.toMatchObject({
+      reason: 'refused',
+      refusal: 'policy_unreadable',
+      message: 'managed policy could not be read: the reader failed',
+    });
+    expect(h.calls.spawned).toBe(0);
+  });
+  it('starts the wall clock only once start returns, after slow policy and initialize', async () => {
+    const checkPolicy = () => new Promise<void>((resolve) => setTimeout(resolve, 1_200));
+    const h = fakeWorker('slow-initialize', {
+      checkPolicy,
+      timings: { wallClockMs: 800, initializeMs: 5_000 },
+    });
+    try {
+      await expect(h.start(options())).resolves.toEqual({ sessionId: 'sess-1' });
+      await expect(h.adapter.prompt(BRIEF)).resolves.toMatchObject({ stopReason: 'end_turn' });
+    } finally {
+      await h.adapter.close();
+    }
+  });
   it('initializes, opens a session with the profile meta, and closes', async () => {
     const seen: unknown[] = [];
     const profile: WorkerProfile = {

@@ -11,6 +11,7 @@ import type { WorkerCommand } from '../exe-resolve.ts';
 import { errorMessage } from '../log.ts';
 import { TASK_LIMITS, holdsSecret } from '../tasks.ts';
 import { RpcConnection, RpcError, RpcFatalError } from './jsonrpc.ts';
+import { ManagedPolicyError } from './managed-policy.ts';
 import { HELPER_EXIT, TEARDOWN, type SpawnWorker, type WorkerProcess } from './spawn.ts';
 import {
   AGENT_BUS_MCP_NAME,
@@ -413,7 +414,18 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
       try {
         await this.checkPolicy();
       } catch (e) {
-        throw new WorkerFailure('refused', errorMessage(e));
+        if (e instanceof ManagedPolicyError) {
+          throw new WorkerFailure(
+            'refused',
+            e.message,
+            e.kind === 'present' ? 'policy_present' : 'policy_unreadable',
+          );
+        }
+        throw new WorkerFailure(
+          'refused',
+          'managed policy could not be read: the reader failed',
+          'policy_unreadable',
+        );
       } finally {
         this.starting = false;
       }
@@ -431,11 +443,6 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
       throw new WorkerFailure('exited', 'worker did not start');
     }
     this.secrets = [...o.secrets, o.ownToken];
-    // The wall clock runs from the spawn, across every turn.
-    this.wallTimer = setTimeout(
-      () => void this.expire(new WorkerFailure('timeout', 'worker ran past its wall clock')),
-      this.timings.wallClockMs,
-    ).unref();
     this.proc.stdout.on('data', () => this.touch());
     const conn = new RpcConnection({
       input: this.proc.stdout,
@@ -449,7 +456,13 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
     this.sessionId = o.resumeSessionId;
     void this.proc.exited.then(() => this.onGone());
     try {
-      return await this.open(conn, o, cwd);
+      const opened = await this.open(conn, o, cwd);
+      // The active stretch starts once the session is ready (D-Q), not at spawn.
+      this.wallTimer = setTimeout(
+        () => void this.expire(new WorkerFailure('timeout', 'worker ran past its wall clock')),
+        this.timings.wallClockMs,
+      ).unref();
+      return opened;
     } catch (e) {
       throw await this.failureFor(e, 'start');
     }
@@ -474,7 +487,9 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
       'session/prompt',
       { sessionId, prompt: [{ type: 'text', text: frameBrief(b) }] },
       promptResult,
-      this.timings.wallClockMs,
+      // The stretch timer owns cancellation and grace; a coincident RPC
+      // deadline must not kill the connection before the cancel is sent.
+      this.timings.wallClockMs + this.timings.graceMs,
     );
     request.catch(() => undefined);
     try {
@@ -638,10 +653,14 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
     try {
       // The own token too: D-F keeps it out of the worker's environment.
       assertWorkerEnvClean(this.env, [...o.secrets, o.ownToken]);
+    } catch (e) {
+      throw new WorkerFailure('refused', errorMessage(e));
+    }
+    try {
       // Fails closed if the env didn't come from `workerEnv` (e.g. connectors left on).
       assertWorkerEnvForced(this.platform, this.env);
     } catch (e) {
-      throw new WorkerFailure('refused', errorMessage(e));
+      throw new WorkerFailure('refused', errorMessage(e), 'env_forced');
     }
     this.checkServers(o);
     return cwd;
