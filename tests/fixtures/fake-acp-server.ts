@@ -83,6 +83,7 @@ const claude = CLAUDE_SCENARIOS.has(scenario ?? '');
 const ADAPTER_SCENARIOS = new Set([
   ...CLAUDE_SCENARIOS,
   'happy',
+  'slow-initialize',
   'wrong-session',
   'protocol-2',
   'no-load',
@@ -284,6 +285,10 @@ function adapter(m: Message): void {
       }
       if (scenario === 'dump-env-argv' && logFile) {
         appendFileSync(logFile, `${JSON.stringify({ env: process.env, argv: process.argv })}\n`);
+      }
+      if (scenario === 'slow-initialize') {
+        setTimeout(() => send({ id: m.id, result: { protocolVersion: 1 } }), 1_200);
+        return;
       }
       return send({
         id: m.id,

@@ -6,11 +6,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UnverifiedPlatformError, type WorkerCommand } from '../../../src/broker/exe-resolve.ts';
 import { agentBusMcpServer, MCP_BRIDGE_ENTRY } from '../../../src/broker/workers/acp-adapter.ts';
 import {
+  checkWorkerPolicy,
   createWorkerAdapter,
   isVerifiedWorker,
   type AdapterFactory,
 } from '../../../src/broker/workers/factory.ts';
-import type { PolicyReport } from '../../../src/broker/workers/managed-policy.ts';
+import {
+  ManagedPolicyError,
+  type PolicyReport,
+} from '../../../src/broker/workers/managed-policy.ts';
 import type { SpawnOptions, SpawnWorker } from '../../../src/broker/workers/spawn.ts';
 import { WorkerFailure } from '../../../src/broker/workers/types.ts';
 import {
@@ -154,6 +158,10 @@ describe('createWorkerAdapter for claude', () => {
     });
     // The policy is read with the command and the very env the worker gets.
     expect(readPolicy).toHaveBeenCalledWith(COMMAND, seen?.env);
+    const preflight = vi.fn(() => Promise.resolve(NO_POLICY));
+    await checkWorkerPolicy('claude', { resolve, from: FROM, readPolicy: preflight });
+    expect(resolve).toHaveBeenLastCalledWith('claude', { env: FROM });
+    expect(preflight).toHaveBeenCalledExactlyOnceWith(COMMAND, seen?.env);
   });
 
   it.each([
@@ -183,6 +191,58 @@ describe('createWorkerAdapter for claude', () => {
       secrets: [OWN],
     });
     await expect(run).rejects.toMatchObject({ reason: 'refused', message });
+    await expect(run).rejects.toHaveProperty(
+      'refusal',
+      message.includes('sets') ? 'policy_present' : 'policy_unreadable',
+    );
     expect(spawn).not.toHaveBeenCalled();
   });
+});
+
+describe('checkWorkerPolicy', () => {
+  const resolve = () => Promise.resolve(COMMAND);
+
+  it('names sources and names only, and types the refusal', async () => {
+    const readPolicy = () =>
+      Promise.resolve({
+        ...NO_POLICY,
+        sources: [{ origin: 'file', path: '/policy.json', keys: ['env', 'permissions'] }],
+      });
+    await expect(checkWorkerPolicy('claude', { resolve, readPolicy })).rejects.toMatchObject({
+      name: 'ManagedPolicyError',
+      kind: 'present',
+      message: 'managed policy (the managed-settings file /policy.json) sets env, permissions',
+    });
+  });
+
+  it('fails closed when the reader rejects without repeating its message', async () => {
+    const readPolicy = () => Promise.reject(new Error('private reader output'));
+    const result = checkWorkerPolicy('claude', { resolve, readPolicy });
+    await expect(result).rejects.toBeInstanceOf(ManagedPolicyError);
+    await expect(result).rejects.toMatchObject({
+      kind: 'unreadable',
+      message: 'managed policy could not be read: the reader failed',
+    });
+  });
+
+  it('fails closed on a resolution error without invoking the reader', async () => {
+    const resolve = () => Promise.reject(new Error('private path'));
+    const readPolicy = vi.fn();
+    await expect(checkWorkerPolicy('claude', { resolve, readPolicy })).rejects.toMatchObject({
+      kind: 'unreadable',
+      message: 'managed policy could not be read: worker resolution failed',
+    });
+    expect(readPolicy).not.toHaveBeenCalled();
+  });
+
+  it.each(WORKER_PLATFORMS.filter((p) => p !== 'claude'))(
+    'does nothing for %s',
+    async (platform) => {
+      const resolve = vi.fn();
+      const readPolicy = vi.fn();
+      await expect(checkWorkerPolicy(platform, { resolve, readPolicy })).resolves.toBeUndefined();
+      expect(resolve).not.toHaveBeenCalled();
+      expect(readPolicy).not.toHaveBeenCalled();
+    },
+  );
 });

@@ -6,6 +6,7 @@ import { ACTOR, TaskStore, type NewTask, type TaskRecord } from '../../../src/br
 import { TASK_SLACK, TaskSlack } from '../../../src/broker/task-slack.ts';
 import { TaskService } from '../../../src/broker/tasks.ts';
 import { WORKER_KEY_NAME, WORKER_SESSION_NAME } from '../../../src/broker/workers/acp-adapter.ts';
+import { ManagedPolicyError } from '../../../src/broker/workers/managed-policy.ts';
 import { WorkerRepos } from '../../../src/broker/workers/repos.ts';
 import {
   WorkerRunStore,
@@ -45,6 +46,8 @@ let creator: string;
 let creatorKey: string;
 let scripts: FakeScript[];
 let adapters: FakeAdapter[];
+const checkPolicy = vi.fn<() => Promise<void>>();
+const logs = vi.fn();
 
 beforeEach(() => {
   now = new Date('2026-12-17T20:00:00Z');
@@ -67,6 +70,8 @@ beforeEach(() => {
   creatorKey = made.key;
   scripts = [];
   adapters = [];
+  checkPolicy.mockReset().mockResolvedValue(undefined);
+  logs.mockClear();
   const deps = {
     store,
     runs,
@@ -79,6 +84,7 @@ beforeEach(() => {
       { root: THIRD, project: 'third' },
     ]),
     config: CONFIG,
+    checkPolicy,
     factory: async () => {
       const adapter = new FakeAdapter(scripts.shift() ?? {});
       adapters.push(adapter);
@@ -87,7 +93,7 @@ beforeEach(() => {
     now: () => now,
     bridgeEntry: BRIDGE,
     port: CONFIG.port,
-    log: silentLogger,
+    log: logs,
   };
   supervisor = new WorkerSupervisor(deps);
 });
@@ -304,6 +310,23 @@ describe('spawn', () => {
     expect(everything()).not.toContain('secret.txt');
   });
 
+  it.each([
+    ['policy_present', 'managed policy present'],
+    ['policy_unreadable', 'managed policy unreadable'],
+    ['env_forced', 'worker start refused'],
+    [undefined, 'worker start refused'],
+  ] as const)('records a refused start (%s) as %s without details', async (refusal, reason) => {
+    scripts.push({ start: new WorkerFailure('refused', ADAPTER_TEXT, refusal) });
+    const task = approved(newTask());
+    const run = await settled(supervisor.spawn(task).runId, 'failed');
+    expect(run.lastError).toBe(reason);
+    expect(records.getTask(task.id)?.statusMessage).toBe(reason);
+    expect(threadLines(task).join('\n')).toContain(reason);
+    expect(JSON.stringify([everything(), threadLines(task), logs.mock.calls])).not.toContain(
+      'secret.txt',
+    );
+  });
+
   it('a spawn whose first prompt fails goes to failed, never hibernated', async () => {
     scripts.push({ prompt: new WorkerFailure('exited', ADAPTER_TEXT) });
     const task = approved(newTask());
@@ -335,6 +358,46 @@ describe('spawn', () => {
     expect(adapters).toEqual([]);
     expect(runs.forTask(task.id)).toEqual([]);
     expect(records.getTask(task.id)?.approval).toBe('pending');
+  });
+});
+
+describe('preflight', () => {
+  it.each([
+    ['present', 'managed policy present'],
+    ['unreadable', 'managed policy unreadable'],
+  ] as const)('returns %s detail only for the click and audits %s', async (kind, reason) => {
+    const task = newTask();
+    checkPolicy.mockRejectedValueOnce(new ManagedPolicyError(kind, ADAPTER_TEXT));
+    expect(await supervisor.preflight(task)).toEqual({ refused: ADAPTER_TEXT });
+    expect(checkPolicy).toHaveBeenCalledExactlyOnceWith('claude');
+    expect(store.latestEventOfKind('worker.spawn_refused')?.data).toEqual({
+      taskId: task.id,
+      reason,
+    });
+    expect(JSON.stringify(logs.mock.calls)).toContain(reason);
+    expect(JSON.stringify([everything(), threadLines(task), logs.mock.calls])).not.toContain(
+      'secret.txt',
+    );
+    expect(records.getTask(task.id)?.approval).toBe('pending');
+    expect(runs.forTask(task.id)).toEqual([]);
+  });
+
+  it('returns undefined with no policy and records no refusal', async () => {
+    expect(await supervisor.preflight(newTask())).toBeUndefined();
+    expect(eventKinds()).not.toContain('worker.spawn_refused');
+  });
+
+  it('fails closed on an unexpected check failure without returning its detail', async () => {
+    checkPolicy.mockRejectedValueOnce(new Error(ADAPTER_TEXT));
+    expect(await supervisor.preflight(newTask())).toEqual({ refused: 'managed policy unreadable' });
+    expect(JSON.stringify([everything(), logs.mock.calls])).not.toContain('secret.txt');
+  });
+
+  it('leaves an unverified target for the synchronous admission check to refuse', async () => {
+    const task = newTask({ targetPlatform: 'codex' });
+    expect(await supervisor.preflight(task)).toBeUndefined();
+    expect(supervisor.canSpawn(task)).toBe('not_verified');
+    expect(checkPolicy).not.toHaveBeenCalled();
   });
 });
 

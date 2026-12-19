@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.30.4 · [MIT license](LICENSE)
+**Version:** 0.30.5 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -658,6 +658,10 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.30.5 (2026-12-19)
+
+- **Managed-policy preflight** (Part of [#177](https://github.com/nickmagruder/agent-bus/issues/177), Task 4c): check the policy using the same command and environment as the start backstop, record only generic refusal reasons, and start the active wall clock once the adapter is ready.
 
 ### 0.30.4 (2026-12-19)
 
