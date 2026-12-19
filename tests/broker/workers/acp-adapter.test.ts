@@ -595,6 +595,7 @@ describe('AcpWorkerAdapter start gates', () => {
         reason: 'refused',
         message: 'worker environment holds NOTE',
       });
+      expect(failure.refusal).toBeUndefined();
       expect(h.spawn).not.toHaveBeenCalled();
     }
   });
