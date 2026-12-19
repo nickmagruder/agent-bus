@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.30.2 · [MIT license](LICENSE)
+**Version:** 0.30.4 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -658,6 +658,12 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.30.4 (2026-12-19)
+
+- **Re-review scoping in the vendored review skill:** re-synced
+  `.github/skills/code-review/SKILL.md` from clankers `skills/pr-review/`,
+  adding the "Re-review" section (clankers#206, part of clankers#199).
 
 ### 0.30.3 (2026-12-17)
 

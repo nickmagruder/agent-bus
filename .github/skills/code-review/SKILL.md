@@ -9,9 +9,11 @@ Adapted from mattpocock/skills, skills/engineering/code-review/SKILL.md
 Copyright (c) 2026 Matt Pocock. Changes: runs unattended in pull request
 review (fixed point is the PR base, spec is the linked issue, never asks the
 user); one pass in two sections instead of parallel sub-agents; standards
-sources for clankers-managed repos added. This is a vendored copy: the
-canonical file is clankers skills/pr-review/SKILL.md (source, license and
-adaptations in UPSTREAM.md there). Edit the canonical file and re-sync.
+sources for clankers-managed repos added; a scoped "Re-review" section
+added. This is
+a vendored copy: the canonical file is clankers
+skills/pr-review/SKILL.md (source, license and adaptations in
+UPSTREAM.md there). Edit the canonical file and re-sync.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -158,3 +160,26 @@ When a local session posts the review through the repo owner's `gh` login
 (not GitHub's own reviewer), put the line `<!-- ai-review -->` in its body
 so the merge guard hook recognises it as an AI review (clankers
 `standards/git.md`, "PR review policy").
+
+## Re-review
+
+When the brief asks for a re-review of commits pushed after an earlier
+review, it names the reviewed SHA, the new head, the findings those commits
+answer and the re-review triggers the author's reply says apply.
+
+- **Scope:** the commits since the reviewed SHA (for example
+  `git log` and `git diff <reviewed-sha>..<head-sha>`), the findings they
+  answer, and the code and spec around them. Search the unchanged files
+  for callers of, and citations to, what those commits change. Read merge
+  commits and the base changes they bring in; don't skip them as "just a
+  merge".
+- **Widen to a full review** (sections 1–5 over the whole PR) when a commit
+  touches a security invariant, a cross-file call path (a function or
+  contract that an unchanged file relies on), a base change that touches
+  what the PR touches or calls, what calls or cites it, or a permission or
+  dependency default it relies on, or anything whose impact you can't bound
+  from those commits alone. Say in the summary that you widened, and why;
+  a reviewer briefed as the cheaper choice also says the author should
+  re-request the full review from a reviewer able to handle the risk.
+- **Otherwise** report both axes for those commits only, say for each named
+  finding whether it is fixed, and list the commits you read.
