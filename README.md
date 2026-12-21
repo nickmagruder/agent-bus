@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.30.5 · [MIT license](LICENSE)
+**Version:** 0.30.6 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -658,6 +658,10 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.30.6 (2026-12-20)
+
+- **Spawn Read-Only** (Part of [#177](https://github.com/nickmagruder/agent-bus/issues/177), Task 5): eligible individual task approval DMs offer a worker button. The human click checks the managed policy and admission caps, approves and claims atomically, or replies privately with the refusal reason and keeps the task pending.
 
 ### 0.30.5 (2026-12-19)
 
