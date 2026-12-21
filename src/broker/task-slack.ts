@@ -161,6 +161,7 @@ export class TaskSlack implements TaskEvents {
   }
 
   stop(): void {
+    this.workers = undefined;
     clearInterval(this.timer);
     this.timer = undefined;
   }
@@ -356,11 +357,12 @@ export class TaskSlack implements TaskEvents {
   private async spawnByButton(task: TaskRecord): Promise<SpawnClickOutcome> {
     const workers = this.workers;
     if (!this.isPending(task)) return 'closed';
-    if (!workers) return 'spawn_refused:not_verified';
+    if (!workers) return 'spawn_refused:unavailable';
 
     // The policy check can take up to 30 seconds. Never hold the database
     // transaction across it, and re-read the task and caps after it returns.
     const policy = await workers.preflight(task);
+    if (this.workers !== workers) return 'spawn_refused:unavailable';
     if (policy) return { outcome: 'spawn_refused:managed_policy', text: policy.refused };
     try {
       const outcome = this.store.transaction((): SpawnClickOutcome => {
@@ -1270,6 +1272,7 @@ export const TASK_CLICK_REPLIES: Partial<
   'spawn_refused:hourly_cap':
     'The hourly worker start limit is reached; try again later. The task is unchanged.',
   'spawn_refused:not_pending': 'This task is no longer pending. The task is unchanged.',
+  'spawn_refused:unavailable': 'Worker admission is unavailable. The task is unchanged.',
 };
 
 /** The reply to a batch click, shown only to the clicker. */

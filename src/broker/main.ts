@@ -360,6 +360,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     taskSlack.useWorkers(workerSupervisor);
     await connection?.start();
   } catch (error) {
+    taskSlack.stop();
     await workerSupervisor?.stopAll();
     await http?.close();
     store.close();
@@ -448,10 +449,10 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     async stop() {
       // Before the store closes: each live run fails as "broker stopped".
       clearInterval(workerTimer);
+      taskSlack.stop();
       await workers.stopAll();
       approvals.stop();
       questions.stop();
-      taskSlack.stop();
       clearInterval(heldPingTimer);
       digest?.stop();
       watchdog?.stop();

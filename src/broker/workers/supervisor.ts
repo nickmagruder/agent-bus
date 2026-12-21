@@ -28,7 +28,8 @@ export type SpawnRefusal =
   | 'repo_busy'
   | 'global_cap'
   | 'hourly_cap'
-  | 'not_pending';
+  | 'not_pending'
+  | 'unavailable';
 
 export class SpawnRefusedError extends Error {
   readonly refusal: SpawnRefusal;
@@ -94,6 +95,7 @@ export class WorkerSupervisor {
   private readonly deps: SupervisorDeps;
   private readonly records: TaskStore;
   private readonly live = new Map<string, LiveRun>();
+  private stopping = false;
 
   constructor(deps: SupervisorDeps) {
     this.deps = deps;
@@ -106,15 +108,16 @@ export class WorkerSupervisor {
 
   /** Why `task` can't get a worker at click time (its approval still pending), if it can't. */
   canSpawn(task: TaskRecord): SpawnRefusal | undefined {
-    return this.refusal(task, 'pending');
+    return this.stopping ? 'unavailable' : this.refusal(task, 'pending');
   }
 
   /** Before approval: only the ephemeral reply may carry details from the typed refusal. */
   async preflight(task: TaskRecord): Promise<{ refused: string } | undefined> {
-    if (!isVerifiedWorker(task.targetPlatform)) return undefined;
+    if (this.stopping || !isVerifiedWorker(task.targetPlatform)) return undefined;
     try {
       await this.deps.checkPolicy(task.targetPlatform);
     } catch (error) {
+      if (this.stopping) return undefined; // The store may already be closed.
       const policy = error instanceof ManagedPolicyError ? error : undefined;
       const reason =
         policy?.kind === 'present' ? 'managed policy present' : 'managed policy unreadable';
@@ -134,6 +137,7 @@ export class WorkerSupervisor {
    * Throws SpawnRefusedError, changing nothing, if the task or caps refuse.
    */
   spawn(task: TaskRecord): { runId: string } {
+    if (this.stopping) throw new SpawnRefusedError('unavailable');
     const current = this.records.getTask(task.id) ?? task;
     const refusal = this.refusal(current, 'approved');
     if (refusal) throw new SpawnRefusedError(refusal);
@@ -206,6 +210,7 @@ export class WorkerSupervisor {
    * way included.
    */
   async stopAll(): Promise<void> {
+    this.stopping = true;
     await Promise.all(
       [...this.live.values()].map((live) => this.finish(live, 'failed', 'broker stopped', false)),
     );

@@ -916,6 +916,30 @@ describe('Spawn Read-Only approval', () => {
     }
   });
 
+  it.each([false, true])(
+    'refuses a deferred preflight after shutdown (policy rejects: %s)',
+    async (fail) => {
+      const task = eligible();
+      let settle = () => {};
+      preflight.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve, reject) => {
+            settle = () =>
+              fail ? reject(new ManagedPolicyError('present', 'private details')) : resolve();
+          }),
+      );
+      const pending = click(task);
+      slackTasks.stop();
+      await supervisor.stopAll();
+      settle();
+      expect(await pending).toBe('spawn_refused:unavailable');
+      expect(fresh(task).approval).toBe('pending');
+      expect(runs.active()).toEqual([]);
+      expect(adapter.calls).toEqual([]);
+      expect(store.latestEventOfKind('worker.spawn_refused')).toBeUndefined();
+    },
+  );
+
   it('does not spawn a task canceled during preflight', async () => {
     const task = eligible();
     preflight.mockImplementationOnce(() => {
