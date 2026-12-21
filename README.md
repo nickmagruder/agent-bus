@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.30.6 · [MIT license](LICENSE)
+**Version:** 0.30.7 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -658,6 +658,10 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.30.7 (2026-12-21)
+
+- **Worker hibernation** (Part of [#177](https://github.com/nickmagruder/agent-bus/issues/177), Task 6): a read-only worker's `ask_human` or `input-required` returns at once telling it to end its turn, and its `wait_for_reply` is refused. At the turn's end the broker closes the worker and its run waits hibernated for 24 h, keeping its key for the resume; stuck-task flags skip it.
 
 ### 0.30.6 (2026-12-20)
 

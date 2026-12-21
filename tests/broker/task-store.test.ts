@@ -7,6 +7,7 @@ import {
   type NewTask,
   type TaskRecord,
 } from '../../src/broker/task-store.ts';
+import { WorkerRunStore, type WorkerRunState } from '../../src/broker/workers/run-store.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import {
   A2A_TASK_STATE,
@@ -601,5 +602,42 @@ describe('review task storage', () => {
     expect(() =>
       store.db.prepare('UPDATE tasks SET auto_approved = 2 WHERE id = ?').run(id),
     ).toThrow(/CHECK/);
+  });
+});
+
+// #177 Task 6: a hibernated worker is waiting on Nick, not stuck.
+describe('dueStuckFlags and worker runs', () => {
+  /** A task CLAUDE holds as a worker would, with its run moved through `path`. */
+  function heldByRun(path: WorkerRunState[]): { task: TaskRecord; cutoff: Date } {
+    const task = approvedTask({ targetSession: null, targetPlatform: 'claude' });
+    tasks.moveTask(task.id, { from: 'submitted', to: 'working', by: CLAUDE, holder: CLAUDE });
+    const runs = new WorkerRunStore(store, () => now);
+    let run = runs.insert({
+      taskId: task.id,
+      sessionId: CLAUDE,
+      platform: 'claude',
+      mode: 'read_only',
+      repoRoot: 'C:\\repos\\example',
+    });
+    for (const to of path) {
+      const patch = to === 'hibernated' ? { hibernateExpiresAt: new Date(now.getTime() + 1) } : {};
+      run = runs.move(run.id, run.state, to, patch) ?? run;
+    }
+    return { task, cutoff: new Date(now.getTime() + 60 * 60_000) };
+  }
+
+  it('dueStuckFlags skips a task held by a hibernated worker', () => {
+    for (const path of [
+      ['running', 'hibernating'],
+      ['running', 'hibernating', 'hibernated'],
+    ]) {
+      const { task, cutoff } = heldByRun(path as WorkerRunState[]);
+      expect(tasks.dueStuckFlags(cutoff).map((t) => t.id)).not.toContain(task.id);
+    }
+  });
+
+  it('still flags it once the run is failed', () => {
+    const { task, cutoff } = heldByRun(['running', 'hibernating', 'hibernated', 'failed']);
+    expect(tasks.dueStuckFlags(cutoff).map((t) => t.id)).toContain(task.id);
   });
 });

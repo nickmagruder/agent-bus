@@ -23,6 +23,8 @@ export interface FakeScript {
   onPrompt?: (brief: WorkerBrief, update: (u: WorkerUpdate) => void) => void;
   /** `close()` resolves only once this does (a slow teardown). */
   closeWhen?: Promise<void>;
+  /** The exit code `close()` reports (default 0; null: the exit wasn't seen). */
+  exitCode?: number | null;
 }
 
 const END_TURN: WorkerTurnResult = {
@@ -83,7 +85,7 @@ export class FakeAdapter implements CliWorkerAdapter {
       reject(new WorkerFailure('exited', 'The worker was closed.'));
     }
     await this.script.closeWhen;
-    return { code: 0 };
+    return { code: this.script.exitCode === undefined ? 0 : this.script.exitCode };
   }
 
   get closed(): boolean {

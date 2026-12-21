@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { silentLogger } from '../../../src/broker/log.ts';
-import { BusService } from '../../../src/broker/service.ts';
+import { BusService, WORKER_NOT_RUNNING } from '../../../src/broker/service.ts';
 import { Store } from '../../../src/broker/store.ts';
 import { ACTOR, TaskStore, type NewTask, type TaskRecord } from '../../../src/broker/task-store.ts';
 import { TASK_SLACK, TaskSlack } from '../../../src/broker/task-slack.ts';
@@ -743,5 +743,207 @@ describe('cancel and the end of a run', () => {
       expect(run?.lastError).toBe('broker stopped');
       expect(keyRevoked(run?.sessionId ?? '')).toBe(true);
     }
+  });
+});
+
+// #177 Task 6 (D-P): a worker that asks hibernates at the turn boundary.
+describe('hibernation', () => {
+  /** The worker's own bus identity, as its bridge stamps it into each call. */
+  function asWorker(index = 0): { platform: 'claude'; session: string; key: string | undefined } {
+    const env = new Map(
+      adapters[index]?.startOptions?.mcpServers[0]?.env.map((e) => [e.name, e.value]),
+    );
+    return {
+      platform: 'claude',
+      session: env.get(WORKER_SESSION_NAME) ?? '',
+      key: env.get(WORKER_KEY_NAME),
+    };
+  }
+
+  function ask(who = asWorker()): void {
+    service.ask({ ...who, question: 'Which file first?', defaultAnswer: 'Start with service.ts' });
+  }
+
+  it("the turn's end moves hibernating to hibernated with a 24 h expiry and no live adapter", async () => {
+    let during: WorkerRunState | undefined;
+    scripts.push({
+      onPrompt: () => {
+        ask();
+        during = runs.bySession(asWorker().session)?.state;
+      },
+    });
+    const task = approved(newTask());
+    const { runId } = supervisor.spawn(task);
+    const run = await settled(runId, 'hibernated');
+    expect(during).toBe('hibernating');
+    expect(run).toMatchObject({
+      resumeTrigger: 'question',
+      hibernatedAt: now.toISOString(),
+      hibernateExpiresAt: new Date(now.getTime() + WORKER_CAPS.hibernateTtlMs).toISOString(),
+      lastError: null,
+      endedAt: null,
+    });
+    expect(adapters[0]?.calls).toEqual(['start', 'prompt', 'close']);
+    // Not the run's end: the key stays for the resume, the task stays held, no usage yet.
+    expect(keyRevoked(run.sessionId)).toBe(false);
+    expect(records.getTask(task.id)).toMatchObject({ state: 'working', holder: run.sessionId });
+    expect(eventKinds()).not.toContain('worker.usage');
+    await supervisor.stopAll();
+    expect(runs.get(runId)?.state).toBe('hibernated');
+    expect(adapters[0]?.calls).toEqual(['start', 'prompt', 'close']);
+  });
+
+  it('a failed run read while canceling a hibernating run still clears its resume trigger', async () => {
+    scripts.push({ onPrompt: () => ask(), prompt: 'hang' });
+    const task = approved(newTask());
+    const { runId } = supervisor.spawn(task);
+    await settled(runId, 'hibernating');
+    vi.spyOn(runs, 'get').mockImplementationOnce(() => {
+      throw new Error('database is locked');
+    });
+    await supervisor.cancelForTask(task.id, 'canceled by Nick');
+    expect(runs.get(runId)).toMatchObject({ state: 'canceled', resumeTrigger: null });
+  });
+
+  it("a worker's update_task input-required hibernates the run", async () => {
+    scripts.push({
+      onPrompt: (brief) => {
+        tasks.updateTask({
+          ...asWorker(),
+          task: brief.taskId,
+          state: 'input-required',
+          note: 'Which repo?',
+        });
+      },
+    });
+    const task = approved(newTask());
+    const run = await settled(supervisor.spawn(task).runId, 'hibernated');
+    expect(run.resumeTrigger).toBe('input_required');
+    expect(records.getTask(task.id)?.state).toBe('input-required');
+  });
+
+  it('a second ask_human in the same turn keeps the run hibernating and both questions', async () => {
+    const states: (WorkerRunState | undefined)[] = [];
+    scripts.push({
+      onPrompt: () => {
+        for (let i = 0; i < 2; i++) {
+          ask();
+          states.push(runs.bySession(asWorker().session)?.state);
+        }
+      },
+    });
+    const run = await settled(supervisor.spawn(approved(newTask())).runId, 'hibernated');
+    expect(states).toEqual(['hibernating', 'hibernating']);
+    expect(store.openQuestions(run.sessionId)).toHaveLength(2);
+    expect(eventKinds().filter((kind) => kind === 'worker.hibernating')).toHaveLength(1);
+  });
+
+  it("a worker's ask_human while starting, resuming or hibernated is refused", () => {
+    const paths: WorkerRunState[][] = [
+      [],
+      ['running', 'hibernating', 'hibernated', 'resuming'],
+      ['running', 'hibernating', 'hibernated'],
+      ['failed'],
+    ];
+    for (const path of paths) {
+      const task = approved(newTask({ targetProject: 'other' }));
+      const { session, key } = service.registerWorker({
+        platform: 'claude',
+        project: 'other',
+        taskId: task.id,
+      });
+      records.moveTask(task.id, {
+        from: 'submitted',
+        to: 'working',
+        by: session.id,
+        holder: session.id,
+      });
+      const run = runs.insert({
+        taskId: task.id,
+        sessionId: session.id,
+        platform: 'claude',
+        mode: 'read_only',
+        repoRoot: OTHER,
+      });
+      let state: WorkerRunState = run.state;
+      for (const to of path) {
+        const patch =
+          to === 'hibernated' ? { hibernateExpiresAt: new Date(now.getTime() + 1) } : {};
+        state = runs.move(run.id, state, to, patch)?.state ?? state;
+      }
+      const who = { platform: 'claude' as const, session: session.id, key };
+      expect(() => ask(who)).toThrow(WORKER_NOT_RUNNING);
+      expect(() =>
+        tasks.updateTask({ ...who, task: task.id, state: 'input-required', note: 'Which repo?' }),
+      ).toThrow(WORKER_NOT_RUNNING);
+      expect(store.openQuestions(session.id)).toEqual([]);
+      expect(runs.get(run.id)?.state).toBe(state);
+      expect(records.getTask(task.id)?.state).toBe('working');
+    }
+  });
+
+  it('a worker that completes its task after asking ends completed', async () => {
+    let during: WorkerRunState | undefined;
+    scripts.push({
+      onPrompt: (brief) => {
+        ask();
+        during = runs.bySession(asWorker().session)?.state;
+        tasks.updateTask({
+          ...asWorker(),
+          task: brief.taskId,
+          state: 'completed',
+          result: { text: 'All read.', links: [] },
+        });
+      },
+    });
+    const task = approved(newTask());
+    const run = await settled(supervisor.spawn(task).runId, 'completed');
+    expect(during).toBe('hibernating');
+    expect(records.getTask(task.id)?.result).toEqual({ text: 'All read.', links: [] });
+    expect(keyRevoked(run.sessionId)).toBe(true);
+    expect(adapters[0]?.closed).toBe(true);
+  });
+
+  it('a turn that ends with the task completed after asking still completes', async () => {
+    scripts.push({
+      onPrompt: (brief) => {
+        const args = { ...asWorker(), task: brief.taskId };
+        tasks.updateTask({ ...args, state: 'input-required', note: 'Which repo?' });
+        tasks.updateTask({ ...args, state: 'working' });
+        tasks.updateTask({ ...args, state: 'completed', result: { text: 'Done.', links: [] } });
+      },
+    });
+    const task = approved(newTask());
+    const run = await settled(supervisor.spawn(task).runId, 'completed');
+    expect(run.resumeTrigger).toBeNull();
+    expect(run.hibernateExpiresAt).toBeNull();
+    expect(records.getTask(task.id)?.state).toBe('completed');
+  });
+
+  it('a cancel during the hibernation close ends the run canceled with its key revoked', async () => {
+    let releaseClose: () => void = () => undefined;
+    scripts.push({
+      onPrompt: () => ask(),
+      closeWhen: new Promise((resolve) => (releaseClose = resolve)),
+    });
+    const task = approved(newTask());
+    const { runId } = supervisor.spawn(task);
+    await vi.waitFor(() => expect(adapters[0]?.closed).toBe(true));
+    cancelByCreator(task.id);
+    releaseClose();
+    expect(keyRevoked((await settled(runId, 'canceled')).sessionId)).toBe(true);
+  });
+
+  it('a hibernation records a forced exit code, and fails when the exit is not seen', async () => {
+    scripts.push({ onPrompt: () => ask(), exitCode: 1 });
+    const forced = await settled(supervisor.spawn(approved(newTask())).runId, 'hibernated');
+    expect(forced.lastError).toBe('1');
+
+    scripts.push({ onPrompt: () => ask(asWorker(1)), exitCode: null });
+    const task = approved(newTask({ targetProject: 'other' }));
+    const lost = await settled(supervisor.spawn(task).runId, 'failed');
+    expect(lost.lastError).toBe('worker close failed');
+    expect(keyRevoked(lost.sessionId)).toBe(true);
+    expect(records.getTask(task.id)?.state).toBe('failed');
   });
 });

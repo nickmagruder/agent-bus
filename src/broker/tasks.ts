@@ -9,7 +9,7 @@ import {
   HEAD_SHA_PATTERN,
   type ReviewRef,
 } from './review-tasks.ts';
-import { BusError, type BusErrorCode, type BusService } from './service.ts';
+import { BusError, WORKER_NOT_RUNNING, type BusErrorCode, type BusService } from './service.ts';
 import type { SessionRecord, Store } from './store.ts';
 import type { TaskEvents } from './task-slack.ts';
 import {
@@ -715,7 +715,7 @@ export class TaskService {
 
     // The move and its notice commit together, so a notice is never lost.
     let recipient: string | undefined;
-    const moved = this.store.transaction(() => {
+    const moved = this.movingWorker(caller, to, () => {
       const after = this.tasks.moveTask(task.id, {
         from,
         to,
@@ -732,6 +732,29 @@ export class TaskService {
     });
     if (moved && recipient) this.wake?.(recipient);
     return moved ?? lost();
+  }
+
+  /**
+   * Runs a task move in one transaction. A worker's input-required also
+   * hibernates its run in it, or nothing moves and the call is refused (D-P).
+   */
+  private movingWorker(
+    caller: SessionRecord,
+    to: TaskState,
+    work: () => TaskRecord | undefined,
+  ): TaskRecord | undefined {
+    if (caller.surface !== 'worker' || to !== 'input-required') return this.store.transaction(work);
+    const notRunning = new Error('worker not running');
+    try {
+      return this.store.transaction(() => {
+        const after = work();
+        if (after && !this.service.hibernateWorker(caller.id, 'input_required')) throw notRunning;
+        return after;
+      });
+    } catch (error) {
+      if (error !== notRunning) throw error;
+      return this.service.refuseWorker(caller, 'update_task', WORKER_NOT_RUNNING);
+    }
   }
 
   /**

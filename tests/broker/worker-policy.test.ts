@@ -9,6 +9,7 @@ import { BusError, BusService, LIMITS, WORKER_TOOLS } from '../../src/broker/ser
 import { Store } from '../../src/broker/store.ts';
 import { ACTOR, TaskStore, type TaskRecord } from '../../src/broker/task-store.ts';
 import { TaskService } from '../../src/broker/tasks.ts';
+import { WORKER_HIBERNATE_TEXT } from '../../src/broker/workers/supervisor.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { hashSessionKey, SESSION_KEY_PATTERN } from '../../src/shared/session-key.ts';
 import { TOKENS, USER_ID } from './fakes.ts';
@@ -288,6 +289,7 @@ describe('worker tool policy', () => {
 
   it('a worker may ask but not wait on its question', () => {
     const w = worker();
+    service.setWorkerHibernate(() => true);
     const asked = service.ask({
       platform: 'claude',
       session: w.id,
@@ -300,6 +302,26 @@ describe('worker tool policy', () => {
       'worker_refused',
     );
     expect(denials()).toEqual([{ reason: 'worker_refused', action: 'wait_for_reply' }]);
+  });
+
+  it("a worker's ask_human with no run to hibernate is refused", () => {
+    const w = worker();
+    const ask = () =>
+      service.ask({
+        platform: 'claude',
+        session: w.id,
+        key: w.key,
+        question: 'Which file?',
+        defaultAnswer: 'Start with service.ts',
+      });
+    expectBusError(ask, 'worker_refused');
+    service.setWorkerHibernate(() => false);
+    expectBusError(ask, 'worker_refused');
+    expect(store.openQuestions(w.id)).toEqual([]);
+    expect(denials()).toEqual([
+      { reason: 'worker_refused', action: 'ask_human' },
+      { reason: 'worker_refused', action: 'ask_human' },
+    ]);
   });
 
   it('revokeKey makes the next call fail as an unknown key', () => {
@@ -333,10 +355,11 @@ describe('worker tool policy', () => {
 
 describe('worker tool policy over MCP', () => {
   let http: RunningHttpServer;
+  let notifier: Notifier;
 
   beforeEach(async () => {
     const queue = { kick: () => undefined };
-    const notifier = new Notifier();
+    notifier = new Notifier();
     const questions = new Questions({
       store,
       queue,
@@ -472,5 +495,117 @@ describe('worker tool policy over MCP', () => {
     expect(waited.isError).toBeFalsy();
     expect(denials()).toEqual([]);
     await client.close();
+  });
+
+  // #177 Task 6 (D-P): a worker never holds a call; it hibernates instead.
+  describe('hibernation', () => {
+    let hibernated: [string, string][];
+
+    beforeEach(() => {
+      hibernated = [];
+      service.setWorkerHibernate((id, trigger) => {
+        hibernated.push([id, trigger]);
+        return true;
+      });
+    });
+
+    function text(result: Awaited<ReturnType<Client['callTool']>>): string {
+      return (result.content as { text: string }[]).map((item) => item.text).join('\n');
+    }
+
+    const ASK = { question: 'Which file first?', default_action: 'Start with service.ts' };
+
+    it("a worker's ask_human creates the question and returns WORKER_HIBERNATE_TEXT at once", async () => {
+      const w = worker();
+      const client = await connect('claude');
+      const result = await client.callTool({
+        name: 'ask_human',
+        arguments: { ...ASK, session: w.id, key: w.key },
+      });
+      expect(result.isError).toBeFalsy();
+      expect(text(result)).toBe(WORKER_HIBERNATE_TEXT);
+      expect(notifier.waiting(w.id)).toBe(0);
+      expect(store.openQuestions(w.id)).toHaveLength(1);
+      expect(hibernated).toEqual([[w.id, 'question']]);
+      await client.close();
+    });
+
+    it('a second ask_human in the same turn returns at once', async () => {
+      const w = worker();
+      const client = await connect('claude');
+      for (let i = 0; i < 2; i++) {
+        const result = await client.callTool({
+          name: 'ask_human',
+          arguments: { ...ASK, session: w.id, key: w.key },
+        });
+        expect(text(result)).toBe(WORKER_HIBERNATE_TEXT);
+        expect(notifier.waiting(w.id)).toBe(0);
+      }
+      expect(store.openQuestions(w.id)).toHaveLength(2);
+      await client.close();
+    });
+
+    it("a worker's update_task input-required returns the same text and hibernates", async () => {
+      const task = poolTask(agent('codex'));
+      const w = worker(task.id);
+      holdFor(task, w);
+      const client = await connect('claude');
+      const result = await client.callTool({
+        name: 'update_task',
+        arguments: {
+          session: w.id,
+          key: w.key,
+          task: task.id,
+          state: 'input-required',
+          note: 'Which repo?',
+        },
+      });
+      expect(text(result)).toBe(WORKER_HIBERNATE_TEXT);
+      expect(records.getTask(task.id)?.state).toBe('input-required');
+      expect(hibernated).toEqual([[w.id, 'input_required']]);
+      await client.close();
+    });
+
+    it("a worker's wait_for_reply is refused with it", async () => {
+      const w = worker();
+      const client = await connect('claude');
+      const result = await client.callTool({
+        name: 'wait_for_reply',
+        arguments: { session: w.id, key: w.key },
+      });
+      expect(result.isError).toBe(true);
+      expect(text(result)).toContain(WORKER_HIBERNATE_TEXT);
+      expect(notifier.waiting(w.id)).toBe(0);
+      await client.close();
+    });
+
+    it("wait_for_reply on a worker's session with a wrong key or another platform's token doesn't hibernate", async () => {
+      const w = worker();
+      for (const [platform, key] of [
+        ['claude', 'abk_wrong'],
+        ['codex', w.key],
+      ] as const) {
+        const client = await connect(platform);
+        const result = await client.callTool({
+          name: 'wait_for_reply',
+          arguments: { session: w.id, key },
+        });
+        expect(result.isError).toBe(true);
+        expect(text(result)).not.toContain(WORKER_HIBERNATE_TEXT);
+        await client.close();
+      }
+    });
+
+    it("a desktop session's ask_human still holds", async () => {
+      const claude = agent('claude');
+      const client = await connect('claude');
+      const result = await client.callTool({
+        name: 'ask_human',
+        arguments: { ...ASK, session: claude.id, key: claude.key },
+      });
+      expect(text(result)).toMatch(/^No answer yet/);
+      expect(hibernated).toEqual([]);
+      await client.close();
+    });
   });
 });
