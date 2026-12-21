@@ -3,7 +3,7 @@ import { Inbox } from '../../../src/broker/inbox.ts';
 import { silentLogger } from '../../../src/broker/log.ts';
 import { Notifier, Questions } from '../../../src/broker/questions.ts';
 import { BusService, WORKER_NOT_RUNNING } from '../../../src/broker/service.ts';
-import { Store } from '../../../src/broker/store.ts';
+import { DM_TARGET, Store } from '../../../src/broker/store.ts';
 import { ACTOR, TaskStore, type NewTask, type TaskRecord } from '../../../src/broker/task-store.ts';
 import { TASK_SLACK, TaskSlack } from '../../../src/broker/task-slack.ts';
 import { TaskInbox } from '../../../src/broker/task-inbox.ts';
@@ -1247,8 +1247,20 @@ describe('resume', () => {
   });
 
   it('a failed start untakes the inputs', async () => {
-    const { run } = await hibernated({}, { start: new WorkerFailure('exited', ADAPTER_TEXT) });
+    const fail = { start: new WorkerFailure('exited', ADAPTER_TEXT) };
+    const { run } = await hibernated({}, fail);
+    scripts.push(fail, fail);
     answer(run.sessionId);
+    await vi.waitFor(() =>
+      expect(runs.get(run.id)).toMatchObject({ state: 'hibernated', resumeAttempts: 1 }),
+    );
+    expect(store.undeliveredOutcomes(run.sessionId).map((q) => q.answer)).toEqual([ANSWER]);
+    expect(keyRevoked(run.sessionId)).toBe(true);
+    supervisor.tick();
+    await vi.waitFor(() =>
+      expect(runs.get(run.id)).toMatchObject({ state: 'hibernated', resumeAttempts: 2 }),
+    );
+    supervisor.tick();
     const after = await settled(run.id, 'failed');
     expect(after.lastError).toBe('worker start failed: exited');
     expect(store.undeliveredOutcomes(run.sessionId).map((q) => q.answer)).toEqual([ANSWER]);
@@ -1340,6 +1352,15 @@ describe('resume', () => {
     const { run } = await hibernated();
     resolved.set(REPO, 'C:\\repos\\elsewhere');
     answer(run.sessionId);
+    await vi.waitFor(() =>
+      expect(runs.get(run.id)).toMatchObject({ state: 'hibernated', resumeAttempts: 1 }),
+    );
+    expect(store.undeliveredOutcomes(run.sessionId)).toHaveLength(1);
+    supervisor.tick();
+    await vi.waitFor(() =>
+      expect(runs.get(run.id)).toMatchObject({ state: 'hibernated', resumeAttempts: 2 }),
+    );
+    supervisor.tick();
     const after = await settled(run.id, 'failed');
     expect(after.lastError).toBe('worker start refused');
     expect(adapters).toHaveLength(1);
@@ -1474,5 +1495,396 @@ describe('resume', () => {
     await settled(run.id, 'completed');
     const all = adapters.flatMap((a) => a.resumes).flat() as WorkerInput[];
     expect(all).toHaveLength(1);
+  });
+
+  // #177 Task 7b: failed resumes retry up to maxResumeAttempts, then fail with takeover line + DM.
+  function dmTexts(): string[] {
+    return (
+      store.db.prepare('SELECT text FROM outbox WHERE target = ? ORDER BY id').all(DM_TARGET) as {
+        text: string;
+      }[]
+    ).map((row) => row.text);
+  }
+
+  function hibernatedFroms(runId: string): string[] {
+    return (
+      store.db
+        .prepare("SELECT data FROM events WHERE kind = 'worker.hibernated' ORDER BY id")
+        .all() as { data: string }[]
+    )
+      .map((row) => JSON.parse(row.data) as { runId: string; from: string })
+      .filter((event) => event.runId === runId)
+      .map((event) => event.from);
+  }
+
+  it.each([
+    [
+      'start',
+      { start: new WorkerFailure('exited', ADAPTER_TEXT) },
+      'resuming',
+      'worker start failed: exited',
+    ],
+    [
+      'first prompt',
+      { resume: [new WorkerFailure('exited', ADAPTER_TEXT)] },
+      'running',
+      'worker failed: exited',
+    ],
+  ] as const)(
+    'a failing resume (%s) is retried twice, then fails the run and the task',
+    async (_phase, makeFail, expectedFrom, expectedError) => {
+      const fail = (): FakeScript =>
+        'resume' in makeFail ? { resume: [...makeFail.resume] } : { start: makeFail.start };
+      const { task, run } = await hibernated({}, fail());
+      scripts.push(fail(), fail());
+      const dmsBefore = dmTexts().length;
+      answer(run.sessionId);
+      await vi.waitFor(() =>
+        expect(runs.get(run.id)).toMatchObject({ state: 'hibernated', resumeAttempts: 1 }),
+      );
+      expect(hibernatedFroms(run.id)).toEqual(['hibernating', expectedFrom]);
+      expect(records.getTask(task.id)?.state).toBe('working');
+      expect(keyRevoked(run.sessionId)).toBe(true);
+      expect(store.undeliveredOutcomes(run.sessionId).map((q) => q.answer)).toEqual([ANSWER]);
+      expect(dmTexts()).toHaveLength(dmsBefore);
+
+      // No extra retry without a tick.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(adapters).toHaveLength(2);
+
+      supervisor.tick();
+      await vi.waitFor(() =>
+        expect(runs.get(run.id)).toMatchObject({ state: 'hibernated', resumeAttempts: 2 }),
+      );
+      expect(hibernatedFroms(run.id)).toEqual(['hibernating', expectedFrom, expectedFrom]);
+      expect(dmTexts()).toHaveLength(dmsBefore);
+
+      supervisor.tick();
+      const after = await settled(run.id, 'failed');
+      expect(after.resumeAttempts).toBe(WORKER_CAPS.maxResumeAttempts + 1);
+      expect(after.lastError).toBe(expectedError);
+      expect(records.getTask(task.id)).toMatchObject({
+        state: 'failed',
+        statusMessage: expectedError,
+      });
+      expect(store.undeliveredOutcomes(run.sessionId).map((q) => q.answer)).toEqual([ANSWER]);
+      expect(adapters).toHaveLength(4);
+      expect(dmTexts()).toHaveLength(dmsBefore + 1);
+      expect(everything()).not.toContain('secret.txt');
+    },
+  );
+
+  it('the failure line and DM hold the resume-worker command and no session ID', async () => {
+    const fail = (): FakeScript => ({ start: new WorkerFailure('timeout', ADAPTER_TEXT) });
+    const { task, run } = await hibernated({}, fail());
+    scripts.push(fail(), fail());
+    const dmsBefore = dmTexts().length;
+    answer(run.sessionId);
+    await vi.waitFor(() => expect(runs.get(run.id)?.resumeAttempts).toBe(1));
+    supervisor.tick();
+    await vi.waitFor(() => expect(runs.get(run.id)?.resumeAttempts).toBe(2));
+    supervisor.tick();
+    await settled(run.id, 'failed');
+    const expectedCmd = `node scripts/resume-worker.ts ${task.id}`;
+    const line = threadLines(task).find((text) => text.includes("couldn't resume"));
+    const dm = dmTexts().slice(dmsBefore);
+    expect(line).toBeDefined();
+    expect(dm).toHaveLength(1);
+    for (const text of [line ?? '', dm[0] ?? '']) {
+      expect(text).toContain(task.title);
+      expect(text).toContain(expectedCmd);
+      expect(text).toContain('worker start failed: timeout');
+      expect(text).not.toContain('cli-session-1');
+      expect(text).not.toContain(run.sessionId);
+      expect(text).not.toContain('secret.txt');
+    }
+  });
+
+  it("a resume that succeeds on retry clears nothing it shouldn't", async () => {
+    const { task, run } = await hibernated(
+      {},
+      { start: new WorkerFailure('exited', ADAPTER_TEXT) },
+    );
+    scripts.push({});
+    const dmsBefore = dmTexts().length;
+    answer(run.sessionId);
+    await vi.waitFor(() =>
+      expect(runs.get(run.id)).toMatchObject({ state: 'hibernated', resumeAttempts: 1 }),
+    );
+    supervisor.tick();
+    const after = await settled(run.id, 'completed');
+    expect(after.resumeAttempts).toBe(1);
+    expect(records.getTask(task.id)?.state).toBe('completed');
+    expect(dmTexts()).toHaveLength(dmsBefore);
+    expect(adapters[2]?.resumeOptions).toEqual([undefined]);
+  });
+
+  it('a resumed turn that fails mid-turn untakes its inputs and the retry prompts with the same inputs, framed as a re-send', async () => {
+    const { task, run } = await hibernated(
+      {},
+      { resume: [new WorkerFailure('exited', ADAPTER_TEXT)] },
+    );
+    scripts.push({ start: new WorkerFailure('timeout', ADAPTER_TEXT) }, {});
+    answer(run.sessionId);
+    await vi.waitFor(() =>
+      expect(runs.get(run.id)).toMatchObject({ state: 'hibernated', resumeAttempts: 1 }),
+    );
+    expect(adapters[1]?.resumes).toEqual([
+      [{ from: 'verified-human', kind: 'answer', text: ANSWER }],
+    ]);
+    expect(adapters[1]?.resumeOptions).toEqual([undefined]);
+    expect(store.undeliveredOutcomes(run.sessionId).map((q) => q.answer)).toEqual([ANSWER]);
+
+    // A start failure on retry 1 must not clear the re-send warning for retry 2.
+    supervisor.tick();
+    await vi.waitFor(() =>
+      expect(runs.get(run.id)).toMatchObject({ state: 'hibernated', resumeAttempts: 2 }),
+    );
+    supervisor.tick();
+    await settled(run.id, 'completed');
+    expect(records.getTask(task.id)?.state).toBe('completed');
+    expect(adapters[3]?.resumes).toEqual([
+      [{ from: 'verified-human', kind: 'answer', text: ANSWER }],
+    ]);
+    expect(adapters[3]?.resumeOptions).toEqual([{ resend: true }]);
+  });
+
+  it('inputs are confirmed only when the resumed turn ends', async () => {
+    const vias: (string | null | undefined)[][] = [];
+    const { task, run } = await hibernated(
+      {},
+      { resume: [new WorkerFailure('exited', ADAPTER_TEXT)] },
+    );
+    const [question] = store.openQuestions(run.sessionId);
+    const reply = records.addTaskMessage({
+      taskId: task.id,
+      sender: 'human',
+      slackUser: USER_ID,
+      role: 'user',
+      body: 'Check the logs too',
+      slackChannelId: 'C1',
+      slackTs: '5.1',
+    });
+    records.addMessagePointer(creator, task.id, reply.id);
+    records.addMessagePointer(run.sessionId, task.id, reply.id);
+    const pointer = (
+      store.db.prepare('SELECT id FROM task_inbox WHERE session_id = ?').get(run.sessionId) as {
+        id: number;
+      }
+    ).id;
+    const creatorSession = store.getSession(creator);
+    if (!creatorSession) throw new Error('no creator');
+    taskInbox.take(creatorSession, 'check_inbox', { task: task.id });
+    const viaOf = () => [
+      store.getQuestion(question?.id ?? '')?.deliveredVia,
+      (
+        store.db.prepare('SELECT delivered_via FROM task_inbox WHERE id = ?').get(pointer) as {
+          delivered_via: string | null;
+        }
+      ).delivered_via,
+    ];
+    scripts.push({ onResume: () => vias.push(viaOf()) });
+    answer(run.sessionId);
+    await vi.waitFor(() =>
+      expect(runs.get(run.id)).toMatchObject({ state: 'hibernated', resumeAttempts: 1 }),
+    );
+    expect(viaOf()).toEqual([null, null]);
+    expect(reactions).not.toHaveBeenCalledWith('C1', '5.1', 'white_check_mark');
+    supervisor.tick();
+    await settled(run.id, 'completed');
+    expect(vias).toEqual([['worker_resume', 'worker_resume']]);
+    expect(viaOf()).toEqual(['worker_resume_confirmed', 'worker_resume_confirmed']);
+    expect(reactions).toHaveBeenCalledWith('C1', '5.1', 'white_check_mark');
+  });
+
+  it.each([
+    ['policy_present', 'managed policy present'],
+    ['policy_unreadable', 'managed policy unreadable'],
+  ] as const)(
+    'a resume refused by the managed policy (%s) fails at once without a retry or an attempt',
+    async (refusal, reason) => {
+      const { task, run } = await hibernated(
+        {},
+        { start: new WorkerFailure('refused', ADAPTER_TEXT, refusal) },
+      );
+      const dmsBefore = dmTexts().length;
+      answer(run.sessionId);
+      const after = await settled(run.id, 'failed');
+      expect(after).toMatchObject({ resumeAttempts: 0, lastError: reason });
+      expect(hibernatedFroms(run.id)).toEqual(['hibernating']);
+      expect(records.getTask(task.id)).toMatchObject({ state: 'failed', statusMessage: reason });
+      expect(store.undeliveredOutcomes(run.sessionId).map((q) => q.answer)).toEqual([ANSWER]);
+      expect(keyRevoked(run.sessionId)).toBe(true);
+      expect(adapters).toHaveLength(2);
+      supervisor.tick();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(adapters).toHaveLength(2);
+      const line = threadLines(task).find((text) => text.includes("couldn't resume"));
+      const dms = dmTexts().slice(dmsBefore);
+      expect(line).toContain(`node scripts/resume-worker.ts ${task.id}`);
+      expect(dms).toHaveLength(1);
+      expect(dms[0]).toContain(`node scripts/resume-worker.ts ${task.id}`);
+      expect(JSON.stringify([everything(), threadLines(task), dms, logs.mock.calls])).not.toContain(
+        'secret.txt',
+      );
+    },
+  );
+
+  it('a resume refused by assertWorkerEnvForced fails the same way', async () => {
+    const { task, run } = await hibernated(
+      {},
+      { start: new WorkerFailure('refused', ADAPTER_TEXT, 'env_forced') },
+    );
+    const dmsBefore = dmTexts().length;
+    answer(run.sessionId);
+    const after = await settled(run.id, 'failed');
+    expect(after).toMatchObject({ resumeAttempts: 0, lastError: 'worker start refused' });
+    expect(hibernatedFroms(run.id)).toEqual(['hibernating']);
+    expect(records.getTask(task.id)).toMatchObject({
+      state: 'failed',
+      statusMessage: 'worker start refused',
+    });
+    expect(store.undeliveredOutcomes(run.sessionId).map((q) => q.answer)).toEqual([ANSWER]);
+    expect(keyRevoked(run.sessionId)).toBe(true);
+    expect(adapters).toHaveLength(2);
+    supervisor.tick();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(adapters).toHaveLength(2);
+    const line = threadLines(task).find((text) => text.includes("couldn't resume"));
+    const dms = dmTexts().slice(dmsBefore);
+    expect(line).toContain(`node scripts/resume-worker.ts ${task.id}`);
+    expect(dms).toHaveLength(1);
+    expect(dms[0]).toContain(`node scripts/resume-worker.ts ${task.id}`);
+    expect(JSON.stringify([everything(), threadLines(task), dms, logs.mock.calls])).not.toContain(
+      'secret.txt',
+    );
+  });
+
+  it('a resume whose repo folder is gone is retried as usual', async () => {
+    const fail = (): FakeScript => ({
+      start: new WorkerFailure('refused', 'worker cwd is not an existing folder'),
+    });
+    const { task, run } = await hibernated({}, fail());
+    scripts.push(fail(), fail());
+    answer(run.sessionId);
+    await vi.waitFor(() =>
+      expect(runs.get(run.id)).toMatchObject({ state: 'hibernated', resumeAttempts: 1 }),
+    );
+    expect(hibernatedFroms(run.id)).toEqual(['hibernating', 'resuming']);
+    supervisor.tick();
+    await vi.waitFor(() =>
+      expect(runs.get(run.id)).toMatchObject({ state: 'hibernated', resumeAttempts: 2 }),
+    );
+    supervisor.tick();
+    const after = await settled(run.id, 'failed');
+    expect(after).toMatchObject({
+      resumeAttempts: WORKER_CAPS.maxResumeAttempts + 1,
+      lastError: 'worker start refused',
+    });
+    expect(records.getTask(task.id)).toMatchObject({
+      state: 'failed',
+      statusMessage: 'worker start refused',
+    });
+    expect(adapters).toHaveLength(4);
+  });
+
+  it('a retry whose close sees no exit code fails instead of retrying concurrently', async () => {
+    const { task, run } = await hibernated(
+      {},
+      { resume: [new WorkerFailure('exited', ADAPTER_TEXT)], exitCode: null },
+    );
+    const dmsBefore = dmTexts().length;
+    answer(run.sessionId);
+    const after = await settled(run.id, 'failed');
+    expect(after).toMatchObject({ resumeAttempts: 1, lastError: 'worker close failed' });
+    expect(hibernatedFroms(run.id)).toEqual(['hibernating']);
+    expect(records.getTask(task.id)).toMatchObject({
+      state: 'failed',
+      statusMessage: 'worker close failed',
+    });
+    expect(keyRevoked(run.sessionId)).toBe(true);
+    expect(store.undeliveredOutcomes(run.sessionId).map((q) => q.answer)).toEqual([ANSWER]);
+    expect(dmTexts()).toHaveLength(dmsBefore + 1);
+    expect(dmTexts().at(-1)).toContain(`node scripts/resume-worker.ts ${task.id}`);
+  });
+
+  it('a resumed turn that asks and then crashes fails closed without retrying', async () => {
+    const { task, run } = await hibernated(
+      {},
+      {
+        onResume: () => ask(1),
+        resume: [new WorkerFailure('exited', ADAPTER_TEXT)],
+      },
+    );
+    const dmsBefore = dmTexts().length;
+    answer(run.sessionId);
+    const after = await settled(run.id, 'failed');
+    expect(after).toMatchObject({
+      resumeAttempts: 0,
+      resumeTrigger: null,
+      lastError: 'worker failed: exited',
+    });
+    expect(hibernatedFroms(run.id)).toEqual(['hibernating']);
+    expect(records.getTask(task.id)).toMatchObject({
+      state: 'failed',
+      statusMessage: 'worker failed: exited',
+    });
+    expect(keyRevoked(run.sessionId)).toBe(true);
+    expect(store.undeliveredOutcomes(run.sessionId).map((q) => q.answer)).toEqual([ANSWER]);
+    // One DM for the new question from ask(1), plus one takeover DM.
+    const takeoverDms = dmTexts()
+      .slice(dmsBefore)
+      .filter((text) => text.includes("couldn't resume"));
+    expect(takeoverDms).toHaveLength(1);
+    expect(takeoverDms[0]).toContain(`node scripts/resume-worker.ts ${task.id}`);
+  });
+
+  it('a cancel while a failed resume is closing ends canceled with no failure DM', async () => {
+    let releaseClose: () => void = () => undefined;
+    const { task, run } = await hibernated(
+      {},
+      {
+        resume: [new WorkerFailure('exited', ADAPTER_TEXT)],
+        closeWhen: new Promise((resolve) => (releaseClose = resolve)),
+      },
+    );
+    const dmsBefore = dmTexts().length;
+    answer(run.sessionId);
+    await vi.waitFor(() => expect(adapters[1]?.calls).toContain('close'));
+    cancelByCreator(task.id);
+    releaseClose();
+    const after = await settled(run.id, 'canceled');
+    expect(after.resumeAttempts).toBe(0);
+    expect(keyRevoked(run.sessionId)).toBe(true);
+    expect(store.undeliveredOutcomes(run.sessionId).map((q) => q.answer)).toEqual([ANSWER]);
+    expect(dmTexts()).toHaveLength(dmsBefore);
+  });
+
+  it('a resumed turn that closes its task and then crashes ends failed without stranding in hibernated', async () => {
+    const { task, run } = await hibernated(
+      {},
+      {
+        onResume: () => {
+          tasks.updateTask({
+            ...asWorker(1),
+            task: task.id,
+            state: 'completed',
+            result: { text: 'Finished.', links: [] },
+          });
+        },
+        resume: [new WorkerFailure('exited', ADAPTER_TEXT)],
+      },
+    );
+    const dmsBefore = dmTexts().length;
+    answer(run.sessionId);
+    const after = await settled(run.id, 'failed');
+    expect(after).toMatchObject({ resumeAttempts: 0, lastError: 'worker failed: exited' });
+    expect(hibernatedFroms(run.id)).toEqual(['hibernating']);
+    expect(records.getTask(task.id)).toMatchObject({
+      state: 'completed',
+      result: { text: 'Finished.', links: [] },
+    });
+    expect(keyRevoked(run.sessionId)).toBe(true);
+    expect(dmTexts()).toHaveLength(dmsBefore);
   });
 });

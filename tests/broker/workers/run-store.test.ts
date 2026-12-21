@@ -297,4 +297,32 @@ describe('WorkerRunStore', () => {
     expect(runs.get(run.id)).toEqual(run);
     expect(workerEvents()).toHaveLength(before);
   });
+
+  it('needsResend tracks whether the latest non-start hibernation followed a failed resumed turn', () => {
+    const expires = new Date('2026-12-13T20:00:00Z');
+    const run = runIn('hibernating');
+    runs.move(run.id, 'hibernating', 'hibernated', { hibernateExpiresAt: expires });
+    expect(runs.needsResend(run.id)).toBe(false);
+
+    // A start failure does not mark inputs as already sent.
+    runs.move(run.id, 'hibernated', 'resuming');
+    runs.move(run.id, 'resuming', 'hibernated', { hibernateExpiresAt: expires });
+    expect(runs.needsResend(run.id)).toBe(false);
+
+    // A mid-turn failure marks inputs for re-send, even across a later start failure.
+    runs.move(run.id, 'hibernated', 'resuming');
+    runs.move(run.id, 'resuming', 'running');
+    runs.move(run.id, 'running', 'hibernated', { hibernateExpiresAt: expires });
+    expect(runs.needsResend(run.id)).toBe(true);
+    runs.move(run.id, 'hibernated', 'resuming');
+    runs.move(run.id, 'resuming', 'hibernated', { hibernateExpiresAt: expires });
+    expect(runs.needsResend(run.id)).toBe(true);
+
+    // A normal turn-end hibernation clears the re-send flag for future inputs.
+    runs.move(run.id, 'hibernated', 'resuming');
+    runs.move(run.id, 'resuming', 'running');
+    runs.move(run.id, 'running', 'hibernating', { resumeTrigger: 'question' });
+    runs.move(run.id, 'hibernating', 'hibernated', { hibernateExpiresAt: expires });
+    expect(runs.needsResend(run.id)).toBe(false);
+  });
 });

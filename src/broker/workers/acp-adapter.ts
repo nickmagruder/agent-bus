@@ -17,6 +17,7 @@ import {
   AGENT_BUS_MCP_NAME,
   type AcpMcpServer,
   type CliWorkerAdapter,
+  type ResumeOptions,
   WORKER_LIMITS,
   type WorkerBrief,
   WorkerFailure,
@@ -235,7 +236,7 @@ export function frameBrief(b: WorkerBrief): string {
  * are marked verified-human; an expiry is agent-bus's own word; an agent's
  * message carries `frameBrief`'s untrusted framing.
  */
-export function frameInputs(inputs: readonly WorkerInput[]): string {
+export function frameInputs(inputs: readonly WorkerInput[], options?: ResumeOptions): string {
   const lines = inputs.map((input) => {
     if (input.from === 'agent') {
       return (
@@ -253,11 +254,13 @@ export function frameInputs(inputs: readonly WorkerInput[]): string {
     const what = input.kind === 'answer' ? 'his answer to your question' : 'his reply';
     return `- From Nick (trust: verified-human), ${what}: ${jsonLine(input.text)}`;
   });
-  return [
-    'agent-bus: this session resumes with input that arrived while it was closed. Each value is ' +
-      'a JSON string.',
-    ...lines,
-  ].join('\n');
+  const lead = options?.resend
+    ? 'agent-bus: this session resumes with a re-send of input already sent in a turn that ' +
+      "failed; if you already acted on it, don't repeat those side effects. Newer input may be " +
+      'included. Each value is a JSON string.'
+    : 'agent-bus: this session resumes with input that arrived while it was closed. Each value is ' +
+      'a JSON string.';
+  return [lead, ...lines].join('\n');
 }
 
 /** agent-bus's own version, sent as `clientInfo.version`. */
@@ -518,10 +521,11 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
   async resume(
     inputs: readonly WorkerInput[],
     onUpdate?: (u: WorkerUpdate) => void,
+    options?: ResumeOptions,
   ): Promise<WorkerTurnResult> {
     const conn = this.openSession();
     this.checkInputs(inputs);
-    return this.runTurn(conn, frameInputs(inputs), onUpdate);
+    return this.runTurn(conn, frameInputs(inputs, options), onUpdate);
   }
 
   /** The open session's connection; throws when there's none, or a turn is running. */

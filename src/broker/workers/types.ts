@@ -112,6 +112,12 @@ export interface WorkerStartOptions {
   secrets: readonly string[];
 }
 
+/** Options for a resumed turn (#177, Task 7b). */
+export interface ResumeOptions {
+  /** True when retrying after a resumed turn failed mid-turn. */
+  resend?: boolean;
+}
+
 /** One headless worker CLI (D-A). */
 export interface CliWorkerAdapter {
   readonly platform: WorkerPlatform;
@@ -121,6 +127,7 @@ export interface CliWorkerAdapter {
   resume(
     inputs: readonly WorkerInput[],
     onUpdate?: (u: WorkerUpdate) => void,
+    options?: ResumeOptions,
   ): Promise<WorkerTurnResult>;
   cancel(): Promise<void>;
   close(): Promise<{ code: number | null }>;
