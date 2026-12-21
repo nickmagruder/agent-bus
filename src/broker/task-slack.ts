@@ -16,6 +16,11 @@ import {
   type TaskRecord,
 } from './task-store.ts';
 import { TASK_LIMITS } from './tasks.ts';
+import {
+  SpawnRefusedError,
+  type SpawnRefusal,
+  type WorkerSupervisor,
+} from './workers/supervisor.ts';
 
 /**
  * Tasks in Slack (#61, part 1). Each new task gets a thread in #agents
@@ -45,7 +50,7 @@ export const TASK_SLACK = {
 } as const;
 
 /** Button `action_id`s on the approval DM; the block ID is the task ID. */
-export const TASK_ACTION = /^agentbus_task_(approve|cancel)$/;
+export const TASK_ACTION = /^agentbus_task_(approve|spawn_ro|cancel)$/;
 
 /**
  * Button `action_id`s on the footer of a batched approval DM (#188); the
@@ -64,6 +69,11 @@ export interface BatchClickResult {
 }
 
 export type TaskClickOutcome = 'approved' | 'canceled' | 'closed' | 'not_human' | 'unknown';
+export type TaskClickAction = 'approve' | 'spawn_ro' | 'cancel';
+type SpawnClickOutcome =
+  | TaskClickOutcome
+  | `spawn_refused:${SpawnRefusal}`
+  | { outcome: 'spawn_refused:managed_policy'; text: string };
 
 /**
  * Button `action_id`s on a flag DM (stuck: Cancel and Release; waiting:
@@ -111,6 +121,7 @@ export class TaskSlack implements TaskEvents {
   private timer: NodeJS.Timeout | undefined;
   private readonly wake: ((sessionId: string) => void) | undefined;
   private readonly budget: TaskBudget | undefined;
+  private workers: WorkerSupervisor | undefined;
 
   constructor(options: {
     store: Store;
@@ -135,6 +146,11 @@ export class TaskSlack implements TaskEvents {
     this.log = options.log;
     this.now = options.now ?? (() => new Date());
     this.tasks = new TaskStore(options.store, this.now);
+  }
+
+  /** Connect the supervisor once the broker has constructed it. */
+  useWorkers(workers: WorkerSupervisor): void {
+    this.workers = workers;
   }
 
   /** Runs a tick now (reminders and expiries missed while the broker was off) and then every `tickMs`. */
@@ -288,11 +304,21 @@ export class TaskSlack implements TaskEvents {
   }
 
   /**
-   * An Approve or Cancel click on the approval DM. Only my clicks count; any
+   * An Approve, Spawn Read-Only or Cancel click on the approval DM. Only my clicks count; any
    * other user's (or a bot's) is dropped and audited (T5). Approving tells a
    * named target (its fixed notice, D3); canceling cancels the task.
    */
-  decideByButton(taskId: string, action: 'approve' | 'cancel', userId: string): TaskClickOutcome {
+  decideByButton(taskId: string, action: 'approve' | 'cancel', userId: string): TaskClickOutcome;
+  decideByButton(
+    taskId: string,
+    action: TaskClickAction,
+    userId: string,
+  ): Promise<SpawnClickOutcome> | SpawnClickOutcome;
+  decideByButton(
+    taskId: string,
+    action: TaskClickAction,
+    userId: string,
+  ): Promise<SpawnClickOutcome> | SpawnClickOutcome {
     const task = this.tasks.getTask(taskId);
     if (userId !== this.humanUserId) {
       this.store.appendEvent({
@@ -309,6 +335,7 @@ export class TaskSlack implements TaskEvents {
       return 'not_human';
     }
     if (!task) return 'unknown';
+    if (action === 'spawn_ro') return this.spawnByButton(task);
     const decided = this.applyDecision(task, action);
     if (!decided) return 'closed';
     if (decided.approval === 'approved' && decided.targetSession)
@@ -316,6 +343,56 @@ export class TaskSlack implements TaskEvents {
     this.refreshApproval(decided);
     this.queue.kick();
     return decided.approval === 'approved' ? 'approved' : 'canceled';
+  }
+
+  private isPending(task: TaskRecord): boolean {
+    return (
+      task.approval === 'pending' &&
+      task.state === 'submitted' &&
+      task.approvalExpiresAt > this.now().toISOString()
+    );
+  }
+
+  private async spawnByButton(task: TaskRecord): Promise<SpawnClickOutcome> {
+    const workers = this.workers;
+    if (!this.isPending(task)) return 'closed';
+    if (!workers) return 'spawn_refused:not_verified';
+
+    // The policy check can take up to 30 seconds. Never hold the database
+    // transaction across it, and re-read the task and caps after it returns.
+    const policy = await workers.preflight(task);
+    if (policy) return { outcome: 'spawn_refused:managed_policy', text: policy.refused };
+    try {
+      const outcome = this.store.transaction((): SpawnClickOutcome => {
+        const current = this.tasks.getTask(task.id);
+        if (!current || !this.isPending(current)) return 'closed';
+        const refusal = workers.canSpawn(current);
+        if (refusal) return `spawn_refused:${refusal}`;
+        const approved = this.tasks.decideApproval(current.id, 'approved', ACTOR.nick);
+        if (!approved) return 'closed';
+        workers.spawn(approved);
+        this.mirror(approved, ':robot_face: Nick spawned a read-only worker.', 'state');
+        this.refreshApproval(approved);
+        return 'approved';
+      });
+      if (outcome === 'approved') this.queue.kick();
+      return outcome;
+    } catch (error) {
+      if (error instanceof SpawnRefusedError) return `spawn_refused:${error.refusal}`;
+      throw error;
+    }
+  }
+
+  /** The caps can clear while a pending approval DM is visible. */
+  private spawnable(task: TaskRecord): boolean {
+    if (!this.workers || !this.isPending(task)) return false;
+    const refusal = this.workers.canSpawn(task);
+    return (
+      refusal === undefined ||
+      refusal === 'repo_busy' ||
+      refusal === 'global_cap' ||
+      refusal === 'hourly_cap'
+    );
   }
 
   /**
@@ -754,7 +831,9 @@ export class TaskSlack implements TaskEvents {
     });
     const message =
       members.length === 1
-        ? approvalMessage(only, hints(only).hint, hints(only).budget)
+        ? approvalMessage(only, hints(only).hint, hints(only).budget, {
+            spawnable: this.spawnable(only),
+          })
         : batchApprovalMessage(
             postId,
             members.map((task) => ({ task, ...hints(task) })),
@@ -903,6 +982,7 @@ export function approvalMessage(
   task: TaskRecord,
   hint: string | undefined,
   budget: string | undefined,
+  options: { spawnable: boolean } = { spawnable: false },
 ): { text: string; blocks: unknown[] } {
   const head =
     `:inbox_tray: Task \`${task.id}\` from \`${task.createdBy}\` to \`${targetName(task)}\`` +
@@ -926,7 +1006,7 @@ export function approvalMessage(
       text: fallback,
       blocks: [
         section,
-        approvalButtons(task),
+        approvalButtons(task, options.spawnable),
         { type: 'context', elements: [{ type: 'mrkdwn', text: context }] },
       ],
     };
@@ -946,7 +1026,7 @@ function approvalFallback(task: TaskRecord): string {
   return `:inbox_tray: Task ${task.id} from ${task.createdBy} waits for your approval`;
 }
 
-function approvalButtons(task: TaskRecord): unknown {
+function approvalButtons(task: TaskRecord, spawnable = false): unknown {
   return {
     type: 'actions',
     block_id: task.id,
@@ -958,6 +1038,16 @@ function approvalButtons(task: TaskRecord): unknown {
         text: { type: 'plain_text', text: 'Approve', emoji: false },
         value: task.id,
       },
+      ...(spawnable
+        ? [
+            {
+              type: 'button',
+              action_id: 'agentbus_task_spawn_ro',
+              text: { type: 'plain_text', text: 'Spawn Read-Only', emoji: false },
+              value: task.id,
+            },
+          ]
+        : []),
       {
         type: 'button',
         action_id: 'agentbus_task_cancel',
@@ -1163,10 +1253,23 @@ function flagOutcome(task: TaskRecord): string {
 }
 
 /** Feedback for a click that didn't decide anything, shown only to the clicker. */
-export const TASK_CLICK_REPLIES: Partial<Record<TaskClickOutcome, string>> = {
+export const TASK_CLICK_REPLIES: Partial<
+  Record<TaskClickOutcome | `spawn_refused:${SpawnRefusal}`, string>
+> = {
   closed: 'This task was already decided or has expired.',
   not_human: 'Only Nick can approve or cancel agent tasks.',
   unknown: 'agent-bus no longer knows this task.',
+  'spawn_refused:not_verified':
+    'Read-only workers are not verified for this platform. The task is unchanged.',
+  'spawn_refused:not_pool': 'Only pool tasks can spawn workers. The task is unchanged.',
+  'spawn_refused:no_repo': 'No worker repo is configured for this project. The task is unchanged.',
+  'spawn_refused:repo_busy':
+    'A worker is already running in that repo; try again when it is done. The task is unchanged.',
+  'spawn_refused:global_cap':
+    'The active worker limit is reached; try again when a worker finishes. The task is unchanged.',
+  'spawn_refused:hourly_cap':
+    'The hourly worker start limit is reached; try again later. The task is unchanged.',
+  'spawn_refused:not_pending': 'This task is no longer pending. The task is unchanged.',
 };
 
 /** The reply to a batch click, shown only to the clicker. */

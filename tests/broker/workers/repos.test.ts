@@ -1,7 +1,9 @@
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { App } from '@slack/bolt';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import * as http from '../../../src/broker/http.ts';
 import { silentLogger } from '../../../src/broker/log.ts';
 import { startBroker } from '../../../src/broker/main.ts';
 import {
@@ -205,6 +207,56 @@ describe('startBroker with worker repos', () => {
     await expect(startBroker(config([file]), deps())).rejects.toThrow(
       `AGENT_BUS_WORKER_REPOS: ${file} is not a folder`,
     );
+  });
+
+  it('offers spawn on a task submitted while Slack connects', async () => {
+    const repo = path.join(dir, 'Startup');
+    await mkdir(repo);
+    const slack = new FakeSlack();
+    const realStart = http.startHttpServer;
+    let options: http.HttpOptions | undefined;
+    const start = vi.spyOn(http, 'startHttpServer').mockImplementation((input) => {
+      options = input;
+      return realStart(input);
+    });
+    const connection = {
+      state: 'connected' as const,
+      app: { action: () => undefined, event: () => undefined } as unknown as App,
+      start: () => {
+        if (!options?.tasks) throw new Error('HTTP services missing');
+        const creator = options.service.register({
+          platform: 'codex',
+          project: 'startup',
+          purpose: 'Read',
+        });
+        options.tasks.createTask({
+          platform: 'codex',
+          session: creator.session.id,
+          key: creator.key,
+          title: 'Read',
+          brief: 'Read this repo',
+          to: { platform: 'claude', project: 'startup' },
+        });
+        return Promise.resolve();
+      },
+      stop: () => Promise.resolve(),
+    };
+    try {
+      const broker = await startBroker(config([repo]), { ...deps(), slackApi: slack, connection });
+      try {
+        await vi.waitFor(() =>
+          expect(
+            slack.posts.some((post) =>
+              JSON.stringify(post.blocks ?? []).includes('agentbus_task_spawn_ro'),
+            ),
+          ).toBe(true),
+        );
+      } finally {
+        await broker.stop();
+      }
+    } finally {
+      start.mockRestore();
+    }
   });
 
   it('starts with the resolved repos', async () => {

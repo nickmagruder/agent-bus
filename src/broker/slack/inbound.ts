@@ -1,4 +1,5 @@
 import type { App } from '@slack/bolt';
+import { escapeSlackText } from '../../shared/slack-text.ts';
 import { APPROVAL_ACTION, APPROVAL_REPLIES, type Approvals } from '../approvals.ts';
 import type { InboundMessage, Inbox } from '../inbox.ts';
 import { BREAK_REPLIES, LEASE_ACTION, type Leases } from '../leases.ts';
@@ -11,6 +12,7 @@ import {
   FLAG_CLICK_REPLIES,
   TASK_ACTION,
   TASK_CLICK_REPLIES,
+  type TaskClickAction,
   type TaskSlack,
 } from '../task-slack.ts';
 
@@ -108,11 +110,11 @@ export function registerActions(app: App, questions: Questions, log: Logger): vo
 
 export interface TaskClick {
   taskId: string;
-  action: 'approve' | 'cancel';
+  action: TaskClickAction;
   userId: string;
 }
 
-/** Reads a task Approve or Cancel click from a `block_actions` payload. */
+/** Reads a task Approve, Spawn Read-Only or Cancel click from a `block_actions` payload. */
 export function toTaskClick(body: unknown, action: unknown): TaskClick | undefined {
   if (typeof action !== 'object' || action === null) return undefined;
   const a = action as Record<string, unknown>;
@@ -120,11 +122,15 @@ export function toTaskClick(body: unknown, action: unknown): TaskClick | undefin
   const taskId = str(a.block_id);
   const user = (body as { user?: { id?: unknown } } | null)?.user?.id;
   if (a.type !== 'button' || !match || !taskId || typeof user !== 'string') return undefined;
-  return { taskId, action: match[1] === 'approve' ? 'approve' : 'cancel', userId: user };
+  return {
+    taskId,
+    action: match[1] === 'spawn_ro' ? 'spawn_ro' : match[1] === 'approve' ? 'approve' : 'cancel',
+    userId: user,
+  };
 }
 
 /**
- * Handles the Approve and Cancel buttons on task approval DMs (#61). The
+ * Handles the task approval buttons on DMs (#61). The
  * task comes from the block ID and the decision from the action ID; only
  * Nick's clicks count (T5). Acks first, then decides.
  */
@@ -135,7 +141,17 @@ export function registerTaskActions(app: App, taskSlack: TaskSlack, log: Logger)
     const click = toTaskClick(body, action);
     if (!click) return;
     try {
-      const outcome = taskSlack.decideByButton(click.taskId, click.action, click.userId);
+      const outcome = await taskSlack.decideByButton(click.taskId, click.action, click.userId);
+      if (typeof outcome !== 'string') {
+        // A Slack response error may include its payload; keep the policy text
+        // ephemeral even if sending it fails.
+        await respond({
+          response_type: 'ephemeral',
+          replace_original: false,
+          text: escapeSlackText(outcome.text),
+        }).catch(() => log('warn', 'could not send worker policy refusal', { task: click.taskId }));
+        return;
+      }
       const reply = TASK_CLICK_REPLIES[outcome];
       if (reply)
         await respond({ response_type: 'ephemeral', replace_original: false, text: reply });

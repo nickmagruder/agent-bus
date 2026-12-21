@@ -312,6 +312,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
   }
 
   let http: RunningHttpServer | undefined;
+  let workerSupervisor: WorkerSupervisor | undefined;
   try {
     http = await startHttpServer({
       port: config.port,
@@ -338,8 +339,28 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     // that fails with EADDRINUSE must not expire the running one's. This runs
     // in the listen callback's continuation, before any request is read.
     approvals.expireWaitingAtStart();
+    // Requests can arrive while Slack connects. Wire worker admission before
+    // yielding back to the event loop so their approval DMs are complete.
+    const workerDeps = { spawn: spawnInJob, from: process.env };
+    workerSupervisor = new WorkerSupervisor({
+      store,
+      runs: new WorkerRunStore(store, now),
+      tasks,
+      taskSlack,
+      service,
+      repos: workerRepos,
+      config,
+      factory: deps.workerFactory ?? ((platform) => createWorkerAdapter(platform, workerDeps)),
+      checkPolicy: (platform) => checkWorkerPolicy(platform, workerDeps),
+      now,
+      bridgeEntry: MCP_BRIDGE_ENTRY,
+      port: http.port,
+      log,
+    });
+    taskSlack.useWorkers(workerSupervisor);
     await connection?.start();
   } catch (error) {
+    await workerSupervisor?.stopAll();
     await http?.close();
     store.close();
     if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE')
@@ -347,22 +368,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     throw error;
   }
 
-  const workerDeps = { spawn: spawnInJob, from: process.env };
-  const workers = new WorkerSupervisor({
-    store,
-    runs: new WorkerRunStore(store, now),
-    tasks,
-    taskSlack,
-    service,
-    repos: workerRepos,
-    config,
-    factory: deps.workerFactory ?? ((platform) => createWorkerAdapter(platform, workerDeps)),
-    checkPolicy: (platform) => checkWorkerPolicy(platform, workerDeps),
-    now,
-    bridgeEntry: MCP_BRIDGE_ENTRY,
-    port: http.port,
-    log,
-  });
+  const workers = workerSupervisor;
   const tickWorkers = () => {
     try {
       workers.tick();

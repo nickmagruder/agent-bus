@@ -9,7 +9,13 @@ import { TASK_SLACK, TaskSlack } from '../../src/broker/task-slack.ts';
 import { TaskStore, type TaskRecord } from '../../src/broker/task-store.ts';
 import { TaskService, type TaskTarget } from '../../src/broker/tasks.ts';
 import type { Platform } from '../../src/shared/platform.ts';
-import { FakeSlack, USER_ID } from './fakes.ts';
+import { ManagedPolicyError } from '../../src/broker/workers/managed-policy.ts';
+import { WorkerRepos } from '../../src/broker/workers/repos.ts';
+import { WorkerRunStore } from '../../src/broker/workers/run-store.ts';
+import { SpawnRefusedError, WorkerSupervisor } from '../../src/broker/workers/supervisor.ts';
+import { WORKER_CAPS } from '../../src/broker/workers/types.ts';
+import { FakeSlack, TOKENS, USER_ID } from './fakes.ts';
+import { FakeAdapter } from './workers/fake-adapter.ts';
 
 let store: Store;
 let service: BusService;
@@ -683,5 +689,241 @@ describe('the post queue and task threads', () => {
     );
     const dropped = posts((post) => post.text.startsWith(':white_check_mark: Approved'));
     expect(dropped[0]).toMatchObject({ state: 'failed', lastError: 'its thread root failed' });
+  });
+});
+
+describe('Spawn Read-Only approval', () => {
+  const project = 'example';
+  const repo = 'C:/repos/example';
+  const spawnAction = 'agentbus_task_spawn_ro';
+  let supervisor: WorkerSupervisor;
+  let runs: WorkerRunStore;
+  let adapter: FakeAdapter;
+  const preflight = vi.fn<() => Promise<void>>();
+
+  beforeEach(() => {
+    preflight.mockReset().mockResolvedValue(undefined);
+    runs = new WorkerRunStore(store, () => now);
+    adapter = new FakeAdapter({ prompt: 'hang' });
+    supervisor = new WorkerSupervisor({
+      store,
+      runs,
+      tasks,
+      taskSlack: slackTasks,
+      service,
+      repos: new WorkerRepos([{ project, root: repo }]),
+      config: {
+        port: 4123,
+        dataDir: 'C:/data',
+        tokens: { claude: TOKENS.claude },
+        slack: { botToken: 'xoxb-test-bot', appToken: 'xapp-test-app', userId: USER_ID },
+      },
+      factory: () => Promise.resolve(adapter),
+      checkPolicy: preflight,
+      now: () => now,
+      bridgeEntry: 'C:/repos/example/bridge.ts',
+      port: 4123,
+      log: silentLogger,
+    });
+    slackTasks.useWorkers(supervisor);
+  });
+
+  afterEach(async () => {
+    await supervisor.stopAll();
+  });
+
+  function eligible(): TaskRecord {
+    return create(agent('codex'), { platform: 'claude', project });
+  }
+
+  function buttons(task: TaskRecord): string[] {
+    const blocks = dm(task).blocks ?? [];
+    return blocks.flatMap((block) => {
+      const action = block as { type: string; elements?: { action_id: string }[] };
+      return action.type === 'actions' ? (action.elements?.map((e) => e.action_id) ?? []) : [];
+    });
+  }
+
+  function click(task: TaskRecord, user = USER_ID) {
+    return slackTasks.decideByButton(task.id, 'spawn_ro', user);
+  }
+
+  it('shows Spawn Read-Only between Approve and Cancel for an eligible task', () => {
+    expect(buttons(eligible())).toEqual([
+      'agentbus_task_approve',
+      spawnAction,
+      'agentbus_task_cancel',
+    ]);
+  });
+
+  it('hides spawn for unverified platforms, named targets and unmapped projects', () => {
+    const from = agent('codex');
+    for (const target of [
+      { platform: 'copilot', project } as const,
+      { session: agent('claude', project).id },
+      { platform: 'claude', project: 'unmapped' } as const,
+    ]) {
+      expect(buttons(create(from, target))).not.toContain(spawnAction);
+    }
+  });
+
+  it('does not show a spawn button on a batched DM', () => {
+    const from = agent('codex');
+    const batch = tasks.createTasks({
+      platform: from.platform,
+      session: from.id,
+      key: from.key,
+      tasks: [project, 'other'].map((target) => ({
+        title: 'Read',
+        brief: 'Read the code',
+        to: { platform: 'claude', project: target },
+      })),
+    });
+    expect(buttons(batch[0] as TaskRecord)).not.toContain(spawnAction);
+    expect(buttons(batch[1] as TaskRecord)).not.toContain(spawnAction);
+  });
+
+  it('rejects a non-human click before preflight', async () => {
+    const task = eligible();
+    expect(await click(task, 'U_OTHER')).toBe('not_human');
+    expect(fresh(task).approval).toBe('pending');
+    expect(preflight).not.toHaveBeenCalled();
+    expect(runs.active()).toEqual([]);
+  });
+
+  it('approves, claims and spawns exactly once even with a double click', async () => {
+    const task = eligible();
+    const outcomes = await Promise.all([click(task), click(task)]);
+    expect(outcomes).toEqual(['approved', 'closed']);
+    const [run] = runs.active();
+    expect(run).toMatchObject({ taskId: task.id, mode: 'read_only' });
+    expect(fresh(task)).toMatchObject({
+      approval: 'approved',
+      state: 'working',
+      holder: run?.sessionId,
+    });
+    expect(buttons(task)).toEqual([]);
+    expect(threadLines(task)).toContain(':robot_face: Nick spawned a read-only worker.');
+    await vi.waitFor(() => expect(adapter.calls).toContain('prompt'));
+    expect(adapter.calls.filter((call) => call === 'start')).toHaveLength(1);
+  });
+
+  it.each(['approved', 'canceled', 'expired'] as const)(
+    'does not spawn an already %s task',
+    async (approval) => {
+      const task = eligible();
+      if (approval === 'expired') {
+        now = new Date(task.approvalExpiresAt);
+      } else {
+        slackTasks.decideByButton(task.id, approval === 'approved' ? 'approve' : 'cancel', USER_ID);
+      }
+      expect(await click(task)).toBe('closed');
+      expect(runs.active()).toEqual([]);
+      expect(preflight).not.toHaveBeenCalled();
+    },
+  );
+
+  function storedRun(root: string): void {
+    const task = eligible();
+    const { session } = service.registerWorker({ platform: 'claude', project, taskId: task.id });
+    runs.insert({
+      taskId: task.id,
+      sessionId: session.id,
+      platform: 'claude',
+      mode: 'read_only',
+      repoRoot: root,
+    });
+  }
+
+  it.each(['repo_busy', 'global_cap', 'hourly_cap'] as const)(
+    'refuses %s without changing the task or buttons',
+    async (refusal) => {
+      const task = eligible();
+      if (refusal === 'repo_busy') storedRun(repo);
+      if (refusal === 'global_cap') {
+        for (let i = 0; i < WORKER_CAPS.global; i++) storedRun(`C:/repos/other-${i}`);
+      }
+      if (refusal === 'hourly_cap') {
+        for (let i = 0; i < WORKER_CAPS.startsPerHour; i++) {
+          store.appendEvent({ kind: 'worker.starting', data: {} });
+        }
+      }
+      const initial = dm(task).blocks;
+      const existingRuns = runs.active();
+      expect(await click(task)).toBe('spawn_refused:' + refusal);
+      expect(fresh(task).approval).toBe('pending');
+      expect(dm(task).blocks).toEqual(initial);
+      expect(runs.active()).toEqual(existingRuns);
+    },
+  );
+
+  it('still renders the button while the hourly cap is reached', () => {
+    for (let i = 0; i < WORKER_CAPS.startsPerHour; i++) {
+      store.appendEvent({ kind: 'worker.starting', data: {} });
+    }
+    expect(buttons(eligible())).toContain(spawnAction);
+  });
+
+  it.each(['present', 'unreadable'] as const)(
+    'refuses managed policy %s and keeps details out of persistence',
+    async (kind) => {
+      const task = eligible();
+      const details = 'C:/settings/example.json: managed setting permissions';
+      preflight.mockRejectedValue(new ManagedPolicyError(kind, details));
+      expect(await click(task)).toEqual({ outcome: 'spawn_refused:managed_policy', text: details });
+      expect(fresh(task).approval).toBe('pending');
+      expect(buttons(task)).toContain(spawnAction);
+      expect(runs.active()).toEqual([]);
+      const persisted = JSON.stringify([
+        fresh(task),
+        threadLines(task),
+        store.db.prepare('SELECT data FROM events').all(),
+      ]);
+      expect(persisted).not.toContain('C:/settings/example.json');
+      expect(persisted).not.toContain('managed setting permissions');
+    },
+  );
+
+  it('rolls back the approval if spawn refuses in the transaction', async () => {
+    const task = eligible();
+    const spawn = vi.spyOn(supervisor, 'spawn').mockImplementation(() => {
+      throw new SpawnRefusedError('repo_busy');
+    });
+    try {
+      expect(await click(task)).toBe('spawn_refused:repo_busy');
+      expect(fresh(task).approval).toBe('pending');
+      expect(buttons(task)).toContain(spawnAction);
+      expect(runs.active()).toEqual([]);
+      expect(threadLines(task)).toEqual([]);
+    } finally {
+      spawn.mockRestore();
+    }
+  });
+
+  it('rolls back the run if redrawing the approval DM fails', async () => {
+    const task = eligible();
+    const write = vi.spyOn(store, 'updateQueuedPost').mockImplementation(() => {
+      throw new Error('outbox write failed');
+    });
+    try {
+      await expect(click(task)).rejects.toThrow('outbox write failed');
+      expect(fresh(task).approval).toBe('pending');
+      expect(runs.active()).toEqual([]);
+      expect(adapter.calls).toEqual([]);
+      expect(buttons(task)).toContain(spawnAction);
+    } finally {
+      write.mockRestore();
+    }
+  });
+
+  it('does not spawn a task canceled during preflight', async () => {
+    const task = eligible();
+    preflight.mockImplementationOnce(() => {
+      slackTasks.decideByButton(task.id, 'cancel', USER_ID);
+      return Promise.resolve();
+    });
+    expect(await click(task)).toBe('closed');
+    expect(fresh(task).approval).toBe('canceled');
+    expect(runs.active()).toEqual([]);
   });
 });
