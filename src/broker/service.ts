@@ -166,6 +166,16 @@ export const WORKER_TOOLS: ReadonlySet<string> = new Set([
   'send_message',
 ]);
 
+/** The supervisor's hibernation hook (#177, D-P): false refuses the tool. */
+export type WorkerHibernate = (
+  sessionId: string,
+  trigger: 'question' | 'input_required',
+) => boolean;
+
+/** Why a worker's ask or input-required is refused outside a running turn (D-P). */
+export const WORKER_NOT_RUNNING =
+  "A read-only worker can ask only during its own running turn; this one isn't running.";
+
 /** The tool an audited action name stands for, where the two differ. */
 const ACTION_TOOL: Readonly<Record<string, string>> = { notify: 'notify_human' };
 
@@ -497,6 +507,27 @@ export class BusService {
     this.channels = channels;
   }
 
+  private workerHibernate: WorkerHibernate | undefined;
+
+  /** The supervisor moves a worker's run to hibernating when it asks (#177, D-P). */
+  setWorkerHibernate(hook: WorkerHibernate): void {
+    this.workerHibernate = hook;
+  }
+
+  /**
+   * Hibernates a worker's run for a question or input-required (D-P):
+   * false when its run is in no state to (or no supervisor runs it), and
+   * the caller refuses the tool. Called inside the caller's transaction.
+   */
+  hibernateWorker(sessionId: string, trigger: 'question' | 'input_required'): boolean {
+    return this.workerHibernate?.(sessionId, trigger) ?? false;
+  }
+
+  /** True for a read-only worker's session (#177), whose calls never hold. */
+  isWorker(sessionId: string): boolean {
+    return this.store.getSession(sessionId)?.surface === 'worker';
+  }
+
   private leases: LeaseHooks | undefined;
 
   /** Turns on repo leases at SessionStart and the broken-lease notice on a prompt (#31). */
@@ -694,7 +725,10 @@ export class BusService {
     this.checkCaps(session, 'urgent', 'ask_human');
 
     const times = questionTimes(this.now(), input.timeoutMinutes);
+    const worker = session.surface === 'worker';
     const question = this.store.transaction(() => {
+      // A worker's question hibernates its run with it, or isn't asked (D-P).
+      if (worker && !this.hibernateWorker(session.id, 'question')) return undefined;
       let id = newQuestionId();
       while (this.store.getQuestion(id)) id = newQuestionId();
       const record = this.store.insertQuestion({
@@ -724,6 +758,7 @@ export class BusService {
       this.postInThread(session, questionPointer(record));
       return found(this.store.getQuestion(id), `question ${id}`);
     });
+    if (!question) return this.refuseWorker(session, 'ask_human', WORKER_NOT_RUNNING);
     this.queue.kick();
     return question;
   }

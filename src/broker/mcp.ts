@@ -24,8 +24,9 @@ import {
 } from './task-inbox.ts';
 import { TASK_KINDS, TASK_MODES, type TaskNotice, type TaskRecord } from './task-store.ts';
 import { TASK_LIMITS, type TaskService, type TaskTarget } from './tasks.ts';
+import { WORKER_HIBERNATE_TEXT } from './workers/supervisor.ts';
 
-export const SERVER_INFO = { name: 'agent-bus', version: '0.30.6' } as const;
+export const SERVER_INFO = { name: 'agent-bus', version: '0.30.7' } as const;
 
 export interface McpDeps {
   service: BusService;
@@ -652,6 +653,7 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
           note,
           result,
         });
+        if (state === 'input-required' && service.isWorker(session)) return hibernateResult();
         return {
           content: [
             {
@@ -802,6 +804,8 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
           timeoutMinutes: timeout_minutes,
           key,
         });
+        // A worker never holds a call: it ends its turn and hibernates (#177, D-P).
+        if (service.isWorker(asked.sessionId)) return hibernateResult();
         const outcome = await hold(
           asked.sessionId,
           extra,
@@ -838,6 +842,15 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
     },
     async ({ session, question_id, key, task, timeout_seconds }, extra) =>
       runAsync(async () => {
+        // A worker is refused here; it learns to end its turn (#177, D-P).
+        if (service.isWorker(session)) {
+          try {
+            service.requireKeyedSession(platform, session, key, 'wait_for_reply');
+          } catch (error) {
+            if (!(error instanceof BusError) || error.code !== 'worker_refused') throw error;
+            throw new BusError('worker_refused', `${error.message} ${WORKER_HIBERNATE_TEXT}`);
+          }
+        }
         const ms =
           timeout_seconds === undefined ? holdMs : Math.min(timeout_seconds * 1000, holdMs);
         if (question_id && task !== undefined) {
@@ -1129,6 +1142,19 @@ function questionResult(question: QuestionRecord): CallToolResult {
   return {
     content: [{ type: 'text', text: outcomeText(question) }],
     structuredContent: { ...outcomeData(question), note: LABELS_NOTE },
+  };
+}
+
+/** A worker's ask or input-required: its question is with Nick; end the turn (D-P). */
+function hibernateResult(): CallToolResult {
+  return {
+    content: [{ type: 'text', text: WORKER_HIBERNATE_TEXT }],
+    structuredContent: {
+      state: 'hibernate',
+      from: FROM.broker,
+      trust: TRUST.broker,
+      next: WORKER_HIBERNATE_TEXT,
+    },
   };
 }
 

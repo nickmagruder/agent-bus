@@ -279,11 +279,11 @@ Task 4a starts after [#239](https://github.com/nickmagruder/agent-bus/issues/239
   - At turn end with the run `hibernating`: close the adapter, then `hibernating → hibernated`, `hibernated_at` now, `hibernate_expires_at` now + `WORKER_CAPS.hibernateTtlMs`; if the close fails, still `hibernated` when the CLI exited (exit code recorded in `last_error` as a number only)
   - `dueStuckFlags` skips a task whose holder session's newest run is `hibernating` or `hibernated` (`NOT EXISTS` subquery on `worker_runs_by_session`)
 
-- [ ] **Step 1: Write the failing tests:** `a worker's ask_human creates the question and returns WORKER_HIBERNATE_TEXT at once` (no held call: `Notifier.waiting` is 0); `a worker's update_task input-required returns the same text and hibernates`; `a worker's wait_for_reply is refused with it`; `a second ask_human in the same turn returns at once` (`Notifier.waiting` is 0, the run stays `hibernating`, both questions exist); `a worker's ask_human while starting, resuming or hibernated is refused`; `a worker that completes its task after asking ends completed` (`hibernating → completed`); `the turn's end moves hibernating to hibernated with a 24 h expiry and no live adapter`; `a turn that ends with the task completed after asking still completes` (the trigger is dropped); `dueStuckFlags skips a task held by a hibernated worker` and `still flags it once the run is failed`; `a desktop session's ask_human still holds` (unchanged).
-- [ ] **Step 2: Run** the files; expected: FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** the files (PASS), then `npm run check` and `npm run guards`.
-- [ ] **Step 5: Commit** `Hibernate read-only workers at the turn boundary`.
+- [x] **Step 1: Write the failing tests:** `a worker's ask_human creates the question and returns WORKER_HIBERNATE_TEXT at once` (no held call: `Notifier.waiting` is 0); `a worker's update_task input-required returns the same text and hibernates`; `a worker's wait_for_reply is refused with it`; `a second ask_human in the same turn returns at once` (`Notifier.waiting` is 0, the run stays `hibernating`, both questions exist); `a worker's ask_human while starting, resuming or hibernated is refused`; `a worker that completes its task after asking ends completed` (`hibernating → completed`); `the turn's end moves hibernating to hibernated with a 24 h expiry and no live adapter`; `a turn that ends with the task completed after asking still completes` (the trigger is dropped); `dueStuckFlags skips a task held by a hibernated worker` and `still flags it once the run is failed`; `a desktop session's ask_human still holds` (unchanged).
+- [x] **Step 2: Run** the files; expected: FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** the files (PASS), then `npm run check` and `npm run guards`.
+- [x] **Step 5: Commit** `Hibernate read-only workers at the turn boundary`.
 
 ### Task 7: Auto-resume
 

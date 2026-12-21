@@ -695,7 +695,8 @@ export class TaskStore {
    * Held tasks whose holder has shown no sign of life since `cutoff`: no
    * claim or note on the task (`holder_seen_at`) and no tool call or hook
    * from its session (`last_seen_at`, which its messages and moves also
-   * touch). Not yet flagged (Q8).
+   * touch). Not yet flagged (Q8). A worker whose newest run is hibernating
+   * or hibernated is waiting on Nick, not stuck (#177, Task 6).
    */
   dueStuckFlags(cutoff: Date): TaskRecord[] {
     const rows = this.store.db
@@ -704,6 +705,10 @@ export class TaskStore {
          WHERE tasks.state IN ('working', 'input-required') AND tasks.stuck_at IS NULL
            AND COALESCE(tasks.holder_seen_at, tasks.updated_at) < ?
            AND sessions.last_seen_at < ?
+           AND NOT EXISTS (
+             SELECT 1 FROM worker_runs AS run
+             WHERE run.session_id = tasks.holder AND run.state IN ('hibernating', 'hibernated')
+               AND run.rowid = (SELECT MAX(rowid) FROM worker_runs WHERE session_id = tasks.holder))
          ORDER BY tasks.updated_at, tasks.id`,
       )
       .all(cutoff.toISOString(), cutoff.toISOString()) as Row[];

@@ -31,6 +31,11 @@ export type SpawnRefusal =
   | 'not_pending'
   | 'unavailable';
 
+/** What a worker's ask_human or input-required returns, at once (D-P). */
+export const WORKER_HIBERNATE_TEXT =
+  "agent-bus: your question is with Nick. End your turn now: don't call wait_for_reply or keep " +
+  'working on anything that depends on the answer. This session resumes with his answer when it comes.';
+
 export class SpawnRefusedError extends Error {
   readonly refusal: SpawnRefusal;
 
@@ -89,7 +94,8 @@ interface LiveRun {
  * (D-M), registers the worker's bus session (D-H), claims the task for it,
  * starts the adapter read-only in the task's repo, runs the first turn, and
  * ends the run (adapter closed, key revoked, task result and usage recorded).
- * Hibernation and resume come in Tasks 6 and 7.
+ * A worker that asks hibernates at its turn's end (Task 6, D-P); resume
+ * comes in Task 7.
  */
 export class WorkerSupervisor {
   private readonly deps: SupervisorDeps;
@@ -104,6 +110,23 @@ export class WorkerSupervisor {
       const live = [...this.live.values()].find((run) => run.sessionId === sessionId);
       return live !== undefined && sensitive(text, live.secrets);
     });
+    deps.service.setWorkerHibernate((sessionId, trigger) => this.hibernate(sessionId, trigger));
+  }
+
+  /**
+   * A worker asked (D-P): `running → hibernating` with the trigger; true
+   * with nothing to move when already `hibernating`. False in any other
+   * state, and the tool is refused (never held).
+   */
+  hibernate(sessionId: string, trigger: 'question' | 'input_required'): boolean {
+    const run = this.deps.runs.bySession(sessionId);
+    if (run?.state === 'hibernating') return true;
+    if (run?.state !== 'running') return false;
+    const moved = this.deps.runs.move(run.id, 'running', 'hibernating', {
+      resumeTrigger: trigger,
+      reason: trigger,
+    });
+    return moved !== undefined;
   }
 
   /** Why `task` can't get a worker at click time (its approval still pending), if it can't. */
@@ -301,6 +324,10 @@ export class WorkerSupervisor {
         return await this.finish(live, 'failed', `worker stopped: ${result.stopReason}`);
       }
       const state = this.records.getTask(task.id)?.state;
+      const asked = this.deps.runs.get(live.runId)?.state === 'hibernating';
+      if (asked && (state === 'working' || state === 'input-required')) {
+        return await this.sleep(live);
+      }
       if (state === 'input-required') {
         return await this.finish(live, 'failed', 'worker ended its turn without a result');
       }
@@ -317,6 +344,38 @@ export class WorkerSupervisor {
         await this.finish(live, 'failed', `worker failed: ${reasonOf(error)}`);
       }
     }
+  }
+
+  /**
+   * The turn ended after the worker asked (D-P): close the process, then
+   * `hibernating → hibernated` until the answer or the 24 h expiry. The key
+   * stays for the resume. A CLI whose exit wasn't seen may still hold the
+   * session, so its run fails instead.
+   */
+  private sleep(live: LiveRun): Promise<void> {
+    live.finishing ??= this.hibernateClosed(live).finally(() => this.live.delete(live.runId));
+    return live.finishing;
+  }
+
+  private async hibernateClosed(live: LiveRun): Promise<void> {
+    const exit = (live.adapter?.close() ?? Promise.resolve({ code: null })).then(
+      ({ code }) => code,
+      (error: unknown) => {
+        this.deps.log('warn', 'worker close failed', { runId: live.runId, error: nameOf(error) });
+        return null;
+      },
+    );
+    live.closed = exit.then(() => undefined);
+    const code = await exit;
+    if (code === null) return this.end(live, 'failed', 'worker close failed', false);
+    const now = this.deps.now();
+    const moved = this.deps.runs.move(live.runId, 'hibernating', 'hibernated', {
+      hibernatedAt: now,
+      hibernateExpiresAt: new Date(now.getTime() + WORKER_CAPS.hibernateTtlMs),
+      ...(code === 0 ? {} : { lastError: String(code) }),
+      reason: 'turn ended',
+    });
+    if (!moved) await this.end(live, 'failed', 'worker hibernation failed', false);
   }
 
   private onUpdate(live: LiveRun, update: WorkerUpdate): void {
@@ -401,13 +460,18 @@ export class WorkerSupervisor {
     let readFailed = false;
     try {
       from = this.deps.runs.get(live.runId)?.state;
-      owned = from === 'starting' || from === 'running';
+      owned = from === 'starting' || from === 'running' || from === 'hibernating';
     } catch (error) {
       readFailed = true;
       this.deps.log('error', 'worker read failed', { runId: live.runId, error: nameOf(error) });
     }
-    const patch = { ...(to === 'failed' ? { lastError: reason } : {}), reason };
-    if (from === 'starting' || from === 'running') {
+    const patch = {
+      ...(to === 'failed' ? { lastError: reason } : {}),
+      // A worker that finished after asking waits for nothing now.
+      ...(from === 'hibernating' ? { resumeTrigger: null } : {}),
+      reason,
+    };
+    if (from === 'starting' || from === 'running' || from === 'hibernating') {
       try {
         owned = this.deps.runs.move(live.runId, from, to, patch) !== undefined;
       } catch (error) {
@@ -419,7 +483,7 @@ export class WorkerSupervisor {
       // state this broker can leave a run in, so a dead run doesn't hold a
       // cap slot (D-M) until the broker restarts.
       const candidates: WorkerRunState[] =
-        to === 'completed' ? ['running'] : ['running', 'starting'];
+        to === 'completed' ? ['running', 'hibernating'] : ['running', 'hibernating', 'starting'];
       for (const state of candidates) {
         try {
           if (this.deps.runs.move(live.runId, state, to, patch)) {
