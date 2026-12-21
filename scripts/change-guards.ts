@@ -29,7 +29,7 @@ const { problems, changedLines } = checkDiff(diff, config);
 
 if (changedLines > SIZE_WARNING) {
   console.log(
-    `::warning::This change touches ${changedLines} lines (over ${SIZE_WARNING}, not counting lockfiles and generated code). Split it if it divides cleanly.`,
+    `::warning::This change touches ${changedLines} lines (over ${SIZE_WARNING}, not counting lockfiles and generated code). A PR this size needs the maintainer's approval.`,
   );
 }
 

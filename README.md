@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.30.8 · [MIT license](LICENSE)
+**Version:** 0.30.10 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -659,9 +659,18 @@ are made.
 
 ## Changelog
 
-### 0.30.8 (2026-12-21)
+### 0.30.10 (2026-12-21)
 
 - **PR size at planning time:** plans and issues size each PR at about 500 changed lines; workers get no size target and ask Nick only over 1,000 (clankers [#214](https://github.com/nickmagruder/clankers/pull/214)). Changed `CONTRIBUTING.md` and the [#177](https://github.com/nickmagruder/agent-bus/issues/177) plan's size rules.
+
+### 0.30.9 (2026-12-21)
+
+- **PR size warning at 1,000 lines:** re-synced the change guards from clankers [#214](https://github.com/nickmagruder/clankers/pull/214), so CI warns above 1,000 changed lines instead of 400.
+- **Socket scan out of the size count:** `scripts/change-guards.config.ts` skips `workers/claude-acp/socket-scores.json`, a tool-written file, so the guard's count matches the one agents use (`tests/scripts/change-guards-config.test.ts`).
+
+### 0.30.8 (2026-12-21)
+
+- **Worker auto-resume** (Part of [#177](https://github.com/nickmagruder/agent-bus/issues/177), Task 7a): a hibernated read-only worker resumes its exact CLI session when Nick answers or his question expires, he replies in its threads, or the task's creator sends it a message. Nick's words reach it as verified-human and an agent's as untrusted data; a resume waits on the caps, its key is reissued, it resumes only in the project's currently allowlisted repo, and input taken for a turn is marked read only when the turn ends (it goes back otherwise). Input that arrives during a turn, or more than one take holds, gets further bounded turns, and a hibernated worker whose task is canceled ends at once.
 
 ### 0.30.7 (2026-12-21)
 

@@ -46,6 +46,15 @@ export interface WorkerBrief {
   brief: string;
 }
 
+/**
+ * Input a hibernated worker resumes with (#177, D-K): Nick's answer, an
+ * expired question (its own text, for reference) or his reply, as
+ * verified-human; an agent's message as untrusted data.
+ */
+export type WorkerInput =
+  | { from: 'verified-human'; kind: 'answer' | 'expired' | 'reply'; text: string }
+  | { from: 'agent'; session: string; text: string };
+
 /** What a turn reports as it runs: counts, tool titles and denials, never the agent's text. */
 export type WorkerUpdate =
   | { kind: 'message'; chars: number }
@@ -108,6 +117,11 @@ export interface CliWorkerAdapter {
   readonly platform: WorkerPlatform;
   start(o: WorkerStartOptions): Promise<{ sessionId: string }>;
   prompt(b: WorkerBrief, onUpdate?: (u: WorkerUpdate) => void): Promise<WorkerTurnResult>;
+  /** One more turn on the open session, with the inputs framed per D-K (#177, Task 7a). */
+  resume(
+    inputs: readonly WorkerInput[],
+    onUpdate?: (u: WorkerUpdate) => void,
+  ): Promise<WorkerTurnResult>;
   cancel(): Promise<void>;
   close(): Promise<{ code: number | null }>;
 }

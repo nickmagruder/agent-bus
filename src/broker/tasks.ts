@@ -609,6 +609,24 @@ export class TaskService {
     return this.closeForWorker(taskId, sessionId, 'failed', reason);
   }
 
+  /**
+   * A worker resumes with input (#177, Task 7a): its `input-required` task
+   * goes back to `working`, holder unchanged, by the worker. Undefined when
+   * the task isn't `input-required` under this worker.
+   */
+  resumeForWorker(taskId: string, sessionId: string): TaskRecord | undefined {
+    return this.store.transaction(() => {
+      const after = this.tasks.moveTask(taskId, {
+        from: 'input-required',
+        to: 'working',
+        by: sessionId,
+        expectedHolder: sessionId,
+      });
+      if (after) this.events?.moved(after, 'input-required', sessionId);
+      return after;
+    });
+  }
+
   /** Records a broker result only while the worker still holds a working task (D-O). */
   completeForWorker(taskId: string, sessionId: string, result: TaskResult): TaskRecord | undefined {
     return this.closeForWorker(
