@@ -27,8 +27,11 @@ below, and [`AGENTS.md`](AGENTS.md) holds the agent-facing version.
   to the commit message and explain it under "Tests changed? Why:" in the
   PR. PRs are sized at about 500 changed lines when issues and plans are
   written; whoever writes the code gets no size target and asks the
-  maintainer only before a PR goes over 1,000. CI warns above about 400
-  changed lines.
+  maintainer only before a PR goes over 1,000. The count leaves out
+  lockfiles and generated or tool-written files; tests and docs count. A
+  PR over about 1,000 changed lines that touches security-relevant code
+  splits into stacked PRs unless the maintainer approves its size. CI
+  warns above about 400 changed lines.
 - **Commit messages:** imperative summary of 72 characters or fewer ("Add
   digest scheduler", not "Added…"), no trailing period, a blank line before
   the body; a body explains why when it isn't obvious; one logical change per
