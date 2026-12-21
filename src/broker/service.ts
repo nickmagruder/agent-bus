@@ -620,6 +620,17 @@ export class BusService {
   }
 
   /**
+   * A new key for a worker session about to resume (#177, Task 7a): the
+   * resumed process's bridge carries it, and the key the closed process
+   * held stops working. Only `surface = 'worker'` sessions.
+   */
+  reissueWorkerKey(sessionId: string): string {
+    const session = this.reload(sessionId);
+    if (session.surface !== 'worker') throw new Error('not a worker session');
+    return this.issueKey(session, 'worker');
+  }
+
+  /**
    * Ends a session's key at once (#177): its next keyed call is refused as
    * `bad_key`. Used when a worker's run ends; audited, never with the key.
    */

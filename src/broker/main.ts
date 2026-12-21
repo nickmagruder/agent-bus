@@ -356,6 +356,9 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
       bridgeEntry: MCP_BRIDGE_ENTRY,
       port: http.port,
       log,
+      inbox,
+      taskInbox,
+      notifier,
     });
     taskSlack.useWorkers(workerSupervisor);
     await connection?.start();

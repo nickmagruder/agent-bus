@@ -86,12 +86,12 @@ export class TaskInbox {
    * a pool has no session to address until one checks in. `stopSafe` limits
    * what's taken to what may ride the Stop hook (notices and my replies,
    * never agent text, D3); `task` limits it to
-   * one task (wait_for_reply's `task`).
+   * one task (wait_for_reply's `task`), and `messagesOnly` to messages.
    */
   take(
     session: SessionRecord,
     via: DeliveryVia,
-    options: { limit?: number; stopSafe?: boolean; task?: string } = {},
+    options: { limit?: number; stopSafe?: boolean; task?: string; messagesOnly?: boolean } = {},
   ): TaskInboxTake {
     return this.store.transaction(() => {
       // A narrowed take (one task, or the Stop hook's) creates no offers:
@@ -107,6 +107,8 @@ export class TaskInbox {
              WHERE m.id = task_inbox.message_id AND m.sender = 'human')))`,
         );
       }
+      // A worker's resume (#177) takes only messages: notices aren't inputs.
+      if (options.messagesOnly) where.push("kind = 'message'");
       if (options.task !== undefined) {
         where.push('task_id = ?');
         values.push(options.task);
@@ -246,13 +248,22 @@ export class TaskInbox {
    * doesn't count toward a reply's ✅ (review of #94).
    */
   confirmStop(pointerIds: readonly number[]): void {
+    this.confirmVia(pointerIds, 'stop_hook', STOP_CONFIRMED);
+  }
+
+  /** Marks a worker's resumed pointers read once their turn ended (#177, Task 7a; D-R). */
+  confirmWorkerResume(pointerIds: readonly number[]): void {
+    this.confirmVia(pointerIds, 'worker_resume', 'worker_resume_confirmed');
+  }
+
+  private confirmVia(pointerIds: readonly number[], from: string, to: string): void {
     if (pointerIds.length === 0) return;
     this.store.db
       .prepare(
         `UPDATE task_inbox SET delivered_via = ?
-         WHERE id IN (${pointerIds.map(() => '?').join(', ')}) AND delivered_via = 'stop_hook'`,
+         WHERE id IN (${pointerIds.map(() => '?').join(', ')}) AND delivered_via = ?`,
       )
-      .run(STOP_CONFIRMED, ...pointerIds);
+      .run(to, ...pointerIds, from);
   }
 
   /** `fullyDeliveredReplies` for pointer IDs (a confirmed Stop-hook offer). */

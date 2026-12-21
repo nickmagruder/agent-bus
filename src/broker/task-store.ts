@@ -800,7 +800,8 @@ export class TaskStore {
   /**
    * Of these messages, mine whose every recipient has now read it: the ones
    * that earn their ✅. A pointer counts once delivered, except a Stop-hook
-   * delivery the app hasn't confirmed yet, which can still be put back.
+   * delivery the app hasn't confirmed yet, or a worker's resumed turn that
+   * hasn't ended (#177): either can still be put back.
    */
   fullyDeliveredReplies(messageIds: readonly number[]): TaskMessageRecord[] {
     if (messageIds.length === 0) return [];
@@ -810,7 +811,8 @@ export class TaskStore {
          WHERE m.id IN (${messageIds.map(() => '?').join(', ')}) AND m.sender = 'human'
            AND NOT EXISTS (SELECT 1 FROM task_inbox i
                            WHERE i.message_id = m.id
-                             AND (i.delivered_at IS NULL OR i.delivered_via = 'stop_hook'))
+                             AND (i.delivered_at IS NULL
+                                  OR i.delivered_via IN ('stop_hook', 'worker_resume')))
          ORDER BY m.id`,
       )
       .all(...messageIds) as Row[];

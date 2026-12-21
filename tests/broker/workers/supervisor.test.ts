@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Inbox } from '../../../src/broker/inbox.ts';
 import { silentLogger } from '../../../src/broker/log.ts';
+import { Notifier, Questions } from '../../../src/broker/questions.ts';
 import { BusService, WORKER_NOT_RUNNING } from '../../../src/broker/service.ts';
 import { Store } from '../../../src/broker/store.ts';
 import { ACTOR, TaskStore, type NewTask, type TaskRecord } from '../../../src/broker/task-store.ts';
 import { TASK_SLACK, TaskSlack } from '../../../src/broker/task-slack.ts';
+import { TaskInbox } from '../../../src/broker/task-inbox.ts';
 import { TaskService } from '../../../src/broker/tasks.ts';
 import { WORKER_KEY_NAME, WORKER_SESSION_NAME } from '../../../src/broker/workers/acp-adapter.ts';
 import { ManagedPolicyError } from '../../../src/broker/workers/managed-policy.ts';
@@ -14,7 +17,12 @@ import {
   type WorkerRunState,
 } from '../../../src/broker/workers/run-store.ts';
 import { WorkerSupervisor, type SpawnRefusal } from '../../../src/broker/workers/supervisor.ts';
-import { WORKER_CAPS, WORKER_LIMITS, WorkerFailure } from '../../../src/broker/workers/types.ts';
+import {
+  WORKER_CAPS,
+  WORKER_LIMITS,
+  WorkerFailure,
+  type WorkerInput,
+} from '../../../src/broker/workers/types.ts';
 import type { BrokerConfig } from '../../../src/shared/config.ts';
 import { FakeAdapter, type FakeScript } from './fake-adapter.ts';
 import { TOKENS, USER_ID } from '../fakes.ts';
@@ -40,19 +48,48 @@ let tasks: TaskService;
 let taskSlack: TaskSlack;
 let records: TaskStore;
 let runs: WorkerRunStore;
+let notifier: Notifier;
+let questions: Questions;
+let taskInbox: TaskInbox;
+let deps: ConstructorParameters<typeof WorkerSupervisor>[0];
 let supervisor: WorkerSupervisor;
+const reactions = vi.fn<(channel: string, ts: string, name: string) => void>();
 let now: Date;
 let creator: string;
 let creatorKey: string;
 let scripts: FakeScript[];
 let adapters: FakeAdapter[];
 const checkPolicy = vi.fn<() => Promise<void>>();
+/** Where a repo root resolves now, when a test swaps it (default: itself). */
+const resolved = new Map<string, string>();
 const logs = vi.fn();
 
 beforeEach(() => {
   now = new Date('2026-12-17T20:00:00Z');
   store = new Store(':memory:', { now: () => now });
   service = new BusService(store, { kick: () => undefined }, () => now);
+  notifier = new Notifier();
+  questions = new Questions({
+    store,
+    queue: { kick: () => undefined },
+    notifier,
+    editor: { update: () => undefined },
+    humanUserId: USER_ID,
+    log: silentLogger,
+    now: () => now,
+  });
+  taskInbox = new TaskInbox(store, () => now);
+  reactions.mockReset();
+  const inbox = new Inbox({
+    store,
+    queue: { kick: () => undefined },
+    humanUserId: USER_ID,
+    reactions: { add: reactions },
+    questions,
+    notifier,
+    taskInbox,
+    now: () => now,
+  });
   taskSlack = new TaskSlack({
     store,
     service,
@@ -62,7 +99,13 @@ beforeEach(() => {
     log: silentLogger,
     now: () => now,
   });
-  tasks = new TaskService(store, service, () => now, taskSlack);
+  tasks = new TaskService(
+    store,
+    service,
+    () => now,
+    taskSlack,
+    (id) => notifier.notify(id),
+  );
   records = new TaskStore(store, () => now);
   runs = new WorkerRunStore(store, () => now);
   const made = service.register({ platform: 'codex', purpose: 'Planning', project: 'agent-bus' });
@@ -72,7 +115,8 @@ beforeEach(() => {
   adapters = [];
   checkPolicy.mockReset().mockResolvedValue(undefined);
   logs.mockClear();
-  const deps = {
+  resolved.clear();
+  deps = {
     store,
     runs,
     tasks,
@@ -94,6 +138,10 @@ beforeEach(() => {
     bridgeEntry: BRIDGE,
     port: CONFIG.port,
     log: logs,
+    inbox,
+    taskInbox,
+    notifier,
+    realpath: (p: string) => resolved.get(p) ?? p,
   };
   supervisor = new WorkerSupervisor(deps);
 });
@@ -945,5 +993,486 @@ describe('hibernation', () => {
     expect(lost.lastError).toBe('worker close failed');
     expect(keyRevoked(lost.sessionId)).toBe(true);
     expect(records.getTask(task.id)?.state).toBe('failed');
+  });
+});
+
+// #177 Task 7a: a hibernated worker resumes its exact CLI session when input arrives.
+describe('resume', () => {
+  const ANSWER = 'Start with tasks.ts';
+
+  /** The worker's bus identity as adapter `index` was started with it. */
+  function asWorker(index = 0): { platform: 'claude'; session: string; key: string | undefined } {
+    const env = new Map(
+      adapters[index]?.startOptions?.mcpServers[0]?.env.map((e) => [e.name, e.value]),
+    );
+    return {
+      platform: 'claude',
+      session: env.get(WORKER_SESSION_NAME) ?? '',
+      key: env.get(WORKER_KEY_NAME),
+    };
+  }
+
+  function ask(index = 0): void {
+    service.ask({
+      ...asWorker(index),
+      question: 'Which file first?',
+      defaultAnswer: 'Start with service.ts',
+    });
+  }
+
+  function answer(sessionId: string, text = ANSWER): void {
+    const [question] = store.openQuestions(sessionId);
+    if (!question) throw new Error('no open question');
+    questions.closeWithAnswer(question, text, 'reply');
+    questions.afterClose(question.id);
+  }
+
+  function sendAsCreator(taskId: string, body: string): void {
+    tasks.sendMessage({ platform: 'codex', session: creator, key: creatorKey, task: taskId, body });
+  }
+
+  /** A run that asked in its first turn and is now `hibernated`, with no live process. */
+  async function hibernated(
+    first: FakeScript = {},
+    second: FakeScript = {},
+  ): Promise<{ task: TaskRecord; run: WorkerRunRecord }> {
+    scripts.push({ onPrompt: () => ask(adapters.length - 1), ...first }, second);
+    const task = approved(newTask());
+    const run = await settled(supervisor.spawn(task).runId, 'hibernated');
+    return { task, run };
+  }
+
+  function count(kind: string): number {
+    return eventKinds().filter((k) => k === kind).length;
+  }
+
+  it("Nick's answer resumes the exact session with the answer framed as verified-human", async () => {
+    const keys: { old?: string; new?: number } = {};
+    const { task, run } = await hibernated(
+      {},
+      {
+        onResume: () => {
+          try {
+            tasks.listTasks(asWorker(0));
+            keys.old = 'accepted';
+          } catch {
+            keys.old = 'refused';
+          }
+          keys.new = tasks.listTasks(asWorker(1)).length;
+        },
+      },
+    );
+    const oldKey = asWorker(0).key;
+    answer(run.sessionId);
+    await vi.waitFor(() => expect(adapters[1]?.resumes).toHaveLength(1));
+    expect(adapters[1]?.startOptions).toMatchObject({
+      resumeSessionId: 'cli-session-1',
+      mode: 'read_only',
+      cwd: REPO,
+    });
+    expect(adapters[1]?.resumes[0]).toEqual([
+      { from: 'verified-human', kind: 'answer', text: ANSWER },
+    ]);
+    // The same bus session; its key is reissued for the new bridge and the old one ends.
+    const resumed = asWorker(1);
+    expect(resumed.session).toBe(run.sessionId);
+    expect(resumed.key).not.toBe(oldKey);
+    expect(adapters[1]?.startOptions?.secrets).toContain(resumed.key);
+    // During the resumed turn, only the new key works.
+    expect(keys).toEqual({ old: 'refused', new: 1 });
+    await settled(run.id, 'completed');
+    expect(adapters[1]?.calls).toEqual(['start', 'resume', 'close']);
+    expect(records.getTask(task.id)?.state).toBe('completed');
+    expect(store.undeliveredOutcomes(run.sessionId)).toEqual([]);
+    expect(everything()).not.toContain('cli-session-1');
+  });
+
+  it('an expired question resumes with the expired input', async () => {
+    const { run } = await hibernated();
+    now = new Date(now.getTime() + 2 * 24 * 60 * 60_000);
+    questions.tick();
+    await vi.waitFor(() => expect(adapters[1]?.resumes).toHaveLength(1));
+    expect(adapters[1]?.resumes[0]).toEqual([
+      { from: 'verified-human', kind: 'expired', text: 'Which file first?' },
+    ]);
+    await settled(run.id, 'completed');
+  });
+
+  it('a thread reply resumes', async () => {
+    const { task, run } = await hibernated();
+    // Nick's reply in the session's thread, then one in the task's, as Inbox routes them.
+    store.addToInbox({
+      sessionId: run.sessionId,
+      slackUser: USER_ID,
+      body: 'Read the tests too',
+      slackChannelId: 'C1',
+      slackTs: '1.1',
+    });
+    const reply = records.addTaskMessage({
+      taskId: task.id,
+      sender: 'human',
+      slackUser: USER_ID,
+      role: 'user',
+      body: 'And the docs',
+      slackChannelId: 'C1',
+      slackTs: '1.2',
+    });
+    records.addMessagePointer(run.sessionId, task.id, reply.id);
+    notifier.notify(run.sessionId);
+    await vi.waitFor(() => expect(adapters[1]?.resumes).toHaveLength(1));
+    expect(adapters[1]?.resumes[0]).toEqual([
+      { from: 'verified-human', kind: 'reply', text: 'Read the tests too' },
+      { from: 'verified-human', kind: 'reply', text: 'And the docs' },
+    ]);
+    await settled(run.id, 'completed');
+    expect(store.undelivered(run.sessionId, 20)).toEqual([]);
+  });
+
+  it('a creator send_message resumes, framed as untrusted', async () => {
+    const { task, run } = await hibernated();
+    sendAsCreator(task.id, 'Also check mcp.ts');
+    await vi.waitFor(() => expect(adapters[1]?.resumes).toHaveLength(1));
+    expect(adapters[1]?.resumes[0]).toEqual([
+      { from: 'agent', session: creator, text: 'Also check mcp.ts' },
+    ]);
+    await settled(run.id, 'completed');
+  });
+
+  it('two wakes in one tick resume once with both inputs', async () => {
+    const { task, run } = await hibernated();
+    sendAsCreator(task.id, 'Also check mcp.ts');
+    now = new Date(now.getTime() + 1000);
+    answer(run.sessionId);
+    await settled(run.id, 'completed');
+    expect(adapters).toHaveLength(2);
+    expect(adapters[1]?.resumes).toEqual([
+      [
+        { from: 'agent', session: creator, text: 'Also check mcp.ts' },
+        { from: 'verified-human', kind: 'answer', text: ANSWER },
+      ],
+    ]);
+    expect(count('worker.resuming')).toBe(1);
+  });
+
+  it('a wake during hibernating resumes once the run is hibernated', async () => {
+    let releaseClose: () => void = () => undefined;
+    scripts.push(
+      {
+        onPrompt: () => {
+          ask();
+          answer(asWorker(0).session);
+        },
+        closeWhen: new Promise((resolve) => (releaseClose = resolve)),
+      },
+      {},
+    );
+    const task = approved(newTask());
+    const { runId } = supervisor.spawn(task);
+    await vi.waitFor(() => expect(adapters[0]?.closed).toBe(true));
+    expect(runs.get(runId)?.state).toBe('hibernating');
+    expect(adapters).toHaveLength(1);
+    releaseClose();
+    await settled(runId, 'completed');
+    expect(adapters).toHaveLength(2);
+    expect(adapters[1]?.resumes).toEqual([
+      [{ from: 'verified-human', kind: 'answer', text: ANSWER }],
+    ]);
+  });
+
+  it('a wake for a running worker is held until its turn ends, then runs one more turn', async () => {
+    let endTurn: (r: typeof END) => void = () => undefined;
+    scripts.push({ prompt: new Promise((resolve) => (endTurn = resolve)) });
+    const task = approved(newTask());
+    const { runId } = supervisor.spawn(task);
+    await vi.waitFor(() => expect(adapters[0]?.calls).toContain('prompt'));
+    sendAsCreator(task.id, 'Also check mcp.ts');
+    await Promise.resolve();
+    expect(adapters[0]?.calls).toEqual(['start', 'prompt']);
+    endTurn(END);
+    await settled(runId, 'completed');
+    expect(adapters).toHaveLength(1);
+    expect(adapters[0]?.calls).toEqual(['start', 'prompt', 'resume', 'close']);
+    expect(adapters[0]?.resumes).toEqual([
+      [{ from: 'agent', session: creator, text: 'Also check mcp.ts' }],
+    ]);
+  });
+
+  it('a resume blocked by a cap waits without counting an attempt', async () => {
+    const { run } = await hibernated();
+    storedRun(REPO, ['running']);
+    answer(run.sessionId);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(runs.get(run.id)).toMatchObject({ state: 'hibernated', resumeAttempts: 0 });
+    expect(runs.get(run.id)?.resumeTrigger).toBe('question');
+    expect(count('worker.resuming')).toBe(0);
+    expect(adapters).toHaveLength(1);
+  });
+
+  it("a cap-blocked resume takes no inputs, and the tick's later resume gets them", async () => {
+    const { run } = await hibernated();
+    const blocker = storedRun(REPO, ['running']);
+    answer(run.sessionId);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(store.undeliveredOutcomes(run.sessionId)).toHaveLength(1);
+    runs.move(blocker.id, 'running', 'failed', { lastError: 'test' });
+    supervisor.tick();
+    await settled(run.id, 'completed');
+    expect(adapters[1]?.resumes).toEqual([
+      [{ from: 'verified-human', kind: 'answer', text: ANSWER }],
+    ]);
+  });
+
+  it('cancel during resuming ends canceled and a later wake does nothing', async () => {
+    const { task, run } = await hibernated({}, { start: 'hang' });
+    answer(run.sessionId);
+    await vi.waitFor(() => expect(adapters[1]?.calls).toEqual(['start']));
+    expect(runs.get(run.id)?.state).toBe('resuming');
+    cancelByCreator(task.id);
+    supervisor.tick();
+    await settled(run.id, 'canceled');
+    expect(adapters[1]?.closed).toBe(true);
+    expect(keyRevoked(run.sessionId)).toBe(true);
+    store.addToInbox({
+      sessionId: run.sessionId,
+      slackUser: USER_ID,
+      body: 'Still there?',
+      slackChannelId: 'C1',
+      slackTs: '2.1',
+    });
+    notifier.notify(run.sessionId);
+    supervisor.tick();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(adapters).toHaveLength(2);
+    expect(runs.get(run.id)?.state).toBe('canceled');
+  });
+
+  it('a failed start untakes the inputs', async () => {
+    const { run } = await hibernated({}, { start: new WorkerFailure('exited', ADAPTER_TEXT) });
+    answer(run.sessionId);
+    const after = await settled(run.id, 'failed');
+    expect(after.lastError).toBe('worker start failed: exited');
+    expect(store.undeliveredOutcomes(run.sessionId).map((q) => q.answer)).toEqual([ANSWER]);
+    expect(keyRevoked(run.sessionId)).toBe(true);
+  });
+
+  it('a wake whose take is empty changes nothing', async () => {
+    const { run } = await hibernated();
+    notifier.notify(run.sessionId);
+    supervisor.tick();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(runs.get(run.id)).toMatchObject({ state: 'hibernated', resumeAttempts: 0 });
+    expect(count('worker.resuming')).toBe(0);
+    expect(adapters).toHaveLength(1);
+  });
+
+  it('a resume moves an input-required task back to working, so an end_turn without update_task completes it', async () => {
+    const seen: (string | undefined)[] = [];
+    const { task, run } = await hibernated(
+      {
+        onPrompt: (brief) => {
+          tasks.updateTask({
+            ...asWorker(0),
+            task: brief.taskId,
+            state: 'input-required',
+            note: 'Which file first?',
+          });
+        },
+      },
+      {
+        resume: [
+          { stopReason: 'end_turn', text: 'Read it: https://example.com/a', truncated: false },
+        ],
+        onResume: () => seen.push(records.getTask(task.id)?.state),
+      },
+    );
+    expect(records.getTask(task.id)?.state).toBe('input-required');
+    sendAsCreator(task.id, 'Use the main repo');
+    await settled(run.id, 'completed');
+    expect(seen).toEqual(['working']);
+    expect(records.getTask(task.id)).toMatchObject({
+      state: 'completed',
+      holder: run.sessionId,
+      result: { text: 'Read it: https://example.com/a', links: ['https://example.com/a'] },
+    });
+  });
+
+  it('a wake for a hibernated run whose task was canceled ends it canceled with its key revoked', async () => {
+    const { task, run } = await hibernated();
+    cancelByCreator(task.id);
+    await settled(run.id, 'canceled');
+    expect(keyRevoked(run.sessionId)).toBe(true);
+    expect(adapters).toHaveLength(1);
+  });
+
+  // Review of #303: the allowlist (D-I), atomic takes, durable confirmation, batches.
+  it('a resume whose repo is no longer allowlisted fails closed before taking inputs, across a restart', async () => {
+    const asks = (): FakeScript => ({ onPrompt: () => ask(adapters.length - 1) });
+    scripts.push(asks(), asks());
+    const sleeper = async () => {
+      const task = approved(newTask());
+      return { task, run: await settled(supervisor.spawn(task).runId, 'hibernated') };
+    };
+    const remapped = await sleeper();
+    const removed = await sleeper();
+    // Move the second run's task to the 'other' project so the restart can drop it.
+    store.db.prepare("UPDATE tasks SET target_project = 'other' WHERE id = ?").run(removed.task.id);
+    store.db
+      .prepare('UPDATE worker_runs SET repo_root = ? WHERE id = ?')
+      .run(OTHER, removed.run.id);
+    await supervisor.stopAll();
+    supervisor = new WorkerSupervisor({
+      ...deps,
+      repos: new WorkerRepos([{ root: THIRD, project: 'agent-bus' }]),
+    });
+    for (const { task, run } of [remapped, removed]) {
+      answer(run.sessionId);
+      const after = await settled(run.id, 'failed');
+      expect(after.lastError).toBe('worker repo not allowed');
+      expect(keyRevoked(run.sessionId)).toBe(true);
+      expect(records.getTask(task.id)?.state).toBe('failed');
+      expect(store.undeliveredOutcomes(run.sessionId)).toHaveLength(1);
+    }
+    expect(adapters).toHaveLength(2);
+    expect(count('worker.resuming')).toBe(0);
+  });
+
+  it('a resume whose repo folder no longer resolves to its root is refused, its inputs untaken', async () => {
+    const { run } = await hibernated();
+    resolved.set(REPO, 'C:\\repos\\elsewhere');
+    answer(run.sessionId);
+    const after = await settled(run.id, 'failed');
+    expect(after.lastError).toBe('worker start refused');
+    expect(adapters).toHaveLength(1);
+    expect(store.undeliveredOutcomes(run.sessionId)).toHaveLength(1);
+  });
+
+  it('a resume whose move or new key fails takes nothing', async () => {
+    const { run } = await hibernated();
+    vi.spyOn(runs, 'move').mockImplementationOnce(() => {
+      throw new Error('database is locked');
+    });
+    answer(run.sessionId);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(runs.get(run.id)?.state).toBe('hibernated');
+    expect(store.undeliveredOutcomes(run.sessionId)).toHaveLength(1);
+    vi.spyOn(service, 'reissueWorkerKey').mockImplementationOnce(() => {
+      throw new Error('database is locked');
+    });
+    supervisor.tick();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(runs.get(run.id)?.state).toBe('hibernated');
+    expect(store.undeliveredOutcomes(run.sessionId)).toHaveLength(1);
+    expect(adapters).toHaveLength(1);
+    expect(logs).toHaveBeenCalledWith('error', 'worker wake failed', { error: 'Error' });
+  });
+
+  it('inputs stay worker_resume through the turn and are confirmed for good when it ends', async () => {
+    const vias: unknown[] = [];
+    const viaOf = (questionId: string, pointer: number) => [
+      store.getQuestion(questionId)?.deliveredVia,
+      (
+        store.db.prepare('SELECT delivered_via FROM task_inbox WHERE id = ?').get(pointer) as {
+          delivered_via: string;
+        }
+      ).delivered_via,
+    ];
+    const ids = { question: '', pointer: -1 };
+    const { task, run } = await hibernated(
+      {},
+      { onResume: () => vias.push(viaOf(ids.question, ids.pointer)) },
+    );
+    const [question] = store.openQuestions(run.sessionId);
+    sendAsCreator(task.id, 'Also check mcp.ts');
+    const pointer = (
+      store.db.prepare('SELECT id FROM task_inbox WHERE session_id = ?').get(run.sessionId) as {
+        id: number;
+      }
+    ).id;
+    Object.assign(ids, { question: question?.id ?? '', pointer });
+    answer(run.sessionId);
+    await settled(run.id, 'completed');
+    expect(vias).toEqual([['worker_resume', 'worker_resume']]);
+    expect(viaOf(ids.question, pointer)).toEqual([
+      'worker_resume_confirmed',
+      'worker_resume_confirmed',
+    ]);
+  });
+
+  it("a task-thread reply earns its check mark only once the worker's resumed turn ends", async () => {
+    const during: number[] = [];
+    let replyId = -1;
+    const { task, run } = await hibernated(
+      {},
+      { onResume: () => during.push(records.fullyDeliveredReplies([replyId]).length) },
+    );
+    const reply = records.addTaskMessage({
+      taskId: task.id,
+      sender: 'human',
+      slackUser: USER_ID,
+      role: 'user',
+      body: 'Both of you: read the docs',
+      slackChannelId: 'C1',
+      slackTs: '3.1',
+    });
+    replyId = reply.id;
+    records.addMessagePointer(creator, task.id, reply.id);
+    records.addMessagePointer(run.sessionId, task.id, reply.id);
+    // The creator reads it first.
+    const creatorSession = store.getSession(creator);
+    if (!creatorSession) throw new Error('no creator');
+    taskInbox.take(creatorSession, 'check_inbox', { task: task.id });
+    notifier.notify(run.sessionId);
+    await settled(run.id, 'completed');
+    expect(during).toEqual([0]);
+    expect(records.fullyDeliveredReplies([reply.id])).toHaveLength(1);
+    expect(reactions).toHaveBeenCalledWith('C1', '3.1', 'white_check_mark');
+  });
+
+  it('task messages beyond one take resume in bounded turns, none stranded', async () => {
+    const { task, run } = await hibernated();
+    for (let i = 0; i < 11; i++) {
+      const message = records.addTaskMessage({
+        taskId: task.id,
+        sender: 'agent',
+        fromSession: creator,
+        role: 'user',
+        body: `note ${String(i)}`,
+      });
+      records.addMessagePointer(run.sessionId, task.id, message.id);
+    }
+    notifier.notify(run.sessionId);
+    await settled(run.id, 'completed');
+    expect(adapters[1]?.resumes.map((inputs) => inputs.length)).toEqual([10, 1]);
+    expect(adapters[1]?.resumes[1]).toEqual([{ from: 'agent', session: creator, text: 'note 10' }]);
+  });
+
+  it('replies beyond one take during a running turn reach the worker in bounded turns', async () => {
+    let endTurn: (r: typeof END) => void = () => undefined;
+    scripts.push({ prompt: new Promise((resolve) => (endTurn = resolve)) });
+    const { runId } = supervisor.spawn(approved(newTask()));
+    await vi.waitFor(() => expect(adapters[0]?.calls).toContain('prompt'));
+    const sessionId = runs.get(runId)?.sessionId ?? '';
+    for (let i = 0; i < 21; i++) {
+      store.addToInbox({
+        sessionId,
+        slackUser: USER_ID,
+        body: `reply ${String(i)}`,
+        slackChannelId: 'C1',
+        slackTs: `4.${String(i)}`,
+      });
+    }
+    notifier.notify(sessionId);
+    endTurn(END);
+    await settled(runId, 'completed');
+    expect(adapters[0]?.resumes.map((inputs) => inputs.length)).toEqual([20, 1]);
+    expect(store.undelivered(sessionId, 50)).toEqual([]);
+  });
+
+  it('inputs reach the resumed turn only once', async () => {
+    const { run } = await hibernated();
+    answer(run.sessionId);
+    await settled(run.id, 'completed');
+    const all = adapters.flatMap((a) => a.resumes).flat() as WorkerInput[];
+    expect(all).toHaveLength(1);
   });
 });

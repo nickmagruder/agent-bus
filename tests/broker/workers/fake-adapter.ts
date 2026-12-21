@@ -3,6 +3,7 @@ import {
   WorkerFailure,
   type CliWorkerAdapter,
   type WorkerBrief,
+  type WorkerInput,
   type WorkerStartOptions,
   type WorkerTurnResult,
   type WorkerUpdate,
@@ -21,6 +22,10 @@ export interface FakeScript {
   prompt?: Step<WorkerTurnResult>;
   /** Runs when the prompt arrives, before its step: what the worker does in its turn. */
   onPrompt?: (brief: WorkerBrief, update: (u: WorkerUpdate) => void) => void;
+  /** Each resumed turn's step, in order (default: end_turn). */
+  resume?: Step<WorkerTurnResult>[];
+  /** Runs when a resumed turn's inputs arrive, before its step. */
+  onResume?: (inputs: readonly WorkerInput[], update: (u: WorkerUpdate) => void) => void;
   /** `close()` resolves only once this does (a slow teardown). */
   closeWhen?: Promise<void>;
   /** The exit code `close()` reports (default 0; null: the exit wasn't seen). */
@@ -42,6 +47,7 @@ export class FakeAdapter implements CliWorkerAdapter {
   readonly platform: WorkerPlatform = 'claude';
   readonly calls: string[] = [];
   readonly briefs: WorkerBrief[] = [];
+  readonly resumes: (readonly WorkerInput[])[] = [];
   startOptions: WorkerStartOptions | undefined;
   private readonly script: FakeScript;
   private pending:
@@ -66,6 +72,16 @@ export class FakeAdapter implements CliWorkerAdapter {
     this.briefs.push(brief);
     this.script.onPrompt?.(brief, (u) => onUpdate?.(u));
     return this.step('prompt', this.script.prompt ?? END_TURN);
+  }
+
+  async resume(
+    inputs: readonly WorkerInput[],
+    onUpdate?: (u: WorkerUpdate) => void,
+  ): Promise<WorkerTurnResult> {
+    this.calls.push('resume');
+    this.resumes.push(inputs);
+    this.script.onResume?.(inputs, (u) => onUpdate?.(u));
+    return this.step('prompt', this.script.resume?.shift() ?? END_TURN);
   }
 
   async cancel(): Promise<void> {
