@@ -248,13 +248,22 @@ export class TaskInbox {
    * doesn't count toward a reply's ✅ (review of #94).
    */
   confirmStop(pointerIds: readonly number[]): void {
+    this.confirmVia(pointerIds, 'stop_hook', STOP_CONFIRMED);
+  }
+
+  /** Marks a worker's resumed pointers read once their turn ended (#177, Task 7a; D-R). */
+  confirmWorkerResume(pointerIds: readonly number[]): void {
+    this.confirmVia(pointerIds, 'worker_resume', 'worker_resume_confirmed');
+  }
+
+  private confirmVia(pointerIds: readonly number[], from: string, to: string): void {
     if (pointerIds.length === 0) return;
     this.store.db
       .prepare(
         `UPDATE task_inbox SET delivered_via = ?
-         WHERE id IN (${pointerIds.map(() => '?').join(', ')}) AND delivered_via = 'stop_hook'`,
+         WHERE id IN (${pointerIds.map(() => '?').join(', ')}) AND delivered_via = ?`,
       )
-      .run(STOP_CONFIRMED, ...pointerIds);
+      .run(to, ...pointerIds, from);
   }
 
   /** `fullyDeliveredReplies` for pointer IDs (a confirmed Stop-hook offer). */

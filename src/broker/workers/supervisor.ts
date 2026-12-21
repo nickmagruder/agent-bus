@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import { brokerSecrets, type BrokerConfig } from '../../shared/config.ts';
 import type { WorkerPlatform } from '../../shared/platform.ts';
 import type { Inbox, InboxTake } from '../inbox.ts';
@@ -71,6 +72,8 @@ export interface SupervisorDeps {
   inbox: Inbox;
   taskInbox: TaskInbox;
   notifier: Notifier;
+  /** Resolves a repo root before each start (default: `realpathSync.native`); tests inject one. */
+  realpath?: (p: string) => string;
 }
 
 /** Inputs taken for a worker's turn (`via: 'worker_resume'`), confirmed or untaken once (Task 7a). */
@@ -106,8 +109,6 @@ interface LiveRun {
   closed: Promise<void> | undefined;
   /** Inputs this stretch's turn holds, until it ends (D-Q, Task 7a). */
   taken: Taken | undefined;
-  /** A wake came while a turn ran: one more turn with what it brought (D-Q). */
-  pendingWake: boolean;
 }
 
 /**
@@ -238,7 +239,6 @@ export class WorkerSupervisor {
       finishing: undefined,
       closed: undefined,
       taken: undefined,
-      pendingWake: false,
     };
     this.live.set(runId, live);
     return live;
@@ -267,58 +267,76 @@ export class WorkerSupervisor {
   }
 
   /**
-   * Input may have arrived for a worker session (Task 7a). A live run with a
-   * turn under way runs one more turn when it ends (D-Q); a `hibernated` run
-   * resumes, caps allowing (D-M), once its take finds input (D-P). A run
-   * whose task was canceled while it slept ends canceled.
+   * Input may have arrived for a worker session (Task 7a). A live run takes
+   * it when its turn ends (D-Q); a `hibernated` run resumes, caps allowing
+   * (D-M), once its take finds input (D-P). A run whose task was canceled
+   * while it slept ends canceled, and one whose repo is no longer the
+   * project's allowlisted repo (D-I) ends failed, before anything is taken.
    */
   private wake(sessionId: string): void {
     if (this.stopping) return;
-    const live = [...this.live.values()].find((l) => l.sessionId === sessionId);
-    if (live) {
-      // One closing to hibernate wakes itself once `hibernated`.
-      if (!live.finishing) live.pendingWake = true;
-      return;
-    }
+    // A live run takes its input when its turn ends; one closing to
+    // hibernate wakes itself once `hibernated`.
+    if ([...this.live.values()].some((l) => l.sessionId === sessionId)) return;
     const run = this.deps.runs.bySession(sessionId);
     if (run?.state !== 'hibernated') return;
     const task = this.records.getTask(run.taskId);
-    if (task?.state === 'canceled') {
-      const ended = this.deps.runs.move(run.id, 'hibernated', 'canceled', {
-        resumeTrigger: null,
-        reason: 'task canceled',
-      });
-      if (ended) this.deps.service.revokeKey(sessionId);
-      return;
-    }
+    if (task?.state === 'canceled') return this.endHibernated(run, 'canceled', 'task canceled');
     if (
       task?.holder !== sessionId ||
       (task.state !== 'working' && task.state !== 'input-required')
     ) {
       return;
     }
+    const repo = this.deps.repos.forProject(task.targetProject);
+    if (repo?.root.toLowerCase() !== run.repoRoot.toLowerCase()) {
+      return this.endHibernated(run, 'failed', 'worker repo not allowed');
+    }
     // A blocked resume takes nothing; the tick tries again (D-M).
     if (this.capRefusal(run.repoRoot)) return;
     const session = this.deps.store.getSession(sessionId);
-    const taken = session && this.take(session, run.taskId);
-    if (!taken) return;
-    let key: string | undefined;
+    if (!session) return;
+    // The take, the move and the new key commit together: a crash can't
+    // leave inputs taken for a run that never left `hibernated`.
+    let made: { taken: Taken; key: string } | undefined;
     try {
-      key = this.deps.store.transaction(() =>
-        this.deps.runs.move(run.id, 'hibernated', 'resuming', { reason: 'input arrived' })
-          ? this.deps.service.reissueWorkerKey(sessionId)
-          : undefined,
-      );
-    } finally {
-      if (key === undefined) this.untake(taken);
+      made = this.deps.store.transaction(() => {
+        const taken = this.take(session, run.taskId);
+        if (!taken) return undefined;
+        // Moved meanwhile: throw so the take rolls back.
+        if (!this.deps.runs.move(run.id, 'hibernated', 'resuming', { reason: 'input arrived' })) {
+          throw new ResumeRaced();
+        }
+        return { taken, key: this.deps.service.reissueWorkerKey(sessionId) };
+      });
+    } catch (error) {
+      if (error instanceof ResumeRaced) return;
+      throw error;
     }
-    if (key === undefined) return;
+    if (!made) return;
+    const { taken, key } = made;
     const live2 = this.newLive(run.id, task.id, sessionId, run.platform as WorkerPlatform, key);
     live2.taken = taken;
     this.run(live2, task, run.repoRoot, key, {
       kind: 'resume',
       cliSessionId: this.deps.runs.cliSessionId(run.id),
     });
+  }
+
+  /** Ends a `hibernated` run that must not resume: its key revoked, its task failed if still held. */
+  private endHibernated(
+    run: { id: string; taskId: string; sessionId: string },
+    to: 'canceled' | 'failed',
+    reason: string,
+  ): void {
+    const ended = this.deps.runs.move(run.id, 'hibernated', to, {
+      resumeTrigger: null,
+      ...(to === 'failed' ? { lastError: reason } : {}),
+      reason,
+    });
+    if (!ended) return;
+    this.deps.service.revokeKey(run.sessionId);
+    if (to === 'failed') this.deps.tasks.failForWorker(run.taskId, run.sessionId, reason);
   }
 
   /**
@@ -368,11 +386,21 @@ export class WorkerSupervisor {
     });
   }
 
-  /** The live run's inputs reached the end of their turn: ✅ on Nick's replies. */
+  /**
+   * The live run's inputs reached the end of their turn: marked read for
+   * good (D-R puts back only unconfirmed ones), then ✅ on Nick's replies.
+   */
   private confirmTaken(live: LiveRun): void {
     const taken = live.taken;
     live.taken = undefined;
     if (!taken) return;
+    this.deps.store.transaction(() => {
+      this.deps.store.confirmWorkerResume(
+        taken.take.messages.map((m) => m.id),
+        taken.take.outcomes.map((q) => q.id),
+      );
+      this.deps.taskInbox.confirmWorkerResume(taken.items.map((item) => item.id));
+    });
     this.deps.inbox.confirm(taken.take);
     this.deps.inbox.reactDelivered(this.deps.taskInbox.fullyDeliveredReplies(taken.items));
   }
@@ -475,6 +503,12 @@ export class WorkerSupervisor {
       if (opening.kind === 'resume' && opening.cliSessionId === undefined) {
         throw new WorkerFailure('refused', 'No CLI session to resume.');
       }
+      // The folder must still resolve to the allowlisted root (D-I): a
+      // junction swapped since broker start is refused.
+      const resolve = this.deps.realpath ?? ((p: string) => realpathSync.native(p));
+      if (resolve(cwd).toLowerCase() !== cwd.toLowerCase()) {
+        throw new WorkerFailure('refused', 'The worker repo no longer resolves to its root.');
+      }
       adapter = await this.deps.factory(platform);
       live.adapter = adapter;
       if (this.stopped(live)) return await this.close(live);
@@ -531,7 +565,8 @@ export class WorkerSupervisor {
         if (state === 'input-required') {
           return await this.finish(live, 'failed', 'worker ended its turn without a result');
         }
-        // Input that came during the turn gets one more turn, in this stretch (D-Q).
+        // Input that came during the turn, or that one take couldn't hold,
+        // gets one more turn in this stretch before the run ends (D-Q).
         const queued = state === 'working' ? this.takeQueued(live) : undefined;
         if (queued) {
           turn = () => adapter.resume(queued, onUpdate);
@@ -568,10 +603,8 @@ export class WorkerSupervisor {
     return live.finishing;
   }
 
-  /** Input that came while a turn ran (D-Q): taken for one more turn, or undefined. */
+  /** Input still pending once a turn ends (D-Q): taken for one more turn, or undefined. */
   private takeQueued(live: LiveRun): WorkerInput[] | undefined {
-    if (!live.pendingWake) return undefined;
-    live.pendingWake = false;
     const session = this.deps.store.getSession(live.sessionId);
     const taken = session && this.take(session, live.taskId);
     if (!taken) return undefined;
@@ -791,6 +824,9 @@ export class WorkerSupervisor {
     await live.closed;
   }
 }
+
+/** Thrown inside the resume transaction when the run moved meanwhile, so its take rolls back. */
+class ResumeRaced extends Error {}
 
 /** How a stretch opens: a fresh spawn, or a resume of the stored CLI session (Task 7a). */
 type Opening = { kind: 'spawn' } | { kind: 'resume'; cliSessionId: string | undefined };

@@ -753,6 +753,7 @@ describe('Spawn Read-Only approval', () => {
       port: 4123,
       log: silentLogger,
       ...workerInboxes(),
+      realpath: (p: string) => p,
     });
     slackTasks.useWorkers(supervisor);
   });

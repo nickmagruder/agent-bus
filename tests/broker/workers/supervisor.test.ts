@@ -50,13 +50,18 @@ let records: TaskStore;
 let runs: WorkerRunStore;
 let notifier: Notifier;
 let questions: Questions;
+let taskInbox: TaskInbox;
+let deps: ConstructorParameters<typeof WorkerSupervisor>[0];
 let supervisor: WorkerSupervisor;
+const reactions = vi.fn<(channel: string, ts: string, name: string) => void>();
 let now: Date;
 let creator: string;
 let creatorKey: string;
 let scripts: FakeScript[];
 let adapters: FakeAdapter[];
 const checkPolicy = vi.fn<() => Promise<void>>();
+/** Where a repo root resolves now, when a test swaps it (default: itself). */
+const resolved = new Map<string, string>();
 const logs = vi.fn();
 
 beforeEach(() => {
@@ -73,12 +78,13 @@ beforeEach(() => {
     log: silentLogger,
     now: () => now,
   });
-  const taskInbox = new TaskInbox(store, () => now);
+  taskInbox = new TaskInbox(store, () => now);
+  reactions.mockReset();
   const inbox = new Inbox({
     store,
     queue: { kick: () => undefined },
     humanUserId: USER_ID,
-    reactions: { add: () => undefined },
+    reactions: { add: reactions },
     questions,
     notifier,
     taskInbox,
@@ -109,7 +115,8 @@ beforeEach(() => {
   adapters = [];
   checkPolicy.mockReset().mockResolvedValue(undefined);
   logs.mockClear();
-  const deps = {
+  resolved.clear();
+  deps = {
     store,
     runs,
     tasks,
@@ -134,6 +141,7 @@ beforeEach(() => {
     inbox,
     taskInbox,
     notifier,
+    realpath: (p: string) => resolved.get(p) ?? p,
   };
   supervisor = new WorkerSupervisor(deps);
 });
@@ -1028,7 +1036,7 @@ describe('resume', () => {
     first: FakeScript = {},
     second: FakeScript = {},
   ): Promise<{ task: TaskRecord; run: WorkerRunRecord }> {
-    scripts.push({ onPrompt: () => ask(), ...first }, second);
+    scripts.push({ onPrompt: () => ask(adapters.length - 1), ...first }, second);
     const task = approved(newTask());
     const run = await settled(supervisor.spawn(task).runId, 'hibernated');
     return { task, run };
@@ -1294,6 +1302,170 @@ describe('resume', () => {
     await settled(run.id, 'canceled');
     expect(keyRevoked(run.sessionId)).toBe(true);
     expect(adapters).toHaveLength(1);
+  });
+
+  // Review of #303: the allowlist (D-I), atomic takes, durable confirmation, batches.
+  it('a resume whose repo is no longer allowlisted fails closed before taking inputs, across a restart', async () => {
+    const asks = (): FakeScript => ({ onPrompt: () => ask(adapters.length - 1) });
+    scripts.push(asks(), asks());
+    const sleeper = async () => {
+      const task = approved(newTask());
+      return { task, run: await settled(supervisor.spawn(task).runId, 'hibernated') };
+    };
+    const remapped = await sleeper();
+    const removed = await sleeper();
+    // Move the second run's task to the 'other' project so the restart can drop it.
+    store.db.prepare("UPDATE tasks SET target_project = 'other' WHERE id = ?").run(removed.task.id);
+    store.db
+      .prepare('UPDATE worker_runs SET repo_root = ? WHERE id = ?')
+      .run(OTHER, removed.run.id);
+    await supervisor.stopAll();
+    supervisor = new WorkerSupervisor({
+      ...deps,
+      repos: new WorkerRepos([{ root: THIRD, project: 'agent-bus' }]),
+    });
+    for (const { task, run } of [remapped, removed]) {
+      answer(run.sessionId);
+      const after = await settled(run.id, 'failed');
+      expect(after.lastError).toBe('worker repo not allowed');
+      expect(keyRevoked(run.sessionId)).toBe(true);
+      expect(records.getTask(task.id)?.state).toBe('failed');
+      expect(store.undeliveredOutcomes(run.sessionId)).toHaveLength(1);
+    }
+    expect(adapters).toHaveLength(2);
+    expect(count('worker.resuming')).toBe(0);
+  });
+
+  it('a resume whose repo folder no longer resolves to its root is refused, its inputs untaken', async () => {
+    const { run } = await hibernated();
+    resolved.set(REPO, 'C:\\repos\\elsewhere');
+    answer(run.sessionId);
+    const after = await settled(run.id, 'failed');
+    expect(after.lastError).toBe('worker start refused');
+    expect(adapters).toHaveLength(1);
+    expect(store.undeliveredOutcomes(run.sessionId)).toHaveLength(1);
+  });
+
+  it('a resume whose move or new key fails takes nothing', async () => {
+    const { run } = await hibernated();
+    vi.spyOn(runs, 'move').mockImplementationOnce(() => {
+      throw new Error('database is locked');
+    });
+    answer(run.sessionId);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(runs.get(run.id)?.state).toBe('hibernated');
+    expect(store.undeliveredOutcomes(run.sessionId)).toHaveLength(1);
+    vi.spyOn(service, 'reissueWorkerKey').mockImplementationOnce(() => {
+      throw new Error('database is locked');
+    });
+    supervisor.tick();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(runs.get(run.id)?.state).toBe('hibernated');
+    expect(store.undeliveredOutcomes(run.sessionId)).toHaveLength(1);
+    expect(adapters).toHaveLength(1);
+    expect(logs).toHaveBeenCalledWith('error', 'worker wake failed', { error: 'Error' });
+  });
+
+  it('inputs stay worker_resume through the turn and are confirmed for good when it ends', async () => {
+    const vias: unknown[] = [];
+    const viaOf = (questionId: string, pointer: number) => [
+      store.getQuestion(questionId)?.deliveredVia,
+      (
+        store.db.prepare('SELECT delivered_via FROM task_inbox WHERE id = ?').get(pointer) as {
+          delivered_via: string;
+        }
+      ).delivered_via,
+    ];
+    const ids = { question: '', pointer: -1 };
+    const { task, run } = await hibernated(
+      {},
+      { onResume: () => vias.push(viaOf(ids.question, ids.pointer)) },
+    );
+    const [question] = store.openQuestions(run.sessionId);
+    sendAsCreator(task.id, 'Also check mcp.ts');
+    const pointer = (
+      store.db.prepare('SELECT id FROM task_inbox WHERE session_id = ?').get(run.sessionId) as {
+        id: number;
+      }
+    ).id;
+    Object.assign(ids, { question: question?.id ?? '', pointer });
+    answer(run.sessionId);
+    await settled(run.id, 'completed');
+    expect(vias).toEqual([['worker_resume', 'worker_resume']]);
+    expect(viaOf(ids.question, pointer)).toEqual([
+      'worker_resume_confirmed',
+      'worker_resume_confirmed',
+    ]);
+  });
+
+  it("a task-thread reply earns its check mark only once the worker's resumed turn ends", async () => {
+    const during: number[] = [];
+    let replyId = -1;
+    const { task, run } = await hibernated(
+      {},
+      { onResume: () => during.push(records.fullyDeliveredReplies([replyId]).length) },
+    );
+    const reply = records.addTaskMessage({
+      taskId: task.id,
+      sender: 'human',
+      slackUser: USER_ID,
+      role: 'user',
+      body: 'Both of you: read the docs',
+      slackChannelId: 'C1',
+      slackTs: '3.1',
+    });
+    replyId = reply.id;
+    records.addMessagePointer(creator, task.id, reply.id);
+    records.addMessagePointer(run.sessionId, task.id, reply.id);
+    // The creator reads it first.
+    const creatorSession = store.getSession(creator);
+    if (!creatorSession) throw new Error('no creator');
+    taskInbox.take(creatorSession, 'check_inbox', { task: task.id });
+    notifier.notify(run.sessionId);
+    await settled(run.id, 'completed');
+    expect(during).toEqual([0]);
+    expect(records.fullyDeliveredReplies([reply.id])).toHaveLength(1);
+    expect(reactions).toHaveBeenCalledWith('C1', '3.1', 'white_check_mark');
+  });
+
+  it('task messages beyond one take resume in bounded turns, none stranded', async () => {
+    const { task, run } = await hibernated();
+    for (let i = 0; i < 11; i++) {
+      const message = records.addTaskMessage({
+        taskId: task.id,
+        sender: 'agent',
+        fromSession: creator,
+        role: 'user',
+        body: `note ${String(i)}`,
+      });
+      records.addMessagePointer(run.sessionId, task.id, message.id);
+    }
+    notifier.notify(run.sessionId);
+    await settled(run.id, 'completed');
+    expect(adapters[1]?.resumes.map((inputs) => inputs.length)).toEqual([10, 1]);
+    expect(adapters[1]?.resumes[1]).toEqual([{ from: 'agent', session: creator, text: 'note 10' }]);
+  });
+
+  it('replies beyond one take during a running turn reach the worker in bounded turns', async () => {
+    let endTurn: (r: typeof END) => void = () => undefined;
+    scripts.push({ prompt: new Promise((resolve) => (endTurn = resolve)) });
+    const { runId } = supervisor.spawn(approved(newTask()));
+    await vi.waitFor(() => expect(adapters[0]?.calls).toContain('prompt'));
+    const sessionId = runs.get(runId)?.sessionId ?? '';
+    for (let i = 0; i < 21; i++) {
+      store.addToInbox({
+        sessionId,
+        slackUser: USER_ID,
+        body: `reply ${String(i)}`,
+        slackChannelId: 'C1',
+        slackTs: `4.${String(i)}`,
+      });
+    }
+    notifier.notify(sessionId);
+    endTurn(END);
+    await settled(runId, 'completed');
+    expect(adapters[0]?.resumes.map((inputs) => inputs.length)).toEqual([20, 1]);
+    expect(store.undelivered(sessionId, 50)).toEqual([]);
   });
 
   it('inputs reach the resumed turn only once', async () => {

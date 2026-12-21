@@ -520,8 +520,10 @@ export type DeliveryVia =
   | 'wait_for_reply'
   | 'ask_human'
   | 'stop_hook'
-  /** Taken for a hibernated worker's resumed turn (#177, Task 7a). */
-  | 'worker_resume';
+  /** Taken for a hibernated worker's resumed turn (#177, Task 7a); can still be put back. */
+  | 'worker_resume'
+  /** A `worker_resume` delivery whose turn ended: read, never put back (D-R). */
+  | 'worker_resume_confirmed';
 
 export type QuestionState = 'open' | 'answered' | 'expired';
 export type AnswerSource = 'button' | 'reply';
@@ -991,6 +993,32 @@ export class Store {
         'UPDATE inbox SET delivered_at = ?, delivered_via = ? WHERE question_id = ? AND delivered_at IS NULL',
       )
       .run(at, via, id);
+  }
+
+  /**
+   * Marks a worker's resumed inputs read once their turn ended (#177, Task
+   * 7a): `worker_resume` becomes `worker_resume_confirmed`, with a
+   * question's replies, so restart reconciliation (D-R) puts back only what
+   * a turn never finished with.
+   */
+  confirmWorkerResume(messageIds: readonly number[], questionIds: readonly string[]): void {
+    const confirmed: DeliveryVia = 'worker_resume_confirmed';
+    this.transaction(() => {
+      const message = this.db.prepare(
+        "UPDATE inbox SET delivered_via = ? WHERE id = ? AND delivered_via = 'worker_resume'",
+      );
+      for (const id of messageIds) message.run(confirmed, id);
+      const question = this.db.prepare(
+        "UPDATE questions SET delivered_via = ? WHERE id = ? AND delivered_via = 'worker_resume'",
+      );
+      const replies = this.db.prepare(
+        "UPDATE inbox SET delivered_via = ? WHERE question_id = ? AND delivered_via = 'worker_resume'",
+      );
+      for (const id of questionIds) {
+        question.run(confirmed, id);
+        replies.run(confirmed, id);
+      }
+    });
   }
 
   /**
