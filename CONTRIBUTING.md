@@ -25,8 +25,10 @@ below, and [`AGENTS.md`](AGENTS.md) holds the agent-facing version.
   loosened assertions, no `eslint-disable` or `@ts-ignore` to get past a
   check. When a change really needs one, add a `Test-guard: <reason>` line
   to the commit message and explain it under "Tests changed? Why:" in the
-  PR. CI warns above about 400 changed lines: split such PRs where they
-  divide cleanly.
+  PR. PRs are sized at about 500 changed lines when issues and plans are
+  written; whoever writes the code gets no size target and asks the
+  maintainer only before a PR goes over 1,000. CI warns above about 400
+  changed lines.
 - **Commit messages:** imperative summary of 72 characters or fewer ("Add
   digest scheduler", not "Added…"), no trailing period, a blank line before
   the body; a body explains why when it isn't obvious; one logical change per
