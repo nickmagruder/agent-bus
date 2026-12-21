@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.30.7 · [MIT license](LICENSE)
+**Version:** 0.30.9 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -658,6 +658,10 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.30.9 (2026-12-21)
+
+- **PR size warning at 1,000 lines:** re-synced the change guards from clankers [#214](https://github.com/nickmagruder/clankers/pull/214), so CI warns above 1,000 changed lines instead of 400.
 
 ### 0.30.7 (2026-12-21)
 

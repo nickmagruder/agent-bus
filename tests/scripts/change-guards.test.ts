@@ -94,6 +94,10 @@ describe('checkDiff', () => {
     ]);
   });
 
+  it('pins the size warning at 1,000 changed lines', () => {
+    expect(SIZE_WARNING).toBe(1000);
+  });
+
   it('counts changed lines without lockfiles or generated code', () => {
     const big = Array.from({ length: SIZE_WARNING + 1 }, (_, i) => `line ${i}`);
     expect(checkDiff(diffOf('package-lock.json', big)).changedLines).toBe(0);
