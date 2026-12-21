@@ -7,7 +7,7 @@
 // verbatim and keep their own settings in `change-guards.config.ts`.
 
 /** Changed lines above this get a CI warning (never a failure). */
-export const SIZE_WARNING = 400;
+export const SIZE_WARNING = 1000;
 
 /** Escape hatch: a commit on the branch with `Test-guard: <reason>`. */
 export const OVERRIDE = /^Test-guard:\s*\S/m;
