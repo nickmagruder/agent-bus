@@ -172,6 +172,11 @@ export class WorkerRunStore {
     return this.select(`state IN (${ACTIVE_STATES.map(() => '?').join(', ')})`, ...ACTIVE_STATES);
   }
 
+  /** Every `hibernated` run, oldest first (the supervisor's tick retries their resumes, D-M). */
+  hibernated(): WorkerRunRecord[] {
+    return this.select("state = 'hibernated'");
+  }
+
   /** `hibernated` runs whose expiry is at or before `now`. */
   hibernatedDue(now: Date): WorkerRunRecord[] {
     return this.select("state = 'hibernated' AND hibernate_expires_at <= ?", now.toISOString());

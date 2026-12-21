@@ -86,12 +86,12 @@ export class TaskInbox {
    * a pool has no session to address until one checks in. `stopSafe` limits
    * what's taken to what may ride the Stop hook (notices and my replies,
    * never agent text, D3); `task` limits it to
-   * one task (wait_for_reply's `task`).
+   * one task (wait_for_reply's `task`), and `messagesOnly` to messages.
    */
   take(
     session: SessionRecord,
     via: DeliveryVia,
-    options: { limit?: number; stopSafe?: boolean; task?: string } = {},
+    options: { limit?: number; stopSafe?: boolean; task?: string; messagesOnly?: boolean } = {},
   ): TaskInboxTake {
     return this.store.transaction(() => {
       // A narrowed take (one task, or the Stop hook's) creates no offers:
@@ -107,6 +107,8 @@ export class TaskInbox {
              WHERE m.id = task_inbox.message_id AND m.sender = 'human')))`,
         );
       }
+      // A worker's resume (#177) takes only messages: notices aren't inputs.
+      if (options.messagesOnly) where.push("kind = 'message'");
       if (options.task !== undefined) {
         where.push('task_id = ?');
         values.push(options.task);

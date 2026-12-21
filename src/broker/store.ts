@@ -515,7 +515,13 @@ export interface NewPost {
 }
 
 /** How an inbox message or question outcome reached the agent. */
-export type DeliveryVia = 'check_inbox' | 'wait_for_reply' | 'ask_human' | 'stop_hook';
+export type DeliveryVia =
+  | 'check_inbox'
+  | 'wait_for_reply'
+  | 'ask_human'
+  | 'stop_hook'
+  /** Taken for a hibernated worker's resumed turn (#177, Task 7a). */
+  | 'worker_resume';
 
 export type QuestionState = 'open' | 'answered' | 'expired';
 export type AnswerSource = 'button' | 'reply';

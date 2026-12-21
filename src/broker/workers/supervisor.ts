@@ -1,8 +1,11 @@
 import { brokerSecrets, type BrokerConfig } from '../../shared/config.ts';
 import type { WorkerPlatform } from '../../shared/platform.ts';
+import type { Inbox, InboxTake } from '../inbox.ts';
 import type { Logger } from '../log.ts';
+import type { Notifier } from '../questions.ts';
 import type { BusService } from '../service.ts';
-import type { Store } from '../store.ts';
+import type { QuestionRecord, SessionRecord, Store } from '../store.ts';
+import type { TaskInbox, TaskInboxItem } from '../task-inbox.ts';
 import { agentText, type TaskSlack } from '../task-slack.ts';
 import { TaskStore, type TaskRecord, type TaskResult } from '../task-store.ts';
 import { holdsSecret, TASK_LIMITS, type TaskService } from '../tasks.ts';
@@ -17,6 +20,8 @@ import {
   WORKER_MILESTONES,
   WorkerFailure,
   type CliWorkerAdapter,
+  type WorkerInput,
+  type WorkerTurnResult,
   type WorkerUpdate,
 } from './types.ts';
 
@@ -62,6 +67,18 @@ export interface SupervisorDeps {
   bridgeEntry: string;
   port: number;
   log: Logger;
+  /** Where a hibernated worker's inputs wait, and the wakes that say they arrived (Task 7a). */
+  inbox: Inbox;
+  taskInbox: TaskInbox;
+  notifier: Notifier;
+}
+
+/** Inputs taken for a worker's turn (`via: 'worker_resume'`), confirmed or untaken once (Task 7a). */
+interface Taken {
+  session: SessionRecord;
+  take: InboxTake;
+  items: TaskInboxItem[];
+  inputs: WorkerInput[];
 }
 
 const HOUR_MS = 60 * 60_000;
@@ -87,6 +104,10 @@ interface LiveRun {
    */
   finishing: Promise<void> | undefined;
   closed: Promise<void> | undefined;
+  /** Inputs this stretch's turn holds, until it ends (D-Q, Task 7a). */
+  taken: Taken | undefined;
+  /** A wake came while a turn ran: one more turn with what it brought (D-Q). */
+  pendingWake: boolean;
 }
 
 /**
@@ -94,13 +115,16 @@ interface LiveRun {
  * (D-M), registers the worker's bus session (D-H), claims the task for it,
  * starts the adapter read-only in the task's repo, runs the first turn, and
  * ends the run (adapter closed, key revoked, task result and usage recorded).
- * A worker that asks hibernates at its turn's end (Task 6, D-P); resume
- * comes in Task 7.
+ * A worker that asks hibernates at its turn's end (Task 6, D-P) and
+ * resumes its exact CLI session when input arrives (Task 7a).
  */
 export class WorkerSupervisor {
   private readonly deps: SupervisorDeps;
   private readonly records: TaskStore;
   private readonly live = new Map<string, LiveRun>();
+  /** Sessions with a wake queued for the next microtask (coalesced, Task 7a). */
+  private readonly waking = new Set<string>();
+  private readonly unsubscribe: () => void;
   private stopping = false;
 
   constructor(deps: SupervisorDeps) {
@@ -111,6 +135,7 @@ export class WorkerSupervisor {
       return live !== undefined && sensitive(text, live.secrets);
     });
     deps.service.setWorkerHibernate((sessionId, trigger) => this.hibernate(sessionId, trigger));
+    this.unsubscribe = deps.notifier.onNotify((sessionId) => this.onWake(sessionId));
   }
 
   /**
@@ -186,28 +211,176 @@ export class WorkerSupervisor {
       }
       return { run, key };
     });
+    const live = this.newLive(made.run.id, current.id, made.run.sessionId, platform, made.key);
+    this.run(live, current, repo.root, made.key, { kind: 'spawn' });
+    return { runId: made.run.id };
+  }
+
+  private newLive(
+    runId: string,
+    taskId: string,
+    sessionId: string,
+    platform: WorkerPlatform,
+    key: string,
+  ): LiveRun {
     const live: LiveRun = {
-      runId: made.run.id,
-      taskId: current.id,
-      sessionId: made.run.sessionId,
+      runId,
+      taskId,
+      sessionId,
       platform,
       startedAt: this.deps.now().getTime(),
       turns: 0,
       usage: undefined,
       milestoneAt: undefined,
       result: undefined,
-      secrets: [...brokerSecrets(this.deps.config), made.key],
+      secrets: [...brokerSecrets(this.deps.config), key],
       adapter: undefined,
       finishing: undefined,
       closed: undefined,
+      taken: undefined,
+      pendingWake: false,
     };
-    this.live.set(live.runId, live);
-    this.drive(live, current, platform, repo.root, made.key).catch((error: unknown) => {
+    this.live.set(runId, live);
+    return live;
+  }
+
+  private run(live: LiveRun, task: TaskRecord, cwd: string, key: string, opening: Opening): void {
+    this.drive(live, task, live.platform, cwd, key, opening).catch((error: unknown) => {
       // Only a store read can get here: end the run fail-closed.
       this.deps.log('error', 'worker run failed', { runId: live.runId, error: nameOf(error) });
       void this.finish(live, 'failed', 'worker failed: store error');
     });
-    return { runId: made.run.id };
+  }
+
+  /** A notify for a session (Task 7a): handled on the next microtask, once per burst. */
+  private onWake(sessionId: string): void {
+    if (this.stopping || this.waking.has(sessionId)) return;
+    this.waking.add(sessionId);
+    queueMicrotask(() => {
+      this.waking.delete(sessionId);
+      try {
+        this.wake(sessionId);
+      } catch (error) {
+        this.deps.log('error', 'worker wake failed', { error: nameOf(error) });
+      }
+    });
+  }
+
+  /**
+   * Input may have arrived for a worker session (Task 7a). A live run with a
+   * turn under way runs one more turn when it ends (D-Q); a `hibernated` run
+   * resumes, caps allowing (D-M), once its take finds input (D-P). A run
+   * whose task was canceled while it slept ends canceled.
+   */
+  private wake(sessionId: string): void {
+    if (this.stopping) return;
+    const live = [...this.live.values()].find((l) => l.sessionId === sessionId);
+    if (live) {
+      // One closing to hibernate wakes itself once `hibernated`.
+      if (!live.finishing) live.pendingWake = true;
+      return;
+    }
+    const run = this.deps.runs.bySession(sessionId);
+    if (run?.state !== 'hibernated') return;
+    const task = this.records.getTask(run.taskId);
+    if (task?.state === 'canceled') {
+      const ended = this.deps.runs.move(run.id, 'hibernated', 'canceled', {
+        resumeTrigger: null,
+        reason: 'task canceled',
+      });
+      if (ended) this.deps.service.revokeKey(sessionId);
+      return;
+    }
+    if (
+      task?.holder !== sessionId ||
+      (task.state !== 'working' && task.state !== 'input-required')
+    ) {
+      return;
+    }
+    // A blocked resume takes nothing; the tick tries again (D-M).
+    if (this.capRefusal(run.repoRoot)) return;
+    const session = this.deps.store.getSession(sessionId);
+    const taken = session && this.take(session, run.taskId);
+    if (!taken) return;
+    let key: string | undefined;
+    try {
+      key = this.deps.store.transaction(() =>
+        this.deps.runs.move(run.id, 'hibernated', 'resuming', { reason: 'input arrived' })
+          ? this.deps.service.reissueWorkerKey(sessionId)
+          : undefined,
+      );
+    } finally {
+      if (key === undefined) this.untake(taken);
+    }
+    if (key === undefined) return;
+    const live2 = this.newLive(run.id, task.id, sessionId, run.platform as WorkerPlatform, key);
+    live2.taken = taken;
+    this.run(live2, task, run.repoRoot, key, {
+      kind: 'resume',
+      cliSessionId: this.deps.runs.cliSessionId(run.id),
+    });
+  }
+
+  /**
+   * Takes every pending input for a worker session, oldest first: question
+   * outcomes and Nick's replies, and the messages on its task. Undefined
+   * (and nothing marked) when there are none.
+   */
+  private take(session: SessionRecord, taskId: string): Taken | undefined {
+    const { take, items } = this.deps.store.transaction(() => ({
+      take: this.deps.inbox.take(session, 'worker_resume', undefined, { react: false }),
+      items: this.deps.taskInbox.take(session, 'worker_resume', {
+        task: taskId,
+        messagesOnly: true,
+      }).items,
+    }));
+    const timed: { at: string; input: WorkerInput }[] = [
+      ...take.outcomes.map((q) => ({ at: q.closedAt ?? q.createdAt, input: outcomeInput(q) })),
+      ...take.messages.map((m) => ({
+        at: m.createdAt,
+        input: { from: 'verified-human', kind: 'reply', text: m.body } as const,
+      })),
+      ...items.flatMap((item) => {
+        const m = item.message;
+        if (!m) return [];
+        const input: WorkerInput =
+          m.sender === 'human'
+            ? { from: 'verified-human', kind: 'reply', text: m.body }
+            : { from: 'agent', session: m.fromSession ?? 'unknown', text: m.body };
+        return [{ at: m.createdAt, input }];
+      }),
+    ];
+    if (timed.length === 0) return undefined;
+    // A stable sort: ties keep the order above.
+    timed.sort((a, b) => a.at.localeCompare(b.at));
+    return { session, take, items, inputs: timed.map((t) => t.input) };
+  }
+
+  /** Puts a take back as undelivered: its turn failed, never started, or was canceled. */
+  private untake(taken: Taken): void {
+    this.deps.store.transaction(() => {
+      this.deps.inbox.untake(taken.session, taken.take, 'worker_resume');
+      this.deps.taskInbox.untakeIds(
+        taken.session,
+        taken.items.map((item) => item.id),
+        'worker_resume',
+      );
+    });
+  }
+
+  /** The live run's inputs reached the end of their turn: ✅ on Nick's replies. */
+  private confirmTaken(live: LiveRun): void {
+    const taken = live.taken;
+    live.taken = undefined;
+    if (!taken) return;
+    this.deps.inbox.confirm(taken.take);
+    this.deps.inbox.reactDelivered(this.deps.taskInbox.fullyDeliveredReplies(taken.items));
+  }
+
+  private untakeLive(live: LiveRun): void {
+    const taken = live.taken;
+    live.taken = undefined;
+    if (taken) this.untake(taken);
   }
 
   /** Ends a task's live run as canceled: the turn canceled, the process closed, the key revoked. */
@@ -217,7 +390,11 @@ export class WorkerSupervisor {
     }
   }
 
-  /** Cancels a live run whose task was canceled meanwhile (by Nick or its creator). */
+  /**
+   * Cancels a live run whose task was canceled meanwhile (by Nick or its
+   * creator), and wakes every `hibernated` run: a resume a cap blocked, or
+   * a canceled task's run, is handled here (D-M, Task 7a).
+   */
   tick(): void {
     for (const live of [...this.live.values()]) {
       if (live.finishing || this.records.getTask(live.taskId)?.state !== 'canceled') continue;
@@ -225,6 +402,7 @@ export class WorkerSupervisor {
         this.deps.log('error', 'worker cancel failed', { runId: live.runId, error: nameOf(error) });
       });
     }
+    for (const run of this.deps.runs.hibernated()) this.onWake(run.sessionId);
   }
 
   /**
@@ -234,6 +412,7 @@ export class WorkerSupervisor {
    */
   async stopAll(): Promise<void> {
     this.stopping = true;
+    this.unsubscribe();
     await Promise.all(
       [...this.live.values()].map((live) => this.finish(live, 'failed', 'broker stopped', false)),
     );
@@ -247,8 +426,13 @@ export class WorkerSupervisor {
     if (task.approval !== approval || task.state !== 'submitted' || task.holder !== null) {
       return 'not_pending';
     }
+    return this.capRefusal(repo.root);
+  }
+
+  /** The cap (D-M) a new process start in `repoRoot` would break, if any. */
+  private capRefusal(repoRoot: string): SpawnRefusal | undefined {
     const active = this.deps.runs.active();
-    const root = repo.root.toLowerCase();
+    const root = repoRoot.toLowerCase();
     const inRepo = active.filter((run) => run.repoRoot.toLowerCase() === root).length;
     if (inRepo >= WORKER_CAPS.perRepo) return 'repo_busy';
     if (active.length >= WORKER_CAPS.global) return 'global_cap';
@@ -276,16 +460,21 @@ export class WorkerSupervisor {
     platform: WorkerPlatform,
     cwd: string,
     key: string,
+    opening: Opening,
   ): Promise<void> {
     // `spawn` may run inside the click's transaction: by the first await it
     // has committed or rolled back. A rolled-back run never starts.
     await Promise.resolve();
     if (live.finishing) return;
-    if (this.deps.runs.get(live.runId)?.state !== 'starting') return this.abandon(live);
+    const from = opening.kind === 'spawn' ? 'starting' : 'resuming';
+    if (this.deps.runs.get(live.runId)?.state !== from) return this.abandon(live);
     let adapter: CliWorkerAdapter;
     try {
       const ownToken = this.deps.config.tokens[platform];
       if (!ownToken) throw new WorkerFailure('refused', `No bus token for ${platform}.`);
+      if (opening.kind === 'resume' && opening.cliSessionId === undefined) {
+        throw new WorkerFailure('refused', 'No CLI session to resume.');
+      }
       adapter = await this.deps.factory(platform);
       live.adapter = adapter;
       if (this.stopped(live)) return await this.close(live);
@@ -300,45 +489,63 @@ export class WorkerSupervisor {
         ],
         ...(task.model === undefined ? {} : { model: task.model }),
         ...(task.effort === undefined ? {} : { effort: task.effort }),
+        ...(opening.kind === 'resume' ? { resumeSessionId: opening.cliSessionId } : {}),
         ownToken,
         secrets: [...brokerSecrets(this.deps.config), key],
       });
       if (this.stopped(live)) return;
-      this.deps.runs.setCliSessionId(live.runId, sessionId);
+      if (opening.kind === 'spawn') this.deps.runs.setCliSessionId(live.runId, sessionId);
       live.secrets.push(sessionId);
-      if (!this.deps.runs.move(live.runId, 'starting', 'running')) return this.abandon(live);
+      // A resume answers what the worker asked: its task is `working` again (D-O).
+      if (opening.kind === 'resume') this.deps.tasks.resumeForWorker(task.id, live.sessionId);
+      const patch = opening.kind === 'resume' ? { resumeTrigger: null, reason: 'resumed' } : {};
+      if (!this.deps.runs.move(live.runId, from, 'running', patch)) return this.abandon(live);
     } catch (error) {
       if (!this.stopped(live)) {
         await this.finish(live, 'failed', startFailureReason(error));
       }
       return;
     }
+    const onUpdate = (update: WorkerUpdate) => this.onUpdate(live, update);
+    let turn = (): Promise<WorkerTurnResult> =>
+      opening.kind === 'resume'
+        ? adapter.resume(live.taken?.inputs ?? [], onUpdate)
+        : adapter.prompt(
+            { taskId: task.id, fromSession: task.createdBy, title: task.title, brief: task.brief },
+            onUpdate,
+          );
     try {
-      live.turns++;
-      const result = await adapter.prompt(
-        { taskId: task.id, fromSession: task.createdBy, title: task.title, brief: task.brief },
-        (update) => this.onUpdate(live, update),
-      );
-      if (this.stopped(live)) return;
-      if (result.stopReason !== 'end_turn') {
-        return await this.finish(live, 'failed', `worker stopped: ${result.stopReason}`);
-      }
-      const state = this.records.getTask(task.id)?.state;
-      const asked = this.deps.runs.get(live.runId)?.state === 'hibernating';
-      if (asked && (state === 'working' || state === 'input-required')) {
-        return await this.sleep(live);
-      }
-      if (state === 'input-required') {
-        return await this.finish(live, 'failed', 'worker ended its turn without a result');
-      }
-      if (state === 'working') {
-        const recorded = workerResult(result.text, result.truncated);
-        if ([result.text, ...recorded.links].some((text) => sensitive(text, live.secrets))) {
-          return await this.finish(live, 'failed', 'worker result contained sensitive data');
+      for (;;) {
+        live.turns++;
+        const result = await turn();
+        if (this.stopped(live)) return;
+        if (result.stopReason !== 'end_turn') {
+          return await this.finish(live, 'failed', `worker stopped: ${result.stopReason}`);
         }
-        live.result = recorded;
+        this.confirmTaken(live);
+        const state = this.records.getTask(task.id)?.state;
+        const asked = this.deps.runs.get(live.runId)?.state === 'hibernating';
+        if (asked && (state === 'working' || state === 'input-required')) {
+          return await this.sleep(live);
+        }
+        if (state === 'input-required') {
+          return await this.finish(live, 'failed', 'worker ended its turn without a result');
+        }
+        // Input that came during the turn gets one more turn, in this stretch (D-Q).
+        const queued = state === 'working' ? this.takeQueued(live) : undefined;
+        if (queued) {
+          turn = () => adapter.resume(queued, onUpdate);
+          continue;
+        }
+        if (state === 'working') {
+          const recorded = workerResult(result.text, result.truncated);
+          if ([result.text, ...recorded.links].some((text) => sensitive(text, live.secrets))) {
+            return await this.finish(live, 'failed', 'worker result contained sensitive data');
+          }
+          live.result = recorded;
+        }
+        return await this.finish(live, 'completed', 'turn ended');
       }
-      await this.finish(live, 'completed', 'turn ended');
     } catch (error) {
       if (!this.stopped(live)) {
         await this.finish(live, 'failed', `worker failed: ${reasonOf(error)}`);
@@ -353,8 +560,23 @@ export class WorkerSupervisor {
    * session, so its run fails instead.
    */
   private sleep(live: LiveRun): Promise<void> {
-    live.finishing ??= this.hibernateClosed(live).finally(() => this.live.delete(live.runId));
+    live.finishing ??= this.hibernateClosed(live).finally(() => {
+      this.live.delete(live.runId);
+      // Input that came meanwhile resumes it now (Review Focus 1); none, and nothing happens.
+      this.onWake(live.sessionId);
+    });
     return live.finishing;
+  }
+
+  /** Input that came while a turn ran (D-Q): taken for one more turn, or undefined. */
+  private takeQueued(live: LiveRun): WorkerInput[] | undefined {
+    if (!live.pendingWake) return undefined;
+    live.pendingWake = false;
+    const session = this.deps.store.getSession(live.sessionId);
+    const taken = session && this.take(session, live.taskId);
+    if (!taken) return undefined;
+    live.taken = taken;
+    return taken.inputs;
   }
 
   private async hibernateClosed(live: LiveRun): Promise<void> {
@@ -431,6 +653,7 @@ export class WorkerSupervisor {
 
   /** Drops a run the store no longer has in `starting` (its spawn rolled back): closed, forgotten. */
   private abandon(live: LiveRun): Promise<void> {
+    this.guard(live, 'input untake', () => this.untakeLive(live));
     live.finishing ??= this.close(live).finally(() => this.live.delete(live.runId));
     return live.finishing;
   }
@@ -469,7 +692,7 @@ export class WorkerSupervisor {
     let readFailed = false;
     try {
       from = this.deps.runs.get(live.runId)?.state;
-      owned = from === 'starting' || from === 'running' || from === 'hibernating';
+      owned = from !== undefined && LIVE_STATES.has(from);
     } catch (error) {
       readFailed = true;
       this.deps.log('error', 'worker read failed', { runId: live.runId, error: nameOf(error) });
@@ -480,7 +703,7 @@ export class WorkerSupervisor {
       ...(from === 'hibernating' ? { resumeTrigger: null } : {}),
       reason,
     };
-    if (from === 'starting' || from === 'running' || from === 'hibernating') {
+    if (from !== undefined && LIVE_STATES.has(from)) {
       try {
         owned = this.deps.runs.move(live.runId, from, to, patch) !== undefined;
       } catch (error) {
@@ -492,7 +715,9 @@ export class WorkerSupervisor {
       // state this broker can leave a run in, so a dead run doesn't hold a
       // cap slot (D-M) until the broker restarts.
       const candidates: WorkerRunState[] =
-        to === 'completed' ? ['running', 'hibernating'] : ['running', 'hibernating', 'starting'];
+        to === 'completed'
+          ? ['running', 'hibernating']
+          : ['running', 'hibernating', 'starting', 'resuming'];
       for (const state of candidates) {
         try {
           const final = { ...patch, ...(state === 'hibernating' ? { resumeTrigger: null } : {}) };
@@ -506,6 +731,8 @@ export class WorkerSupervisor {
         }
       }
     }
+    // Inputs a turn never finished with go back for whoever takes over.
+    this.guard(live, 'input untake', () => this.untakeLive(live));
     if (owned) {
       this.guard(live, 'key revoke', () => this.deps.service.revokeKey(live.sessionId));
       this.guard(live, 'task close', () => {
@@ -534,7 +761,7 @@ export class WorkerSupervisor {
     }
     if (to === 'failed') this.deps.log('warn', 'worker run failed', { runId: live.runId, reason });
     // An unreadable state may be running: cancel its turn too (fail closed).
-    if (cancelTurn && from !== 'starting' && live.adapter) {
+    if (cancelTurn && from !== 'starting' && from !== 'resuming' && live.adapter) {
       await live.adapter.cancel().catch((error: unknown) => {
         this.deps.log('warn', 'worker cancel failed', { runId: live.runId, error: nameOf(error) });
       });
@@ -563,6 +790,24 @@ export class WorkerSupervisor {
     );
     await live.closed;
   }
+}
+
+/** How a stretch opens: a fresh spawn, or a resume of the stored CLI session (Task 7a). */
+type Opening = { kind: 'spawn' } | { kind: 'resume'; cliSessionId: string | undefined };
+
+/** Run states with a process (or one being made) in this broker. */
+const LIVE_STATES: ReadonlySet<WorkerRunState> = new Set([
+  'starting',
+  'running',
+  'hibernating',
+  'resuming',
+]);
+
+/** A closed question as a resume input (D-K): Nick's answer, or its expiry with the question. */
+function outcomeInput(q: QuestionRecord): WorkerInput {
+  return q.state === 'answered'
+    ? { from: 'verified-human', kind: 'answer', text: q.answer ?? '' }
+    : { from: 'verified-human', kind: 'expired', text: q.text };
 }
 
 /** A failure's reason word, never its message (which may name paths or settings, D-T). */

@@ -659,6 +659,10 @@ are made.
 
 ## Changelog
 
+### 0.30.8 (2026-12-21)
+
+- **Worker auto-resume** (Part of [#177](https://github.com/nickmagruder/agent-bus/issues/177), Task 7a): a hibernated read-only worker resumes its exact CLI session when Nick answers or his question expires, he replies in its threads, or the task's creator sends it a message. Nick's words reach it as verified-human and an agent's as untrusted data; a resume waits on the caps, its key is reissued, and input taken for a turn goes back if the turn never finishes. A running worker that gets input takes one more turn, and a hibernated worker whose task is canceled ends at once.
+
 ### 0.30.7 (2026-12-21)
 
 - **Worker hibernation** (Part of [#177](https://github.com/nickmagruder/agent-bus/issues/177), Task 6): a read-only worker's `ask_human` or `input-required` returns at once telling it to end its turn, and its `wait_for_reply` is refused. At the turn's end the broker closes the worker and its run waits hibernated for 24 h, keeping its key for the resume; stuck-task flags skip it.

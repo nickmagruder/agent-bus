@@ -56,6 +56,7 @@ export function questionTimes(
 /** Wakes held tool calls when something arrives for their session. */
 export class Notifier {
   private readonly emitter = new EventEmitter();
+  private readonly listeners = new Set<(sessionId: string) => void>();
 
   constructor() {
     this.emitter.setMaxListeners(0);
@@ -63,6 +64,13 @@ export class Notifier {
 
   notify(sessionId: string): void {
     this.emitter.emit(sessionId);
+    for (const listener of [...this.listeners]) listener(sessionId);
+  }
+
+  /** Hears every notify, for any session (the worker supervisor's wakes, #177); returns the unsubscribe. */
+  onNotify(listener: (sessionId: string) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
   }
 
   /** Held calls waiting on a session right now (tests check nothing is left behind). */
