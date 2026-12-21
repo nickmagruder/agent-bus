@@ -26,8 +26,8 @@
     "prepare": "husky"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2",
-    "@slack/bolt": "^5.2.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@slack/bolt": "^5.2.1",
     "@slack/web-api": "^8.8.0",
     "zod": "^4.6.7"
   },
