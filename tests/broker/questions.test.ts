@@ -402,3 +402,19 @@ describe('outcomes', () => {
     expect(questionMessage(session, answered).text).toContain('(answered)');
   });
 });
+
+// #177 Task 7a: the worker supervisor hears every wake through onNotify.
+describe('Notifier.onNotify', () => {
+  it('calls the listener with each notified session until it unsubscribes', () => {
+    const heard: string[] = [];
+    const off = notifier.onNotify((sessionId) => heard.push(sessionId));
+    notifier.notify('claude/a/1');
+    notifier.notify('codex/b/2');
+    off();
+    notifier.notify('claude/a/3');
+    expect(heard).toEqual(['claude/a/1', 'codex/b/2']);
+    // A listener isn't a held call.
+    notifier.onNotify(() => undefined);
+    expect(notifier.waiting('claude/a/1')).toBe(0);
+  });
+});

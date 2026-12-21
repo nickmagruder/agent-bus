@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Inbox } from '../../src/broker/inbox.ts';
 import { silentLogger } from '../../src/broker/log.ts';
+import { Notifier, Questions } from '../../src/broker/questions.ts';
 import { BusService } from '../../src/broker/service.ts';
 import { ChannelDirectory } from '../../src/broker/slack/directory.ts';
 import { toTaskClick } from '../../src/broker/slack/inbound.ts';
 import { PostQueue } from '../../src/broker/slack/queue.ts';
 import { DM_TARGET, Store, type OutboxRecord } from '../../src/broker/store.ts';
+import { TaskInbox } from '../../src/broker/task-inbox.ts';
 import { TASK_SLACK, TaskSlack } from '../../src/broker/task-slack.ts';
 import { TaskStore, type TaskRecord } from '../../src/broker/task-store.ts';
 import { TaskService, type TaskTarget } from '../../src/broker/tasks.ts';
@@ -692,6 +695,31 @@ describe('the post queue and task threads', () => {
   });
 });
 
+/** The inboxes and notifier a supervisor resumes from (#177, Task 7a). */
+function workerInboxes(): { inbox: Inbox; taskInbox: TaskInbox; notifier: Notifier } {
+  const notifier = new Notifier();
+  const kick = { kick: () => undefined };
+  const questions = new Questions({
+    store,
+    queue: kick,
+    notifier,
+    editor: { update: () => undefined },
+    humanUserId: USER_ID,
+    log: silentLogger,
+  });
+  const taskInbox = new TaskInbox(store);
+  const inbox = new Inbox({
+    store,
+    queue: kick,
+    humanUserId: USER_ID,
+    reactions: { add: () => undefined },
+    questions,
+    notifier,
+    taskInbox,
+  });
+  return { inbox, taskInbox, notifier };
+}
+
 describe('Spawn Read-Only approval', () => {
   const project = 'example';
   const repo = 'C:/repos/example';
@@ -724,6 +752,8 @@ describe('Spawn Read-Only approval', () => {
       bridgeEntry: 'C:/repos/example/bridge.ts',
       port: 4123,
       log: silentLogger,
+      ...workerInboxes(),
+      realpath: (p: string) => p,
     });
     slackTasks.useWorkers(supervisor);
   });
