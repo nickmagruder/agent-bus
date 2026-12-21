@@ -369,13 +369,22 @@ export class WorkerSupervisor {
     const code = await exit;
     if (code === null) return this.end(live, 'failed', 'worker close failed', false);
     const now = this.deps.now();
-    const moved = this.deps.runs.move(live.runId, 'hibernating', 'hibernated', {
-      hibernatedAt: now,
-      hibernateExpiresAt: new Date(now.getTime() + WORKER_CAPS.hibernateTtlMs),
-      ...(code === 0 ? {} : { lastError: String(code) }),
-      reason: 'turn ended',
-    });
-    if (!moved) await this.end(live, 'failed', 'worker hibernation failed', false);
+    try {
+      // A cancel that came during the close ends the run, key and all.
+      if (this.records.getTask(live.taskId)?.state === 'canceled') {
+        return await this.end(live, 'canceled', 'task canceled', false);
+      }
+      const moved = this.deps.runs.move(live.runId, 'hibernating', 'hibernated', {
+        hibernatedAt: now,
+        hibernateExpiresAt: new Date(now.getTime() + WORKER_CAPS.hibernateTtlMs),
+        ...(code === 0 ? {} : { lastError: String(code) }),
+        reason: 'turn ended',
+      });
+      if (moved) return;
+    } catch (error) {
+      this.deps.log('error', 'worker move failed', { runId: live.runId, error: nameOf(error) });
+    }
+    await this.end(live, 'failed', 'worker hibernation failed', false);
   }
 
   private onUpdate(live: LiveRun, update: WorkerUpdate): void {

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { silentLogger } from '../../../src/broker/log.ts';
-import { BusService } from '../../../src/broker/service.ts';
+import { BusService, WORKER_NOT_RUNNING } from '../../../src/broker/service.ts';
 import { Store } from '../../../src/broker/store.ts';
 import { ACTOR, TaskStore, type NewTask, type TaskRecord } from '../../../src/broker/task-store.ts';
 import { TASK_SLACK, TaskSlack } from '../../../src/broker/task-slack.ts';
@@ -764,15 +764,6 @@ describe('hibernation', () => {
     service.ask({ ...who, question: 'Which file first?', defaultAnswer: 'Start with service.ts' });
   }
 
-  function refusedCode(work: () => unknown): string | undefined {
-    try {
-      work();
-    } catch (error) {
-      return (error as { code?: string }).code;
-    }
-    return undefined;
-  }
-
   it("the turn's end moves hibernating to hibernated with a 24 h expiry and no live adapter", async () => {
     let during: WorkerRunState | undefined;
     scripts.push({
@@ -869,12 +860,10 @@ describe('hibernation', () => {
         state = runs.move(run.id, state, to, patch)?.state ?? state;
       }
       const who = { platform: 'claude' as const, session: session.id, key };
-      expect(refusedCode(() => ask(who))).toBe('worker_refused');
-      expect(
-        refusedCode(() =>
-          tasks.updateTask({ ...who, task: task.id, state: 'input-required', note: 'Which repo?' }),
-        ),
-      ).toBe('worker_refused');
+      expect(() => ask(who)).toThrow(WORKER_NOT_RUNNING);
+      expect(() =>
+        tasks.updateTask({ ...who, task: task.id, state: 'input-required', note: 'Which repo?' }),
+      ).toThrow(WORKER_NOT_RUNNING);
       expect(store.openQuestions(session.id)).toEqual([]);
       expect(runs.get(run.id)?.state).toBe(state);
       expect(records.getTask(task.id)?.state).toBe('working');
@@ -917,6 +906,20 @@ describe('hibernation', () => {
     expect(run.resumeTrigger).toBeNull();
     expect(run.hibernateExpiresAt).toBeNull();
     expect(records.getTask(task.id)?.state).toBe('completed');
+  });
+
+  it('a cancel during the hibernation close ends the run canceled with its key revoked', async () => {
+    let releaseClose: () => void = () => undefined;
+    scripts.push({
+      onPrompt: () => ask(),
+      closeWhen: new Promise((resolve) => (releaseClose = resolve)),
+    });
+    const task = approved(newTask());
+    const { runId } = supervisor.spawn(task);
+    await vi.waitFor(() => expect(adapters[0]?.closed).toBe(true));
+    cancelByCreator(task.id);
+    releaseClose();
+    expect(keyRevoked((await settled(runId, 'canceled')).sessionId)).toBe(true);
   });
 
   it('a hibernation records a forced exit code, and fails when the exit is not seen', async () => {
