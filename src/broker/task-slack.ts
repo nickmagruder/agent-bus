@@ -296,6 +296,22 @@ export class TaskSlack implements TaskEvents {
     this.kickAfterCommit();
   }
 
+  /**
+   * Tells the task thread and Nick's DM that a worker couldn't resume, with
+   * the local takeover command (Task 7b); never a session ID.
+   */
+  resumeFailed(task: TaskRecord, reason: string): void {
+    const line =
+      `:warning: The worker for \`${title(task)}\` couldn't resume. ` +
+      `Take it over locally: \`node scripts/resume-worker.ts ${task.id}\` ` +
+      `(${escapeSlackText(reason)}).`;
+    this.store.transaction(() => {
+      this.mirror(task, line, 'state');
+      this.store.enqueue({ target: DM_TARGET, text: line });
+    });
+    this.kickAfterCommit();
+  }
+
   /** A progress note, mirrored into the task's thread. */
   noted(task: TaskRecord, by: string): void {
     this.mirror(task, `:memo: Note from \`${by}\`:${agentText(task.statusMessage ?? '')}`, 'note');

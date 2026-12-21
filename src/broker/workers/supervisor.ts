@@ -320,6 +320,7 @@ export class WorkerSupervisor {
     this.run(live2, task, run.repoRoot, key, {
       kind: 'resume',
       cliSessionId: this.deps.runs.cliSessionId(run.id),
+      resend: this.deps.runs.needsResend(run.id),
     });
   }
 
@@ -536,14 +537,27 @@ export class WorkerSupervisor {
       if (!this.deps.runs.move(live.runId, from, 'running', patch)) return this.abandon(live);
     } catch (error) {
       if (!this.stopped(live)) {
-        await this.finish(live, 'failed', startFailureReason(error));
+        const reason = startFailureReason(error);
+        if (opening.kind === 'resume') {
+          const skipRetry =
+            error instanceof WorkerFailure &&
+            error.reason === 'refused' &&
+            error.refusal !== undefined;
+          await this.failResume(live, 'resuming', reason, skipRetry);
+        } else {
+          await this.finish(live, 'failed', reason);
+        }
       }
       return;
     }
     const onUpdate = (update: WorkerUpdate) => this.onUpdate(live, update);
     let turn = (): Promise<WorkerTurnResult> =>
       opening.kind === 'resume'
-        ? adapter.resume(live.taken?.inputs ?? [], onUpdate)
+        ? adapter.resume(
+            live.taken?.inputs ?? [],
+            onUpdate,
+            opening.resend ? { resend: true } : undefined,
+          )
         : adapter.prompt(
             { taskId: task.id, fromSession: task.createdBy, title: task.title, brief: task.brief },
             onUpdate,
@@ -583,7 +597,12 @@ export class WorkerSupervisor {
       }
     } catch (error) {
       if (!this.stopped(live)) {
-        await this.finish(live, 'failed', `worker failed: ${reasonOf(error)}`);
+        const reason = `worker failed: ${reasonOf(error)}`;
+        if (opening.kind === 'resume' && live.turns === 1) {
+          await this.failResume(live, 'running', reason, false);
+        } else {
+          await this.finish(live, 'failed', reason);
+        }
       }
     }
   }
@@ -692,6 +711,135 @@ export class WorkerSupervisor {
   }
 
   /**
+   * A failed resume start or first turn (Task 7b): skips retries on a typed
+   * refusal kind (D-T) leaving `resume_attempts` unchanged; otherwise retries
+   * up to `WORKER_CAPS.maxResumeAttempts` on subsequent ticks.
+   */
+  private async failResume(
+    live: LiveRun,
+    from: 'resuming' | 'running',
+    reason: string,
+    skipRetry: boolean,
+  ): Promise<void> {
+    let current;
+    try {
+      current = this.deps.runs.get(live.runId);
+    } catch (error) {
+      this.deps.log('error', 'worker read failed', { runId: live.runId, error: nameOf(error) });
+      await this.finish(live, 'failed', 'worker failed: store error', false, {
+        resumeFailed: true,
+      });
+      return;
+    }
+    if (current?.state !== from) {
+      await this.finish(live, 'failed', reason, false, {
+        resumeFailed: current?.state === 'hibernating',
+      });
+      return;
+    }
+    if (skipRetry) {
+      await this.finish(live, 'failed', reason, false, { resumeFailed: true });
+      return;
+    }
+    const nextAttempts = current.resumeAttempts + 1;
+    if (current.resumeAttempts < WORKER_CAPS.maxResumeAttempts) {
+      await this.retryResume(live, from, reason, nextAttempts, current.hibernateExpiresAt);
+      return;
+    }
+    await this.finish(live, 'failed', reason, false, {
+      resumeFailed: true,
+      resumeAttempts: nextAttempts,
+    });
+  }
+
+  /** Closes the failed resume's process, then returns to `hibernated` for the next tick's retry. */
+  private retryResume(
+    live: LiveRun,
+    from: 'resuming' | 'running',
+    reason: string,
+    nextAttempts: number,
+    hibernateExpiresAt: string | null,
+  ): Promise<void> {
+    live.finishing ??= this.retryAndClose(
+      live,
+      from,
+      reason,
+      nextAttempts,
+      hibernateExpiresAt,
+    ).finally(() => this.live.delete(live.runId));
+    return live.finishing;
+  }
+
+  private async retryAndClose(
+    live: LiveRun,
+    from: 'resuming' | 'running',
+    reason: string,
+    nextAttempts: number,
+    hibernateExpiresAt: string | null,
+  ): Promise<void> {
+    if (live.adapter) {
+      const exit = live.adapter.close().then(
+        ({ code }) => code,
+        (error: unknown) => {
+          this.deps.log('warn', 'worker close failed', { runId: live.runId, error: nameOf(error) });
+          return null;
+        },
+      );
+      live.closed = exit.then(() => undefined);
+      const code = await exit;
+      // An unseen exit may still hold the CLI session: fail instead of retrying concurrently.
+      if (code === null) {
+        return this.end(live, 'failed', 'worker close failed', false, {
+          resumeFailed: true,
+          resumeAttempts: nextAttempts,
+        });
+      }
+    }
+    try {
+      if (this.records.getTask(live.taskId)?.state === 'canceled') {
+        return await this.end(live, 'canceled', 'task canceled', false);
+      }
+    } catch (error) {
+      this.deps.log('error', 'worker task read failed', {
+        runId: live.runId,
+        error: nameOf(error),
+      });
+      return this.end(live, 'failed', 'worker failed: store error', false, {
+        resumeFailed: true,
+        resumeAttempts: nextAttempts,
+      });
+    }
+    const expiresAt = hibernateExpiresAt
+      ? new Date(hibernateExpiresAt)
+      : new Date(this.deps.now().getTime() + WORKER_CAPS.hibernateTtlMs);
+    let moved = false;
+    try {
+      moved = this.deps.store.transaction(() => {
+        const after = this.deps.runs.move(live.runId, from, 'hibernated', {
+          resumeAttempts: nextAttempts,
+          lastError: reason,
+          hibernateExpiresAt: expiresAt,
+          reason,
+        });
+        if (!after) return false;
+        if (live.taken) this.untake(live.taken);
+        return true;
+      });
+    } catch (error) {
+      this.deps.log('error', 'worker retry failed', { runId: live.runId, error: nameOf(error) });
+    }
+    if (moved) {
+      live.taken = undefined;
+      this.guard(live, 'key revoke', () => this.deps.service.revokeKey(live.sessionId));
+      return;
+    }
+    await this.end(live, 'failed', 'worker hibernation failed', false, {
+      resumeFailed: true,
+      resumeAttempts: nextAttempts,
+    });
+  }
+
+  /**
    * Ends a run once (D-O); a second caller gets the same promise. `reason`
    * is a broker label, never adapter or worker text.
    */
@@ -700,8 +848,9 @@ export class WorkerSupervisor {
     to: Extract<WorkerRunState, 'completed' | 'failed' | 'canceled'>,
     reason: string,
     cancelTurn = false,
+    opts: EndOptions = {},
   ): Promise<void> {
-    live.finishing ??= this.end(live, to, reason, cancelTurn).finally(() =>
+    live.finishing ??= this.end(live, to, reason, cancelTurn, opts).finally(() =>
       this.live.delete(live.runId),
     );
     return live.finishing;
@@ -718,6 +867,7 @@ export class WorkerSupervisor {
     to: Extract<WorkerRunState, 'completed' | 'failed' | 'canceled'>,
     reason: string,
     cancelTurn: boolean,
+    opts: EndOptions = {},
   ): Promise<void> {
     let from: WorkerRunState | undefined;
     // Fail closed: a run whose state can't be read is treated as this broker's.
@@ -732,6 +882,7 @@ export class WorkerSupervisor {
     }
     const patch = {
       ...(to === 'failed' ? { lastError: reason } : {}),
+      ...(opts.resumeAttempts === undefined ? {} : { resumeAttempts: opts.resumeAttempts }),
       // A worker that finished after asking waits for nothing now.
       ...(from === 'hibernating' ? { resumeTrigger: null } : {}),
       reason,
@@ -768,14 +919,21 @@ export class WorkerSupervisor {
     this.guard(live, 'input untake', () => this.untakeLive(live));
     if (owned) {
       this.guard(live, 'key revoke', () => this.deps.service.revokeKey(live.sessionId));
+      let failedTask: TaskRecord | undefined;
       this.guard(live, 'task close', () => {
         if (to === 'completed') {
           if (live.result)
             this.deps.tasks.completeForWorker(live.taskId, live.sessionId, live.result);
         } else {
-          this.deps.tasks.failForWorker(live.taskId, live.sessionId, reason);
+          failedTask = this.deps.tasks.failForWorker(live.taskId, live.sessionId, reason);
         }
       });
+      if (opts.resumeFailed && failedTask) {
+        const task = failedTask;
+        this.guard(live, 'resume failure notice', () =>
+          this.deps.taskSlack.resumeFailed(task, reason),
+        );
+      }
       this.guard(live, 'usage audit', () => {
         this.deps.store.appendEvent({
           kind: 'worker.usage',
@@ -828,8 +986,15 @@ export class WorkerSupervisor {
 /** Thrown inside the resume transaction when the run moved meanwhile, so its take rolls back. */
 class ResumeRaced extends Error {}
 
+/** Extra options for a final resume failure (Task 7b). */
+interface EndOptions {
+  resumeFailed?: boolean;
+  resumeAttempts?: number;
+}
+
 /** How a stretch opens: a fresh spawn, or a resume of the stored CLI session (Task 7a). */
-type Opening = { kind: 'spawn' } | { kind: 'resume'; cliSessionId: string | undefined };
+type Opening =
+  { kind: 'spawn' } | { kind: 'resume'; cliSessionId: string | undefined; resend: boolean };
 
 /** Run states with a process (or one being made) in this broker. */
 const LIVE_STATES: ReadonlySet<WorkerRunState> = new Set([

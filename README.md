@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.30.10 · [MIT license](LICENSE)
+**Version:** 0.30.11 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -658,6 +658,10 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.30.11 (2026-12-21)
+
+- **Worker auto-resume failures** (Part of [#177](https://github.com/nickmagruder/agent-bus/issues/177), Task 7b): failed resume starts and first turns retry up to `WORKER_CAPS.maxResumeAttempts` (2) times on subsequent ticks, returning to `hibernated` with inputs untaken and the closed process's key revoked between attempts, then fail the run and task with a task-thread line and DM carrying `node scripts/resume-worker.ts <taskId>` and no session ID. A start refused with a typed `refusal` kind (managed policy present/unreadable or `assertWorkerEnvForced`, D-T) fails at once without retrying or incrementing `resume_attempts`, and stores no source path or setting name; other `'refused'` starts (such as a missing repo folder) retry normally. Retries after a mid-turn failure frame inputs as a re-send of a failed turn so the worker avoids repeating side effects, even across a subsequent start failure or broker restart; inputs stay confirmed only once the resumed turn ends.
 
 ### 0.30.10 (2026-12-21)
 

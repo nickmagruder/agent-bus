@@ -2,6 +2,7 @@ import type { WorkerPlatform } from '../../../src/shared/platform.ts';
 import {
   WorkerFailure,
   type CliWorkerAdapter,
+  type ResumeOptions,
   type WorkerBrief,
   type WorkerInput,
   type WorkerStartOptions,
@@ -48,6 +49,7 @@ export class FakeAdapter implements CliWorkerAdapter {
   readonly calls: string[] = [];
   readonly briefs: WorkerBrief[] = [];
   readonly resumes: (readonly WorkerInput[])[] = [];
+  readonly resumeOptions: (ResumeOptions | undefined)[] = [];
   startOptions: WorkerStartOptions | undefined;
   private readonly script: FakeScript;
   private pending:
@@ -77,9 +79,11 @@ export class FakeAdapter implements CliWorkerAdapter {
   async resume(
     inputs: readonly WorkerInput[],
     onUpdate?: (u: WorkerUpdate) => void,
+    options?: ResumeOptions,
   ): Promise<WorkerTurnResult> {
     this.calls.push('resume');
     this.resumes.push(inputs);
+    this.resumeOptions.push(options);
     this.script.onResume?.(inputs, (u) => onUpdate?.(u));
     return this.step('prompt', this.script.resume?.shift() ?? END_TURN);
   }

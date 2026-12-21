@@ -183,6 +183,26 @@ export class WorkerRunStore {
   }
 
   /**
+   * True when this run's last non-start hibernation followed a failed resumed
+   * turn (Task 7b): the next resume must frame its inputs as a re-send, even
+   * across a later start failure or broker restart.
+   */
+  needsResend(id: string): boolean {
+    const row = this.store.db
+      .prepare(
+        `SELECT json_extract(data, '$.from') AS from_state
+           FROM events
+          WHERE kind = 'worker.hibernated'
+            AND json_extract(data, '$.runId') = ?
+            AND json_extract(data, '$.from') IN ('hibernating', 'running')
+          ORDER BY id DESC
+          LIMIT 1`,
+      )
+      .get(id) as { from_state: string } | undefined;
+    return row?.from_state === 'running';
+  }
+
+  /**
    * Moves a run from `from` to `to` if it's still in `from` (compare and
    * swap); undefined when it isn't (or there's no such run). Throws
    * WorkerRunMoveError for a move WORKER_RUN_MOVES doesn't list. A final

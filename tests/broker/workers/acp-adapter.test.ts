@@ -1021,6 +1021,25 @@ describe('AcpWorkerAdapter turns', () => {
     await h.adapter.close();
   });
 
+  it('resume with resend marks the prompt as a re-send of a failed turn (#177 7b)', async () => {
+    const h = await started('happy');
+    const inputs: WorkerInput[] = [
+      { from: 'verified-human', kind: 'answer', text: 'Start with tasks.ts' },
+    ];
+    await expect(h.adapter.resume(inputs, undefined, { resend: true })).resolves.toMatchObject({
+      stopReason: 'end_turn',
+    });
+    const framed = frameInputs(inputs, { resend: true });
+    expect(framed).toContain('re-send');
+    expect(framed).toContain("don't repeat");
+    expect(framed).not.toBe(frameInputs(inputs));
+    const prompts = h.lines().filter((l) => l.method === 'session/prompt');
+    expect(prompts.map((l) => l.params)).toEqual([
+      { sessionId: 'sess-1', prompt: [{ type: 'text', text: framed }] },
+    ]);
+    await h.adapter.close();
+  });
+
   it('resume refuses no inputs, an oversized input or one holding a secret, before any write', async () => {
     const h = await started('happy');
     const bad: WorkerInput[][] = [
