@@ -495,7 +495,8 @@ export class WorkerSupervisor {
         to === 'completed' ? ['running', 'hibernating'] : ['running', 'hibernating', 'starting'];
       for (const state of candidates) {
         try {
-          if (this.deps.runs.move(live.runId, state, to, patch)) {
+          const final = { ...patch, ...(state === 'hibernating' ? { resumeTrigger: null } : {}) };
+          if (this.deps.runs.move(live.runId, state, to, final)) {
             from = state;
             break;
           }

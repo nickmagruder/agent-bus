@@ -793,6 +793,18 @@ describe('hibernation', () => {
     expect(adapters[0]?.calls).toEqual(['start', 'prompt', 'close']);
   });
 
+  it('a failed run read while canceling a hibernating run still clears its resume trigger', async () => {
+    scripts.push({ onPrompt: () => ask(), prompt: 'hang' });
+    const task = approved(newTask());
+    const { runId } = supervisor.spawn(task);
+    await settled(runId, 'hibernating');
+    vi.spyOn(runs, 'get').mockImplementationOnce(() => {
+      throw new Error('database is locked');
+    });
+    await supervisor.cancelForTask(task.id, 'canceled by Nick');
+    expect(runs.get(runId)).toMatchObject({ state: 'canceled', resumeTrigger: null });
+  });
+
   it("a worker's update_task input-required hibernates the run", async () => {
     scripts.push({
       onPrompt: (brief) => {

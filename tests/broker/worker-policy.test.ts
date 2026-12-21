@@ -579,6 +579,23 @@ describe('worker tool policy over MCP', () => {
       await client.close();
     });
 
+    it("wait_for_reply on a worker's session with a wrong key or another platform's token doesn't hibernate", async () => {
+      const w = worker();
+      for (const [platform, key] of [
+        ['claude', 'abk_wrong'],
+        ['codex', w.key],
+      ] as const) {
+        const client = await connect(platform);
+        const result = await client.callTool({
+          name: 'wait_for_reply',
+          arguments: { session: w.id, key },
+        });
+        expect(result.isError).toBe(true);
+        expect(text(result)).not.toContain(WORKER_HIBERNATE_TEXT);
+        await client.close();
+      }
+    });
+
     it("a desktop session's ask_human still holds", async () => {
       const claude = agent('claude');
       const client = await connect('claude');
