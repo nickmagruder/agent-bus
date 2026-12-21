@@ -662,6 +662,7 @@ are made.
 ### 0.30.9 (2026-12-21)
 
 - **PR size warning at 1,000 lines:** re-synced the change guards from clankers [#214](https://github.com/nickmagruder/clankers/pull/214), so CI warns above 1,000 changed lines instead of 400.
+- **Socket scan out of the size count:** `scripts/change-guards.config.ts` skips `workers/claude-acp/socket-scores.json`, a tool-written file, so the guard's count matches the one agents use (`tests/scripts/change-guards-config.test.ts`).
 
 ### 0.30.7 (2026-12-21)
 
