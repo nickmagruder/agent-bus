@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.30.9 · [MIT license](LICENSE)
+**Version:** 0.30.10 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -658,6 +658,10 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.30.10 (2026-12-21)
+
+- **PR size at planning time:** plans and issues size each PR at about 500 changed lines; workers get no size target and ask Nick only over 1,000 (clankers [#214](https://github.com/nickmagruder/clankers/pull/214)). Changed `CONTRIBUTING.md` and the [#177](https://github.com/nickmagruder/agent-bus/issues/177) plan's size rules.
 
 ### 0.30.9 (2026-12-21)
 

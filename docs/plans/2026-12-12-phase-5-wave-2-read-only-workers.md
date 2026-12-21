@@ -18,7 +18,7 @@
 
 **Spec:** [`docs/phase-5.md`](../phase-5.md): decisions P5-2, P5-7, P5-8, P5-9, P5-10, "Orchestration & SQLite schema deltas" (v15), "Continuity" and the Wave 2 live check, within [`docs/design.md`](../design.md). Issue: [#177](https://github.com/nickmagruder/agent-bus/issues/177). Builds on [`2026-12-10-phase-5-wave-2-worker-adapter.md`](2026-12-10-phase-5-wave-2-worker-adapter.md) (#175).
 
-**Branches and PRs** (one task per PR and one branch per PR, each started from `main` after the previous PR merged; every PR body says "Part of #177", carries a changelog entry and a patch bump; the last one says "Closes #177" if Nick agrees, see Task 10b). Each PR is held to clankers `standards/orchestrator.md` "PR size": about 400 changed lines, counting tests and docs, not lockfiles or tool-written files. A task estimated at 400–600 says so and stays one PR; anything bigger is split.
+**Branches and PRs** (one task per PR and one branch per PR, each started from `main` after the previous PR merged; every PR body says "Part of #177", carries a changelog entry and a patch bump; the last one says "Closes #177" if Nick agrees, see Task 10b). PR size is set here, at planning time (clankers `standards/git.md` "Pull requests", 2026-12-21): the estimates below aim at about 500 changed lines per PR, counting tests and docs, not lockfiles or tool-written files. They are for planning only, not a target for the worker.
 
 **Estimates are scaled from #175's actuals.** #211–#220 landed at 1.3–1.4× their estimates (3b 450 → 693, 5a 450 → 627, 5c 550 → 705, 6a 400 → 576; only 4c came in under), and review fixes added 30–100 lines each. The figures below already include that factor; they are what the PR is expected to show after its review fixes.
 
@@ -43,13 +43,7 @@
 
 Total about 7,250 lines over 16 PRs (D-T added 4c and about 100 lines to Tasks 5 and 7b). Every task but 10b touches identity, the supervisor, hibernation, Slack buttons or the migration, so it gets Opus, high (Nick, 2026-12-12); 10b is the live check with Nick and the docs.
 
-**Size:** check only at a green commit, when `npm run check` and `npm run guards` pass. From the worktree root, run `git diff --shortstat origin/main...HEAD -- . ':(glob,exclude)**/package-lock.json' ':(glob,exclude)workers/claude-acp/socket-scores.json'`.
-
-- Over ~400: commit, push, stop and report the count.
-- For a task the table marks "one PR": stop instead when it is more than ~50 over its estimate, or over ~600.
-- Never push failing tests in order to stop. Finish the step to green first, or stop without pushing and report.
-
-The Orchestrator then proposes a split to Nick.
+**Size:** no size target while coding: write what the task needs. Only if the PR would go over 1,000 changed lines (from the worktree root, `git diff --shortstat origin/main...HEAD -- . ':(glob,exclude)**/package-lock.json' ':(glob,exclude)workers/claude-acp/socket-scores.json'`), push the last green commit, stop and ask Nick. Never push failing tests in order to stop.
 
 **How a split task runs:** as in the #175 plan, the parent task's Interfaces, behaviour and tests are the spec, and its "Split into PRs" block says which share each sub-task takes. Each sub-task writes its failing tests, watches them fail, implements, runs `npm run check` and `npm run guards`, commits and opens its PR, titled with the parent's commit message and the sub-task's part.
 
@@ -238,7 +232,7 @@ Task 4a starts after [#239](https://github.com/nickmagruder/agent-bus/issues/239
 
 ### Task 5: D2 **Spawn Read-Only** button
 
-**Model:** Opus, high (approval path). **Branch:** `feat/177-spawn-button`. One PR, ~600 (at the limit: D-T's policy step adds about 50 lines to the refusal path the caps already use).
+**Model:** Opus, high (approval path). **Branch:** `feat/177-spawn-button`. One PR, ~600 (D-T's policy step adds about 50 lines to the refusal path the caps already use).
 
 **Files:**
 
