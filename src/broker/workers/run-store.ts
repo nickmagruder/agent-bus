@@ -188,17 +188,20 @@ export class WorkerRunStore {
    * across a later start failure or broker restart.
    */
   needsResend(id: string): boolean {
+    const sessionId = this.get(id)?.sessionId;
+    if (!sessionId) return false;
     const row = this.store.db
       .prepare(
         `SELECT json_extract(data, '$.from') AS from_state
            FROM events
-          WHERE kind = 'worker.hibernated'
+          WHERE session_id = ?
+            AND kind = 'worker.hibernated'
             AND json_extract(data, '$.runId') = ?
             AND json_extract(data, '$.from') IN ('hibernating', 'running')
           ORDER BY id DESC
           LIMIT 1`,
       )
-      .get(id) as { from_state: string } | undefined;
+      .get(sessionId, id) as { from_state: string } | undefined;
     return row?.from_state === 'running';
   }
 

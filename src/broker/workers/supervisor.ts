@@ -631,7 +631,7 @@ export class WorkerSupervisor {
     return taken.inputs;
   }
 
-  private async hibernateClosed(live: LiveRun): Promise<void> {
+  private async closeForExit(live: LiveRun): Promise<number | null> {
     const exit = (live.adapter?.close() ?? Promise.resolve({ code: null })).then(
       ({ code }) => code,
       (error: unknown) => {
@@ -640,7 +640,11 @@ export class WorkerSupervisor {
       },
     );
     live.closed = exit.then(() => undefined);
-    const code = await exit;
+    return exit;
+  }
+
+  private async hibernateClosed(live: LiveRun): Promise<void> {
+    const code = await this.closeForExit(live);
     if (code === null) return this.end(live, 'failed', 'worker close failed', false);
     const now = this.deps.now();
     try {
@@ -777,27 +781,26 @@ export class WorkerSupervisor {
     nextAttempts: number,
     hibernateExpiresAt: string | null,
   ): Promise<void> {
-    if (live.adapter) {
-      const exit = live.adapter.close().then(
-        ({ code }) => code,
-        (error: unknown) => {
-          this.deps.log('warn', 'worker close failed', { runId: live.runId, error: nameOf(error) });
-          return null;
-        },
-      );
-      live.closed = exit.then(() => undefined);
-      const code = await exit;
-      // An unseen exit may still hold the CLI session: fail instead of retrying concurrently.
-      if (code === null) {
-        return this.end(live, 'failed', 'worker close failed', false, {
-          resumeFailed: true,
-          resumeAttempts: nextAttempts,
-        });
-      }
+    const code = live.adapter ? await this.closeForExit(live) : 0;
+    // An unseen exit may still hold the CLI session: fail instead of retrying concurrently.
+    if (code === null) {
+      return this.end(live, 'failed', 'worker close failed', false, {
+        resumeFailed: true,
+        resumeAttempts: nextAttempts,
+      });
     }
     try {
-      if (this.records.getTask(live.taskId)?.state === 'canceled') {
+      const task = this.records.getTask(live.taskId);
+      if (task?.state === 'canceled') {
         return await this.end(live, 'canceled', 'task canceled', false);
+      }
+      // A worker that closed or released its task before crashing must not
+      // strand the run in `hibernated` where `wake()` would ignore it.
+      if (
+        task?.holder !== live.sessionId ||
+        (task.state !== 'working' && task.state !== 'input-required')
+      ) {
+        return await this.end(live, 'failed', reason, false);
       }
     } catch (error) {
       this.deps.log('error', 'worker task read failed', {
@@ -823,6 +826,7 @@ export class WorkerSupervisor {
         });
         if (!after) return false;
         if (live.taken) this.untake(live.taken);
+        this.deps.service.revokeKey(live.sessionId);
         return true;
       });
     } catch (error) {
@@ -830,7 +834,6 @@ export class WorkerSupervisor {
     }
     if (moved) {
       live.taken = undefined;
-      this.guard(live, 'key revoke', () => this.deps.service.revokeKey(live.sessionId));
       return;
     }
     await this.end(live, 'failed', 'worker hibernation failed', false, {

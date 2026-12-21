@@ -981,3 +981,32 @@ describe('Spawn Read-Only approval', () => {
     expect(runs.active()).toEqual([]);
   });
 });
+
+describe('resumeFailed', () => {
+  it('escapes Slack control characters in title and reason and posts to thread and DM', () => {
+    const claude = agent('claude');
+    const task = tasks.createTask({
+      platform: claude.platform,
+      session: claude.id,
+      key: claude.key,
+      title: 'Fix <@U1> <!channel> & `code`',
+      brief: 'Details.',
+      to: { platform: 'codex', project: 'clankers' },
+    });
+    const dmsBefore = posts((post) => post.target === DM_TARGET).length;
+    slackTasks.resumeFailed(fresh(task), 'bad & <@U2> <!here>');
+    const lines = threadLines(task);
+    const dms = posts((post) => post.target === DM_TARGET).slice(dmsBefore);
+    expect(lines).toHaveLength(1);
+    expect(dms).toHaveLength(1);
+    for (const text of [lines[0] ?? '', dms[0]?.text ?? '']) {
+      expect(text).toContain(`node scripts/resume-worker.ts ${task.id}`);
+      expect(text).toContain('&lt;@U1&gt;');
+      expect(text).toContain('&lt;!channel&gt;');
+      expect(text).toContain('&amp;');
+      expect(text).toContain('code');
+      expect(text).not.toContain('`code`');
+      expect(text).not.toMatch(/<@U1>|<@U2>|<!channel>|<!here>/);
+    }
+  });
+});
