@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.30.14 · [MIT license](LICENSE)
+**Version:** 0.30.16 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -658,6 +658,10 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.30.16 (2026-12-21)
+
+- **Review deadlines** (Part of [#200](https://github.com/nickmagruder/agent-bus/issues/200), Task 4b, [#314](https://github.com/nickmagruder/agent-bus/issues/314)): an auto-approved review nobody claims within 2 minutes goes to the next reviewer's pool. One claimed but not finished 15 minutes later is completed if its marked review is on GitHub at the requested commit, else taken back and passed on; one posted later still completes the task when the next claim window ends. Each platform gets one turn, never the PR author's or one that would hand work back up the task chain; with nobody left, the task fails and the creator is told. These reviews no longer raise the stuck and unclaimed DMs to Nick. Until [#315](https://github.com/nickmagruder/agent-bus/issues/315) starts workers for them, a review fails within minutes when no session is polling for it.
 
 ### 0.30.14 (2026-12-21)
 

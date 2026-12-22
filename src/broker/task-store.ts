@@ -381,6 +381,126 @@ export class TaskStore {
     });
   }
 
+  /** Auto-approved reviews that aren't finished, oldest first (#200, Task 4b). */
+  listOpenAutoReviewTasks(): TaskRecord[] {
+    const rows = this.store.db
+      .prepare(
+        `SELECT * FROM tasks WHERE auto_approved = 1 AND kind = 'review'
+           AND state IN ('submitted', 'working', 'input-required')
+         ORDER BY created_at, id`,
+      )
+      .all() as Row[];
+    return rows.map(toTask);
+  }
+
+  /**
+   * When a held task's holder last claimed it, from the audit log: its notes
+   * and state changes don't move this, unlike `holderSeenAt` and `updatedAt`.
+   */
+  claimedAt(id: string, holder: string): string | undefined {
+    const row = this.store.db
+      .prepare(
+        `SELECT at FROM events WHERE session_id = ? AND kind = 'task.state'
+           AND json_extract(data, '$.task') = ? AND json_extract(data, '$.from') = 'submitted'
+           AND json_extract(data, '$.to') = 'working'
+         ORDER BY id DESC LIMIT 1`,
+      )
+      .get(holder, id) as Row | undefined;
+    return row && String(row.at);
+  }
+
+  /**
+   * Adds to an open auto-approved review's attempts if it still has
+   * `expectedAttemptCount` of them (compare and swap); undefined when
+   * another change got there first.
+   */
+  recordReviewAttempts(
+    id: string,
+    expectedAttemptCount: number,
+    ...attempts: ReviewAttempt[]
+  ): TaskRecord | undefined {
+    return this.store.transaction(() => {
+      const review = this.getTask(id)?.review;
+      if (!review) return undefined;
+      const changed = this.store.db
+        .prepare(
+          `UPDATE tasks SET review_json = ?, updated_at = ?
+           WHERE id = ? AND auto_approved = 1
+             AND state IN ('submitted', 'working', 'input-required')
+             AND json_array_length(review_json, '$.attempts') = ?`,
+        )
+        .run(
+          JSON.stringify({ ...review, attempts: [...review.attempts, ...attempts] }),
+          this.timestamp(),
+          id,
+          expectedAttemptCount,
+        ).changes;
+      return changed === 0 ? undefined : found(this.getTask(id), id);
+    });
+  }
+
+  /**
+   * Sends an unclaimed auto-approved review to another platform's pool and
+   * records why (#200, Task 4b): `attempts` holds the one that ended and any
+   * platform skipped on the way. The same compare and swap as
+   * `recordReviewAttempts`. The claim clock starts over, and the named
+   * session, model and effort go: they were for the platform it leaves.
+   * TaskEvents.reviewFallback audits the change.
+   */
+  advanceReviewTarget(
+    id: string,
+    expectedAttemptCount: number,
+    nextPlatform: Platform,
+    ...attempts: ReviewAttempt[]
+  ): TaskRecord | undefined {
+    return this.store.transaction(() => {
+      const task = this.getTask(id);
+      if (task?.state !== 'submitted') return undefined;
+      if (task.review?.authorPlatform === nextPlatform) {
+        throw new Error("A review can't go to its author's platform");
+      }
+      if (!this.recordReviewAttempts(id, expectedAttemptCount, ...attempts)) return undefined;
+      const at = this.timestamp();
+      this.store.db
+        .prepare(
+          `UPDATE tasks SET target_platform = ?, target_session = NULL, model = NULL,
+             effort = NULL, open_since = ?, updated_at = ? WHERE id = ?`,
+        )
+        .run(nextPlatform, at, at, id);
+      return found(this.getTask(id), id);
+    });
+  }
+
+  /**
+   * Completes an unclaimed auto-approved review whose review turned up after
+   * its reviewer ran out of time (#200). Broker-only, and apart from
+   * `moveTask`: every other task completes from working. Compare and swap;
+   * undefined when it was claimed or closed first. Audited as `task.state`.
+   */
+  completeUnclaimedReview(
+    id: string,
+    statusMessage: string,
+    result: TaskResult,
+  ): TaskRecord | undefined {
+    return this.store.transaction(() => {
+      const at = this.timestamp();
+      const changed = this.store.db
+        .prepare(
+          `UPDATE tasks SET state = 'completed', status_message = ?, result = ?,
+             updated_at = ?, closed_at = ?
+           WHERE id = ? AND state = 'submitted' AND auto_approved = 1`,
+        )
+        .run(statusMessage, JSON.stringify(result), at, at, id).changes;
+      if (changed === 0) return undefined;
+      this.store.appendEvent({
+        kind: 'task.state',
+        sessionId: null,
+        data: { task: id, from: 'submitted', to: 'completed', by: ACTOR.broker },
+      });
+      return found(this.getTask(id), id);
+    });
+  }
+
   /**
    * Decides a pending approval (compare and swap on `pending` and on the task
    * still being submitted); undefined when it was already decided or the task
@@ -699,13 +819,15 @@ export class TaskStore {
    * claim or note on the task (`holder_seen_at`) and no tool call or hook
    * from its session (`last_seen_at`, which its messages and moves also
    * touch). Not yet flagged (Q8). A worker whose newest run is hibernating
-   * or hibernated is waiting on Nick, not stuck (#177, Task 6).
+   * or hibernated is waiting on Nick, not stuck (#177, Task 6). An
+   * auto-approved review never flags: ReviewRouter moves it on (#200).
    */
   dueStuckFlags(cutoff: Date): TaskRecord[] {
     const rows = this.store.db
       .prepare(
         `SELECT tasks.* FROM tasks JOIN sessions ON sessions.id = tasks.holder
          WHERE tasks.state IN ('working', 'input-required') AND tasks.stuck_at IS NULL
+           AND tasks.auto_approved = 0
            AND COALESCE(tasks.holder_seen_at, tasks.updated_at) < ?
            AND sessions.last_seen_at < ?
            AND NOT EXISTS (
@@ -734,12 +856,13 @@ export class TaskStore {
   /**
    * Approved tasks open to claim since before `cutoff` (Q23), not yet
    * flagged. The clock runs from approval or the last give-back; messages
-   * and replies don't reset it.
+   * and replies don't reset it. Never an auto-approved review (#200).
    */
   dueWaitingFlags(cutoff: Date): TaskRecord[] {
     const rows = this.store.db
       .prepare(
         `SELECT * FROM tasks WHERE approval = 'approved' AND state = 'submitted'
+           AND auto_approved = 0
            AND waiting_at IS NULL AND COALESCE(open_since, approved_at, updated_at) < ?
          ORDER BY updated_at, id`,
       )

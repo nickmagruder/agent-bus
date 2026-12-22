@@ -431,8 +431,7 @@ export class TaskService {
     refuse: (code: BusErrorCode, message: string) => never,
   ): ReadonlySet<Platform> {
     const parent = this.parentFor(caller, forTask, refuse);
-    if (!parent) return new Set();
-    return new Set(PLATFORMS.filter((platform) => this.loopsBack(parent, { platform, project })));
+    return loopingPlatforms(this.store, this.tasks, parent, project);
   }
 
   /**
@@ -525,7 +524,7 @@ export class TaskService {
             'level of sub-task. Finish it, or set it to input-required and ask its creator.',
         );
       }
-      if (this.loopsBack(parent, target)) {
+      if (loopsBack(this.store, this.tasks, parent, target)) {
         refuse(
           'task_loop',
           `That would hand work back to a session earlier in ${parent.id}'s chain. ` +
@@ -1110,28 +1109,6 @@ export class TaskService {
     return { platform: to.platform, project };
   }
 
-  /**
-   * Whether `target` is a session (or a pool holding one) that created a task
-   * earlier in `held`'s chain: A → B → A (Q18).
-   */
-  private loopsBack(
-    held: TaskRecord,
-    target: TaskTarget & { platform: Platform; project: string },
-  ): boolean {
-    for (let task: TaskRecord | undefined = held; task;) {
-      const creator = this.store.getSession(task.createdBy);
-      if (
-        'session' in target
-          ? target.session === task.createdBy
-          : creator && creator.platform === target.platform && creator.project === target.project
-      ) {
-        return true;
-      }
-      task = task.parentId ? this.tasks.getTask(task.parentId) : undefined;
-    }
-    return false;
-  }
-
   private deny(caller: SessionRecord, reason: BusErrorCode, action: string): void {
     this.store.appendEvent({
       kind: 'denied',
@@ -1140,6 +1117,43 @@ export class TaskService {
       data: { action, reason },
     });
   }
+}
+
+/**
+ * Whether `target` is a session (or a pool holding one) that created a task
+ * earlier in `held`'s chain: A → B → A (Q18).
+ */
+function loopsBack(
+  store: Pick<Store, 'getSession'>,
+  tasks: Pick<TaskStore, 'getTask'>,
+  held: TaskRecord,
+  target: ResolvedTarget,
+): boolean {
+  for (let task: TaskRecord | undefined = held; task;) {
+    const creator = store.getSession(task.createdBy);
+    if (
+      'session' in target
+        ? target.session === task.createdBy
+        : creator && creator.platform === target.platform && creator.project === target.project
+    ) {
+      return true;
+    }
+    task = task.parentId ? tasks.getTask(task.parentId) : undefined;
+  }
+  return false;
+}
+
+/** Platforms whose pool for `project` would hand a sub-task of `parent` back up its chain (Q18). */
+export function loopingPlatforms(
+  store: Pick<Store, 'getSession'>,
+  tasks: Pick<TaskStore, 'getTask'>,
+  parent: TaskRecord | undefined,
+  project: string,
+): ReadonlySet<Platform> {
+  if (!parent) return new Set();
+  return new Set(
+    PLATFORMS.filter((platform) => loopsBack(store, tasks, parent, { platform, project })),
+  );
 }
 
 /** Whether a task is for this session: named for it, or for its platform and project's pool. */

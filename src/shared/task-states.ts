@@ -54,6 +54,9 @@ export const A2A_TASK_STATE = {
  *   stuck (Q8 offers Cancel and Release whatever the holder is waiting on).
  *   It can't finish straight from here: the answer puts it back to working
  *   first, so "completed" always follows work.
+ * One move is outside this table: `TaskStore.completeUnclaimedReview` takes an
+ * auto-approved review from submitted to completed, with no holder, when its
+ * review turned up late (#200).
  */
 export const TASK_TRANSITIONS: Readonly<Record<TaskState, readonly TaskState[]>> = {
   submitted: ['working', 'rejected', 'canceled', 'failed'],

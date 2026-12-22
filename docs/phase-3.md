@@ -302,6 +302,8 @@ body). Fixed after the [#84](https://github.com/nickmagruder/agent-bus/pull/84) 
   and ts) returns the stored one.
 - `input-required` can be released too (Q8); it finishes only through
   `working`. Moves outside `TASK_TRANSITIONS` throw.
+  - Exception (#200): `completeUnclaimedReview` completes a `submitted`
+    auto-approved review, with no holder, when its review turned up late.
 - Schema: `result` must be valid JSON, an inbox pointer's message must
   belong to the same task, and indexes for sub-tasks and pending approvals.
 
@@ -619,6 +621,8 @@ Built in [`src/broker/task-slack.ts`](../src/broker/task-slack.ts) (the
   gets `waiting_at`, a DM with **Cancel** (and the "no session seen" hint
   when no session that could take it was seen), and a thread line. A task
   still awaiting approval is never flagged; it expires instead.
+- **Not auto-approved reviews (#200):** they never get either flag or DM.
+  `ReviewRouter.tick` passes them to the next reviewer within minutes.
 - **Clicks:** only mine count (others dropped, audited `inbound.dropped`
   via `flag_button`). The task comes from the block ID and the action
   from the action ID. The flag must still stand when I click; otherwise

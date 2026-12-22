@@ -368,6 +368,15 @@ export class TaskInbox {
         task.targetProject === session.project;
       if (!open) return undefined;
     }
+    // An auto-approved review that moved on to another reviewer, or closed (#200).
+    if (
+      kind === 'notice' &&
+      row.notice === 'approved' &&
+      task.autoApproved &&
+      (task.targetSession !== session.id || task.state !== 'submitted')
+    ) {
+      return undefined;
+    }
     const base = { id: Number(row.id), kind, task, createdAt: String(row.created_at) };
     if (kind === 'message') {
       const message = this.tasks
