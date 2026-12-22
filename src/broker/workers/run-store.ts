@@ -298,7 +298,10 @@ export class WorkerRunStore {
     );
   }
 
-  /** The only reader of `cli_session_id` (D-S): the supervisor and `scripts/resume-worker.ts`. */
+  /**
+   * The only reader of `cli_session_id` (D-S): the supervisor (to resume, and
+   * to keep it out of the worker's text) and `scripts/resume-worker.ts`.
+   */
   cliSessionId(id: string): string | undefined {
     const row = this.store.db
       .prepare('SELECT cli_session_id FROM worker_runs WHERE id = ?')

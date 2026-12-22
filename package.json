@@ -22,6 +22,7 @@
     "guards": "node scripts/change-guards.ts",
     "check": "npm run typecheck && npm run lint && npm run knip && npm run lint:md && npm run format:check && npm test",
     "broker": "node --disable-warning=ExperimentalWarning src/broker/main.ts",
+    "resume-worker": "node --disable-warning=ExperimentalWarning scripts/resume-worker.ts",
     "workers:install": "npm ci --prefix workers/claude-acp --omit=optional --ignore-scripts",
     "prepare": "husky"
   },

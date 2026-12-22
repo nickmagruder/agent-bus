@@ -153,13 +153,27 @@ export class WorkerSupervisor {
   constructor(deps: SupervisorDeps) {
     this.deps = deps;
     this.records = new TaskStore(deps.store, deps.now);
-    deps.tasks.setWorkerTextGuard((sessionId, text) => {
-      const live = [...this.live.values()].find((run) => run.sessionId === sessionId);
-      return live !== undefined && sensitive(text, live.secrets);
-    });
+    deps.service.setWorkerTextGuard((sessionId, text) =>
+      sensitive(text, this.privateValues(sessionId)),
+    );
     if (deps.beforeComplete) deps.tasks.setBeforeComplete(deps.beforeComplete);
     deps.service.setWorkerHibernate((sessionId, trigger) => this.hibernate(sessionId, trigger));
     this.unsubscribe = deps.notifier.onNotify((sessionId) => this.onWake(sessionId));
+  }
+
+  /**
+   * What a worker's text must never hold (D-S): its live run's secrets, and
+   * its stored CLI session ID. The stored ID covers a run that isn't live or
+   * hasn't finished starting: a `hibernated` run's key still works.
+   */
+  private privateValues(sessionId: string): string[] {
+    const live = [...this.live.values()].find((run) => run.sessionId === sessionId);
+    const run = this.deps.runs.bySession(sessionId);
+    const cliSessionId = run && this.deps.runs.cliSessionId(run.id);
+    return [
+      ...(live?.secrets ?? brokerSecrets(this.deps.config)),
+      ...(cliSessionId === undefined ? [] : [cliSessionId]),
+    ];
   }
 
   /**
@@ -1353,9 +1367,16 @@ function nameOf(error: unknown): string {
   return error instanceof Error ? error.name : 'unknown';
 }
 
-/** Result and milestone text are worker data, never a route for secrets or the CLI session ID. */
+/**
+ * Whether worker text holds a secret or the CLI session ID. In any case: a
+ * UUID in capitals still names the session.
+ */
 function sensitive(text: string, secrets: readonly string[]): boolean {
-  return holdsSecret(text) || secrets.some((secret) => secret !== '' && text.includes(secret));
+  const lower = text.toLowerCase();
+  return (
+    holdsSecret(text) ||
+    secrets.some((secret) => secret !== '' && lower.includes(secret.toLowerCase()))
+  );
 }
 
 /** Apply the worker's D-O result bounds without changing the attended-task limits. */

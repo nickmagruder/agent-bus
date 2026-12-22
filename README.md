@@ -583,6 +583,22 @@ node scripts/mcp-call.ts claude check_inbox '{"session":"claude/agent-bus/3f2a"}
 
 Held tools (`ask_human`, `wait_for_reply`) wait as they would for an agent.
 
+### Taking over a worker
+
+When a read-only Claude worker ends, its task's Slack thread names the command
+that opens its session on this machine, with everything it read:
+
+```bash
+node scripts/resume-worker.ts t-3f2a1b
+```
+
+It opens the task's newest run in this terminal, in the worker's repo folder,
+as your own interactive Claude session with your normal hooks. Only a run that
+completed, failed or was canceled opens; a hibernated one needs **Release** in
+Slack first, so the broker can't resume the same session at the same time. The
+Claude session ID is read locally from the broker's database and never printed
+or posted.
+
 ### Troubleshooting
 
 - After setting or changing any environment variable, restart the broker task
@@ -662,6 +678,11 @@ are made.
 ### 0.30.18 (2026-12-21)
 
 - **Workers for unclaimed reviews** (Part of [#200](https://github.com/nickmagruder/agent-bus/issues/200), Task 5, [#315](https://github.com/nickmagruder/agent-bus/issues/315)): when nobody claims an auto-approved review of another platform's PR within 2 minutes, the broker starts a read-only Claude worker for it, without a click, in the project's `AGENT_BUS_WORKER_REPOS` folder and within the usual worker caps. If it can't (no worker repo, a cap, a managed policy, or a check over 60 s), the review goes to the next reviewer at once. A worker's review completes only when its marked review is on GitHub at the requested commit; a worker that ends without one hands the review on. A PR Claude wrote never gets a Claude worker. A worker's run now also ends when its task is taken back, not only when it's canceled. Known limit: workers are refused every tool permission they ask for, so one probably can't post its review yet, and the review then goes to the next reviewer.
+
+### 0.30.17 (2026-12-21)
+
+- **Local worker takeover** ([#310](https://github.com/nickmagruder/agent-bus/issues/310), part of [#177](https://github.com/nickmagruder/agent-bus/issues/177), Task 9): `node scripts/resume-worker.ts <taskId>` opens an ended read-only worker's Claude session in your terminal. It reads the database read-only, refuses a run that is still active or hibernated, and never prints the session ID.
+- **Worker text guard on every route:** a worker's `notify_human`, `ask_human` and `send_message` are now refused, like its `update_task` was, when they hold a broker secret or its own CLI session ID, in any letter case. The check also covers a worker that is hibernated or still resuming. A new test runs a worker's whole life and scans every table, Slack post, log line and tool result for the ID.
 
 ### 0.30.16 (2026-12-21)
 
