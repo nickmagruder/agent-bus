@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.30.13 · [MIT license](LICENSE)
+**Version:** 0.30.15 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -583,6 +583,22 @@ node scripts/mcp-call.ts claude check_inbox '{"session":"claude/agent-bus/3f2a"}
 
 Held tools (`ask_human`, `wait_for_reply`) wait as they would for an agent.
 
+### Taking over a worker
+
+When a read-only Claude worker ends, its task's Slack thread names the command
+that opens its session on this machine, with everything it read:
+
+```bash
+node scripts/resume-worker.ts t-3f2a1b
+```
+
+It opens the task's newest run in this terminal, in the worker's repo folder,
+as your own interactive Claude session with your normal hooks. Only a run that
+completed, failed or was canceled opens; a hibernated one needs **Release** in
+Slack first, so the broker can't resume the same session at the same time. The
+Claude session ID is read locally from the broker's database and never printed
+or posted.
+
 ### Troubleshooting
 
 - After setting or changing any environment variable, restart the broker task
@@ -658,6 +674,11 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.30.15 (2026-12-21)
+
+- **Local worker takeover** ([#310](https://github.com/nickmagruder/agent-bus/issues/310), part of [#177](https://github.com/nickmagruder/agent-bus/issues/177), Task 9): `node scripts/resume-worker.ts <taskId>` opens an ended read-only worker's Claude session in your terminal. It reads the database read-only, refuses a run that is still active or hibernated, and never prints the session ID.
+- **Worker text guard on every route:** a worker's `notify_human`, `ask_human` and `send_message` are now refused, like its `update_task` was, when they hold a broker secret or its own CLI session ID, in any letter case. The check also covers a worker that is hibernated or still resuming. A new test runs a worker's whole life and scans every table, Slack post, log line and tool result for the ID.
 
 ### 0.30.13 (2026-12-21)
 

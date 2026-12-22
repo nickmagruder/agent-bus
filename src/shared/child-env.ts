@@ -41,7 +41,7 @@ export function childEnv(
 }
 
 /** Tells the agent-bus hook inside a worker to stay silent (Phase 5 Wave 2). */
-const HOOK_SKIP = 'AGENT_BUS_WORKER_HOOK_SKIP';
+export const HOOK_SKIP = 'AGENT_BUS_WORKER_HOOK_SKIP';
 
 /**
  * The only names a worker's environment may add beyond `childEnv`'s, per

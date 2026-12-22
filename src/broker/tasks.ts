@@ -209,7 +209,6 @@ export class TaskService {
   private readonly events: TaskEvents | undefined;
   private readonly github: Pick<GitHubApi, 'getPullRequest'> | undefined;
   private readonly reviewRepos: readonly string[];
-  private workerTextGuard?: (sessionId: string, text: string) => boolean;
 
   constructor(
     store: Store,
@@ -227,11 +226,6 @@ export class TaskService {
     this.events = events;
     this.github = review?.github;
     this.reviewRepos = review?.reviewRepos ?? [];
-  }
-
-  /** The supervisor checks private per-run values for worker-authored updates (D-S). */
-  setWorkerTextGuard(guard: (sessionId: string, text: string) => boolean): void {
-    this.workerTextGuard = guard;
   }
 
   /**
@@ -680,12 +674,12 @@ export class TaskService {
       return refuse('bad_result', 'A result goes only with state completed.');
     }
     const result = input.result ? this.checkResult(input.result, refuse) : undefined;
-    if (caller.surface === 'worker') {
-      const fields = [note, result?.text, ...(input.result?.links ?? []), ...(result?.links ?? [])];
-      if (fields.some((text) => text !== undefined && this.workerTextGuard?.(caller.id, text))) {
-        return refuse('secret_in_text', 'The worker update contains sensitive data.');
-      }
-    }
+    this.service.checkWorkerText(caller, 'update_task', [
+      note,
+      result?.text,
+      ...(input.result?.links ?? []),
+      ...(result?.links ?? []),
+    ]);
     const isHolder = task.holder === caller.id;
     const notHolder = (): never =>
       refuse('not_allowed', `Only the session working on ${task.id} can do that.`);
@@ -792,6 +786,7 @@ export class TaskService {
     const { caller, task } = this.visibleTask(input, 'send_message');
     const refuse = this.refuser(caller, 'send_message');
     this.checkText(input.body, refuse);
+    this.service.checkWorkerText(caller, 'send_message', [input.body]);
     const isCreator = task.createdBy === caller.id;
     if (!isCreator && task.holder !== caller.id) {
       return refuse(

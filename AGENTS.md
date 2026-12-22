@@ -108,7 +108,7 @@ into tracked files.
 - `docs/spikes/phase-0.md`: Phase 0 spike runbook and results
 - `docs/phase-1.md`: Phase 1 plan, decisions, checklist and build notes
 - `src/broker/main.ts`: broker entry (`npm run broker`); wires store, Slack, queue, HTTP and the worker supervisor (#177)
-- `src/broker/service.ts`: register/notify/hook rules, routing, ownership checks, caps and throttles. Codex Desktop resume revokes the key at `SessionStart` and delivers the replacement on `UserPromptSubmit` (#260). Worker sessions (#177): `registerWorker`, `revokeKey`, and the `WORKER_TOOLS` policy (anything else `worker_refused`, audited; `tasks.ts` limits `update_task`/`send_message` to the held task).
+- `src/broker/service.ts`: register/notify/hook rules, routing, ownership checks, caps and throttles. Codex Desktop resume revokes the key at `SessionStart` and delivers the replacement on `UserPromptSubmit` (#260). Worker sessions (#177): `registerWorker`, `revokeKey`, and the `WORKER_TOOLS` policy (anything else `worker_refused`, audited; `tasks.ts` limits `update_task`/`send_message` to the held task), and `checkWorkerText`, which every tool that passes on a worker's words calls before recording anything (`secret_in_text`; the supervisor supplies the private values, D-S).
 - `src/broker/mcp.ts`: MCP tools (`register`, `notify_human`, `check_inbox`, `ask_human`, `wait_for_reply`, `list_agents`, `list_quota`, `report_usage`, `create_task`, `create_tasks`, `list_tasks`, `claim_task`, `update_task`, `send_message`, `claim_lease`, `release_lease`)
 - `src/broker/inbox.ts`: my Slack replies → session inboxes, or both sides of a task when in its thread (sender gating, routing, reactions, DM hint)
 - `src/broker/slack/inbound.ts`: Bolt `message` listener feeding the inbox; question, task (Approve/Spawn Read-Only/Cancel), worker expiry (Resume/Release/Cancel, #177) and approval (Approve/Deny) button handlers
@@ -124,7 +124,7 @@ into tracked files.
 - `src/broker/stop-hook.ts`: Stop-hook delivery of my replies and fixed task notices (take, then confirm or put back)
 - `src/broker/task-inbox.ts`: task offers, messages and notices for agents (pool offers once each; take and put back; #60), and my task-thread replies to both sides (#61)
 - `src/shared/hook-protocol.ts`: `/hook` request schema and size limits
-- `src/broker/store.ts`: SQLite (`node:sqlite`) sessions (with `surface` and `hook_verified`, v14), append-only audit log, outbox, migrations (v15: task `mode`/`model`/`effort` and the `worker_runs` table)
+- `src/broker/store.ts`: SQLite (`node:sqlite`) sessions (with `surface` and `hook_verified`, v14), append-only audit log, outbox, `readOnly` opening for local scripts, migrations (v15: task `mode`/`model`/`effort` and the `worker_runs` table)
 - `src/broker/slack/`: Socket Mode connection, Web API adapter, channel directory, post queue (posts and edits; network failures retried up to 24 h, #105)
 - `src/broker/slack/watchdog.ts`: Socket Mode watchdog: 5 min off `connected` → DM, exit 1 for the launcher to restart; "back" DM after (#106)
 - `src/broker/shutdown.ts`: the broker's exit path: 0 stops the launcher, 1 restarts it; forced exit after 15 s
@@ -174,6 +174,8 @@ into tracked files.
 - `scripts/install-task.ps1`: registers the "agent-bus broker" logon task
 - `scripts/run-broker.ps1`: launcher the task runs; restarts after crashes, stops on exit 78
 - `scripts/mcp-call.ts`: calls one agent-bus tool with a platform token (live tests, manual checks)
+- `scripts/resume-worker.ts`: local takeover of an ended worker's Claude session (#177, Task 9): `node scripts/resume-worker.ts <taskId>` opens the database read-only, refuses any run that hasn't ended without printing a session ID, then starts the checked `claude.exe --resume` in `repo_root` without `AGENT_BUS_WORKER_HOOK_SKIP`; not a worker, so no forced env or policy check (D-T)
+- `tests/broker/workers/t14.test.ts`: the T14 sweep: a whole fake worker life over the real HTTP endpoint, then every table, post, log line and tool result scanned for `cli_session_id`; add any new worker text route to its `leaks`
 - `.husky/`: pre-commit (lint-staged, then `scripts/gitleaks-staged.sh`) and commit-msg (`scripts/commit-msg.ts`, rules in `scripts/commit-msg-rules.ts`) hooks
 - `.github/workflows/`: `ci.yml` (the required `check` job: typecheck, lint, knip, change guards, markdownlint, Prettier, tests with coverage, secret scan), `codeql.yml`, `scorecard.yml`, `dependency-review.yml` (fails PRs adding a high advisory), `dependabot-auto-merge.yml` (devDependency patches only, after its own dependency review); actions pinned by SHA
 - `scripts/change-guards.ts` (rules in `scripts/change-guards-rules.ts`, tests in `tests/scripts/`): CI check for weakened tests, suppressions and PR size. Copies of clankers `templates/change-guards/` (the test differs only in its import path): change the rules there and re-sync; this repo's settings live in `scripts/change-guards.config.ts`
