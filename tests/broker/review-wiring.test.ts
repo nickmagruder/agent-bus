@@ -390,6 +390,29 @@ describe('one review, one task, by report (#321)', () => {
     // A blocker names no review, and is still a result.
     expect(complete(third, 'Blocked: no gh login').state).toBe('completed');
   });
+
+  it('tells a reviewer who only cites another review to remove its link (#333)', () => {
+    const [author, reviewer] = [agent('claude'), agent('antigravity')];
+    const tasks = makeTasks(() => Promise.resolve(OPEN_PR));
+    const by = reviewer.id;
+    const complete = (text: string, links: string[] = []) => {
+      const task = records.insertAutoApprovedTask(reviewRow(author.id));
+      records.moveTask(task.id, { from: 'submitted', to: 'working', by, holder: by });
+      return tasks.updateTask({
+        platform: reviewer.platform,
+        session: by,
+        key: reviewer.key,
+        task: task.id,
+        state: 'completed',
+        result: { text, links },
+      });
+    };
+    complete('Done', [link(7)]);
+    const hint = /Remove links to other reviews from result_text/;
+    expect(() => complete(`Blocked: ${link(7)} covers it`)).toThrow(hint);
+    expect(() => complete(`See ${link(9)}`, [link(8)])).toThrow(hint);
+    expect(complete('Blocked: an earlier review covers it').state).toBe('completed');
+  });
 });
 
 describe('initial-target fallback (#313)', () => {

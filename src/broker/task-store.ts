@@ -409,14 +409,21 @@ export class TaskStore {
     return rows.map(toTask);
   }
 
-  /** The other completed review tasks of a review task's PR. Tasks are never deleted. */
+  /**
+   * The other completed review tasks of a review task's PR, to tell whose a
+   * GitHub review is. Leaves out a review approved by hand that a worker did
+   * (#333): its result is the worker's text, so a review that names is only
+   * cited. A closed task keeps its holder, and tasks are never deleted.
+   */
   completedReviewsOfPr(task: TaskRecord): TaskRecord[] {
     if (!task.review) return [];
     const rows = this.store.db
       .prepare(
         `SELECT * FROM tasks WHERE kind = 'review' AND state = 'completed' AND id <> ?
            AND lower(json_extract(review_json, '$.repo')) = lower(?)
-           AND json_extract(review_json, '$.prNumber') = ?`,
+           AND json_extract(review_json, '$.prNumber') = ?
+           AND NOT (auto_approved = 0 AND EXISTS (
+             SELECT 1 FROM sessions WHERE sessions.id = tasks.holder AND surface = 'worker'))`,
       )
       .all(task.id, task.review.repo, task.review.prNumber) as Row[];
     return rows.map(toTask);

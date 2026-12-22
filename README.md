@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.32.1 · [MIT license](LICENSE)
+**Version:** 0.32.2 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -712,6 +712,10 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.32.2 (2026-12-22)
+
+- **A review that a result only cites is no longer taken for the one that completed it** ([#333](https://github.com/nickmagruder/agent-bus/issues/333)): when a worker does a review you approved by hand, its result is its text. A review cited there can now still complete its own task, and `update_task` accepts that text as the end of the worker's turn does. Other reviewers whose result is refused for a cited review are told to remove the link. One review still completes only one task.
 
 ### 0.32.1 (2026-12-22)
 
