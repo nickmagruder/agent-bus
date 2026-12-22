@@ -28,7 +28,7 @@ import {
   type WorkerRunRecord,
   type WorkerRunState,
 } from '../../src/broker/workers/run-store.ts';
-import { spawnInJob, type SpawnWorker } from '../../src/broker/workers/spawn.ts';
+import { TEARDOWN, spawnInJob, type SpawnWorker } from '../../src/broker/workers/spawn.ts';
 import type { WorkerInput, WorkerStartOptions } from '../../src/broker/workers/types.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { FakeSlack, TOKENS, USER_ID } from '../broker/fakes.ts';
@@ -350,7 +350,11 @@ describe('a read-only worker asks, hibernates and resumes, real login', () => {
       questions.afterClose(question.id);
 
       run.ended = await reached(runs, runId, 'completed');
-      run.aliveEnded = await stillAlive(stretches[1]?.tree ?? [], [repo]);
+      // `completed` is recorded before the process closes (`hibernated` after), so the tree
+      // gets the time its teardown may take; whatever outlives that is a leak.
+      const deadline = Date.now() + TEARDOWN.graceMs + TEARDOWN.killWaitMs;
+      do run.aliveEnded = await stillAlive(stretches[1]?.tree ?? [], [repo]);
+      while (run.aliveEnded.length > 0 && Date.now() < deadline);
       run.task = records.getTask(task.id);
       const as = { session: creator.id, key };
       await call(port, 'codex', 'list_agents', as);
