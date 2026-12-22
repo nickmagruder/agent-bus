@@ -743,12 +743,16 @@ to the restored `bus.db`.
 ```powershell
 $data = if ($env:AGENT_BUS_DATA_DIR) { $env:AGENT_BUS_DATA_DIR } else { Join-Path $env:LOCALAPPDATA 'agent-bus' }
 $backup = Join-Path $data 'backups\<folder name>'
-if (-not (Test-Path (Join-Path $backup 'bus.db'))) { throw "no bus.db in $backup" }
-$aside = Join-Path $data ('backups\replaced-' + (Get-Date -Format 'yyyy-MM-dd-HHmmss'))
-New-Item -ItemType Directory -Path $aside | Out-Null
-Move-Item (Join-Path $data 'bus.db*') $aside
-Copy-Item (Join-Path $backup 'bus.db*') $data
-git switch --detach (Get-Content (Join-Path $backup 'commit.txt'))
+& {
+    $ErrorActionPreference = 'Stop'
+    if (-not (Test-Path (Join-Path $backup 'bus.db'))) { throw "no bus.db in $backup" }
+    if (-not (Test-Path (Join-Path $backup 'commit.txt'))) { throw "no commit.txt in $backup" }
+    $aside = Join-Path $data ('backups\replaced-' + (Get-Date -Format 'yyyy-MM-dd-HHmmss'))
+    New-Item -ItemType Directory -Path $aside | Out-Null
+    Move-Item (Join-Path $data 'bus.db*') $aside
+    Copy-Item (Join-Path $backup 'bus.db*') $data
+    git switch --detach (Get-Content (Join-Path $backup 'commit.txt'))
+}
 ```
 
 Then do steps 5 to 8. Run `git switch main` before the next update. The files
