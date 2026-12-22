@@ -137,7 +137,7 @@ into tracked files.
 - `src/broker/stop-hook.ts`: Stop-hook delivery of my replies and fixed task notices (take, then confirm or put back)
 - `src/broker/task-inbox.ts`: task offers, messages and notices for agents (pool offers once each; take and put back; #60), and my task-thread replies to both sides (#61)
 - `src/shared/hook-protocol.ts`: `/hook` request schema and size limits
-- `src/broker/store.ts`: SQLite (`node:sqlite`) sessions (with `surface` and `hook_verified`, v14), append-only audit log, outbox, `readOnly` opening for local scripts, migrations (v15: task `mode`/`model`/`effort` and the `worker_runs` table; v18: `questions.close_reason`, #306)
+- `src/broker/store.ts`: SQLite (`node:sqlite`) sessions (with `surface` and `hook_verified`, v14), append-only audit log, outbox, `readOnly` opening for local scripts, migrations (v15: task `mode`/`model`/`effort` and the `worker_runs` table; v18: `questions.close_reason`, #306; v19: `idle_alerts`, #341)
 - `src/broker/slack/`: Socket Mode connection, Web API adapter, channel directory, post queue (posts and edits; network failures retried up to 24 h, #105)
 - `src/broker/slack/watchdog.ts`: Socket Mode watchdog: 5 min off `connected` → DM, exit 1 for the launcher to restart; "back" DM after (#106)
 - `src/broker/shutdown.ts`: the broker's exit path: 0 stops the launcher, 1 restarts it; forced exit after 15 s
@@ -178,6 +178,7 @@ into tracked files.
 - `src/broker/copilot-billing.ts`: reads Copilot's AI-credit usage from GitHub's billing API (opt-in token with Plan: read; #121)
 - `src/broker/budget-poller.ts`: reads a platform's quota every 30 min, on a task for it, and on `list_quota` refresh (Codex, Copilot, Antigravity)
 - `src/broker/leases.ts`: repo leases: claim at SessionStart, keep while active, lapse after 2 h idle; contention DM with Break; broken notice on the next prompt (#31)
+- `src/broker/idle-alerts.ts`: a session idle on a question to me gets me a DM after 5 minutes, then every 30 (#341): `closingQuestion` reads the final message, `IDLE_ALERT` holds the timings, quiet hours and snooze; `service.ts` arms it on `Stop` and clears it on any other activity
 - `src/broker/task-slack.ts`: tasks in Slack: approval DM with Approve/Cancel and eligible read-only worker spawn (#177, policy preflight then atomic approval/claim; one DM for a `create_tasks` call, with Approve all/Cancel all, #188), reminder and expiry, task threads in `#agents`, mirrored moves, `resumeFailed` thread line + DM with the local takeover command (Task 7b), a hibernated worker's expiry DM (`workerExpiryMessage`, `WORKER_ACTION`, Task 8), stuck and unclaimed flags with Cancel/Release DMs (#61); auto-approved review audit and FYI items, fallback mirroring and exhaustion notice via `BusService.postToSessionThread` (#200)
 - `src/broker/tasks.ts`: Phase 3 task rules: create, list, claim and update; targets, hops, loops, caps, secrets, visibility, roles (#59); `mode`/`model`/`effort` and `MODEL_NAME` (#177); the broker's own `claimForWorker`, `failForWorker` and `completeForWorker` for a worker run (#177, 4a–b)
 - `src/shared/task-states.ts`: task states, allowed moves and the A2A v1.0 mapping (D8)
