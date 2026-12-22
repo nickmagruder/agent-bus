@@ -386,6 +386,111 @@ describe("a worker's open questions close with its run", () => {
     expect(ends).toBe(1);
   });
 
+  describe('when the store refuses every write as a live run ends', () => {
+    /** The store turns read-only just before the run's final move; returns how to lift it. */
+    function refuseTheEnd(): () => void {
+      const move = runs.move.bind(runs);
+      const spy = vi.spyOn(runs, 'move').mockImplementation((id, from, to, patch) => {
+        if (['completed', 'failed', 'canceled'].includes(to)) {
+          store.db.exec('PRAGMA query_only = ON');
+        }
+        return move(id, from, to, patch);
+      });
+      return () => {
+        spy.mockRestore();
+        store.db.exec('PRAGMA query_only = OFF');
+      };
+    }
+
+    const keyWorks = (who: ReturnType<typeof asWorker>) => {
+      try {
+        tasks.listTasks(who);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    const hangs: FakeScript = { resume: ['hang'] };
+    const crashes: FakeScript = { resume: [new WorkerFailure('exited', 'gone')] };
+    it.each([
+      ['canceled', hangs, 'canceled by Nick'],
+      ['failed', crashes, 'worker failed: exited'],
+    ] as [WorkerRunState, FakeScript, string][])(
+      'a %s run ends whole on the next tick: key, task and inputs',
+      async (state, second, reason) => {
+        const { task, run, question } = await asked('hibernated', {}, second);
+        // No resume attempts left, so a crash is final.
+        store.db.exec(`UPDATE worker_runs SET resume_attempts = ${WORKER_CAPS.maxResumeAttempts}`);
+        const lift = refuseTheEnd();
+        questions.closeWithAnswer(question, ANSWER, 'reply');
+        questions.afterClose(question.id);
+        if (state === 'canceled') {
+          await settled(run.id, 'running');
+          await supervisor.cancelForTask(task.id, reason);
+        }
+        await vi.waitFor(() => expect(adapters[1]?.closed).toBe(true));
+        const who = asWorker();
+        supervisor.tick(); // Still refused: kept.
+        lift();
+        expect(runs.get(run.id)?.state).toBe('running');
+        expect(keyWorks(who)).toBe(true);
+        supervisor.tick();
+        expect(runs.get(run.id)?.state).toBe(state);
+        expect(keyWorks(who)).toBe(false);
+        expect(records.getTask(task.id)?.state).toBe('failed');
+        expect(records.getTask(task.id)?.statusMessage).toContain(reason);
+        expect(store.undeliveredOutcomes(run.sessionId).map((q) => q.answer)).toEqual([ANSWER]);
+        expect(shown(question)).toContain("worker's run ended before it finished a turn");
+        const notices = store.db
+          .prepare("SELECT id FROM outbox WHERE target = ? AND text LIKE '%couldn''t resume%'")
+          .all(DM_TARGET);
+        expect(notices).toHaveLength(state === 'failed' ? 1 : 0);
+        // Done for good: another tick or a restart changes nothing.
+        const events = store.countEvents({ kind: `worker.${state}`, since: new Date(0) });
+        supervisor.tick();
+        restart();
+        expect(events).toBe(1);
+        expect(store.countEvents({ kind: `worker.${state}`, since: new Date(0) })).toBe(1);
+      },
+    );
+
+    it('a completed run still records its result', async () => {
+      const { run, task, question } = await asked();
+      const lift = refuseTheEnd();
+      questions.answerByButton(question.id, 1, USER_ID);
+      await vi.waitFor(() => expect(adapters[1]?.closed).toBe(true));
+      lift();
+      expect(records.getTask(task.id)?.state).toBe('working');
+      supervisor.tick();
+      expect(runs.get(run.id)?.state).toBe('completed');
+      expect(records.getTask(task.id)).toMatchObject({
+        state: 'completed',
+        result: { text: 'done', links: [] },
+      });
+      // Its turn finished with the answer: nothing goes back.
+      expect(store.undeliveredOutcomes(run.sessionId)).toEqual([]);
+    });
+
+    it('a key the retry cannot reach is revoked on its own', async () => {
+      const { task, run } = await asked('hibernating', { prompt: 'hang' });
+      const who = asWorker();
+      const lift = refuseTheEnd();
+      await supervisor.cancelForTask(task.id, 'canceled by Nick');
+      lift();
+      const close = vi.spyOn(tasks, 'failForWorker').mockImplementationOnce(() => {
+        throw new Error('database is locked');
+      });
+      supervisor.tick();
+      expect(close).toHaveBeenCalledOnce();
+      expect(runs.get(run.id)?.state).toBe('hibernating');
+      expect(keyWorks(who)).toBe(false);
+      supervisor.tick();
+      expect(runs.get(run.id)?.state).toBe('canceled');
+      expect(records.getTask(task.id)?.state).toBe('failed');
+    });
+  });
+
   it("a DM that can't be redrawn doesn't keep the run or the question open", async () => {
     const { task, run, question } = await asked();
     update.mockImplementationOnce(() => {

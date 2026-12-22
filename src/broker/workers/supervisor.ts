@@ -155,8 +155,8 @@ export class WorkerSupervisor {
   private readonly unsubscribe: () => void;
   /** Runs a dead broker left that `reconcile` couldn't fail yet, and whether their key is revoked. */
   private readonly orphans = new Map<string, { revoked: boolean }>();
-  /** Ended runs whose final move the store refused: the tick makes it (#306). */
-  private readonly unended = new Map<string, { to: FinalState; patch: WorkerRunPatch }>();
+  /** Runs that ended here but whose final move the store refused: the tick ends them (#306). */
+  private readonly unended = new Map<string, Unended>();
   private stopping = false;
 
   constructor(deps: SupervisorDeps) {
@@ -505,16 +505,24 @@ export class WorkerSupervisor {
     return failed;
   }
 
-  /** Makes the final moves the store refused when their runs ended; one that throws is kept. */
+  /**
+   * Ends the runs whose final move the store refused. Every step again, not
+   * only the move: whatever refused it probably refused the rest, and once
+   * the run is final `reconcile` no longer finds it. One that throws is
+   * rolled back, its key revoked, and kept to retry.
+   */
   private endUnended(): void {
-    for (const [runId, { to, patch }] of this.unended) {
+    for (const [runId, left] of this.unended) {
       try {
         const run = this.deps.runs.get(runId);
-        if (run && LIVE_STATES.has(run.state)) this.deps.runs.move(runId, run.state, to, patch);
+        if (run && LIVE_STATES.has(run.state)) {
+          this.endWhole(run, left.to, left.patch, left.closeTask);
+        }
         this.unended.delete(runId);
         this.showExpiry(runId);
       } catch (error) {
-        this.deps.log('error', 'worker move failed', { runId, error: nameOf(error) });
+        this.deps.log('error', 'worker end failed', { runId, error: nameOf(error) });
+        if (!left.revoked) left.revoked = this.revokeOrphanKey(runId);
       }
     }
   }
@@ -532,11 +540,32 @@ export class WorkerSupervisor {
   }
 
   private failOrphan(run: WorkerRunRecord): boolean {
-    const { store, runs, service, inbox, taskInbox, tasks } = this.deps;
+    const reason = 'broker restarted';
+    const patch = { lastError: reason, resumeTrigger: null, reason };
+    return this.endWhole(run, 'failed', patch, () => {
+      this.deps.tasks.failForWorker(
+        run.taskId,
+        run.sessionId,
+        `${this.withUnfinished(run.sessionId, 'The broker restarted while the worker was running')}. ` +
+          `Take it over locally: node scripts/resume-worker.ts ${run.taskId}`,
+      );
+    });
+  }
+
+  /**
+   * Ends a run with no process in one transaction: moved, its key revoked,
+   * the inputs its turn never finished with put back, its task closed. Every
+   * step may already have been done. False when the run moved meanwhile.
+   */
+  private endWhole(
+    run: WorkerRunRecord,
+    to: FinalState,
+    patch: WorkerRunPatch,
+    closeTask: () => void,
+  ): boolean {
+    const { store, runs, service, inbox, taskInbox } = this.deps;
     return store.transaction(() => {
-      const reason = 'broker restarted';
-      const patch = { lastError: reason, resumeTrigger: null, reason };
-      if (!runs.move(run.id, run.state, 'failed', patch)) return false;
+      if (!runs.move(run.id, run.state, to, patch)) return false;
       service.revokeKey(run.sessionId);
       const session = store.getSession(run.sessionId);
       if (session) {
@@ -545,12 +574,7 @@ export class WorkerSupervisor {
         const pointers = taskInbox.deliveredVia(session.id, 'worker_resume');
         taskInbox.untakeIds(session, pointers, 'worker_resume');
       }
-      tasks.failForWorker(
-        run.taskId,
-        run.sessionId,
-        `${this.withUnfinished(run.sessionId, 'The broker restarted while the worker was running')}. ` +
-          `Take it over locally: node scripts/resume-worker.ts ${run.taskId}`,
-      );
+      closeTask();
       return true;
     });
   }
@@ -1254,13 +1278,28 @@ export class WorkerSupervisor {
       ...(from === 'hibernating' ? { resumeTrigger: null } : {}),
       reason,
     };
+    // Only a task the worker still holds, so doing it again changes nothing.
+    const closeTask = () => {
+      if (to === 'completed') {
+        if (live.result)
+          this.deps.tasks.completeForWorker(live.taskId, live.sessionId, live.result);
+        return;
+      }
+      const notice = to === 'failed' ? this.withUnfinished(live.sessionId, reason) : reason;
+      const failed = this.deps.tasks.failForWorker(live.taskId, live.sessionId, notice);
+      if (!opts.resumeFailed || !failed) return;
+      this.guard(live, 'resume failure notice', () =>
+        this.deps.taskSlack.resumeFailed(failed, notice),
+      );
+    };
+    const retry = { to, patch: { ...patch, resumeTrigger: null }, closeTask, revoked: false };
     if (from !== undefined && LIVE_STATES.has(from)) {
       try {
         owned = this.deps.runs.move(live.runId, from, to, patch) !== undefined;
       } catch (error) {
         // The run's state is unknown now: still revoke and close below, and
         // let the tick end it, or it holds a cap slot and its questions open.
-        this.unended.set(live.runId, { to, patch });
+        this.unended.set(live.runId, retry);
         this.deps.log('error', 'worker move failed', { runId: live.runId, error: nameOf(error) });
       }
     } else if (readFailed) {
@@ -1279,7 +1318,7 @@ export class WorkerSupervisor {
             break;
           }
         } catch (error) {
-          this.unended.set(live.runId, { to, patch: { ...patch, resumeTrigger: null } });
+          this.unended.set(live.runId, retry);
           this.deps.log('error', 'worker move failed', { runId: live.runId, error: nameOf(error) });
           break;
         }
@@ -1289,22 +1328,7 @@ export class WorkerSupervisor {
     this.guard(live, 'input untake', () => this.untakeLive(live));
     if (owned) {
       this.guard(live, 'key revoke', () => this.deps.service.revokeKey(live.sessionId));
-      let failedTask: TaskRecord | undefined;
-      const notice = to === 'failed' ? this.withUnfinished(live.sessionId, reason) : reason;
-      this.guard(live, 'task close', () => {
-        if (to === 'completed') {
-          if (live.result)
-            this.deps.tasks.completeForWorker(live.taskId, live.sessionId, live.result);
-        } else {
-          failedTask = this.deps.tasks.failForWorker(live.taskId, live.sessionId, notice);
-        }
-      });
-      if (opts.resumeFailed && failedTask) {
-        const task = failedTask;
-        this.guard(live, 'resume failure notice', () =>
-          this.deps.taskSlack.resumeFailed(task, notice),
-        );
-      }
+      this.guard(live, 'task close', closeTask);
       this.guard(live, 'usage audit', () => {
         this.deps.store.appendEvent({
           kind: 'worker.usage',
@@ -1370,6 +1394,15 @@ type Opening =
   { kind: 'spawn' } | { kind: 'resume'; cliSessionId: string | undefined; resend: boolean };
 
 type FinalState = Extract<WorkerRunState, 'completed' | 'failed' | 'canceled'>;
+
+/** What ending a run still needs once the store refused its final move (#306). */
+interface Unended {
+  to: FinalState;
+  patch: WorkerRunPatch;
+  closeTask: () => void;
+  /** Whether its key was revoked on its own, after a retry that failed. */
+  revoked: boolean;
+}
 
 /** Run states with a process (or one being made) in this broker. */
 const LIVE_STATES: ReadonlySet<WorkerRunState> = new Set([

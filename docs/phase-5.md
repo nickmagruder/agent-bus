@@ -65,7 +65,7 @@ The one exception to P5-7's click: a typed review that the broker approved itsel
 
 ### Questions of an ended worker (#306, 2026-12-21)
 
-- **They close with the run.** `WorkerRunStore.move` runs its `setOnEnd` hook inside every move to a final state, so no path that ends a run can miss it. The hook closes the session's open questions (`expired`, `close_reason = 'worker_ended'`) and redraws their DMs. If the close fails, the run's end rolls back with it and the supervisor's next tick tries both again; a DM that can't be redrawn undoes nothing.
+- **They close with the run.** `WorkerRunStore.move` runs its `setOnEnd` hook inside every move to a final state, so no path that ends a run can miss it. The hook closes the session's open questions (`expired`, `close_reason = 'worker_ended'`) and redraws their DMs. If the close fails, the run's end rolls back with it and the supervisor's next tick does the whole end again in one transaction (move, questions, key, inputs, task), revoking the key on its own if that fails too; a DM that can't be redrawn undoes nothing.
 - **An answer the worker never used is pointed to, not repeated.** That is one never handed over, or handed over by a resume whose turn didn't finish. One the worker read itself with `check_inbox` counts as read. Its DM says so whatever ended the run. A failure notice names only the question's ID, because the notice also goes to the task's creator.
 - **A reply under an ended worker's post isn't stored.** Nick is told so, with where to reply instead. This covers its `notify_human`, question and expiry DMs and its session thread; a task's thread keeps its own rules (#61).
 
