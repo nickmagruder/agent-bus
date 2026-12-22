@@ -16,9 +16,9 @@ writing-plans, executing-plans, subagent-driven-development,
 using-git-worktrees and requesting-code-review are installed together:
 writing-plans hands its plan to one of the two executors, both set up a
 worktree first, and both give the final whole-branch review to
-`requesting-code-review/code-reviewer.md`. How clankers uses them (where
-plans and worktrees go, and what stands in for the superpowers skills that
-aren't installed) is in `docs/plans/README.md`.
+`requesting-code-review/code-reviewer.md`. How this repo uses them (local
+drafts, approved plans in GitHub issues, where worktrees go, and what stands in
+for the superpowers skills that aren't installed) is in `docs/plans/README.md`.
 
 ## Review
 

@@ -66,10 +66,12 @@ into tracked files.
 - **Git, PRs and AI review:** clankers `standards/git.md`. agent-bus facts:
   PRs squash-merge; reviewers use `.github/skills/code-review/` (synced from
   clankers `skills/pr-review`).
-- **Plans:** always write them with the `writing-plans` skill and save them
-  in `docs/plans/`. `docs/plans/README.md` has the rules that override the
-  skill (public-repo check, worktrees, commit messages, stand-ins for
-  superpowers skills that aren't vendored).
+- **Plans:** always write them with the `writing-plans` skill in an uncommitted
+  local draft, then move approved plans into GitHub issues (with linked
+  sub-issues for multi-PR work); don't commit new plan files.
+  `docs/plans/README.md` has the rules that override the skill (issue layout,
+  public-repo check, scratchpad copy for executors, worktrees, commit messages,
+  stand-ins for superpowers skills that aren't vendored).
 - **Memory:** clankers `global/AGENTS.md` "Memory". Read `memory/MEMORY.md`
   and, if present, `memory/local/MEMORY.md` at the start of a session
   (`CLAUDE.md` imports both). This repo is public: a memory is tracked only
@@ -178,7 +180,7 @@ into tracked files.
 - `knip.json`: unused files, exports and dependencies (`ignoreExportsUsedInFile`)
 - `.github/copilot-instructions.md`, `.github/instructions/security.instructions.md`, `.github/skills/code-review/`: PR reviewers' instructions
 - `.github/skills/writing-plans/` (+ `executing-plans`, `subagent-driven-development`, `using-git-worktrees`, `requesting-code-review`): vendored planning skills; see each `UPSTREAM.md`
-- `docs/plans/README.md`: how plans are written and run here; plans live beside it
+- `docs/plans/README.md`: how plans are written and run here (approved plans live in GitHub issues; finished pre-2026-12-21 plans stay beside it)
 - `.github/ISSUE_TEMPLATE/`, `.github/pull_request_template.md`: issue forms and PR template
 
 ## Docs kept in this repo
