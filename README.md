@@ -679,6 +679,10 @@ are made.
 
 - **Live read-only worker check** ([#311](https://github.com/nickmagruder/agent-bus/issues/311), part of [#177](https://github.com/nickmagruder/agent-bus/issues/177), Task 10a): `npm run test:live -- read-only-worker` runs one task through the real broker and a real Claude worker in a scratch repo, with a recording Slack stand-in. It checks the refused file write, hibernation with no process left, the resume of the same CLI session, the completed task and the session-ID sweep. **It fails today:** a real worker's own `ask_human` call is refused by the read-only permission handler, so it can't ask Nick or hibernate yet. Keep workers switched off until that is fixed.
 
+### 0.30.18 (2026-12-21)
+
+- **Workers for unclaimed reviews** (Part of [#200](https://github.com/nickmagruder/agent-bus/issues/200), Task 5, [#315](https://github.com/nickmagruder/agent-bus/issues/315)): when nobody claims an auto-approved review of another platform's PR within 2 minutes, the broker starts a read-only Claude worker for it, without a click, in the project's `AGENT_BUS_WORKER_REPOS` folder and within the usual worker caps. If it can't (no worker repo, a cap, a managed policy, or a check over 60 s), the review goes to the next reviewer at once. A worker's review completes only when its marked review is on GitHub at the requested commit; a worker that ends without one hands the review on. A PR Claude wrote never gets a Claude worker. A worker's run now also ends when its task is taken back, not only when it's canceled. Known limit: workers are refused every tool permission they ask for, so one probably can't post its review yet, and the review then goes to the next reviewer.
+
 ### 0.30.17 (2026-12-21)
 
 - **Local worker takeover** ([#310](https://github.com/nickmagruder/agent-bus/issues/310), part of [#177](https://github.com/nickmagruder/agent-bus/issues/177), Task 9): `node scripts/resume-worker.ts <taskId>` opens an ended read-only worker's Claude session in your terminal. It reads the database read-only, refuses a run that is still active or hibernated, and never prints the session ID.

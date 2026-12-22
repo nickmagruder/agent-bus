@@ -659,13 +659,13 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
       },
     },
     async ({ session, key, task, state, note, result_text, links }) =>
-      run(() => {
+      runAsync(async () => {
         if (links !== undefined && result_text === undefined) {
           throw new BusError('bad_result', 'Links go with result_text.');
         }
         const result =
           result_text === undefined ? undefined : { text: result_text, links: links ?? [] };
-        const updated = deps.tasks.updateTask({
+        const updated = await deps.tasks.updateTaskChecked({
           platform,
           session,
           key,
