@@ -724,8 +724,10 @@ export class TaskService {
 
   /**
    * Records a broker result only while the worker still holds a working task
-   * (D-O). A review another task took meanwhile completes nothing (#321): the
-   * task stays held, and `ReviewRouter` follows it up as its worker has ended.
+   * (D-O). A review another task took meanwhile doesn't complete an
+   * auto-approved one (#321): it stays held, and `ReviewRouter` follows it up
+   * as its worker has ended. Nothing would follow up a review approved by
+   * hand, whose result is the worker's text and may cite other reviews.
    */
   completeForWorker(taskId: string, sessionId: string, result: TaskResult): TaskRecord | undefined {
     return this.closeForWorker(
@@ -753,7 +755,7 @@ export class TaskService {
     const moved = this.store.transaction(() => {
       if (
         result &&
-        task.review &&
+        task.autoApproved &&
         reviewIdsIn(result).some((id) => this.tasks.reviewTaken(task, id))
       ) {
         return undefined;
@@ -886,10 +888,16 @@ export class TaskService {
       }
       if (to === 'completed' && result && task.review) {
         const named = reviewIdsIn(result);
-        if (named.length > 1) {
-          return refuse('bad_result', "Link only this task's own review, and no other.");
+        const taken = (id: number) => this.tasks.reviewTaken(task, id);
+        // Next to its own link, a text may cite only reviews that are taken:
+        // any other would be recorded nowhere, free for a second task.
+        const free = reviewIdsIn({ text: result.text, links: [] }).filter(
+          (id) => !named.includes(id) && !taken(id),
+        );
+        if (named.length > 1 || free.length > 0) {
+          return refuse('bad_result', "Name only this task's own review, and no other.");
         }
-        if (named.some((id) => this.tasks.reviewTaken(task, id))) {
+        if (named.some(taken)) {
           return refuse(
             'bad_result',
             'That review already completed another task; this task needs its own review.',

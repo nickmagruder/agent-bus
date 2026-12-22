@@ -339,6 +339,30 @@ describe('an unclaimed auto-approved review', () => {
     });
   });
 
+  it('approved by hand keeps its result when that cites an earlier review (#321)', async () => {
+    const earlier = review();
+    records.completeUnclaimedReview(earlier.id, 'Done', { text: 'Done', links: [REVIEW_LINK] });
+    const text = `Findings 1-3 of ${REVIEW_LINK} are fixed.`;
+    scripts.push({ prompt: Promise.resolve({ stopReason: 'end_turn', text, truncated: false }) });
+    const { review: details } = get(earlier);
+    const task = records.insertTask({
+      createdBy: author,
+      title: 'Review',
+      brief: 'Review it',
+      targetSession: null,
+      targetPlatform: 'claude',
+      targetProject: 'agent-bus',
+      approvalExpiresAt: now,
+      kind: 'review',
+      review: details ?? undefined,
+    });
+    records.decideApproval(task.id, 'approved', 'nick');
+    supervisor.spawn(get(task));
+    await ended(task, 'completed');
+    expect(get(task)).toMatchObject({ state: 'completed', result: { text } });
+    expect(records.notices(author)).toContainEqual({ taskId: task.id, notice: 'completed' });
+  });
+
   it('sent to a named session is opened to the pool for its worker', async () => {
     const named = service.register({ platform: 'claude', purpose: 'x', project: 'agent-bus' });
     const task = await started({ prompt: 'hang' }, { targetSession: named.session.id });

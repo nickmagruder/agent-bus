@@ -365,7 +365,7 @@ describe('one review, one task, by report (#321)', () => {
       records.moveTask(task.id, { from: 'submitted', to: 'working', by, holder: by });
       return task.id;
     };
-    const [first, second, third] = [claimed(), claimed(), claimed()];
+    const [first, second, third, fourth] = [claimed(), claimed(), claimed(), claimed()];
     const complete = (task: string, text: string, links: string[] = []) =>
       tasks.updateTask({
         platform: reviewer.platform,
@@ -381,6 +381,12 @@ describe('one review, one task, by report (#321)', () => {
     expect(() => complete(second, 'Done', [link(7), link(71)])).toThrow(/no other/);
     // A longer ID that starts the same is another review.
     expect(complete(second, `Follows ${link(7)}`, [link(71)]).state).toBe('completed');
+    // Naming another review nobody took would leave it free for a second task.
+    expect(() => complete(fourth, `See ${link(9)}`, [link(8)])).toThrow(/no other/);
+    // The API's form of a review's URL counts as well.
+    const api = `https://api.github.com/repos/${REPO}/pulls/${OPEN_PR.number}/reviews/8`;
+    expect(complete(fourth, `Posted ${api}`).state).toBe('completed');
+    expect(() => complete(third, 'Done', [link(8)])).toThrow(/its own review/);
     // A blocker names no review, and is still a result.
     expect(complete(third, 'Blocked: no gh login').state).toBe('completed');
   });

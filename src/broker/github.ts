@@ -67,7 +67,7 @@ export const GITHUB = {
   reviewsPerPage: 100,
   /** Pages of recently updated closed PRs to scan; plenty for one day. */
   maxPages: 3,
-  /** Pages of one PR's reviews to read. With more, the newest are unseen: an error. */
+  /** Pages of one PR's reviews to read. If all are full, the newest may be unseen: an error. */
   maxReviewPages: 10,
   /** Linked issues read for one review; any more are listed as unread. */
   maxIssues: 10,

@@ -235,6 +235,10 @@ async function withTimeout<T>(work: T | Promise<T>, ms: number, message: string)
   }
 }
 
+/** When an unclaimed task was last opened to a platform. */
+const waitingSince = (task: TaskRecord): string => task.openSince ?? task.createdAt;
+const openingOf = (task: TaskRecord): string => `${task.id} ${waitingSince(task)}`;
+
 export class ReviewRouter {
   private readonly tasks: TaskStore;
   private readonly budget: QuotaReader;
@@ -243,7 +247,7 @@ export class ReviewRouter {
   private timer: NodeJS.Timeout | undefined;
   /** Reviews a tick is waiting on GitHub or the hook for. */
   private readonly following = new Set<string>();
-  /** When GitHub first couldn't be asked about an unclaimed review, by task and opening. */
+  /** When GitHub first couldn't be asked about an unclaimed review, by `openingOf` it. */
   private readonly unanswered = new Map<string, number>();
   private stopped = false;
 
@@ -291,8 +295,14 @@ export class ReviewRouter {
     const { followUp } = this;
     if (!followUp) throw new Error('This ReviewRouter only chooses reviewers');
     if (this.stopped) return;
+    const open = this.tasks.listOpenAutoReviewTasks();
+    // Claimed, closed or passed on since: that wait is over.
+    const waiting = new Set(open.filter(({ holder }) => holder === null).map(openingOf));
+    for (const opening of this.unanswered.keys()) {
+      if (!waiting.has(opening)) this.unanswered.delete(opening);
+    }
     await Promise.all(
-      this.tasks.listOpenAutoReviewTasks().map(async (task) => {
+      open.map(async (task) => {
         if (this.following.has(task.id)) return;
         this.following.add(task.id);
         try {
@@ -311,10 +321,10 @@ export class ReviewRouter {
   }
 
   private async followUnclaimed(task: TaskRecord, followUp: ReviewFollowUp): Promise<void> {
-    const since = task.openSince ?? task.createdAt;
+    const since = waitingSince(task);
     if (!this.isPast(since, REVIEW_THRESHOLDS.claimWindowMs)) return;
     let askAgain = false;
-    const opening = `${task.id} ${since}`;
+    const opening = openingOf(task);
     if (task.review?.attempts.some((attempt) => LATE.has(attempt.outcome))) {
       // An earlier reviewer may have posted after it was given up on.
       try {
@@ -351,7 +361,6 @@ export class ReviewRouter {
         });
       }
     }
-    if (!askAgain) this.unanswered.delete(opening);
     this.passOn(task, 'claim_timeout', since, followUp, { refused, askAgain });
   }
 
