@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from 'node:crypto';
 import { SlackSendError, type PostMessageArgs, type SlackApi } from '../../src/broker/slack/api.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 
@@ -52,3 +53,9 @@ export class FakeSlack implements SlackApi {
     this.updates.push({ channel, ts, text, ...(blocks ? { blocks } : {}) });
   }
 }
+
+/** A GitHub App key made for this run (#326), as `AGENT_BUS_GITHUB_APP_PRIVATE_KEY` holds it. */
+export const APP_KEYS = generateKeyPairSync('rsa', { modulusLength: 2048 });
+export const APP_KEY = Buffer.from(
+  APP_KEYS.privateKey.export({ type: 'pkcs1', format: 'pem' }),
+).toString('base64');

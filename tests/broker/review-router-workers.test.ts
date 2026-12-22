@@ -5,22 +5,21 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Budget } from '../../src/broker/budget.ts';
-import type { PullRequestReviewSummary } from '../../src/broker/github.ts';
+import type { GitHubApi, PullRequestReviewSummary } from '../../src/broker/github.ts';
 import { Inbox } from '../../src/broker/inbox.ts';
 import { silentLogger } from '../../src/broker/log.ts';
 import { startBroker } from '../../src/broker/main.ts';
 import { Notifier, Questions } from '../../src/broker/questions.ts';
-import {
-  findPostedReview,
-  REVIEW_THRESHOLDS,
-  ReviewRouter,
-} from '../../src/broker/review-router.ts';
+import { ReviewPostError, type ReviewApp } from '../../src/broker/github-app.ts';
+import { ReviewPoster } from '../../src/broker/review-poster.ts';
+import { REVIEW_THRESHOLDS, ReviewRouter } from '../../src/broker/review-router.ts';
+import { REVIEW_MAX } from '../../src/broker/review-tasks.ts';
 import { BusService } from '../../src/broker/service.ts';
 import { DM_TARGET, Store } from '../../src/broker/store.ts';
 import { TaskInbox } from '../../src/broker/task-inbox.ts';
 import { TaskSlack } from '../../src/broker/task-slack.ts';
 import { TaskStore, type NewTask, type TaskRecord } from '../../src/broker/task-store.ts';
-import { TaskService } from '../../src/broker/tasks.ts';
+import { TASK_LIMITS, TaskService } from '../../src/broker/tasks.ts';
 import { WORKER_KEY_NAME, WORKER_SESSION_NAME } from '../../src/broker/workers/acp-adapter.ts';
 import { ManagedPolicyError } from '../../src/broker/workers/managed-policy.ts';
 import { WorkerRepos } from '../../src/broker/workers/repos.ts';
@@ -28,7 +27,7 @@ import { WorkerRunStore, type WorkerRunRecord } from '../../src/broker/workers/r
 import { WorkerSupervisor } from '../../src/broker/workers/supervisor.ts';
 import { WORKER_CAPS, WorkerFailure } from '../../src/broker/workers/types.ts';
 import type { Platform } from '../../src/shared/platform.ts';
-import { FakeSlack, TOKENS, USER_ID } from './fakes.ts';
+import { APP_KEY, FakeSlack, TOKENS, USER_ID } from './fakes.ts';
 import { FakeAdapter, type FakeScript } from './workers/fake-adapter.ts';
 
 // #200 Task 5 (#315): read-only workers for auto-approved reviews nobody claims.
@@ -46,6 +45,8 @@ const THIRD = 'C:\\repos\\third';
 const { claimWindowMs, reviewDeadlineMs, hookMs } = REVIEW_THRESHOLDS;
 const REVIEW_LINK = 'https://github.com/octo/agent-bus/pull/42#pullrequestreview-7';
 
+const REVIEW_TEXT = '0 blocking findings, 0 non-blocking.';
+
 let store: Store;
 let service: BusService;
 let records: TaskStore;
@@ -60,6 +61,11 @@ let scripts: FakeScript[];
 let adapters: FakeAdapter[];
 const checkPolicy = vi.fn<() => Promise<void>>();
 const listReviews = vi.fn<(repo: string, number: number) => Promise<PullRequestReviewSummary[]>>();
+
+const postReview = vi.fn<ReviewApp['postReview']>();
+const getMaterial = vi.fn<GitHubApi['getReviewMaterial']>();
+const getPullRequest: GitHubApi['getPullRequest'] = (repo, number) =>
+  Promise.resolve({ repo, number, state: 'open', headSha: HEAD, url: REVIEW_LINK });
 
 beforeEach(() => {
   now = new Date('2026-12-21T20:00:00Z');
@@ -87,7 +93,15 @@ beforeEach(() => {
   adapters = [];
   checkPolicy.mockReset().mockResolvedValue(undefined);
   listReviews.mockReset().mockResolvedValue([]);
-  const github = { listPullRequestReviews: listReviews };
+  postReview.mockReset().mockResolvedValue(REVIEW_LINK);
+  getMaterial
+    .mockReset()
+    .mockResolvedValue({ title: 'Add x', body: 'Part of #1', diff: 'THE-DIFF', issues: [] });
+  const github = {
+    listPullRequestReviews: listReviews,
+    getReviewMaterial: getMaterial,
+    getPullRequest,
+  };
   deps = {
     store,
     runs,
@@ -120,7 +134,7 @@ beforeEach(() => {
     notifier,
     questions,
     realpath: (p) => p,
-    beforeComplete: async (task) => (await findPostedReview(task, github)) !== undefined,
+    reviews: new ReviewPoster(github, { postReview }),
   };
   supervisor = new WorkerSupervisor(deps);
   router = new ReviewRouter({
@@ -218,7 +232,7 @@ function update(task: TaskRecord, over: Partial<Parameters<TaskService['updateTa
     key: env.find((entry) => entry.value.startsWith('abk_'))?.value,
     task: task.id,
     state: 'completed' as const,
-    result: { text: 'Posted.', links: [REVIEW_LINK] },
+    result: { text: REVIEW_TEXT, links: [] },
     ...over,
   };
 }
@@ -316,7 +330,7 @@ describe('an unclaimed auto-approved review', () => {
     });
     records.decideApproval(plain.id, 'approved', 'nick');
     expect(supervisor.canSpawnApproved(get(plain))).toBe('not_review');
-    expect(() => supervisor.spawnApprovedReadOnly(get(plain))).toThrow('not_review');
+    expect(() => supervisor.spawnApprovedReadOnly(get(plain), '')).toThrow('not_review');
   });
 });
 
@@ -377,11 +391,33 @@ describe('a worker that is refused', () => {
     expect(dms()).toBe(0);
   });
 
+  it('(no GitHub App) starts no worker and passes the review on', async () => {
+    const without = new WorkerSupervisor({ ...deps, reviews: undefined });
+    const task = review();
+    expect(without.canSpawnApproved(task)).toBe('unavailable');
+    await expect(without.takeUnclaimedReview(task)).resolves.toBe('skipped_unavailable');
+    expect(adapters).toEqual([]);
+    await without.stopAll();
+  });
+
+  it('(PR text not available) passes the review on and records why', async () => {
+    getMaterial.mockRejectedValue(new Error('GitHub answered 406 for octo/agent-bus'));
+    const task = review();
+    pass(claimWindowMs + 1);
+    await router.tick();
+    expect(get(task).targetPlatform).toBe('codex');
+    expect(attempts(task)?.at(-1)).toEqual(['claude', 'worker', 'worker_failed']);
+    expect(store.latestEventOfKind('worker.review_refused')?.data).toMatchObject({
+      reason: 'GitHub answered 406 for octo/agent-bus',
+    });
+    expect(runs.forTask(task.id)).toEqual([]);
+  });
+
   it('changes nothing about the task when the spawn itself refuses', () => {
     const named = service.register({ platform: 'claude', purpose: 'x', project: 'agent-bus' });
     const task = review({ targetSession: named.session.id });
     fillerRun(ROOT);
-    expect(() => supervisor.spawnApprovedReadOnly(task)).toThrow('repo_busy');
+    expect(() => supervisor.spawnApprovedReadOnly(task, '')).toThrow('repo_busy');
     expect(get(task)).toEqual(task);
   });
 
@@ -484,42 +520,102 @@ describe('a worker that ends without a posted review', () => {
 });
 
 describe("a worker's update_task on its review", () => {
-  it('completes it only once the marked review is on GitHub', async () => {
+  it('posts its text through the app, and keeps only the link', async () => {
+    const start = { sessionId: 'cli-1', model: 'claude-opus-5-6' };
+    const task = await started({ start, prompt: 'hang' });
+    const done = await tasks.updateTaskChecked(update(task));
+    expect(done).toMatchObject({
+      state: 'completed',
+      result: { text: `Review posted: ${REVIEW_LINK}`, links: [REVIEW_LINK] },
+    });
+    expect(postReview).toHaveBeenCalledOnce();
+    const [target, body] = postReview.mock.calls[0] ?? [];
+    expect(target).toMatchObject({ repo: 'octo/agent-bus', prNumber: 42, headSha: HEAD });
+    expect(body).toContain('`claude-opus-5-6`');
+    expect(body).toContain(REVIEW_TEXT);
+  });
+
+  it('gets the PR text in its prompt, and no word of posting it itself', async () => {
+    await started({ prompt: 'hang' });
+    const [brief] = adapters[0]?.briefs ?? [];
+    expect(brief?.material).toContain('THE-DIFF');
+    expect(brief?.brief).toContain('Do not post the review');
+    expect(brief?.brief.length).toBeLessThanOrEqual(TASK_LIMITS.textMax);
+  });
+
+  it.each([
+    ['a token', { text: `Found ghs_123_${'a.b-'.repeat(12)}`, links: [] }, 'secret_in_text'],
+    ['the app key', { text: `Found ${APP_KEY}`, links: [] }, 'secret_in_text'],
+    ['nothing', { text: '  ', links: [] }, 'bad_state'],
+    ['too much', { text: 'x'.repeat(REVIEW_MAX + 1), links: [] }, 'too_long'],
+    ['separate links', { text: 'Fine', links: [REVIEW_LINK] }, 'bad_result'],
+  ])('is refused, with nothing posted, for a review with %s', async (_what, result, code) => {
     const task = await started({ prompt: 'hang' });
-    await expect(tasks.updateTaskChecked(update(task))).rejects.toMatchObject({
-      code: 'bad_state',
-    });
-    listReviews.mockRejectedValue(new Error('GitHub answered 503'));
-    await expect(tasks.updateTaskChecked(update(task))).rejects.toMatchObject({
-      code: 'bad_state',
-    });
+    await expect(tasks.updateTaskChecked(update(task, { result }))).rejects.toMatchObject({ code });
+    expect(postReview).not.toHaveBeenCalled();
     expect(get(task)).toMatchObject({ state: 'working', result: null });
-    listReviews.mockResolvedValue([{ ...posted(), commitId: 'b'.repeat(40) }]);
-    await expect(tasks.updateTaskChecked(update(task))).rejects.toThrow('GitHub');
-    listReviews.mockResolvedValue([posted()]);
-    expect((await tasks.updateTaskChecked(update(task))).state).toBe('completed');
+  });
+
+  it('may be longer than other results', async () => {
+    const task = await started({ prompt: 'hang' });
+    const result = { text: 'x'.repeat(REVIEW_MAX), links: [] };
+    expect((await tasks.updateTaskChecked(update(task, { result }))).state).toBe('completed');
+  });
+
+  it('records why a post failed, and the next platform gets the review', async () => {
+    postReview.mockRejectedValue(new Error('Bearer secret-bearer'));
+    let finish: (turn: { stopReason: 'end_turn'; text: string; truncated: boolean }) => void = () =>
+      undefined;
+    const task = await started({ prompt: new Promise((resolve) => (finish = resolve)) });
+    await expect(tasks.updateTaskChecked(update(task))).rejects.toThrow('the post failed');
+    expect(store.latestEventOfKind('worker.review_not_posted')?.data).toEqual({
+      taskId: task.id,
+      reason: 'the post failed',
+    });
+    finish({ stopReason: 'end_turn', text: 'Could not post', truncated: false });
+    await ended(task, 'failed');
+    await router.tick();
+    expect(get(task)).toMatchObject({ targetPlatform: 'codex', result: null });
+    expect(postReview).toHaveBeenCalledOnce();
+  });
+
+  it('is completed by the follow-up when the broker stopped between posting and completing', async () => {
+    const task = await started({ prompt: 'hang' });
+    postReview.mockImplementation(() => {
+      listReviews.mockResolvedValue([posted()]);
+      return new Promise(() => undefined);
+    });
+    void tasks.updateTaskChecked(update(task));
+    await vi.waitFor(() => expect(postReview).toHaveBeenCalledOnce());
+    const next = new WorkerSupervisor(deps);
+    next.reconcile();
+    await router.tick();
+    expect(get(task)).toMatchObject({ state: 'completed', result: { links: [REVIEW_LINK] } });
+    expect(postReview).toHaveBeenCalledOnce();
+    await next.stopAll();
   });
 
   it('is refused unchecked, and asks GitHub nothing for a caller without its key', async () => {
     const task = await started({ prompt: 'hang' });
-    listReviews.mockResolvedValue([posted()]);
-    expect(() => tasks.updateTask(update(task))).toThrow('GitHub');
+    expect(() => tasks.updateTask(update(task))).toThrow('agent-bus posts it');
     await expect(
       tasks.updateTaskChecked(update(task, { key: `abk_${'x'.repeat(43)}` })),
     ).rejects.toMatchObject({ code: 'bad_key' });
     expect(listReviews).not.toHaveBeenCalled();
+    expect(postReview).not.toHaveBeenCalled();
     expect(get(task).state).toBe('working');
   });
 
-  it('is refused when the review was taken back while GitHub was asked', async () => {
+  it('posts nothing when the review was taken back while GitHub was asked', async () => {
     const task = await started({ prompt: 'hang' });
     const { sessionId } = onlyRun(task);
     listReviews.mockImplementation(() => {
       const move = { from: 'working', to: 'submitted', by: 'agent-bus' } as const;
       records.moveTask(task.id, { ...move, expectedHolder: sessionId });
-      return Promise.resolve([posted()]);
+      return Promise.resolve([]);
     });
-    await expect(tasks.updateTaskChecked(update(task))).rejects.toThrow();
+    await expect(tasks.updateTaskChecked(update(task))).rejects.toThrow('taken back');
+    expect(postReview).not.toHaveBeenCalled();
     expect(get(task)).toMatchObject({ state: 'submitted', result: null });
   });
 
@@ -599,7 +695,8 @@ describe('a review taken back from its worker', () => {
 });
 
 describe('the broker', () => {
-  it('wires the router, the worker supervisor and the GitHub check together', async () => {
+  it('wires the router, the worker supervisor and the GitHub App together', async () => {
+    const logged: unknown[] = [];
     const dataDir = await mkdtemp(path.join(tmpdir(), 'agent-bus-review-workers-'));
     const root = path.join(dataDir, 'agent-bus');
     await mkdir(root);
@@ -610,9 +707,10 @@ describe('the broker', () => {
         tokens: TOKENS,
         slack: { botToken: 'xoxb-test', appToken: 'xapp-test', userId: USER_ID },
         workerRepos: [root],
+        githubApp: { appId: 'Iv1.test', privateKey: APP_KEY },
       },
       {
-        log: silentLogger,
+        log: (...line) => logged.push(line),
         slackApi: new FakeSlack(),
         connection: null,
         queueOptions: { minIntervalMs: 0 },
@@ -620,9 +718,11 @@ describe('the broker', () => {
         tickMs: 20,
         github: {
           mergedPullRequests: () => Promise.reject(new Error('unused')),
-          getPullRequest: () => Promise.resolve(null),
+          getPullRequest,
           listPullRequestReviews: listReviews,
+          getReviewMaterial: getMaterial,
         },
+        reviewApp: { postReview },
         workerFactory: () => {
           const adapter = new FakeAdapter({ prompt: 'hang' });
           adapters.push(adapter);
@@ -673,14 +773,13 @@ describe('the broker', () => {
             key: value(WORKER_KEY_NAME),
             task: task.id,
             state: 'completed',
-            result_text: 'Posted.',
+            result_text: `${REVIEW_TEXT}${' long'.repeat(1000)}`,
           },
         });
       try {
-        listReviews.mockResolvedValue([]);
+        postReview.mockRejectedValueOnce(new ReviewPostError('GitHub review: 422'));
         expect((await complete()).isError).toBe(true);
         expect(real.getTask(task.id)?.state).toBe('working');
-        listReviews.mockResolvedValue([{ ...posted(), submittedAt: new Date().toISOString() }]);
         expect((await complete()).isError).toBeFalsy();
       } finally {
         await worker.close();
@@ -689,7 +788,15 @@ describe('the broker', () => {
       expect(wiredPolicy).toHaveBeenCalledOnce();
       expect(adapters).toHaveLength(1);
       expect(adapters[0]?.startOptions).toMatchObject({ mode: 'read_only' });
-      expect(listReviews).toHaveBeenCalledWith('octo/agent-bus', 42);
+      expect(postReview).toHaveBeenCalledTimes(2);
+      // The app's key reaches no worker, log line, stored row or Slack post.
+      const { startOptions, briefs } = adapters[0] ?? {};
+      const seen = JSON.stringify([startOptions?.mcpServers, briefs, logged]);
+      expect(seen).not.toContain(APP_KEY);
+      for (const table of ['events', 'outbox', 'tasks']) {
+        const rows = broker.store.db.prepare(`SELECT * FROM ${table}`).all();
+        expect(JSON.stringify(rows)).not.toContain(APP_KEY);
+      }
     } finally {
       await broker.stop();
       await rm(dataDir, { recursive: true, force: true });

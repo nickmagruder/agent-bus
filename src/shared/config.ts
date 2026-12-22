@@ -1,3 +1,4 @@
+import { createPrivateKey } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
@@ -120,6 +121,21 @@ const platformToken = (name: string) =>
     .string({ error: `${name} is not set (open a new terminal after setting it)` })
     .min(32, `${name} must be at least 32 characters`);
 
+/**
+ * `AGENT_BUS_GITHUB_APP_PRIVATE_KEY` (#326): the app's `.pem` as one line of
+ * base64, since an environment variable can't hold its line breaks reliably.
+ */
+const base64RsaKey = z
+  .string()
+  .refine((value) => {
+    try {
+      return createPrivateKey(Buffer.from(value, 'base64')).asymmetricKeyType === 'rsa';
+    } catch {
+      return false;
+    }
+  }, "AGENT_BUS_GITHUB_APP_PRIVATE_KEY must be the app's .pem file as one line of base64")
+  .optional();
+
 const envSchema = z
   .object({
     SLACK_BOT_TOKEN: z
@@ -142,6 +158,11 @@ const envSchema = z
       repos.map((repo) => repo.toLowerCase()),
     ),
     AGENT_BUS_GITHUB_TOKEN: z.string().min(1).optional(),
+    AGENT_BUS_GITHUB_APP_ID: z
+      .string()
+      .regex(/^[A-Za-z0-9._-]{1,64}$/, "AGENT_BUS_GITHUB_APP_ID must be the app's client ID")
+      .optional(),
+    AGENT_BUS_GITHUB_APP_PRIVATE_KEY: base64RsaKey,
     AGENT_BUS_LEASE_REPOS: leaseRepoList,
     AGENT_BUS_REMOTE_APPROVALS: remoteApprovalList,
     AGENT_BUS_WORKER_REPOS: workerRepoList,
@@ -179,7 +200,21 @@ const envSchema = z
     },
     // Identity comes from the token, so two platforms sharing one would be indistinguishable.
     'Each AGENT_BUS_TOKEN_<PLATFORM> must be different',
+  )
+  .refine(
+    (env) =>
+      (env.AGENT_BUS_GITHUB_APP_ID === undefined) ===
+      (env.AGENT_BUS_GITHUB_APP_PRIVATE_KEY === undefined),
+    'Set both AGENT_BUS_GITHUB_APP_ID and AGENT_BUS_GITHUB_APP_PRIVATE_KEY, or neither',
   );
+
+/** The GitHub App that posts headless workers' reviews (#326). */
+export interface GitHubAppConfig {
+  /** The app's client ID (or its numeric app ID). */
+  appId: string;
+  /** The app's `.pem` private key, base64. */
+  privateKey: string;
+}
 
 export interface BrokerConfig {
   port: number;
@@ -189,6 +224,8 @@ export interface BrokerConfig {
   slack: { botToken: string; appToken: string; userId: string };
   /** Repos whose merged PRs the daily digest lists; a read-only token for private ones. */
   github?: { repos: string[]; token?: string | undefined };
+  /** Posts headless workers' reviews (#326); unset: no review worker starts. */
+  githubApp?: GitHubAppConfig | undefined;
   /** GitHub repos eligible for typed review auto-approval (#200); empty allows none. */
   reviewRepos?: readonly string[];
   /** ask_human / wait_for_reply hold limit; unset keeps the 150 s default. */
@@ -212,8 +249,8 @@ export interface BrokerConfig {
 
 /**
  * Every secret in the config: the Slack bot and app tokens, each platform's
- * bus token, the digest's GitHub token and the Copilot billing token, when
- * set. Worker checks (#175) refuse an environment or argv holding any of them.
+ * bus token, the digest's GitHub token, the GitHub App's key and the Copilot
+ * billing token, when set. Worker checks (#175) refuse an environment or argv holding any of them.
  */
 export function brokerSecrets(config: BrokerConfig): string[] {
   return [
@@ -221,6 +258,7 @@ export function brokerSecrets(config: BrokerConfig): string[] {
     config.slack.appToken,
     ...Object.values(config.tokens),
     config.github?.token,
+    config.githubApp?.privateKey,
     config.copilotBilling?.token,
   ].filter((secret): secret is string => secret !== undefined && secret.length > 0);
 }
@@ -251,6 +289,10 @@ export function loadBrokerConfig(
     },
     slack: { botToken: e.SLACK_BOT_TOKEN, appToken: e.SLACK_APP_TOKEN, userId: e.SLACK_USER_ID },
     github: { repos: e.AGENT_BUS_DIGEST_REPOS, token: e.AGENT_BUS_GITHUB_TOKEN },
+    githubApp:
+      e.AGENT_BUS_GITHUB_APP_ID && e.AGENT_BUS_GITHUB_APP_PRIVATE_KEY
+        ? { appId: e.AGENT_BUS_GITHUB_APP_ID, privateKey: e.AGENT_BUS_GITHUB_APP_PRIVATE_KEY }
+        : undefined,
     reviewRepos: e.AGENT_BUS_REVIEW_REPOS,
     holdSeconds: e.AGENT_BUS_HOLD_SECONDS,
     leaseRepos: e.AGENT_BUS_LEASE_REPOS,

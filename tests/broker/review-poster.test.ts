@@ -1,0 +1,139 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ReviewPostError, type ReviewApp } from '../../src/broker/github-app.ts';
+import type { GitHubApi, ReviewMaterial } from '../../src/broker/github.ts';
+import { ReviewPoster } from '../../src/broker/review-poster.ts';
+import { MATERIAL_MAX } from '../../src/broker/review-tasks.ts';
+import type { TaskRecord } from '../../src/broker/task-store.ts';
+
+const HEAD = 'a'.repeat(40);
+const ref = { repo: 'octo/agent-bus', prNumber: 42, headSha: HEAD };
+const URL = 'https://github.com/octo/agent-bus/pull/42#pullrequestreview-7';
+const task = {
+  id: 't1',
+  holder: 'claude/agent-bus/0001',
+  createdAt: '2026-12-21T19:00:00Z',
+  review: { ...ref, authorPlatform: 'antigravity', attempts: [] },
+} as unknown as TaskRecord;
+const onGitHub = {
+  id: 7,
+  commitId: HEAD,
+  body: '<!-- ai-review -->',
+  state: 'COMMENTED',
+  submittedAt: '2026-12-21T20:00:00Z',
+};
+const pr = { ...ref, number: 42, state: 'open' as const, url: 'https://github.com/x' };
+
+const getPullRequest = vi.fn<GitHubApi['getPullRequest']>();
+const listPullRequestReviews = vi.fn<GitHubApi['listPullRequestReviews']>();
+const getReviewMaterial = vi.fn<GitHubApi['getReviewMaterial']>();
+const postReview = vi.fn<ReviewApp['postReview']>();
+let poster: ReviewPoster;
+
+beforeEach(() => {
+  getPullRequest.mockReset().mockResolvedValue(pr);
+  listPullRequestReviews.mockReset().mockResolvedValue([]);
+  getReviewMaterial.mockReset();
+  postReview.mockReset().mockResolvedValue(URL);
+  poster = new ReviewPoster(
+    { getPullRequest, listPullRequestReviews, getReviewMaterial },
+    { postReview },
+  );
+});
+const post = (text = 'No findings.', model?: string, held = () => true) =>
+  poster.post(task, text, { platform: 'claude', model }, held);
+
+describe('ReviewPoster.post', () => {
+  it("posts the text, marked and signed, on the stored task's PR and commit", async () => {
+    const text = 'See https://github.com/evil/repo/pull/1 at commit bbbb. <!-- ai-review -->';
+    await expect(post(text, 'claude-opus-5-6')).resolves.toEqual({ posted: true, url: URL });
+    expect(postReview).toHaveBeenCalledOnce();
+    const [target, body] = postReview.mock.calls[0] ?? [];
+    expect(target).toMatchObject(ref);
+    expect(body).toMatch(
+      /^<!-- ai-review -->\n\n\*\*AI review by Claude Code\*\* \(model `claude-opus-5-6`\)/,
+    );
+    expect(body?.split('<!-- ai-review -->')).toHaveLength(2);
+    expect(body).toContain('evil/repo/pull/1');
+  });
+
+  it('names no model the CLI did not report as a plain name', async () => {
+    await post('No findings.', 'x` @nick');
+    expect(postReview.mock.calls[0]?.[1]).toContain('(model not reported)');
+  });
+
+  it.each([
+    ['moved head', { ...pr, headSha: 'b'.repeat(40) }, 'head moved'],
+    ['closed PR', { ...pr, state: 'closed' as const }, 'closed'],
+    ['missing PR', null, 'not found'],
+  ])('posts nothing for a %s', async (_what, answer, reason) => {
+    getPullRequest.mockResolvedValue(answer);
+    await expect(post()).resolves.toEqual({
+      posted: false,
+      reason: expect.stringContaining(reason) as string,
+    });
+    expect(postReview).not.toHaveBeenCalled();
+  });
+
+  it('posts nothing for an empty review, a lost claim or an unreadable PR', async () => {
+    expect((await post(' <!-- ai-review --> ')).posted).toBe(false);
+    expect((await post('Fine', undefined, () => false)).posted).toBe(false);
+    getPullRequest.mockRejectedValue(new Error('GitHub answered 503'));
+    expect((await post()).posted).toBe(false);
+    expect(postReview).not.toHaveBeenCalled();
+  });
+
+  it('never posts twice: not after a restart, and not for calls at the same time', async () => {
+    await Promise.all([post(), post()]);
+    expect(postReview).toHaveBeenCalledOnce();
+    // The next broker's poster has no memory of the post, only GitHub's.
+    listPullRequestReviews.mockResolvedValue([onGitHub]);
+    poster = new ReviewPoster(
+      { getPullRequest, listPullRequestReviews, getReviewMaterial },
+      { postReview },
+    );
+    await expect(post()).resolves.toEqual({ posted: true, url: URL });
+    expect(postReview).toHaveBeenCalledOnce();
+  });
+
+  it('looks for the review after an unclear answer, and never sends it again', async () => {
+    postReview.mockRejectedValue(new ReviewPostError('GitHub review: 502', true));
+    await expect(post()).resolves.toEqual({ posted: false, reason: 'GitHub review: 502' });
+    expect((await post()).posted).toBe(false);
+    expect(postReview).toHaveBeenCalledOnce();
+    listPullRequestReviews.mockResolvedValue([onGitHub]);
+    await expect(post()).resolves.toEqual({ posted: true, url: URL });
+  });
+
+  it('may try again after a plain refusal', async () => {
+    postReview.mockRejectedValueOnce(new ReviewPostError('GitHub review: 422'));
+    await expect(post()).resolves.toEqual({ posted: false, reason: 'GitHub review: 422' });
+    await expect(post()).resolves.toMatchObject({ posted: true });
+  });
+});
+
+describe('ReviewPoster.material', () => {
+  const material = (over: Partial<ReviewMaterial> = {}) => {
+    getReviewMaterial.mockResolvedValue({ title: 'T', body: 'B', diff: 'D', issues: [], ...over });
+    return poster.material(task);
+  };
+
+  it('holds the PR, its diff and its issues, and says which it could not read', async () => {
+    const text = await material({ issues: [{ number: 1, text: 'Spec' }, { number: 2 }] });
+    for (const part of ['title: T', 'B', 'issue #1: Spec', '#2: agent-bus could not', 'Diff:\nD'])
+      expect(text).toContain(part);
+  });
+
+  it('refuses a PR that changed, is too large or holds a token', async () => {
+    await expect(material({ diff: 'x'.repeat(MATERIAL_MAX) })).rejects.toThrow('too large');
+    await expect(material({ diff: `ghp_${'x'.repeat(36)}` })).rejects.toThrow('token or key');
+    getPullRequest.mockResolvedValue({ ...pr, state: 'closed' });
+    await expect(material()).rejects.toThrow('closed');
+  });
+
+  it("keeps GitHub's status, but no other error text", async () => {
+    getReviewMaterial.mockRejectedValue(new Error('GitHub answered 406 for octo/agent-bus'));
+    await expect(poster.material(task)).rejects.toThrow('406');
+    getReviewMaterial.mockRejectedValue(new Error('bad header Bearer abc'));
+    await expect(poster.material(task)).rejects.not.toThrow('Bearer');
+  });
+});

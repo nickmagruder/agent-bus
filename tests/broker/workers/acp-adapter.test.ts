@@ -792,7 +792,7 @@ describe('AcpWorkerAdapter session', () => {
       timings: { wallClockMs: 800, initializeMs: 5_000 },
     });
     try {
-      await expect(h.start(options())).resolves.toEqual({ sessionId: 'sess-1' });
+      await expect(h.start(options())).resolves.toEqual({ sessionId: 'sess-1', model: 'opus' });
       await expect(h.adapter.prompt(BRIEF)).resolves.toMatchObject({ stopReason: 'end_turn' });
     } finally {
       await h.adapter.close();
@@ -806,7 +806,10 @@ describe('AcpWorkerAdapter session', () => {
       afterSession: (ctx) => (seen.push(ctx.sessionId, ctx.response), Promise.resolve()),
     };
     const h = fakeWorker('happy', { profile });
-    await expect(h.adapter.start(options())).resolves.toEqual({ sessionId: 'sess-1' });
+    await expect(h.adapter.start(options())).resolves.toEqual({
+      sessionId: 'sess-1',
+      model: 'opus',
+    });
     expect(seen[0]).toBe('sess-1');
     const [init, created] = h.lines();
     expect(init?.params).toEqual({
@@ -831,7 +834,7 @@ describe('AcpWorkerAdapter session', () => {
     const started = h.adapter.start(
       options({ resumeSessionId: 'sess-old', model: 'sonnet', effort: 'high' }),
     );
-    await expect(started).resolves.toEqual({ sessionId: 'sess-old' });
+    await expect(started).resolves.toEqual({ sessionId: 'sess-old', model: 'sonnet' });
     expect(h.methods()).toEqual([
       'initialize',
       'session/load',
@@ -841,8 +844,16 @@ describe('AcpWorkerAdapter session', () => {
     const [, load, model, effort] = h.lines();
     expect(load?.params).toMatchObject({ sessionId: 'sess-old', cwd: dir });
     expect(load?.params).not.toHaveProperty('_meta');
-    expect(model?.params).toEqual({ sessionId: 'sess-old', configId: 'model', value: 'sonnet' });
-    expect(effort?.params).toEqual({ sessionId: 'sess-old', configId: 'effort', value: 'high' });
+    expect(model?.params).toEqual({
+      sessionId: 'sess-old',
+      configId: 'model',
+      value: 'sonnet',
+    });
+    expect(effort?.params).toEqual({
+      sessionId: 'sess-old',
+      configId: 'effort',
+      value: 'high',
+    });
     // The history replay came before afterSession, so the profile never saw it;
     // it saw the model and effort answers as mode reports.
     expect(updates).toEqual([
@@ -1127,6 +1138,8 @@ describe('AcpWorkerAdapter turns', () => {
       { brief: `uses ${plain}` },
       { fromSession: `s ${OWN}` },
       { brief: 'x'.repeat(4001) },
+      { material: `diff ${plain}` },
+      { material: 'x'.repeat(200_001) },
       { title: 'x'.repeat(121) },
     ]) {
       const failure = await failureOf(h.adapter.prompt({ ...BRIEF, ...patch }));

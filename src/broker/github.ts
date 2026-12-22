@@ -44,6 +44,16 @@ export interface GitHubApi {
   mergedPullRequests(repo: string, since: Date): Promise<MergedPrs>;
   getPullRequest(repo: string, number: number): Promise<PullRequestHead | null>;
   listPullRequestReviews(repo: string, number: number): Promise<PullRequestReviewSummary[]>;
+  getReviewMaterial(repo: string, number: number): Promise<ReviewMaterial>;
+}
+
+/** What a reviewer reads of a PR (#326): other people's text, all of it untrusted. */
+export interface ReviewMaterial {
+  title: string;
+  body: string;
+  diff: string;
+  /** The issues its description links; no `text` for one that couldn't be read. */
+  issues: { number: number; text?: string }[];
 }
 
 export const GITHUB = {
@@ -53,6 +63,13 @@ export const GITHUB = {
   reviewsPerPage: 100,
   /** Pages of recently updated closed PRs to scan; plenty for one day. */
   maxPages: 3,
+  /** Linked issues read for one review; any more are listed as unread. */
+  maxIssues: 10,
+  headers: {
+    accept: 'application/vnd.github+json',
+    'x-github-api-version': '2022-11-28',
+    'user-agent': 'agent-bus',
+  },
 } as const;
 
 const pullSchema = z.object({
@@ -78,6 +95,7 @@ const pullHeadSchema = z.object({
   head: z.object({ sha: fullSha }),
   html_url: z.string(),
 });
+const titledSchema = z.object({ title: z.string(), body: z.string().nullable() });
 const submittedReviewSchema = z.object({
   id: z.number().int().positive(),
   commit_id: fullSha.nullable(),
@@ -91,10 +109,24 @@ function checkRepo(repo: string): void {
   if (!REPO_PATTERN.test(repo)) throw new Error(`not a GitHub repo name: ${repo}`);
 }
 
-function pullEndpoint(repo: string, number: number): string {
+export function pullEndpoint(repo: string, number: number): string {
   checkRepo(repo);
   if (!Number.isSafeInteger(number) || number < 1) throw new Error('invalid pull request number');
   return `/pulls/${number}`;
+}
+
+/** The repo's own issues that a PR's description says it closes or is part of. */
+function linkedIssues(body: string, repo: string): number[] {
+  const name = repo.toLowerCase();
+  const text = body
+    .toLowerCase()
+    .replaceAll(`https://github.com/${name}/issues/`, '#')
+    .replaceAll(`${name}#`, '#');
+  const lists = text.matchAll(
+    /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|part of|refs?)[\s:]+((?:#\d{1,9}(?:\s*(?:,|and\b)\s*)?)+)/g,
+  );
+  const numbers = [...lists].flatMap(([, list = '']) => list.match(/\d+/g) ?? []);
+  return [...new Set(numbers.map(Number))];
 }
 
 /**
@@ -172,16 +204,17 @@ export function createGitHubApi(
   options: { token?: string | undefined; fetch?: typeof fetch; timeoutMs?: number } = {},
 ): GitHubApi {
   const doFetch = options.fetch ?? fetch;
-  const headers: Record<string, string> = {
-    accept: 'application/vnd.github+json',
-    'x-github-api-version': '2022-11-28',
-    'user-agent': 'agent-bus',
-  };
+  const headers: Record<string, string> = { ...GITHUB.headers };
   if (options.token) headers.authorization = `Bearer ${options.token}`;
 
-  const request = (repo: string, endpoint: string, redirect?: RequestInit['redirect']) =>
+  const request = (
+    repo: string,
+    endpoint: string,
+    redirect?: RequestInit['redirect'],
+    accept?: string,
+  ) =>
     doFetch(`${GITHUB.apiUrl}/repos/${repo}${endpoint}`, {
-      headers,
+      headers: accept === undefined ? headers : { ...headers, accept },
       signal: AbortSignal.timeout(options.timeoutMs ?? GITHUB.timeoutMs),
       ...(redirect !== undefined && { redirect }),
     });
@@ -281,6 +314,32 @@ export function createGitHubApi(
         if (entries.length < GITHUB.reviewsPerPage) break;
       }
       return [...reviews.values()];
+    },
+
+    async getReviewMaterial(repo, number) {
+      const endpoint = pullEndpoint(repo, number);
+      const pull = await request(repo, endpoint, 'error');
+      requireOk(pull, repo);
+      const { title, body } = titledSchema.parse(await pull.json());
+      const diff = await request(repo, endpoint, 'error', 'application/vnd.github.diff');
+      requireOk(diff, repo);
+      const issues = linkedIssues(body ?? '', repo).map(async (issue, index) => {
+        if (index >= GITHUB.maxIssues) return { number: issue };
+        try {
+          const response = await request(repo, `/issues/${issue}`, 'error');
+          requireOk(response, repo);
+          const read = titledSchema.parse(await response.json());
+          return { number: issue, text: `${read.title}\n\n${read.body ?? ''}` };
+        } catch {
+          return { number: issue };
+        }
+      });
+      return {
+        title,
+        body: body ?? '',
+        diff: await diff.text(),
+        issues: await Promise.all(issues),
+      };
     },
   };
 }

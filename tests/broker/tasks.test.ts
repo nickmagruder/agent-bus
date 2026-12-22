@@ -19,7 +19,7 @@ import {
 } from '../../src/broker/tasks.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { mintSessionKey } from '../../src/shared/session-key.ts';
-import { TOKENS, USER_ID } from './fakes.ts';
+import { APP_KEY, TOKENS, USER_ID } from './fakes.ts';
 
 let store: Store;
 let service: BusService;
@@ -491,6 +491,8 @@ describe('create_task', () => {
 
     it.each([
       ['a private key block', '-----BEGIN RSA PRIVATE KEY-----'],
+      ['a base64 private key', APP_KEY],
+      ['a new GitHub App token', `ghs_123_eyJ${'a'.repeat(9)}.${'b-c_'.repeat(6)}`],
       ['an AWS access key', `AKIA${'A'.repeat(16)}`],
       ['a JWT', `eyJ${'a'.repeat(12)}.eyJ${'b'.repeat(12)}.${'c'.repeat(12)}`],
       ['an API key', `sk-ant-${'a'.repeat(24)}`],

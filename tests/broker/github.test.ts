@@ -358,3 +358,33 @@ describe('review GitHub lookups', () => {
     );
   });
 });
+
+describe('getReviewMaterial (#326)', () => {
+  const read = (body: string | null) => {
+    const seen: string[] = [];
+    const doFetch = ((url: string, init?: RequestInit) => {
+      const { accept } = init?.headers as Record<string, string>;
+      seen.push(url.replace(`${GITHUB.apiUrl}/repos/${REPO}`, ''));
+      if (accept?.endsWith('.diff')) return Promise.resolve(new Response('diff --git a b'));
+      if (url.endsWith('/issues/404')) return Promise.resolve(new Response('{}', { status: 404 }));
+      return Promise.resolve(Response.json({ title: 'T', body }));
+    }) as typeof fetch;
+    return { seen, material: createGitHubApi({ fetch: doFetch }).getReviewMaterial(REPO, 42) };
+  };
+
+  it("reads the PR, its diff and only its own repo's linked issues", async () => {
+    const { seen, material } = read(
+      `Closes #7, #404 and part of https://github.com/${REPO}/issues/8. Fixes evil/repo#9. See #10.`,
+    );
+    const { issues, ...pr } = await material;
+    expect(pr).toMatchObject({ title: 'T', diff: 'diff --git a b' });
+    expect(issues.map(({ number }) => number)).toEqual([7, 404, 8]);
+    expect(issues[0]?.text).toContain('T');
+    expect(issues[1]).toEqual({ number: 404 });
+    expect(seen).toEqual(['/pulls/42', '/pulls/42', '/issues/7', '/issues/404', '/issues/8']);
+  });
+
+  it('accepts an empty description', async () => {
+    await expect(read(null).material).resolves.toMatchObject({ body: '', issues: [] });
+  });
+});

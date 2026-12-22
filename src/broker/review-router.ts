@@ -103,8 +103,8 @@ interface InitialSelection<Target extends ReviewTarget> {
   attempts: ReviewAttempt[];
 }
 
-/** A reviewer who posts through Nick's `gh` login marks the review with this. */
-const REVIEW_MARKER = '<!-- ai-review -->';
+/** Marks a review an AI wrote: a reviewer posting through Nick's `gh` login adds it, or agent-bus does. */
+export const REVIEW_MARKER = '<!-- ai-review -->';
 
 /** Attempts that used up a platform's turn; one only skipped may have room by now. */
 const SPENT: ReadonlySet<ReviewAttempt['outcome']> = new Set([

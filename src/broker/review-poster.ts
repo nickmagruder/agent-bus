@@ -1,0 +1,149 @@
+import { PLATFORM_STYLE, type WorkerPlatform } from '../shared/platform.ts';
+import { ReviewPostError, reviewUrl, type ReviewApp } from './github-app.ts';
+import type { GitHubApi } from './github.ts';
+import { findPostedReview, REVIEW_MARKER } from './review-router.ts';
+import { MATERIAL_MAX, type ReviewRef } from './review-tasks.ts';
+import type { TaskRecord } from './task-store.ts';
+import { holdsSecret, type ReviewPosting } from './tasks.ts';
+
+/** Who wrote the review; `model` as its CLI reported it. */
+interface ReviewWriter {
+  platform: WorkerPlatform;
+  model: string | undefined;
+}
+
+type PosterGitHub = Pick<
+  GitHubApi,
+  'getPullRequest' | 'listPullRequestReviews' | 'getReviewMaterial'
+>;
+
+/** A model name as a CLI reports it; anything else isn't repeated on GitHub. */
+const MODEL_ID = /^[\w.:[\]-]{1,80}$/;
+
+function refOf(task: TaskRecord): ReviewRef {
+  if (!task.review) throw new Error('not a review task');
+  return task.review;
+}
+
+/**
+ * Posts a headless worker's review for it (#326). The repo, PR and commit come
+ * from the stored task, never from the worker's text, which only becomes the
+ * review's body.
+ */
+export class ReviewPoster {
+  private readonly github: PosterGitHub;
+  private readonly app: ReviewApp;
+  /** Posts under way, so a repeated call joins the first instead of posting again. */
+  private readonly posting = new Map<string, Promise<ReviewPosting>>();
+  /** Workers whose post may have reached GitHub unseen: never sent a second time. */
+  private readonly uncertain = new Set<string>();
+
+  constructor(github: PosterGitHub, app: ReviewApp) {
+    this.github = github;
+    this.app = app;
+  }
+
+  async isPosted(task: TaskRecord): Promise<boolean> {
+    return (await findPostedReview(task, this.github)) !== undefined;
+  }
+
+  /**
+   * The PR as text for the worker, which can't fetch it: a read-only worker's
+   * `gh` and web calls are refused. Rejects, with a
+   * message safe to log, when the PR moved on or doesn't fit.
+   */
+  async material(task: TaskRecord): Promise<string> {
+    const ref = refOf(task);
+    const read = async () => ({
+      pr: await this.github.getReviewMaterial(ref.repo, ref.prNumber),
+      // Read after the diff, so a push in between shows.
+      changed: await this.changed(ref),
+    });
+    const { pr, changed } = await read().catch((error: unknown) => {
+      // A status is safe to record; a fetch error can quote a header.
+      const message = error instanceof Error ? error.message : '';
+      const known = message.startsWith('GitHub answered ');
+      throw new Error(known ? message : 'GitHub could not supply the pull request');
+    });
+    if (changed) throw new Error(changed);
+    const text = [
+      `Pull request title: ${pr.title}`,
+      `Pull request description:\n${pr.body || '(empty)'}`,
+      ...pr.issues.map((issue) =>
+        issue.text === undefined
+          ? `Linked issue #${issue.number}: agent-bus could not read it. Say so in the review.`
+          : `Linked issue #${issue.number}: ${issue.text}`,
+      ),
+      `Diff:\n${pr.diff}`,
+    ].join('\n\n');
+    if (text.length > MATERIAL_MAX) throw new Error('the pull request is too large for a worker');
+    if (holdsSecret(text)) throw new Error('the pull request holds something like a token or key');
+    return text;
+  }
+
+  /** `held`: whether the worker still has the task, asked again right before posting. */
+  post(
+    task: TaskRecord,
+    text: string,
+    writer: ReviewWriter,
+    held: () => boolean,
+  ): Promise<ReviewPosting> {
+    const key = `${task.id} ${task.holder ?? ''}`;
+    const running = this.posting.get(key);
+    if (running) return running;
+    const started = this.postOnce(key, task, text, writer, held).finally(() =>
+      this.posting.delete(key),
+    );
+    this.posting.set(key, started);
+    return started;
+  }
+
+  private async postOnce(
+    key: string,
+    task: TaskRecord,
+    text: string,
+    writer: ReviewWriter,
+    held: () => boolean,
+  ): Promise<ReviewPosting> {
+    const ref = refOf(task);
+    const no = (reason: string): ReviewPosting => ({ posted: false, reason });
+    const review = text.replaceAll(REVIEW_MARKER, '').trim();
+    if (!review) return no('the review is empty');
+    try {
+      const found = await findPostedReview(task, this.github);
+      if (found) return { posted: true, url: reviewUrl(ref, found.id) };
+      if (this.uncertain.has(key)) return no('an earlier post may still show up on GitHub');
+      const changed = await this.changed(ref);
+      if (changed) return no(changed);
+      if (!held()) return no('the review was taken back');
+    } catch {
+      return no('GitHub could not be asked about the pull request');
+    }
+    const model = MODEL_ID.test(writer.model ?? '')
+      ? `model \`${writer.model}\``
+      : 'model not reported';
+    const body = [
+      REVIEW_MARKER,
+      `**AI review by ${PLATFORM_STYLE[writer.platform].label}** (${model}) of commit ${ref.headSha}, posted by agent-bus.`,
+      review,
+    ].join('\n\n');
+    try {
+      return { posted: true, url: await this.app.postReview(ref, body) };
+    } catch (error) {
+      const reason = error instanceof ReviewPostError ? error.message : 'the post failed';
+      if (error instanceof ReviewPostError && !error.uncertain) return no(reason);
+      this.uncertain.add(key);
+      const found = await findPostedReview(task, this.github).catch(() => undefined);
+      return found ? { posted: true, url: reviewUrl(ref, found.id) } : no(reason);
+    }
+  }
+
+  /** Why the PR no longer matches the task, if it doesn't. */
+  private async changed(ref: ReviewRef): Promise<string | undefined> {
+    const pr = await this.github.getPullRequest(ref.repo, ref.prNumber);
+    if (!pr) return 'the pull request was not found';
+    if (pr.state !== 'open') return 'the pull request is closed';
+    if (pr.headSha !== ref.headSha) return "the pull request's head moved to another commit";
+    return undefined;
+  }
+}

@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.30.23 · [MIT license](LICENSE)
+**Version:** 0.31.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -248,13 +248,17 @@ broker enforces its rules itself rather than trusting agent instructions:
   `trust: verified-human`.
 - **Escaped output.** Agent text, and PR titles from GitHub, can't trigger
   `@channel` or disguise links.
-- **Optional outbound calls besides Slack, both to `api.github.com`.** With
+- **Optional outbound calls besides Slack, all to `api.github.com`.** With
   `AGENT_BUS_DIGEST_REPOS` set, the daily digest reads merged PRs
   (read-only; anonymous unless `AGENT_BUS_GITHUB_TOKEN` is set). Links in
   the digest only ever point at those repos' own PRs. With
   `AGENT_BUS_COPILOT_BILLING_TOKEN` set, the broker reads this month's
   Copilot AI-credit usage every 30 minutes (that token needs only the Plan
-  permission, read) and keeps only the total.
+  permission, read) and keeps only the total. With the GitHub App set
+  ([below](#optional-a-github-app-that-posts-worker-reviews)), it posts a review worker's text as
+  one `COMMENT` review, to the PR and commit stored with the task and nowhere
+  else. That is its only GitHub write; the app's key and tokens never reach a
+  worker, the log, the database or Slack.
 - **Caps and throttles** stop runaway agents from flooding Slack.
 - **Secrets** are user environment variables, never files; gitleaks runs
   before every commit and in CI.
@@ -300,25 +304,27 @@ in its own project so the broker's install never pulls it:
 
 User environment variables, never files:
 
-| Variable                          | Purpose                                                                                                                                                                                                                                                                                                                    |
-| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `AGENT_BUS_TOKEN_CLAUDE`          | Bearer token for Claude Code (≥ 32 chars, unique per platform)                                                                                                                                                                                                                                                             |
-| `AGENT_BUS_TOKEN_CODEX`           | Bearer token for Codex                                                                                                                                                                                                                                                                                                     |
-| `AGENT_BUS_TOKEN_COPILOT`         | Bearer token for Copilot                                                                                                                                                                                                                                                                                                   |
-| `AGENT_BUS_TOKEN_ANTIGRAVITY`     | Optional; bearer token for Google Antigravity (≥ 32 chars, unique per platform). Unset: broker still starts; Antigravity requests get `401`                                                                                                                                                                                |
-| `SLACK_BOT_TOKEN`                 | `xoxb-` bot token                                                                                                                                                                                                                                                                                                          |
-| `SLACK_APP_TOKEN`                 | `xapp-` Socket Mode token                                                                                                                                                                                                                                                                                                  |
-| `SLACK_USER_ID`                   | Your Slack member ID (urgent DMs go here; only you can answer)                                                                                                                                                                                                                                                             |
-| `AGENT_BUS_PORT`                  | Optional; default `47823`                                                                                                                                                                                                                                                                                                  |
-| `AGENT_BUS_DATA_DIR`              | Optional; default `%LOCALAPPDATA%\agent-bus`                                                                                                                                                                                                                                                                               |
-| `AGENT_BUS_DIGEST_REPOS`          | Optional; comma-separated `owner/name` repos whose merged PRs the daily digest lists                                                                                                                                                                                                                                       |
-| `AGENT_BUS_GITHUB_TOKEN`          | Optional; read-only token (fine-grained: Pull requests: read) for private digest repos. Public repos need none                                                                                                                                                                                                             |
-| `AGENT_BUS_COPILOT_BILLING_TOKEN` | Optional; fine-grained token with only Account permissions → Plan: read. Shows Copilot's quota left from GitHub's billing API. Unset: Copilot shows as unknown                                                                                                                                                             |
-| `AGENT_BUS_COPILOT_CREDITS`       | Optional; your Copilot plan's monthly AI credits (default `1500`, Copilot Pro; Pro+ `7000`)                                                                                                                                                                                                                                |
-| `AGENT_BUS_LEASE_REPOS`           | Optional; comma-separated project names (as sessions report them: lowercase letters, digits, hyphens, up to 40 characters, not `misc`) leased to one session at a time                                                                                                                                                     |
-| `AGENT_BUS_WORKER_REPOS`          | Optional; comma-separated absolute folder paths (up to 20) read-only workers may run in, one repo per project: a task maps to the repo whose folder name slugs to its project. Unset: none. The broker refuses to start on a missing path, a file, a drive root, the home folder or above, or two entries with one project |
-| `AGENT_BUS_HOLD_SECONDS`          | Optional, 30-900; how long `ask_human`/`wait_for_reply` hold a call (default 150). Live checks only: above a client's timeout a reply can be lost                                                                                                                                                                          |
-| `AGENT_BUS_REMOTE_APPROVALS`      | Optional; comma-separated `claude`, `codex`: platforms whose permission prompts can be answered from Slack. Unset: none. Needs the 720 s hook timeout (step 5)                                                                                                                                                             |
+| Variable                           | Purpose                                                                                                                                                                                                                                                                                                                    |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `AGENT_BUS_TOKEN_CLAUDE`           | Bearer token for Claude Code (≥ 32 chars, unique per platform)                                                                                                                                                                                                                                                             |
+| `AGENT_BUS_TOKEN_CODEX`            | Bearer token for Codex                                                                                                                                                                                                                                                                                                     |
+| `AGENT_BUS_TOKEN_COPILOT`          | Bearer token for Copilot                                                                                                                                                                                                                                                                                                   |
+| `AGENT_BUS_TOKEN_ANTIGRAVITY`      | Optional; bearer token for Google Antigravity (≥ 32 chars, unique per platform). Unset: broker still starts; Antigravity requests get `401`                                                                                                                                                                                |
+| `SLACK_BOT_TOKEN`                  | `xoxb-` bot token                                                                                                                                                                                                                                                                                                          |
+| `SLACK_APP_TOKEN`                  | `xapp-` Socket Mode token                                                                                                                                                                                                                                                                                                  |
+| `SLACK_USER_ID`                    | Your Slack member ID (urgent DMs go here; only you can answer)                                                                                                                                                                                                                                                             |
+| `AGENT_BUS_PORT`                   | Optional; default `47823`                                                                                                                                                                                                                                                                                                  |
+| `AGENT_BUS_DATA_DIR`               | Optional; default `%LOCALAPPDATA%\agent-bus`                                                                                                                                                                                                                                                                               |
+| `AGENT_BUS_DIGEST_REPOS`           | Optional; comma-separated `owner/name` repos whose merged PRs the daily digest lists                                                                                                                                                                                                                                       |
+| `AGENT_BUS_GITHUB_TOKEN`           | Optional; read-only token (fine-grained: Pull requests: read, plus Issues: read for review workers) for private repos. Public repos need none                                                                                                                                                                              |
+| `AGENT_BUS_GITHUB_APP_ID`          | Optional; Client ID of the GitHub App that posts review workers' reviews. Set it together with the key, or neither. Unset: no review workers start                                                                                                                                                                         |
+| `AGENT_BUS_GITHUB_APP_PRIVATE_KEY` | Optional; that app's `.pem` file as one line of base64                                                                                                                                                                                                                                                                     |
+| `AGENT_BUS_COPILOT_BILLING_TOKEN`  | Optional; fine-grained token with only Account permissions → Plan: read. Shows Copilot's quota left from GitHub's billing API. Unset: Copilot shows as unknown                                                                                                                                                             |
+| `AGENT_BUS_COPILOT_CREDITS`        | Optional; your Copilot plan's monthly AI credits (default `1500`, Copilot Pro; Pro+ `7000`)                                                                                                                                                                                                                                |
+| `AGENT_BUS_LEASE_REPOS`            | Optional; comma-separated project names (as sessions report them: lowercase letters, digits, hyphens, up to 40 characters, not `misc`) leased to one session at a time                                                                                                                                                     |
+| `AGENT_BUS_WORKER_REPOS`           | Optional; comma-separated absolute folder paths (up to 20) read-only workers may run in, one repo per project: a task maps to the repo whose folder name slugs to its project. Unset: none. The broker refuses to start on a missing path, a file, a drive root, the home folder or above, or two entries with one project |
+| `AGENT_BUS_HOLD_SECONDS`           | Optional, 30-900; how long `ask_human`/`wait_for_reply` hold a call (default 150). Live checks only: above a client's timeout a reply can be lost                                                                                                                                                                          |
+| `AGENT_BUS_REMOTE_APPROVALS`       | Optional; comma-separated `claude`, `codex`: platforms whose permission prompts can be answered from Slack. Unset: none. Needs the 720 s hook timeout (step 5)                                                                                                                                                             |
 
 The hook CLI and MCP bridge read `AGENT_BUS_TOKEN_<PLATFORM>` and
 `AGENT_BUS_PORT` too.
@@ -329,6 +335,33 @@ and PowerShell 7):
 ```powershell
 foreach ($p in 'CLAUDE','CODEX','COPILOT','ANTIGRAVITY') { $b = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); [Environment]::SetEnvironmentVariable("AGENT_BUS_TOKEN_$p", [Convert]::ToBase64String($b), 'User') }
 ```
+
+#### Optional: a GitHub App that posts worker reviews
+
+A headless review worker can't post to GitHub, so agent-bus posts its review
+through a GitHub App you own ([#326](https://github.com/nickmagruder/agent-bus/issues/326)).
+Do these steps yourself: no agent should see the key.
+
+1. On GitHub, open Settings → Developer settings → GitHub Apps → New GitHub
+   App. Any free name works (reviews appear under it); the homepage can be
+   this repo. Untick Webhook → Active.
+2. Set Repository permissions → **Pull requests: Read and write**, and leave
+   everything else at "No access". Allow installing on this account only.
+3. Create it, note its **Client ID**, and generate a **private key** (a `.pem`
+   file downloads once).
+4. Install the app on your account, for only the repos whose reviews
+   agent-bus should post.
+5. Store both values, then restart the broker from a new terminal:
+
+   ```powershell
+   [Environment]::SetEnvironmentVariable("AGENT_BUS_GITHUB_APP_ID", "<client ID>", "User")
+   [Environment]::SetEnvironmentVariable("AGENT_BUS_GITHUB_APP_PRIVATE_KEY", [Convert]::ToBase64String([IO.File]::ReadAllBytes("<path to the .pem>")), "User")
+   ```
+
+6. Delete the `.pem`, or move it to your password manager.
+
+Any program running as your Windows user can read the variable. To revoke it,
+delete the key on the app's page or uninstall the app.
 
 ### 4. Start the broker at login
 
@@ -674,6 +707,14 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.31.0 (2026-12-21)
+
+- **agent-bus posts its review workers' reviews** ([#326](https://github.com/nickmagruder/agent-bus/issues/326), part of [#200](https://github.com/nickmagruder/agent-bus/issues/200)): a worker returns its review as text, and the broker posts it as one marked `COMMENT` review through your own GitHub App, naming the platform and model that wrote it. The repo, PR and commit come only from the stored task. A moved head, a closed PR, or a review that is empty or holds something like a secret is not posted, and one already on GitHub is never posted again.
+- **The worker gets the PR in its prompt:** title, description, diff and linked issues, marked as untrusted. A PR over 200,000 characters goes to the next reviewer instead of being cut.
+- **Longer reviews:** that one result may be 20,000 characters; the task keeps only the review's link.
+- **New settings:** `AGENT_BUS_GITHUB_APP_ID` and `AGENT_BUS_GITHUB_APP_PRIVATE_KEY`, both or neither ([setup](#optional-a-github-app-that-posts-worker-reviews)). Without them no review worker starts. Review auto-approval stays off.
+- The secret check also catches new-format GitHub App tokens and base64 private keys.
 
 ### 0.30.23 (2026-12-21)
 
