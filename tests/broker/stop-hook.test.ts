@@ -37,6 +37,7 @@ function question(id: string, state: QuestionState, answer: string | null = null
     remindedAt: null,
     expiresAt: '2026-11-20T10:00:00Z',
     closedAt: '2026-11-20T10:00:00Z',
+    closeReason: null,
     deliveredAt: null,
     deliveredVia: null,
   };

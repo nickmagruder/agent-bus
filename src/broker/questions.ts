@@ -216,6 +216,49 @@ export class Questions {
     this.refreshMessage(question);
   }
 
+  /**
+   * A worker's run ended (#306): nobody will read an answer, so its open
+   * questions close, a reminder not yet sent is dropped, and their DMs lose
+   * the buttons. The DM of an answer the worker never finished a turn with
+   * says so. Must run inside the transaction that ends the run. A DM that
+   * can't be redrawn never undoes the close.
+   */
+  closeForEndedWorker(sessionId: string): void {
+    const closed = this.store
+      .openQuestions(sessionId)
+      .filter((q) => this.store.closeQuestion(q.id, { state: 'expired', reason: 'worker_ended' }));
+    for (const question of closed) {
+      if (question.reminderPostId !== null) {
+        this.store.dropQueuedPost(question.reminderPostId, 'its worker ended');
+      }
+      this.store.appendEvent({
+        kind: 'question.worker_ended',
+        sessionId,
+        data: { questionId: question.id },
+      });
+    }
+    for (const { id } of [...closed, ...this.store.unfinishedAnswers(sessionId)]) {
+      try {
+        const question = this.store.getQuestion(id);
+        if (question) this.refreshMessage(question, true);
+      } catch (error) {
+        this.log('error', 'question DM redraw failed', { id, error: errorMessage(error) });
+      }
+    }
+  }
+
+  /**
+   * For a failed worker's notice (#306): which of my answers it never
+   * finished a turn with, by ID only, since the notice also goes to the
+   * task's creator. Empty when there are none.
+   */
+  unfinishedNote(sessionId: string): string {
+    const ids = this.store.unfinishedAnswers(sessionId).map((q) => q.id);
+    if (ids.length === 0) return '';
+    const answers = ids.length === 1 ? 'answer' : 'answers';
+    return `the worker never finished a turn with Nick's ${answers} to ${ids.join(', ')}`;
+  }
+
   /** Checks one held call: the question's outcome (marked delivered) or undefined while it's open. */
   takeOutcome(questionId: string, via: DeliveryVia): QuestionRecord | undefined {
     const question = this.store.getQuestion(questionId);
@@ -311,10 +354,10 @@ export class Questions {
   }
 
   /** Shows the outcome on the question's DM: edits it in Slack, or rewrites it if still queued. */
-  private refreshMessage(question: QuestionRecord): void {
+  private refreshMessage(question: QuestionRecord, workerEnded = false): void {
     const session = this.store.getSession(question.sessionId);
     if (!session || question.postId === null) return;
-    const message = questionMessage(session, question);
+    const message = questionMessage(session, question, workerEnded);
     if (this.store.updateQueuedPost(question.postId, message.text, message.blocks)) return;
     const post = this.store.getPost(question.postId);
     if (post?.state === 'sent' && post.slackChannelId && post.slackTs) {
@@ -342,10 +385,14 @@ function snippet(text: string, max: number): string {
   return trimmed.length > max ? `${trimmed.slice(0, max - 1)}…` : trimmed;
 }
 
-/** The question DM: buttons while open, the outcome once closed. */
+/**
+ * The question DM: buttons while open, the outcome once closed. `workerEnded`
+ * marks an answer whose worker ended before finishing a turn with it (#306).
+ */
 export function questionMessage(
   session: SessionRecord,
   question: QuestionRecord,
+  workerEnded = false,
 ): { text: string; blocks: unknown[] } {
   const header = `:question: \`${session.id}\` asks (\`${question.id}\`):`;
   const section = {
@@ -383,9 +430,21 @@ export function questionMessage(
     return { text: fallback, blocks };
   }
 
+  if (question.closeReason === 'worker_ended') {
+    const ended =
+      ":octagonal_sign: Closed: the worker's run has ended, so nobody would read an answer.";
+    return {
+      text: `${fallback} (worker ended)`,
+      blocks: [section, { type: 'context', elements: [{ type: 'mrkdwn', text: ended }] }],
+    };
+  }
+
+  const unfinished = workerEnded
+    ? "\n:warning: The worker's run ended before it finished a turn with this answer."
+    : '';
   const outcome =
     question.state === 'answered'
-      ? `:white_check_mark: Answered${question.answerSource === 'button' ? ' (button)' : ''}: *${escapeSlackText(snippet(question.answer ?? '', 300))}*`
+      ? `:white_check_mark: Answered${question.answerSource === 'button' ? ' (button)' : ''}: *${escapeSlackText(snippet(question.answer ?? '', 300))}*${unfinished}`
       : `:hourglass: Expired at ${localTime(question.expiresAt)}: the agent went with _${defaultText}_`;
   return {
     text: `${fallback} (${question.state})`,

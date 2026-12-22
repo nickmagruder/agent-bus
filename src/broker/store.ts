@@ -376,6 +376,12 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE tasks ADD COLUMN auto_approved INTEGER NOT NULL DEFAULT 0
     CHECK (auto_approved IN (0, 1));
   `,
+
+  // v18 (#306): a question closed because its worker's run ended. It stays
+  // `expired` (closed without an answer); the reason says it never timed out.
+  `
+  ALTER TABLE questions ADD COLUMN close_reason TEXT CHECK (close_reason IN ('worker_ended'));
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
@@ -527,6 +533,8 @@ export type DeliveryVia =
 
 export type QuestionState = 'open' | 'answered' | 'expired';
 export type AnswerSource = 'button' | 'reply';
+/** Why a question closed without an answer before it timed out (#306). */
+export type QuestionCloseReason = 'worker_ended';
 
 export interface QuestionRecord {
   id: string;
@@ -545,6 +553,7 @@ export interface QuestionRecord {
   remindedAt: string | null;
   expiresAt: string;
   closedAt: string | null;
+  closeReason: QuestionCloseReason | null;
   deliveredAt: string | null;
   deliveredVia: DeliveryVia | null;
 }
@@ -946,12 +955,14 @@ export class Store {
     id: string,
     outcome:
       | { state: 'answered'; answer: string; answeredBy: string; source: AnswerSource }
-      | { state: 'expired' },
+      | { state: 'expired'; reason?: QuestionCloseReason },
   ): boolean {
     const answered = outcome.state === 'answered' ? outcome : undefined;
+    const reason = outcome.state === 'expired' ? outcome.reason : undefined;
     const result = this.db
       .prepare(
-        `UPDATE questions SET state = ?, answer = ?, answered_by = ?, answer_source = ?, closed_at = ?
+        `UPDATE questions SET state = ?, answer = ?, answered_by = ?, answer_source = ?, closed_at = ?,
+           close_reason = ?
          WHERE id = ? AND state = 'open'`,
       )
       .run(
@@ -960,6 +971,7 @@ export class Store {
         answered?.answeredBy ?? null,
         answered?.source ?? null,
         this.timestamp(),
+        reason ?? null,
         id,
       );
     return Number(result.changes) === 1;
@@ -985,11 +997,30 @@ export class Store {
     return rows.map(toQuestion);
   }
 
-  /** Answered or expired questions whose outcome the agent hasn't been given. */
+  /**
+   * Answered or expired questions whose outcome the agent hasn't been given.
+   * One closed because its worker ended (#306) has nobody to give it to.
+   */
   undeliveredOutcomes(sessionId: string): QuestionRecord[] {
     const rows = this.db
       .prepare(
         `SELECT * FROM questions WHERE session_id = ? AND state != 'open' AND delivered_at IS NULL
+           AND close_reason IS NULL
+         ORDER BY closed_at`,
+      )
+      .all(sessionId) as Row[];
+    return rows.map(toQuestion);
+  }
+
+  /**
+   * My answers a worker never finished a turn with (#306): not delivered, or
+   * taken for a resumed turn that hasn't confirmed them.
+   */
+  unfinishedAnswers(sessionId: string): QuestionRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM questions WHERE session_id = ? AND state = 'answered'
+           AND (delivered_at IS NULL OR delivered_via = 'worker_resume')
          ORDER BY closed_at`,
       )
       .all(sessionId) as Row[];
@@ -1597,6 +1628,23 @@ export class Store {
     return Number(result.changes) === 1;
   }
 
+  /** Gives up on a post that hasn't been sent yet; does nothing once it's sent. */
+  dropQueuedPost(id: number, reason: string): void {
+    this.db
+      .prepare(
+        "UPDATE outbox SET state = 'failed', last_error = ? WHERE id = ? AND state = 'queued'",
+      )
+      .run(reason, id);
+  }
+
+  /** The post sent as this Slack message. */
+  postIdAt(channelId: string, ts: string): number | undefined {
+    const row = this.db
+      .prepare('SELECT id FROM outbox WHERE slack_channel_id = ? AND slack_ts = ?')
+      .get(channelId, ts) as Row | undefined;
+    return row && Number(row.id);
+  }
+
   getPost(id: number): OutboxRecord | undefined {
     const row = this.db.prepare('SELECT * FROM outbox WHERE id = ?').get(id) as Row | undefined;
     return row && toOutbox(row);
@@ -1774,6 +1822,7 @@ function toQuestion(row: Row): QuestionRecord {
     remindedAt: nullableString(row.reminded_at),
     expiresAt: String(row.expires_at),
     closedAt: nullableString(row.closed_at),
+    closeReason: nullableString(row.close_reason) as QuestionCloseReason | null,
     deliveredAt: nullableString(row.delivered_at),
     deliveredVia: nullableString(row.delivered_via) as DeliveryVia | null,
   };

@@ -362,6 +362,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
       inbox,
       taskInbox,
       notifier,
+      questions,
       beforeComplete: async (task) => (await findPostedReview(task, github)) !== undefined,
     });
     taskSlack.useWorkers(workerSupervisor);

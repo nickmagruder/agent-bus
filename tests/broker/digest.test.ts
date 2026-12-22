@@ -706,6 +706,26 @@ describe('digest content', () => {
     expect(post).not.toContain('Old?');
   });
 
+  it("says a question closed with its worker's run, not that it expired (#306)", async () => {
+    const session = register('Asking');
+    now = at('2026-11-18T10:00:00Z');
+    const question = service.ask({
+      platform: 'claude',
+      session,
+      key: keys.get(session),
+      question: 'Rename it?',
+      defaultAnswer: 'keep the name',
+    });
+    store.closeQuestion(question.id, { state: 'expired', reason: 'worker_ended' });
+    now = at('2026-11-18T16:00:00Z');
+    await digest.tick();
+    const [post = ''] = posts();
+    expect(post).toContain(
+      `\`${question.id}\` (\`${session}\`) "Rename it?": closed, its worker ended`,
+    );
+    expect(post).not.toContain('went with');
+  });
+
   it('keeps the post short and says how much was left out', async () => {
     const session = register('Chatty');
     for (let i = 0; i < 60; i++) fyi(session, `note ${i} ${'y'.repeat(100)}`);

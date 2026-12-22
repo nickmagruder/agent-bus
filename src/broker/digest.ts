@@ -463,6 +463,9 @@ function sessionLine(id: string, session: SessionRecord | undefined): string {
 
 function questionLine(question: QuestionRecord): string {
   const about = `"${escapeSlackText(clip(question.text, 160))}"`;
+  if (question.closeReason === 'worker_ended') {
+    return `• :octagonal_sign: \`${question.id}\` (\`${question.sessionId}\`) ${about}: closed, its worker ended`;
+  }
   if (question.state === 'expired') {
     const fallback = escapeSlackText(clip(question.defaultAnswer, 160));
     return `• :hourglass: \`${question.id}\` (\`${question.sessionId}\`) ${about}: expired, went with: ${fallback}`;

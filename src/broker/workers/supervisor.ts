@@ -3,7 +3,7 @@ import { brokerSecrets, type BrokerConfig } from '../../shared/config.ts';
 import type { WorkerPlatform } from '../../shared/platform.ts';
 import type { Inbox, InboxTake } from '../inbox.ts';
 import type { Logger } from '../log.ts';
-import type { Notifier } from '../questions.ts';
+import type { Notifier, Questions } from '../questions.ts';
 import type { BusService } from '../service.ts';
 import type { QuestionRecord, SessionRecord, Store } from '../store.ts';
 import type { TaskInbox, TaskInboxItem } from '../task-inbox.ts';
@@ -19,7 +19,12 @@ import { agentBusMcpServer } from './acp-adapter.ts';
 import { isVerifiedWorker, type AdapterFactory } from './factory.ts';
 import { ManagedPolicyError } from './managed-policy.ts';
 import type { WorkerRepo, WorkerRepos } from './repos.ts';
-import type { WorkerRunRecord, WorkerRunState, WorkerRunStore } from './run-store.ts';
+import type {
+  WorkerRunPatch,
+  WorkerRunRecord,
+  WorkerRunState,
+  WorkerRunStore,
+} from './run-store.ts';
 import {
   WORKER_CAPS,
   WORKER_LIMITS,
@@ -84,6 +89,8 @@ export interface SupervisorDeps {
   inbox: Inbox;
   taskInbox: TaskInbox;
   notifier: Notifier;
+  /** Closes a worker's open questions with its run (#306). */
+  questions: Questions;
   /**
    * Whether an auto-approved review is on GitHub (#315), asked before its
    * worker may complete it, by `update_task` or by ending its turn. Rejects
@@ -148,6 +155,8 @@ export class WorkerSupervisor {
   private readonly unsubscribe: () => void;
   /** Runs a dead broker left that `reconcile` couldn't fail yet, and whether their key is revoked. */
   private readonly orphans = new Map<string, { revoked: boolean }>();
+  /** Runs that ended here but whose final move the store refused: the tick ends them (#306). */
+  private readonly unended = new Map<string, Unended>();
   private stopping = false;
 
   constructor(deps: SupervisorDeps) {
@@ -158,6 +167,8 @@ export class WorkerSupervisor {
     );
     if (deps.beforeComplete) deps.tasks.setBeforeComplete(deps.beforeComplete);
     deps.service.setWorkerHibernate((sessionId, trigger) => this.hibernate(sessionId, trigger));
+    deps.runs.setOnEnd((run) => deps.questions.closeForEndedWorker(run.sessionId));
+    deps.inbox.setEndedWorkerTask((sessionId) => this.endedTask(sessionId));
     this.unsubscribe = deps.notifier.onNotify((sessionId) => this.onWake(sessionId));
   }
 
@@ -260,6 +271,13 @@ export class WorkerSupervisor {
   hasEnded(sessionId: string): boolean {
     const run = this.deps.runs.bySession(sessionId);
     return run !== undefined && !LIVE_STATES.has(run.state) && run.state !== 'hibernated';
+  }
+
+  /** The task of a worker whose run is over: a reply to its session reaches nobody (#306). */
+  private endedTask(sessionId: string): TaskRecord | undefined {
+    if (!this.hasEnded(sessionId)) return undefined;
+    const run = this.deps.runs.bySession(sessionId);
+    return run && this.records.getTask(run.taskId);
   }
 
   /** Before approval: only the ephemeral reply may carry details from the typed refusal. */
@@ -436,8 +454,23 @@ export class WorkerSupervisor {
     });
     if (!ended) return;
     this.deps.service.revokeKey(run.sessionId);
-    if (to === 'failed') this.deps.tasks.failForWorker(run.taskId, run.sessionId, reason);
+    if (to === 'failed') {
+      const note = this.withUnfinished(run.sessionId, reason);
+      this.deps.tasks.failForWorker(run.taskId, run.sessionId, note);
+    }
     this.showExpiry(run.id);
+  }
+
+  /** A failure notice's reason, pointing to any answer of Nick's the worker never used (#306). */
+  private withUnfinished(sessionId: string, reason: string): string {
+    try {
+      const note = this.deps.questions.unfinishedNote(sessionId);
+      return note ? `${reason}; ${note}` : reason;
+    } catch (error) {
+      // The pointer is extra: the task must still fail.
+      this.deps.log('error', 'worker answer check failed', { error: nameOf(error) });
+      return reason;
+    }
   }
 
   /**
@@ -472,6 +505,28 @@ export class WorkerSupervisor {
     return failed;
   }
 
+  /**
+   * Ends the runs whose final move the store refused. Every step again, not
+   * only the move: whatever refused it probably refused the rest, and once
+   * the run is final `reconcile` no longer finds it. One that throws is
+   * rolled back, its key revoked, and kept to retry.
+   */
+  private endUnended(): void {
+    for (const [runId, left] of this.unended) {
+      try {
+        const run = this.deps.runs.get(runId);
+        if (run && LIVE_STATES.has(run.state)) {
+          this.endWhole(run, left.to, left.patch, left.closeTask);
+        }
+        this.unended.delete(runId);
+        this.showExpiry(runId);
+      } catch (error) {
+        this.deps.log('error', 'worker end failed', { runId, error: nameOf(error) });
+        if (!left.revoked) left.revoked = this.revokeOrphanKey(runId);
+      }
+    }
+  }
+
   /** The lost worker's key must not outlive it, even while its run can't be failed. */
   private revokeOrphanKey(runId: string): boolean {
     try {
@@ -485,11 +540,32 @@ export class WorkerSupervisor {
   }
 
   private failOrphan(run: WorkerRunRecord): boolean {
-    const { store, runs, service, inbox, taskInbox, tasks } = this.deps;
+    const reason = 'broker restarted';
+    const patch = { lastError: reason, resumeTrigger: null, reason };
+    return this.endWhole(run, 'failed', patch, () => {
+      this.deps.tasks.failForWorker(
+        run.taskId,
+        run.sessionId,
+        `${this.withUnfinished(run.sessionId, 'The broker restarted while the worker was running')}. ` +
+          `Take it over locally: node scripts/resume-worker.ts ${run.taskId}`,
+      );
+    });
+  }
+
+  /**
+   * Ends a run with no process in one transaction: moved, its key revoked,
+   * the inputs its turn never finished with put back, its task closed. Every
+   * step may already have been done. False when the run moved meanwhile.
+   */
+  private endWhole(
+    run: WorkerRunRecord,
+    to: FinalState,
+    patch: WorkerRunPatch,
+    closeTask: () => void,
+  ): boolean {
+    const { store, runs, service, inbox, taskInbox } = this.deps;
     return store.transaction(() => {
-      const reason = 'broker restarted';
-      const patch = { lastError: reason, resumeTrigger: null, reason };
-      if (!runs.move(run.id, run.state, 'failed', patch)) return false;
+      if (!runs.move(run.id, run.state, to, patch)) return false;
       service.revokeKey(run.sessionId);
       const session = store.getSession(run.sessionId);
       if (session) {
@@ -498,12 +574,7 @@ export class WorkerSupervisor {
         const pointers = taskInbox.deliveredVia(session.id, 'worker_resume');
         taskInbox.untakeIds(session, pointers, 'worker_resume');
       }
-      tasks.failForWorker(
-        run.taskId,
-        run.sessionId,
-        'The broker restarted while the worker was running. ' +
-          `Take it over locally: node scripts/resume-worker.ts ${run.taskId}`,
-      );
+      closeTask();
       return true;
     });
   }
@@ -711,7 +782,7 @@ export class WorkerSupervisor {
   }
 
   /**
-   * Fails what `reconcile` couldn't, cancels a live run whose task was
+   * Fails what `reconcile` couldn't, ends what `end` couldn't, cancels a live run whose task was
    * canceled (by Nick or its creator) or taken back meanwhile (a review past
    * its deadline, #315), DMs Nick once about each `hibernated` run past its expiry
    * (Task 8), and wakes every `hibernated` run: a resume a cap blocked, or
@@ -719,6 +790,7 @@ export class WorkerSupervisor {
    */
   tick(): void {
     this.failOrphans();
+    this.endUnended();
     for (const live of [...this.live.values()]) {
       if (live.finishing) continue;
       const lost = lostTask(this.records.getTask(live.taskId), live.sessionId);
@@ -1164,7 +1236,7 @@ export class WorkerSupervisor {
    */
   private finish(
     live: LiveRun,
-    to: Extract<WorkerRunState, 'completed' | 'failed' | 'canceled'>,
+    to: FinalState,
     reason: string,
     cancelTurn = false,
     opts: EndOptions = {},
@@ -1183,7 +1255,7 @@ export class WorkerSupervisor {
    */
   private async end(
     live: LiveRun,
-    to: Extract<WorkerRunState, 'completed' | 'failed' | 'canceled'>,
+    to: FinalState,
     reason: string,
     cancelTurn: boolean,
     opts: EndOptions = {},
@@ -1206,11 +1278,28 @@ export class WorkerSupervisor {
       ...(from === 'hibernating' ? { resumeTrigger: null } : {}),
       reason,
     };
+    // Only a task the worker still holds, so doing it again changes nothing.
+    const closeTask = () => {
+      if (to === 'completed') {
+        if (live.result)
+          this.deps.tasks.completeForWorker(live.taskId, live.sessionId, live.result);
+        return;
+      }
+      const notice = to === 'failed' ? this.withUnfinished(live.sessionId, reason) : reason;
+      const failed = this.deps.tasks.failForWorker(live.taskId, live.sessionId, notice);
+      if (!opts.resumeFailed || !failed) return;
+      this.guard(live, 'resume failure notice', () =>
+        this.deps.taskSlack.resumeFailed(failed, notice),
+      );
+    };
+    const retry = { to, patch: { ...patch, resumeTrigger: null }, closeTask, revoked: false };
     if (from !== undefined && LIVE_STATES.has(from)) {
       try {
         owned = this.deps.runs.move(live.runId, from, to, patch) !== undefined;
       } catch (error) {
-        // The run's state is unknown now: still revoke and close below.
+        // The run's state is unknown now: still revoke and close below, and
+        // let the tick end it, or it holds a cap slot and its questions open.
+        this.unended.set(live.runId, retry);
         this.deps.log('error', 'worker move failed', { runId: live.runId, error: nameOf(error) });
       }
     } else if (readFailed) {
@@ -1229,6 +1318,7 @@ export class WorkerSupervisor {
             break;
           }
         } catch (error) {
+          this.unended.set(live.runId, retry);
           this.deps.log('error', 'worker move failed', { runId: live.runId, error: nameOf(error) });
           break;
         }
@@ -1238,21 +1328,7 @@ export class WorkerSupervisor {
     this.guard(live, 'input untake', () => this.untakeLive(live));
     if (owned) {
       this.guard(live, 'key revoke', () => this.deps.service.revokeKey(live.sessionId));
-      let failedTask: TaskRecord | undefined;
-      this.guard(live, 'task close', () => {
-        if (to === 'completed') {
-          if (live.result)
-            this.deps.tasks.completeForWorker(live.taskId, live.sessionId, live.result);
-        } else {
-          failedTask = this.deps.tasks.failForWorker(live.taskId, live.sessionId, reason);
-        }
-      });
-      if (opts.resumeFailed && failedTask) {
-        const task = failedTask;
-        this.guard(live, 'resume failure notice', () =>
-          this.deps.taskSlack.resumeFailed(task, reason),
-        );
-      }
+      this.guard(live, 'task close', closeTask);
       this.guard(live, 'usage audit', () => {
         this.deps.store.appendEvent({
           kind: 'worker.usage',
@@ -1316,6 +1392,17 @@ interface EndOptions {
 /** How a stretch opens: a fresh spawn, or a resume of the stored CLI session (Task 7a). */
 type Opening =
   { kind: 'spawn' } | { kind: 'resume'; cliSessionId: string | undefined; resend: boolean };
+
+type FinalState = Extract<WorkerRunState, 'completed' | 'failed' | 'canceled'>;
+
+/** What ending a run still needs once the store refused its final move (#306). */
+interface Unended {
+  to: FinalState;
+  patch: WorkerRunPatch;
+  closeTask: () => void;
+  /** Whether its key was revoked on its own, after a retry that failed. */
+  revoked: boolean;
+}
 
 /** Run states with a process (or one being made) in this broker. */
 const LIVE_STATES: ReadonlySet<WorkerRunState> = new Set([

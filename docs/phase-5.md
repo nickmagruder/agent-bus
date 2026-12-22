@@ -63,6 +63,12 @@ The one exception to P5-7's click: a typed review that the broker approved itsel
 - **A review taken back ends its worker's run** at the supervisor's next tick, key revoked.
 - **Open question: can a worker post its review?** `AcpWorkerAdapter` rejects every permission request except the worker's own agent-bus tools (#325), and posting through `gh api` is a write that Claude Code asks about. So a live worker is expected to end without a review, which passes it on. Not checked live; it needs a decision before auto-approval relies on workers.
 
+### Questions of an ended worker (#306, 2026-12-21)
+
+- **They close with the run.** `WorkerRunStore.move` runs its `setOnEnd` hook inside every move to a final state, so no path that ends a run can miss it. The hook closes the session's open questions (`expired`, `close_reason = 'worker_ended'`) and redraws their DMs. If the close fails, the run's end rolls back with it and the supervisor's next tick does the whole end again in one transaction (move, questions, key, inputs, task), revoking the key on its own if that fails too; a DM that can't be redrawn undoes nothing.
+- **An answer the worker never used is pointed to, not repeated.** That is one never handed over, or handed over by a resume whose turn didn't finish. One the worker read itself with `check_inbox` counts as read. Its DM says so whatever ended the run. A failure notice names only the question's ID, because the notice also goes to the task's creator.
+- **A reply under an ended worker's post isn't stored.** Nick is told so, with where to reply instead. This covers its `notify_human`, question and expiry DMs and its session thread; a task's thread keeps its own rules (#61).
+
 ### Codex integration (#240, 2026-12-12)
 
 P5-2 admits Codex as a peer for human-approved, attended implementation

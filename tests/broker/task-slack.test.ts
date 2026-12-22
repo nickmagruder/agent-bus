@@ -714,7 +714,12 @@ describe('the post queue and task threads', () => {
 });
 
 /** The inboxes and notifier a supervisor resumes from (#177, Task 7a). */
-function workerInboxes(): { inbox: Inbox; taskInbox: TaskInbox; notifier: Notifier } {
+function workerInboxes(): {
+  inbox: Inbox;
+  taskInbox: TaskInbox;
+  notifier: Notifier;
+  questions: Questions;
+} {
   const notifier = new Notifier();
   const kick = { kick: () => undefined };
   const questions = new Questions({
@@ -735,7 +740,7 @@ function workerInboxes(): { inbox: Inbox; taskInbox: TaskInbox; notifier: Notifi
     notifier,
     taskInbox,
   });
-  return { inbox, taskInbox, notifier };
+  return { inbox, taskInbox, notifier, questions };
 }
 
 describe('Spawn Read-Only approval', () => {

@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.30.21 · [MIT license](LICENSE)
+**Version:** 0.30.22 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -674,6 +674,13 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.30.22 (2026-12-21)
+
+- **An ended worker's questions close with it** ([#306](https://github.com/nickmagruder/agent-bus/issues/306), part of [#177](https://github.com/nickmagruder/agent-bus/issues/177)): when a read-only worker's run completes, fails or is canceled, a broker restart included, its open questions close in the same transaction. Their DMs lose the buttons and say the worker has ended, no reminder follows, and a late click is told the question is closed. A hibernated worker's questions stay open.
+- **Answers the worker never used:** if Nick had answered but the worker ended before it finished a turn with the answer, the question's DM says so, and a failed worker's notice names the question (never the answer, since the task's creator sees the notice too).
+- **Replies to an ended worker:** a reply under any of its posts is no longer accepted silently. Nick gets a "Not delivered" reply saying where to write instead: the task's thread, or its creator's once the task is closed.
+- Migration v18 adds `questions.close_reason`.
 
 ### 0.30.21 (2026-12-21)
 

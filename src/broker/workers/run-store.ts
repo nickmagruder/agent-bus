@@ -118,10 +118,20 @@ type Row = Record<string, unknown>;
 export class WorkerRunStore {
   private readonly store: Store;
   private readonly now: () => Date;
+  private onEnd: ((run: WorkerRunRecord) => void) | undefined;
 
   constructor(store: Store, now: () => Date = () => new Date()) {
     this.store = store;
     this.now = now;
+  }
+
+  /**
+   * What else ends with a run (#306), called inside the transaction that
+   * moves it to a final state, whoever ends it: if this throws, the run
+   * hasn't ended.
+   */
+  setOnEnd(onEnd: (run: WorkerRunRecord) => void): void {
+    this.onEnd = onEnd;
   }
 
   /** Records a new run in `starting`; audited as `worker.starting`. */
@@ -246,7 +256,7 @@ export class WorkerRunStore {
    * Moves a run from `from` to `to` if it's still in `from` (compare and
    * swap); undefined when it isn't (or there's no such run). Throws
    * WorkerRunMoveError for a move WORKER_RUN_MOVES doesn't list. A final
-   * state stamps `ended_at`. A move to `hibernated` needs
+   * state stamps `ended_at` and runs the `setOnEnd` hook. A move to `hibernated` needs
    * `hibernateExpiresAt`, or the run would never expire. `lastError` is
    * stored with the run's CLI session ID redacted (D-S). Audited as
    * `worker.<to>`.
@@ -282,6 +292,7 @@ export class WorkerRunStore {
       if (changed === 0) return undefined;
       const record = found(this.get(id), id);
       this.audit(record, from, patch.reason);
+      if (FINAL_STATES.has(to)) this.onEnd?.(record);
       return record;
     });
   }
