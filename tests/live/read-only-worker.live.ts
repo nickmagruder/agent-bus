@@ -93,8 +93,15 @@ const permissionAnswer = z.looseObject({
   outcome: z.looseObject({ outcome: z.string(), optionId: z.string().optional() }),
 });
 
-/** Calls `onMessage` with each JSON-RPC message in a stream of chunks. */
-function lineReader(onMessage: (message: z.infer<typeof rpcMessage>) => void) {
+/**
+ * Calls `onMessage` with each JSON-RPC message in a stream of chunks, and
+ * `onUnreadable` for one that can't be read: a throw here would escape a
+ * stream listener and skip the cleanup.
+ */
+function lineReader(
+  onMessage: (message: z.infer<typeof rpcMessage>) => void,
+  onUnreadable: () => void,
+) {
   const decoder = new TextDecoder();
   let rest = '';
   return (chunk: Uint8Array | string): void => {
@@ -102,7 +109,12 @@ function lineReader(onMessage: (message: z.infer<typeof rpcMessage>) => void) {
     const lines = rest.split('\n');
     rest = lines.pop() ?? '';
     for (const line of lines) {
-      if (line.trim() !== '') onMessage(rpcMessage.parse(JSON.parse(line)));
+      if (line.trim() === '') continue;
+      try {
+        onMessage(rpcMessage.parse(JSON.parse(line)));
+      } catch {
+        onUnreadable();
+      }
     }
   };
 }
@@ -113,11 +125,15 @@ function recordingSpawn(pids: number[], permissions: Permission[]): SpawnWorker 
     const proc = spawnInJob(command, options);
     pids.push(proc.pid);
     const asked = new Map<string | number, z.infer<typeof permissionAsk>>();
+    // Fails the reject_once check, which allows no other answer.
+    const unreadable = () => {
+      permissions.push({ tool: 'unreadable message', answer: 'unreadable' });
+    };
     const fromWorker = lineReader(({ id, method, params }) => {
       if (method === 'session/request_permission' && id !== undefined) {
         asked.set(id, permissionAsk.parse(params));
       }
-    });
+    }, unreadable);
     const toWorker = lineReader(({ id, method, result }) => {
       const ask = id === undefined || method !== undefined ? undefined : asked.get(id);
       if (!ask) return;
@@ -127,7 +143,7 @@ function recordingSpawn(pids: number[], permissions: Permission[]): SpawnWorker 
         tool: `${ask.toolCall.kind ?? ''} ${ask.toolCall.title ?? ''}`,
         answer: chosen?.kind ?? outcome.outcome,
       });
-    });
+    }, unreadable);
     proc.stdout.on('data', fromWorker);
     const write = proc.stdin.write.bind(proc.stdin) as (...args: unknown[]) => boolean;
     proc.stdin.write = ((...args: unknown[]) => {
