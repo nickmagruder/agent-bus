@@ -348,6 +348,35 @@ describe('moveTask', () => {
     expect(events('task.state')[0]).toMatchObject({ session_id: null, data: { by: 'agent-bus' } });
   });
 
+  it('fails an unclaimed task only when it is an auto-approved review (#200)', () => {
+    const base = {
+      createdBy: CLAUDE,
+      title: 'Review',
+      brief: 'Review it.',
+      targetSession: null,
+      targetPlatform: 'codex',
+      targetProject: 'clankers',
+      approvalExpiresAt: new Date('2027-01-01T00:00:00Z'),
+      kind: 'review',
+      review: {
+        repo: 'octo/clankers',
+        prNumber: 1,
+        headSha: 'a'.repeat(40),
+        authorPlatform: 'claude',
+        attempts: [],
+      },
+    } as const;
+    const fail = { from: 'submitted', to: 'failed', by: ACTOR.broker } as const;
+    const review = { ...base, review: { ...base.review, attempts: [] } };
+    const waiting = tasks.insertTask(review);
+    expect(tasks.moveTask(waiting.id, fail)).toBeUndefined();
+    tasks.decideApproval(waiting.id, 'approved', ACTOR.nick);
+    expect(tasks.moveTask(waiting.id, fail)).toBeUndefined();
+    expect(tasks.getTask(waiting.id)?.state).toBe('submitted');
+    const auto = tasks.insertAutoApprovedTask(review);
+    expect(tasks.moveTask(auto.id, fail)).toMatchObject({ state: 'failed', holder: null });
+  });
+
   it('allows exactly the moves in TASK_TRANSITIONS', () => {
     for (const from of TASK_STATES) {
       for (const to of TASK_STATES) {

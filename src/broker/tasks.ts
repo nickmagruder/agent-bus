@@ -1,7 +1,9 @@
 import { REPO_PATTERN } from '../shared/config.ts';
-import type { Platform } from '../shared/platform.ts';
+import { PLATFORMS, type Platform } from '../shared/platform.ts';
 import { NO_PROJECT, projectSlug } from '../shared/session-id.ts';
+import { Budget } from './budget.ts';
 import type { GitHubApi, PullRequestHead } from './github.ts';
+import { ReviewRouter } from './review-router.ts';
 import {
   buildReviewBrief,
   buildReviewTitle,
@@ -209,6 +211,7 @@ export class TaskService {
   private readonly events: TaskEvents | undefined;
   private readonly github: Pick<GitHubApi, 'getPullRequest'> | undefined;
   private readonly reviewRepos: readonly string[];
+  private readonly reviewRouter: ReviewRouter;
   private workerTextGuard?: (sessionId: string, text: string) => boolean;
 
   constructor(
@@ -227,6 +230,11 @@ export class TaskService {
     this.events = events;
     this.github = review?.github;
     this.reviewRepos = review?.reviewRepos ?? [];
+    this.reviewRouter = new ReviewRouter({
+      tasks: this.tasks,
+      budget: new Budget(store, now),
+      now,
+    });
   }
 
   /** The supervisor checks private per-run values for worker-authored updates (D-S). */
@@ -263,7 +271,9 @@ export class TaskService {
    * Opens a typed PR review task (#200). Fetches the live PR outside SQLite,
    * then re-runs target, parent and cap checks inside one transaction. When
    * every auto-approval rule passes, the task opens approved without DMing
-   * Nick; any failed rule falls back to pending Nick approval.
+   * Nick; any failed rule falls back to pending Nick approval. An approved
+   * review whose reviewer has a full queue or too little quota goes to the
+   * next one instead (Task 4a); with none left, the task opens `failed`.
    */
   async createReviewTask(input: CreateReviewTaskInput): Promise<TaskRecord> {
     const caller = this.service.requireKeyedSession(
@@ -294,13 +304,18 @@ export class TaskService {
     const hasFreeTextBrief = input.brief !== undefined;
     const title = input.title ?? buildReviewTitle(reviewRef);
     const brief = input.brief ?? buildReviewBrief(reviewRef);
-    const preDraft = this.prepare(caller, { ...input, title, brief }, refuse, [], false);
+    // Only a review that may be auto-approved can fall back past a full queue.
+    const preDraft = this.prepare(caller, { ...input, title, brief }, refuse, [], {
+      awaitingApproval: false,
+      openPerTarget: false,
+    });
     const shouldFetch =
       !hasFreeTextTitle &&
       !hasFreeTextBrief &&
       preDraft.mode === 'read_only' &&
       preDraft.target.project === projectSlug(repo.split('/')[1] ?? '') &&
       this.reviewRepos.some((entry) => entry.toLowerCase() === repo);
+    if (!shouldFetch) this.checkOpenPerTarget(caller, preDraft.target, refuse, []);
     let pr: PullRequestHead | null = null;
     let githubError = false;
     if (shouldFetch) {
@@ -329,18 +344,36 @@ export class TaskService {
         pr,
         githubError,
       });
+      const choice = decision.approved
+        ? this.reviewRouter.selectInitialTarget(
+            target,
+            caller.platform,
+            target.project,
+            this.loopingPlatforms(caller, input.forTask, target.project, refuse),
+          )
+        : { target, attempts: [] };
       const draft = this.prepare(
         caller,
-        { ...input, title, brief },
+        {
+          ...input,
+          title,
+          brief,
+          to: choice.target ?? target,
+          // Another platform doesn't have the model and effort asked of this one.
+          ...(choice.target && choice.target.platform !== target.platform
+            ? { model: undefined, effort: undefined }
+            : {}),
+        },
         refuse,
         [],
-        !decision.approved,
+        // The router checked the queue of the target it chose.
+        { awaitingApproval: !decision.approved, openPerTarget: !decision.approved },
       );
       const review: ReviewMetadata = {
         ...reviewRef,
         authorPlatform: caller.platform,
         ...(decision.approved ? { rule: decision.rule } : {}),
-        attempts: [],
+        attempts: choice.attempts,
       };
       const created = this.insert(caller, draft, {
         kind: 'review',
@@ -349,6 +382,17 @@ export class TaskService {
       });
       if (decision.approved) {
         this.events?.autoApproved(created, decision.rule);
+        if (!choice.target) return this.failExhausted(created);
+        const [first] = choice.attempts;
+        if (first?.outcome) {
+          // Read again: its thread, which this line goes in, was just recorded.
+          this.events?.reviewFallback(
+            this.tasks.getTask(created.id) ?? created,
+            first.platform,
+            created.targetPlatform,
+            first.outcome,
+          );
+        }
         if (created.targetSession !== null) {
           this.tasks.addNotice(created.targetSession, created.id, 'approved');
           wakeTarget = created.targetSession;
@@ -361,6 +405,34 @@ export class TaskService {
     });
     if (wakeTarget) this.wake?.(wakeTarget);
     return task;
+  }
+
+  /**
+   * Closes a review no reviewer had room for (#200). It was never open to
+   * claim: it's inserted and failed in one transaction.
+   */
+  private failExhausted(created: TaskRecord): TaskRecord {
+    const failed = this.tasks.moveTask(created.id, {
+      from: 'submitted',
+      to: 'failed',
+      by: ACTOR.broker,
+      statusMessage: 'No reviewer is available: every other platform is full or low on quota.',
+    });
+    if (!failed) throw new Error(`Could not fail exhausted review ${created.id}`);
+    this.events?.reviewExhausted(failed);
+    return failed;
+  }
+
+  /** Platforms whose pool for `project` would hand work back up the caller's task chain (Q18). */
+  private loopingPlatforms(
+    caller: SessionRecord,
+    forTask: string | undefined,
+    project: string,
+    refuse: (code: BusErrorCode, message: string) => never,
+  ): ReadonlySet<Platform> {
+    const parent = this.parentFor(caller, forTask, refuse);
+    if (!parent) return new Set();
+    return new Set(PLATFORMS.filter((platform) => this.loopsBack(parent, { platform, project })));
   }
 
   /**
@@ -402,13 +474,14 @@ export class TaskService {
    * The checks every new task passes, for `create_task` and each task of
    * `create_tasks`. `earlier`: the call's tasks already checked, which count
    * against the per-hour, per-target and awaiting-approval caps like created ones.
+   * `caps`: which of the last two to check here.
    */
   private prepare(
     caller: SessionRecord,
     input: TaskDraft,
     refuse: (code: BusErrorCode, message: string) => never,
     earlier: readonly PreparedTask[],
-    checkAwaitingApproval = true,
+    caps = { awaitingApproval: true, openPerTarget: true },
   ): PreparedTask {
     if (input.title.length > TASK_LIMITS.titleMax || input.brief.length > TASK_LIMITS.textMax) {
       refuse(
@@ -469,15 +542,9 @@ export class TaskService {
     ) {
       refuse('too_many_tasks', 'Too many new tasks from this session this hour; try again later.');
     }
-    const sameTarget = earlier.filter((other) => targetKey(other.target) === targetKey(target));
+    if (caps.openPerTarget) this.checkOpenPerTarget(caller, target, refuse, earlier);
     if (
-      this.tasks.countOpenForTarget(target, caller.platform) + sameTarget.length >=
-      TASK_LIMITS.openPerTarget
-    ) {
-      refuse('too_many_tasks', 'Too many open tasks for that target; wait for some to finish.');
-    }
-    if (
-      checkAwaitingApproval &&
+      caps.awaitingApproval &&
       this.tasks.countAwaitingApproval(caller.platform) + earlier.length >=
         TASK_LIMITS.awaitingApprovalPerPlatform
     ) {
@@ -496,6 +563,21 @@ export class TaskService {
       model: input.model,
       effort: input.effort,
     };
+  }
+
+  private checkOpenPerTarget(
+    caller: SessionRecord,
+    target: ResolvedTarget,
+    refuse: (code: BusErrorCode, message: string) => never,
+    earlier: readonly PreparedTask[],
+  ): void {
+    const sameTarget = earlier.filter((other) => targetKey(other.target) === targetKey(target));
+    if (
+      this.tasks.countOpenForTarget(target, caller.platform) + sameTarget.length >=
+      TASK_LIMITS.openPerTarget
+    ) {
+      refuse('too_many_tasks', 'Too many open tasks for that target; wait for some to finish.');
+    }
   }
 
   private insert(

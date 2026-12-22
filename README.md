@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.30.13 · [MIT license](LICENSE)
+**Version:** 0.30.14 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -658,6 +658,10 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.30.14 (2026-12-21)
+
+- **Reviewer choice by quota** (Part of [#200](https://github.com/nickmagruder/agent-bus/issues/200), Task 4a, [#313](https://github.com/nickmagruder/agent-bus/issues/313)): an auto-approved review whose requested reviewer has a full queue, or any current quota window over 80% used, now goes to the platform with the most quota left instead of being refused. Unknown or stale quota ranks last, and the PR author's platform is never picked. The task records each reviewer passed over and why, and `create_task` says so. With nobody left, the task opens `failed` and the creator's thread is told. Reviews that wait for Nick are never rerouted.
 
 ### 0.30.13 (2026-12-21)
 

@@ -13,6 +13,7 @@ import { startHeartbeat, type HeartbeatTarget } from './heartbeat.ts';
 import type { Inbox } from './inbox.ts';
 import { claimText, type Leases } from './leases.ts';
 import { outcomeText, QUESTION_LIMITS, type Notifier, type Questions } from './questions.ts';
+import { REVIEW_THRESHOLDS } from './review-router.ts';
 import { AGENT_CARDS, BusError, URGENCIES, type AgentCard, type BusService } from './service.ts';
 import type { InboxRecord, QuestionRecord } from './store.ts';
 import {
@@ -22,11 +23,17 @@ import {
   type TaskInboxItem,
   type TaskInboxTake,
 } from './task-inbox.ts';
-import { TASK_KINDS, TASK_MODES, type TaskNotice, type TaskRecord } from './task-store.ts';
+import {
+  TASK_KINDS,
+  TASK_MODES,
+  type ReviewAttempt,
+  type TaskNotice,
+  type TaskRecord,
+} from './task-store.ts';
 import { TASK_LIMITS, type TaskService, type TaskTarget } from './tasks.ts';
 import { WORKER_HIBERNATE_TEXT } from './workers/supervisor.ts';
 
-export const SERVER_INFO = { name: 'agent-bus', version: '0.30.13' } as const;
+export const SERVER_INFO = { name: 'agent-bus', version: '0.30.14' } as const;
 
 export interface McpDeps {
   service: BusService;
@@ -387,7 +394,10 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
             head_sha: z.string().min(1).max(64).describe('Exact 40-char lowercase hex head SHA.'),
           })
           .optional()
-          .describe('Required when kind is "review"; omit title and brief for auto-approval.'),
+          .describe(
+            'Required when kind is "review"; omit title and brief for auto-approval. An auto-approved ' +
+              'review goes to another platform when the one you name is full or low on quota.',
+          ),
         to_session: z.string().max(80).optional().describe('A session ID from list_agents.'),
         to_platform: z
           .enum(PLATFORMS)
@@ -469,20 +479,31 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
         }
         const parent = task.parentId ? ` as a sub-task of ${task.parentId}` : '';
         const statusText = task.autoApproved
-          ? `Auto-approved by agent-bus; the target can see and claim it now. Check it with list_tasks.`
+          ? task.state === 'failed'
+            ? 'No reviewer has room, so it failed and nobody will see it: get the review another way.'
+            : `Auto-approved by agent-bus; the target can see and claim it now. Check it with list_tasks.`
           : `It waits for Nick's approval (until ${task.approvalExpiresAt}) before the target sees it; check it with list_tasks.`;
         return {
           content: [
             {
               type: 'text',
-              text: `Created ${task.id} for ${targetText(task)}${parent}. ${statusText}`,
+              text: `Created ${task.id} for ${targetText(task)}${parent}. ${skippedText(task)}${statusText}`,
             },
           ],
           structuredContent: {
             task: task.id,
             state: task.state,
             approval: task.approval,
-            ...(task.autoApproved ? { autoApproved: true } : {}),
+            ...(task.autoApproved
+              ? {
+                  autoApproved: true,
+                  target: task.targetSession ?? `${task.targetPlatform}/${task.targetProject}`,
+                  skipped: (task.review?.attempts ?? []).map(({ platform, outcome }) => ({
+                    platform,
+                    outcome,
+                  })),
+                }
+              : {}),
             approvalExpiresAt: task.approvalExpiresAt,
             parent: task.parentId,
             hops: task.hops,
@@ -1371,6 +1392,19 @@ function taskTarget(
 
 function targetText(task: TaskRecord): string {
   return task.targetSession ?? `any ${task.targetPlatform} session in ${task.targetProject}`;
+}
+
+/** The reviewers passed over when an auto-approved review was opened (#200), or nothing. */
+function skippedText(task: TaskRecord): string {
+  const reasons: Partial<Record<NonNullable<ReviewAttempt['outcome']>, string>> = {
+    skipped_queue: 'its queue is full',
+    skipped_quota: `over ${REVIEW_THRESHOLDS.maxUsedPercent}% of its quota used`,
+    skipped_unavailable: "can't take this task",
+  };
+  const skipped = (task.review?.attempts ?? []).map(
+    ({ platform, outcome }) => `${platform} (${(outcome && reasons[outcome]) ?? 'skipped'})`,
+  );
+  return skipped.length > 0 ? `Skipped: ${skipped.join(', ')}. ` : '';
 }
 
 /** How to read tasks, in the text and the structured result (#59, T1, T8). */

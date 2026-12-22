@@ -1,13 +1,14 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Budget } from '../../src/broker/budget.ts';
 import type { PullRequestHead } from '../../src/broker/github.ts';
 import { silentLogger } from '../../src/broker/log.ts';
 import { startBroker, type Broker } from '../../src/broker/main.ts';
 import { BusError, BusService } from '../../src/broker/service.ts';
 import { DM_TARGET, Store } from '../../src/broker/store.ts';
 import { TaskSlack } from '../../src/broker/task-slack.ts';
-import { ACTOR, TaskStore } from '../../src/broker/task-store.ts';
+import { ACTOR, TaskStore, type TaskRecord } from '../../src/broker/task-store.ts';
 import { TASK_LIMITS, TaskService, type CreateReviewTaskInput } from '../../src/broker/tasks.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { FakeSlack, TOKENS, USER_ID } from './fakes.ts';
@@ -29,12 +30,14 @@ let records: TaskStore;
 let slackTasks: TaskSlack;
 let woken: string[];
 let now: Date;
+let budget: Budget;
 
 beforeEach(() => {
   now = new Date('2026-12-17T20:00:00Z');
   store = new Store(':memory:', { now: () => now });
   service = new BusService(store, { kick: () => undefined }, () => now);
   records = new TaskStore(store, () => now);
+  budget = new Budget(store, () => now);
   woken = [];
   slackTasks = new TaskSlack({
     store,
@@ -193,9 +196,10 @@ describe('TaskService.createReviewTask', () => {
         to: { platform: 'antigravity', project: 'agent-bus' },
       });
     }
-    await expect(tasks.createReviewTask(reviewReq(claude))).rejects.toMatchObject({
-      code: 'too_many_tasks',
-    });
+    // A review that can't be auto-approved never reroutes, so a full queue refuses it at once.
+    await expect(
+      tasks.createReviewTask(reviewReq(claude, { title: 'Custom title' })),
+    ).rejects.toMatchObject({ code: 'too_many_tasks' });
     expect(getPr).not.toHaveBeenCalled();
   });
 
@@ -288,15 +292,20 @@ describe('TaskService.createReviewTask', () => {
       await gate;
       return OPEN_PR;
     });
-    const openCalls = Array.from({ length: TASK_LIMITS.openPerTarget + 2 }, () =>
+    const calls = TASK_LIMITS.openPerTarget + 2;
+    const openCalls = Array.from({ length: calls }, () =>
       openTasks.createReviewTask(reviewReq(claude)),
     );
     release();
     const openRes = await Promise.allSettled(openCalls);
-    expect(openRes.filter((r) => r.status === 'fulfilled')).toHaveLength(TASK_LIMITS.openPerTarget);
-    expect(openRes.filter((r) => r.status === 'rejected')).toHaveLength(2);
+    // The cap still holds per target; the two over it fall back instead of being refused.
+    const reviewers = openRes.map((r) =>
+      r.status === 'fulfilled' ? r.value.targetPlatform : 'refused',
+    );
+    expect(reviewers.filter((p) => p === 'antigravity')).toHaveLength(TASK_LIMITS.openPerTarget);
+    expect(reviewers.filter((p) => p === 'codex')).toHaveLength(2);
 
-    const remaining = TASK_LIMITS.createdPerSessionPerHour - TASK_LIMITS.openPerTarget;
+    const remaining = TASK_LIMITS.createdPerSessionPerHour - calls;
     let releaseHour!: () => void;
     const hourGate = new Promise<void>((r) => (releaseHour = r));
     const extraRepos = Array.from({ length: remaining + 2 }, (_, i) => `octo/p-${i}`);
@@ -320,6 +329,205 @@ describe('TaskService.createReviewTask', () => {
     const hourRes = await Promise.allSettled(hourCalls);
     expect(hourRes.filter((r) => r.status === 'fulfilled')).toHaveLength(remaining);
     expect(hourRes.filter((r) => r.status === 'rejected')).toHaveLength(2);
+  });
+});
+
+describe('initial-target fallback (#313)', () => {
+  const quota = (platform: Platform, usedPercent: number) =>
+    budget.record(platform, 'self-reported', [
+      { window: 'weekly', usedPercent, windowMinutes: null, resetsAt: null },
+    ]);
+  const fill = (tasks: TaskService, from: Agent, platform: Platform) => {
+    for (let i = 0; i < TASK_LIMITS.openPerTarget; i++) {
+      const task = tasks.createTask({
+        platform: from.platform,
+        session: from.id,
+        key: from.key,
+        title: `Open ${i}`,
+        brief: 'Wait.',
+        to: { platform, project: 'agent-bus' },
+      });
+      records.decideApproval(task.id, 'approved', ACTOR.nick);
+    }
+  };
+  const threadLines = (task: TaskRecord) =>
+    store.db
+      .prepare('SELECT text FROM outbox WHERE reply_to = ? ORDER BY id')
+      .all(task.threadPostId)
+      .map((row) => String(row.text));
+  const eventCount = (kind: string) => store.countEvents({ kind, since: new Date(0) });
+
+  it('sends a review past a full queue to the next reviewer, recorded and without a DM', async () => {
+    const claude = agent('claude');
+    const tasks = makeTasks(() => Promise.resolve(OPEN_PR));
+    fill(tasks, claude, 'antigravity');
+    const dms = dmCount();
+    quota('codex', 70);
+    quota('copilot', 20);
+    const task = await tasks.createReviewTask(reviewReq(claude));
+    expect(task).toMatchObject({
+      autoApproved: true,
+      state: 'submitted',
+      targetSession: null,
+      targetPlatform: 'copilot',
+      targetProject: 'agent-bus',
+      review: { attempts: [{ platform: 'antigravity', outcome: 'skipped_queue' }] },
+    });
+    expect(store.latestEventOfKind('task.auto_approved')?.data).toMatchObject({
+      reviewer: 'copilot',
+    });
+    expect(store.latestEventOfKind('task.review_fallback')?.data).toEqual({
+      task: task.id,
+      from: 'antigravity',
+      to: 'copilot',
+      reason: 'skipped_queue',
+    });
+    expect(threadLines(task)).toEqual([expect.stringContaining('antigravity → copilot')]);
+    expect(dmCount()).toBe(dms);
+    const copilot = agent('copilot');
+    expect(
+      tasks.claimTask({
+        platform: 'copilot',
+        session: copilot.id,
+        key: copilot.key,
+        task: task.id,
+      }),
+    ).toMatchObject({ state: 'working', holder: copilot.id });
+  });
+
+  it('keeps a named reviewer at 80.0% used and skips it, unwoken, at 80.4%', async () => {
+    const claude = agent('claude');
+    const agy = agent('antigravity');
+    const tasks = makeTasks(() => Promise.resolve(OPEN_PR));
+    quota('antigravity', 80.0);
+    const kept = await tasks.createReviewTask(reviewReq(claude, { to: { session: agy.id } }));
+    expect(kept).toMatchObject({ targetSession: agy.id, review: { attempts: [] } });
+    expect(eventCount('task.review_fallback')).toBe(0);
+    woken = [];
+    quota('antigravity', 80.4);
+    const moved = await tasks.createReviewTask(reviewReq(claude, { to: { session: agy.id } }));
+    expect(moved).toMatchObject({
+      targetSession: null,
+      targetPlatform: 'codex',
+      review: { attempts: [{ platform: 'antigravity', outcome: 'skipped_quota' }] },
+    });
+    expect(woken).toEqual([]);
+    expect(records.notices(agy.id)).toHaveLength(1);
+  });
+
+  it('fails the task and tells the creator when nobody fits, never picking the author', async () => {
+    const claude = agent('claude');
+    quota('claude', 0);
+    for (const platform of ['codex', 'copilot', 'antigravity'] as const) quota(platform, 95);
+    const tasks = makeTasks(() => Promise.resolve(OPEN_PR));
+    const task = await tasks.createReviewTask(reviewReq(claude));
+    expect(task).toMatchObject({
+      state: 'failed',
+      targetPlatform: 'antigravity',
+      holder: null,
+      statusMessage: expect.stringContaining('No reviewer is available'),
+    });
+    expect(task.closedAt).not.toBeNull();
+    expect(task.review?.attempts.map((a) => a.platform)).toEqual([
+      'antigravity',
+      'codex',
+      'copilot',
+    ]);
+    expect(threadLines(task)).toEqual([expect.stringContaining('Review exhausted')]);
+    const creatorPosts = store.db
+      .prepare('SELECT text FROM outbox WHERE session_id = ? AND in_thread = 1')
+      .all(claude.id)
+      .map((row) => String(row.text));
+    expect(creatorPosts.at(-1)).toContain('Review exhausted');
+    expect(eventCount('task.review_fallback')).toBe(0);
+    expect(dmCount()).toBe(0);
+    expect(woken).toEqual([]);
+    const agy = agent('antigravity');
+    expect(tasks.listTasks({ platform: 'antigravity', session: agy.id, key: agy.key })).toEqual([]);
+  });
+
+  it('keeps model and effort for the platform they were meant for, and drops them on a reroute', async () => {
+    const claude = agent('claude');
+    const tasks = makeTasks(() => Promise.resolve(OPEN_PR));
+    const request = reviewReq(claude, { model: 'gemini-pro', effort: 'high' });
+    expect(await tasks.createReviewTask(request)).toMatchObject({
+      targetPlatform: 'antigravity',
+      model: 'gemini-pro',
+      effort: 'high',
+    });
+    quota('antigravity', 95);
+    const moved = await tasks.createReviewTask(request);
+    expect(moved.targetPlatform).toBe('codex');
+    expect(moved.model).toBeUndefined();
+    expect(moved.effort).toBeUndefined();
+  });
+
+  it('never reroutes a review that waits for Nick', async () => {
+    const claude = agent('claude');
+    quota('antigravity', 95);
+    const closed = makeTasks(() => Promise.resolve({ ...OPEN_PR, state: 'closed' }));
+    expect(await closed.createReviewTask(reviewReq(claude))).toMatchObject({
+      approval: 'pending',
+      targetPlatform: 'antigravity',
+      review: { attempts: [] },
+    });
+    fill(closed, claude, 'codex');
+    await expect(
+      closed.createReviewTask(
+        reviewReq(claude, { to: { platform: 'codex', project: 'agent-bus' } }),
+      ),
+    ).rejects.toMatchObject({ code: 'too_many_tasks' });
+  });
+
+  it("doesn't fall back to the pool that asked for the work (task loop)", async () => {
+    const codex = agent('codex');
+    const claude = agent('claude');
+    const tasks = makeTasks(() => Promise.resolve(OPEN_PR));
+    const parent = tasks.createTask({
+      platform: 'codex',
+      session: codex.id,
+      key: codex.key,
+      title: 'Build it',
+      brief: 'Open a PR.',
+      to: { session: claude.id },
+    });
+    records.decideApproval(parent.id, 'approved', ACTOR.nick);
+    tasks.claimTask({
+      platform: 'claude',
+      session: claude.id,
+      key: claude.key,
+      task: parent.id,
+    });
+    // Another Codex session, asked for by name, isn't the one that asked: still allowed.
+    const reviewer = agent('codex');
+    expect(
+      await tasks.createReviewTask(reviewReq(claude, { to: { session: reviewer.id } })),
+    ).toMatchObject({ targetSession: reviewer.id, review: { attempts: [] } });
+
+    quota('antigravity', 95);
+    quota('codex', 0);
+    const task = await tasks.createReviewTask(reviewReq(claude));
+    expect(task).toMatchObject({ parentId: parent.id, targetPlatform: 'copilot' });
+    expect(task.review?.attempts).toEqual([
+      expect.objectContaining({ platform: 'antigravity', outcome: 'skipped_quota' }),
+      expect.objectContaining({ platform: 'codex', outcome: 'skipped_unavailable' }),
+    ]);
+  });
+
+  it('rolls the fallback back with its task when the Slack record fails', async () => {
+    const claude = agent('claude');
+    quota('antigravity', 95);
+    const write = vi.spyOn(slackTasks, 'reviewFallback').mockImplementation(() => {
+      throw new Error('fallback write failed');
+    });
+    try {
+      await expect(
+        makeTasks(() => Promise.resolve(OPEN_PR)).createReviewTask(reviewReq(claude)),
+      ).rejects.toThrow('fallback write failed');
+      expect(store.db.prepare('SELECT id FROM tasks').all()).toEqual([]);
+    } finally {
+      write.mockRestore();
+    }
   });
 });
 
@@ -429,6 +637,49 @@ describe('MCP & broker wiring for typed reviews', () => {
       const waitText = (waited.content as { text: string }[]).map((c) => c.text).join('\n');
       expect(waitText).toContain('agent-bus auto-approved');
       expect(waitText).not.toContain('Nick approved');
+
+      const reportQuota = async (client: Client, session: string, key: string, used: number) =>
+        client.callTool({
+          name: 'report_usage',
+          arguments: { session, key, windows: [{ label: 'weekly', percent_used: used }] },
+        });
+      const agyReview = {
+        name: 'create_task',
+        arguments: {
+          session: regA.session,
+          key: regA.key,
+          kind: 'review',
+          review: reviewArg,
+          to_platform: 'claude',
+          to_project: 'agent-bus',
+        },
+      };
+      expect((await reportQuota(claude, regC.session, regC.key, 80.4)).isError).toBeFalsy();
+      const rerouted = await agy.callTool(agyReview);
+      const reroutedText = (rerouted.content as { text: string }[]).map((c) => c.text).join('\n');
+      expect(reroutedText).toContain('for any codex session');
+      expect(reroutedText).toContain('Skipped: claude (over 80% of its quota used)');
+      expect(rerouted.structuredContent).toMatchObject({
+        state: 'submitted',
+        autoApproved: true,
+        target: 'codex/agent-bus',
+        skipped: [{ platform: 'claude', outcome: 'skipped_quota' }],
+      });
+
+      // Codex's queue is full too, and Copilot's quota is unknown, so it's next; then nobody.
+      const results: { state?: string; text: string }[] = [];
+      for (let i = 0; i < TASK_LIMITS.openPerTarget * 2; i++) {
+        const res = await agy.callTool(agyReview);
+        results.push({
+          state: (res.structuredContent as { state?: string }).state,
+          text: (res.content as { text: string }[]).map((c) => c.text).join('\n'),
+        });
+      }
+      expect(results.slice(0, -1).every((r) => r.state === 'submitted')).toBe(true);
+      expect(results.at(-1)).toMatchObject({ state: 'failed' });
+      expect(results.at(-1)?.text).toContain('codex (its queue is full)');
+      expect(results.at(-1)?.text).toContain('No reviewer has room');
+      expect(results.at(-1)?.text).not.toContain('can see and claim it now');
 
       const batch = await claude.callTool({
         name: 'create_tasks',
