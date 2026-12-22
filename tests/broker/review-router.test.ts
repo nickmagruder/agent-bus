@@ -255,15 +255,16 @@ describe('ReviewRouter.tick', () => {
 
   const session = (platform: Platform): SessionRecord =>
     service.register({ platform, purpose: 'x', project: 'agent-bus' }).session;
-  const ticker = (over: Partial<ReviewFollowUp> = {}) =>
+  const ticker = (over: Partial<ReviewFollowUp> = {}, tasks = records) =>
     new ReviewRouter({
-      tasks: records,
+      tasks,
       budget,
       now: () => now,
       followUp: {
         store,
         events: slack,
         github: { listPullRequestReviews: listReviews },
+        reviewAuthors: ['octocat', 'my-app[bot]'],
         wake: (id) => woken.push(id),
         log: silentLogger,
         ...over,
@@ -331,6 +332,8 @@ describe('ReviewRouter.tick', () => {
       .map((item) => item.task.id);
   const posted = (over: Partial<PullRequestReviewSummary> = {}): PullRequestReviewSummary => ({
     id: 7,
+    author: 'octocat',
+    authorAssociation: 'OWNER',
     commitId: HEAD,
     body: '<!-- ai-review -->\n\nNo findings.',
     state: 'COMMENTED',
@@ -544,6 +547,11 @@ describe('ReviewRouter.tick', () => {
     ['another commit', { commitId: 'b'.repeat(40) }],
     ['a commit GitHub no longer has', { commitId: null }],
     ['no marker', { body: 'No findings.' }],
+    ["a stranger's", { author: 'stranger', authorAssociation: 'NONE' }],
+    ["an owner's who is not named", { author: 'someone-else', authorAssociation: 'OWNER' }],
+    ["a deleted account's", { author: null }],
+    ['a login that only starts like a trusted one', { author: 'my-app' }],
+    ['one written for another task', { body: '<!-- ai-review -->\n<!-- agent-bus-task: t-0 -->' }],
     ['one posted before the task was opened', { submittedAt: '2026-12-21T19:59:59Z' }],
   ])('does not take %s for the review', async (_what, over) => {
     const task = review();
@@ -568,6 +576,92 @@ describe('ReviewRouter.tick', () => {
     expect(get(task).result?.links).toEqual([
       'https://github.com/octo/agent-bus/pull/42#pullrequestreview-8',
     ]);
+  });
+
+  it.each(['OctoCat', 'my-app[bot]'])('takes the review of trusted author %s', async (login) => {
+    const task = review();
+    claim(task, session('antigravity'));
+    pass(reviewDeadlineMs + 1);
+    listReviews.mockResolvedValue([posted({ author: login, authorAssociation: 'NONE' })]);
+    await ticker().tick();
+    expect(get(task).state).toBe('completed');
+  });
+
+  it('trusts nobody when no author is named', async () => {
+    const task = review();
+    claim(task, session('antigravity'));
+    pass(reviewDeadlineMs + 1);
+    listReviews.mockResolvedValue([posted()]);
+    await ticker({ reviewAuthors: [] }).tick();
+    expect(get(task)).toMatchObject({ state: 'submitted', targetPlatform: 'codex' });
+  });
+
+  describe('two tasks for one PR and commit (#321)', () => {
+    const link = (id: number) =>
+      `https://github.com/octo/agent-bus/pull/42#pullrequestreview-${id}`;
+    function twoHeld(): [TaskRecord, TaskRecord] {
+      const tasks: [TaskRecord, TaskRecord] = [review(), review()];
+      for (const task of tasks) claim(task, session('antigravity'));
+      pass(reviewDeadlineMs + 1);
+      return tasks;
+    }
+    const finish = (task: TaskRecord, text: string) =>
+      records.moveTask(task.id, {
+        from: 'working',
+        to: 'completed',
+        by: 'nick',
+        expectedHolder: get(task).holder ?? '',
+        result: { text, links: [] },
+      });
+
+    it('lets one review complete only one, in the same tick and after a restart', async () => {
+      const tasks = twoHeld();
+      listReviews.mockResolvedValue([posted()]);
+      await ticker().tick();
+      const states = () => tasks.map((task) => get(task).state).sort();
+      expect(states()).toEqual(['completed', 'working']);
+      // Nothing is kept in memory: a new router and store read the same database.
+      await ticker({}, new TaskStore(store, () => now)).tick();
+      expect(states()).toEqual(['completed', 'submitted']);
+    });
+
+    it('completes both when each has its own review', async () => {
+      const tasks = twoHeld();
+      listReviews.mockResolvedValue([posted(), posted({ id: 71 })]);
+      await ticker().tick();
+      await ticker().tick();
+      expect(tasks.map((task) => get(task).result?.links[0]).sort()).toEqual([link(7), link(71)]);
+    });
+
+    it('gives a marked review only to the task it names', async () => {
+      const [first, second] = twoHeld();
+      const body = `<!-- ai-review -->\n\nFine.\n\n<!-- agent-bus-task: ${second.id} -->`;
+      listReviews.mockResolvedValue([posted({ body })]);
+      await ticker().tick();
+      expect(get(first).state).toBe('submitted');
+      expect(get(second).state).toBe('completed');
+    });
+
+    it.each([
+      ['names it in its text', `Posted ${link(7)}, 0 blocking`],
+      ['names no review, so it may be that one', 'Posted, 0 blocking'],
+    ])('does not reuse the review of a task whose result %s', async (_what, text) => {
+      const [first, second] = twoHeld();
+      const review7 = posted();
+      finish(first, text);
+      listReviews.mockResolvedValue([review7]);
+      await ticker().tick();
+      expect(get(second)).toMatchObject({ state: 'submitted', targetPlatform: 'codex' });
+    });
+
+    it('takes a review posted after the other task closed without naming one', async () => {
+      const [first, second] = twoHeld();
+      finish(first, 'Blocked: no gh login');
+      pass(1000);
+      listReviews.mockResolvedValue([posted()]);
+      await ticker().tick();
+      expect(get(second).state).toBe('completed');
+    });
   });
 
   describe('a review posted after its reviewer ran out of time', () => {
@@ -609,6 +703,58 @@ describe('ReviewRouter.tick', () => {
       await ticker().tick();
       expect(listReviews).toHaveBeenCalledTimes(1);
       expect(get(task)).toMatchObject({ state: 'submitted', targetPlatform: 'copilot' });
+    });
+
+    describe('with nobody left and GitHub not answering (#321)', () => {
+      async function lastOne(router = ticker()): Promise<TaskRecord> {
+        const task = await takenBack();
+        read('copilot', window(95));
+        listReviews.mockRejectedValue(new Error('GitHub answered 503'));
+        await router.tick();
+        expect(get(task)).toMatchObject({ state: 'submitted', targetPlatform: 'codex' });
+        expect(outcomes(task)).toEqual([['antigravity', 'review_timeout']]);
+        return task;
+      }
+
+      it('waits for the next tick, which finds the review', async () => {
+        const task = await lastOne();
+        listReviews.mockResolvedValue([posted()]);
+        await ticker().tick();
+        expect(get(task).state).toBe('completed');
+        expect(records.notices(author.id)).toEqual([{ taskId: task.id, notice: 'completed' }]);
+      });
+
+      it('fails once GitHub answers that there is none', async () => {
+        const task = await lastOne();
+        listReviews.mockResolvedValue([]);
+        await ticker().tick();
+        expect(get(task).state).toBe('failed');
+      });
+
+      it('waits at most one more claim window', async () => {
+        const router = ticker();
+        const task = await lastOne(router);
+        pass(claimWindowMs - 1);
+        await router.tick();
+        expect(get(task).state).toBe('submitted');
+        pass(1);
+        await router.tick();
+        expect(get(task).state).toBe('failed');
+        expect(records.notices(author.id)).toEqual([{ taskId: task.id, notice: 'failed' }]);
+      });
+
+      it('counts that window from the first error, however late the tick', async () => {
+        const task = await takenBack();
+        read('copilot', window(95));
+        listReviews.mockRejectedValue(new Error('GitHub answered 503'));
+        pass(10 * claimWindowMs);
+        const router = ticker();
+        await router.tick();
+        expect(get(task).state).toBe('submitted');
+        pass(claimWindowMs);
+        await router.tick();
+        expect(get(task).state).toBe('failed');
+      });
     });
   });
 

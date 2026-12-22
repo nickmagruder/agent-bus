@@ -336,6 +336,8 @@ describe('review GitHub lookups', () => {
     const submittedAt = '2026-12-17T18:00:00Z';
     const submitted = {
       id: 101,
+      user: { login: 'nick-agent-bus[bot]' },
+      author_association: 'NONE',
       state: 'COMMENTED',
       commit_id: headSha,
       submitted_at: submittedAt,
@@ -343,19 +345,34 @@ describe('review GitHub lookups', () => {
     };
     const { doFetch, calls } = fakeFetch([
       Array.from({ length: 100 }, (_, id) => ({ id, state: 'PENDING', submitted_at: null })),
-      [{ ...submitted, id: 100, commit_id: null }, submitted],
+      [{ ...submitted, id: 100, user: null, commit_id: null }, submitted],
     ]);
+    const common = { authorAssociation: 'NONE', state: 'COMMENTED', submittedAt, body: 'Review' };
     await expect(
       createGitHubApi({ fetch: doFetch }).listPullRequestReviews(REPO, 42),
     ).resolves.toEqual([
-      { id: 100, state: 'COMMENTED', commitId: null, submittedAt, body: 'Review' },
-      { id: 101, state: 'COMMENTED', commitId: headSha, submittedAt, body: 'Review' },
+      { ...common, id: 100, author: null, commitId: null },
+      { ...common, id: 101, author: 'nick-agent-bus[bot]', commitId: headSha },
     ]);
     expect(calls.map(({ url }) => url)).toEqual(
       [1, 2].map(
         (page) => `${GITHUB.apiUrl}/repos/${REPO}/pulls/42/reviews?per_page=100&page=${page}`,
       ),
     );
+  });
+});
+
+describe('a pull request with very many reviews (#321)', () => {
+  const pages = (count: number) =>
+    Array.from({ length: count }, () =>
+      Array.from({ length: GITHUB.reviewsPerPage }, (_, id) => ({ id, state: 'PENDING' })),
+    );
+  const read = (count: number) =>
+    createGitHubApi({ fetch: fakeFetch(pages(count)).doFetch }).listPullRequestReviews(REPO, 42);
+
+  it('is an error past the limit, never a list without the newest reviews', async () => {
+    await expect(read(GITHUB.maxReviewPages - 1)).resolves.toEqual([]);
+    await expect(read(GITHUB.maxReviewPages)).rejects.toThrow(/too many reviews/);
   });
 });
 

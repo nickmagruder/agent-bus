@@ -4,7 +4,13 @@ import type { GitHubApi, PullRequestReviewSummary } from './github.ts';
 import { errorMessage, type Logger } from './log.ts';
 import type { Store } from './store.ts';
 import type { TaskEvents } from './task-slack.ts';
-import { ACTOR, type ReviewAttempt, type TaskRecord, type TaskStore } from './task-store.ts';
+import {
+  ACTOR,
+  reviewIdsIn,
+  type ReviewAttempt,
+  type TaskRecord,
+  type TaskStore,
+} from './task-store.ts';
 // Cyclic with tasks.ts, so read only when called, never while loading.
 import { loopingPlatforms, TASK_LIMITS } from './tasks.ts';
 
@@ -116,28 +122,72 @@ const SPENT: ReadonlySet<ReviewAttempt['outcome']> = new Set([
 /** Attempts whose reviewer may still have posted afterwards. */
 const LATE: ReadonlySet<ReviewAttempt['outcome']> = new Set(['review_timeout', 'worker_failed']);
 
+/** The last line of a review agent-bus posts: the task it was written for. */
+export const taskMarker = (taskId: string): string => `<!-- agent-bus-task: ${taskId} -->`;
+
+/** Only at the very end, which agent-bus writes: a worker's text can't name another task. */
+const TASK_MARKER = /<!-- agent-bus-task: (\S+) -->\s*$/;
+
+/** What `findPostedReview` checks a review against. */
+export interface PostedReviewSource {
+  github: Pick<GitHubApi, 'listPullRequestReviews'> | undefined;
+  /** Lowercase logins whose reviews count (`AGENT_BUS_REVIEW_AUTHORS`); empty: nobody's. */
+  authors: readonly string[];
+  tasks: TaskStore;
+}
+
+/** GitHub's times have whole seconds. */
+const openedAt = (task: TaskRecord): number => Math.floor(Date.parse(task.createdAt) / 1000) * 1000;
+
 /**
- * The newest marked review at an auto-approved task's head SHA submitted
- * since the task was opened, if any. The one rule for "this review was done":
- * the router's deadlines and a worker's completion (#315) both use it. Rejects
- * when GitHub can't be asked.
+ * Whether a review belongs to another task (#321): agent-bus wrote it for
+ * that task, that task's result names it, or that task was completed without
+ * naming its review, so this one, posted while it was open, may be it.
+ */
+function isAnothersReview(
+  candidate: PullRequestReviewSummary,
+  task: TaskRecord,
+  completed: readonly TaskRecord[],
+): boolean {
+  const writtenFor = TASK_MARKER.exec(candidate.body)?.[1];
+  if (writtenFor !== undefined && writtenFor !== task.id) return true;
+  const at = Date.parse(candidate.submittedAt);
+  return completed.some((other) => {
+    const named = other.result ? reviewIdsIn(other.result) : [];
+    if (named.length > 0 || writtenFor === task.id) return named.includes(candidate.id);
+    return (
+      other.review?.headSha === candidate.commitId &&
+      at >= openedAt(other) &&
+      at <= Date.parse(other.closedAt ?? other.updatedAt)
+    );
+  });
+}
+
+/**
+ * The newest marked review by a trusted author at an auto-approved task's
+ * head SHA, submitted since the task was opened and not another task's, if
+ * any. The one rule for "this review was done": the router's deadlines and a
+ * worker's completion (#315) both use it. Rejects when GitHub can't be asked.
  */
 export async function findPostedReview(
   task: TaskRecord,
-  github: Pick<GitHubApi, 'listPullRequestReviews'> | undefined,
+  { github, authors, tasks }: PostedReviewSource,
 ): Promise<PullRequestReviewSummary | undefined> {
   const { review } = task;
   if (!review || !github) throw new Error('no GitHub client');
   const reviews = await github.listPullRequestReviews(review.repo, review.prNumber);
-  // GitHub's times have whole seconds.
-  const opened = Math.floor(Date.parse(task.createdAt) / 1000) * 1000;
+  const completed = tasks.completedReviewsOfPr(task);
   return reviews
     .filter(
       (candidate) =>
         candidate.state !== 'PENDING' &&
         candidate.commitId === review.headSha &&
         candidate.body.includes(REVIEW_MARKER) &&
-        Date.parse(candidate.submittedAt) >= opened,
+        // The marker is public, so anyone can copy it: only a named login counts.
+        candidate.author !== null &&
+        authors.includes(candidate.author.toLowerCase()) &&
+        Date.parse(candidate.submittedAt) >= openedAt(task) &&
+        !isAnothersReview(candidate, task, completed),
     )
     .sort((a, b) => Date.parse(b.submittedAt) - Date.parse(a.submittedAt))[0];
 }
@@ -153,6 +203,8 @@ export interface ReviewFollowUp {
   store: Store;
   events: Pick<TaskEvents, 'moved' | 'reviewFallback' | 'reviewExhausted'>;
   github: Pick<GitHubApi, 'listPullRequestReviews'> | undefined;
+  /** Whose GitHub reviews may complete a task (#321). */
+  reviewAuthors: readonly string[];
   /** Wakes a session's held wait_for_reply when a notice arrives for it. */
   wake: (sessionId: string) => void;
   log: Logger;
@@ -183,6 +235,10 @@ async function withTimeout<T>(work: T | Promise<T>, ms: number, message: string)
   }
 }
 
+/** When an unclaimed task was last opened to a platform. */
+const waitingSince = (task: TaskRecord): string => task.openSince ?? task.createdAt;
+const openingOf = (task: TaskRecord): string => `${task.id} ${waitingSince(task)}`;
+
 export class ReviewRouter {
   private readonly tasks: TaskStore;
   private readonly budget: QuotaReader;
@@ -191,6 +247,8 @@ export class ReviewRouter {
   private timer: NodeJS.Timeout | undefined;
   /** Reviews a tick is waiting on GitHub or the hook for. */
   private readonly following = new Set<string>();
+  /** When GitHub first couldn't be asked about an unclaimed review, by `openingOf` it. */
+  private readonly unanswered = new Map<string, number>();
   private stopped = false;
 
   constructor(options: {
@@ -237,8 +295,14 @@ export class ReviewRouter {
     const { followUp } = this;
     if (!followUp) throw new Error('This ReviewRouter only chooses reviewers');
     if (this.stopped) return;
+    const open = this.tasks.listOpenAutoReviewTasks();
+    // Claimed, closed or passed on since: that wait is over.
+    const waiting = new Set(open.filter(({ holder }) => holder === null).map(openingOf));
+    for (const opening of this.unanswered.keys()) {
+      if (!waiting.has(opening)) this.unanswered.delete(opening);
+    }
     await Promise.all(
-      this.tasks.listOpenAutoReviewTasks().map(async (task) => {
+      open.map(async (task) => {
         if (this.following.has(task.id)) return;
         this.following.add(task.id);
         try {
@@ -257,18 +321,27 @@ export class ReviewRouter {
   }
 
   private async followUnclaimed(task: TaskRecord, followUp: ReviewFollowUp): Promise<void> {
-    const since = task.openSince ?? task.createdAt;
+    const since = waitingSince(task);
     if (!this.isPast(since, REVIEW_THRESHOLDS.claimWindowMs)) return;
+    let askAgain = false;
+    const opening = openingOf(task);
     if (task.review?.attempts.some((attempt) => LATE.has(attempt.outcome))) {
       // An earlier reviewer may have posted after it was given up on.
       try {
-        const posted = await findPostedReview(task, followUp.github);
+        const posted = await this.findPosted(task, followUp);
+        this.unanswered.delete(opening);
         if (posted) {
           this.complete(task, posted, since, followUp);
           return;
         }
       } catch (error) {
         this.logGitHubError(task, error, followUp);
+        // That review may be there, so with nobody left ask again before
+        // failing it, but only for one more claim window from the first error.
+        const now = this.now().getTime();
+        const first = this.unanswered.get(opening) ?? now;
+        this.unanswered.set(opening, first);
+        askAgain = now - first < REVIEW_THRESHOLDS.claimWindowMs;
       }
     }
     let refused: SkippedWorker | undefined;
@@ -288,7 +361,7 @@ export class ReviewRouter {
         });
       }
     }
-    this.passOn(task, 'claim_timeout', since, followUp, refused);
+    this.passOn(task, 'claim_timeout', since, followUp, { refused, askAgain });
   }
 
   private async followClaimed(
@@ -301,7 +374,7 @@ export class ReviewRouter {
     if (!workerEnded && !this.isPast(since, REVIEW_THRESHOLDS.reviewDeadlineMs)) return;
     let posted: PullRequestReviewSummary | undefined;
     try {
-      posted = await findPostedReview(task, followUp.github);
+      posted = await this.findPosted(task, followUp);
     } catch (error) {
       this.logGitHubError(task, error, followUp);
       // Its review may be there, so ask again; but only for one more
@@ -310,6 +383,13 @@ export class ReviewRouter {
     }
     if (posted) this.complete(task, posted, since, followUp);
     else this.passOn(task, workerEnded ? 'worker_failed' : 'review_timeout', since, followUp);
+  }
+
+  private findPosted(
+    task: TaskRecord,
+    { github, reviewAuthors: authors }: ReviewFollowUp,
+  ): Promise<PullRequestReviewSummary | undefined> {
+    return findPostedReview(task, { github, authors, tasks: this.tasks });
   }
 
   private logGitHubError(task: TaskRecord, error: unknown, followUp: ReviewFollowUp): void {
@@ -329,6 +409,8 @@ export class ReviewRouter {
     const done = followUp.store.transaction(() => {
       const current = this.unchanged(task);
       if (!current?.review) return false;
+      // Another task took it since GitHub answered: the next tick looks again.
+      if (this.tasks.reviewTaken(current, posted.id)) return false;
       const { repo, prNumber, headSha, attempts } = current.review;
       const { holder } = current;
       this.tasks.recordReviewAttempts(
@@ -380,13 +462,14 @@ export class ReviewRouter {
    * Gives a review to the next reviewer, or fails it when nobody is left.
    * `refused`: why the platform's worker couldn't take it either, recorded
    * after its `claim_timeout`, which uses up the platform's turn.
+   * `askAgain`: with nobody left, leave it as it is for the next tick.
    */
   private passOn(
     task: TaskRecord,
     outcome: 'claim_timeout' | 'review_timeout' | 'worker_failed',
     since: string,
     followUp: ReviewFollowUp,
-    refused?: SkippedWorker,
+    { refused, askAgain = false }: { refused?: SkippedWorker | undefined; askAgain?: boolean } = {},
   ): void {
     if (this.stopped) return; // The store may already be closed.
     const exhausted = followUp.store.transaction(() => {
@@ -402,6 +485,7 @@ export class ReviewRouter {
         new Set([from, ...spent.map((attempt) => attempt.platform)]),
         loopingPlatforms(followUp.store, this.tasks, parent, current.targetProject),
       );
+      if (!next && askAgain) return false;
       const ended = [
         this.endedAttempt(current, outcome, since, followUp),
         ...(refused ? [this.instantAttempt(from, 'worker', refused)] : []),

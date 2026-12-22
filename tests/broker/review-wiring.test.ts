@@ -1,5 +1,8 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Budget } from '../../src/broker/budget.ts';
 import type { PullRequestHead } from '../../src/broker/github.ts';
@@ -9,7 +12,12 @@ import { REVIEW_THRESHOLDS } from '../../src/broker/review-router.ts';
 import { BusError, BusService } from '../../src/broker/service.ts';
 import { DM_TARGET, Store } from '../../src/broker/store.ts';
 import { TaskSlack } from '../../src/broker/task-slack.ts';
-import { ACTOR, TaskStore, type TaskRecord } from '../../src/broker/task-store.ts';
+import {
+  ACTOR,
+  TaskStore,
+  type ReviewAttempt,
+  type TaskRecord,
+} from '../../src/broker/task-store.ts';
 import { TASK_LIMITS, TaskService, type CreateReviewTaskInput } from '../../src/broker/tasks.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { FakeSlack, TOKENS, USER_ID } from './fakes.ts';
@@ -85,6 +93,18 @@ const makeTasks = (
       reviewRepos,
     },
   );
+/** An auto-approved review task to insert, waiting for Antigravity. */
+const reviewRow = (createdBy: string, attempts: ReviewAttempt[] = []) => ({
+  createdBy,
+  title: 'Review',
+  brief: 'Review',
+  targetSession: null,
+  targetPlatform: 'antigravity' as const,
+  targetProject: 'agent-bus',
+  approvalExpiresAt: now,
+  kind: 'review' as const,
+  review: { ...REVIEW, authorPlatform: 'claude' as const, attempts },
+});
 const dmCount = () =>
   (
     store.db.prepare('SELECT COUNT(*) AS n FROM outbox WHERE target = ?').get(DM_TARGET) as {
@@ -333,6 +353,45 @@ describe('TaskService.createReviewTask', () => {
   });
 });
 
+describe('one review, one task, by report (#321)', () => {
+  const link = (id: number) => `${OPEN_PR.url}#pullrequestreview-${id}`;
+
+  it("refuses a result whose review completed another task, and takes the task's own", () => {
+    const [author, reviewer] = [agent('claude'), agent('antigravity')];
+    const tasks = makeTasks(() => Promise.resolve(OPEN_PR));
+    const claimed = () => {
+      const task = records.insertAutoApprovedTask(reviewRow(author.id));
+      const by = reviewer.id;
+      records.moveTask(task.id, { from: 'submitted', to: 'working', by, holder: by });
+      return task.id;
+    };
+    const [first, second, third, fourth] = [claimed(), claimed(), claimed(), claimed()];
+    const complete = (task: string, text: string, links: string[] = []) =>
+      tasks.updateTask({
+        platform: reviewer.platform,
+        session: reviewer.id,
+        key: reviewer.key,
+        task,
+        state: 'completed',
+        result: { text, links },
+      });
+    complete(first, `${link(7)}: 0 blocking`);
+    expect(() => complete(second, 'Done', [link(7)])).toThrow(/its own review/);
+    expect(records.getTask(second)?.state).toBe('working');
+    expect(() => complete(second, 'Done', [link(7), link(71)])).toThrow(/no other/);
+    // A longer ID that starts the same is another review.
+    expect(complete(second, `Follows ${link(7)}`, [link(71)]).state).toBe('completed');
+    // Naming another review nobody took would leave it free for a second task.
+    expect(() => complete(fourth, `See ${link(9)}`, [link(8)])).toThrow(/no other/);
+    // The API's form of a review's URL counts as well.
+    const api = `https://api.github.com/repos/${REPO}/pulls/${OPEN_PR.number}/reviews/8`;
+    expect(complete(fourth, `Posted ${api}`).state).toBe('completed');
+    expect(() => complete(third, 'Done', [link(8)])).toThrow(/its own review/);
+    // A blocker names no review, and is still a result.
+    expect(complete(third, 'Blocked: no gh login').state).toBe('completed');
+  });
+});
+
 describe('initial-target fallback (#313)', () => {
   const quota = (platform: Platform, usedPercent: number) =>
     budget.record(platform, 'self-reported', [
@@ -575,6 +634,87 @@ describe('MCP & broker wiring for typed reviews', () => {
     expect(
       broker.store.db.prepare('SELECT id FROM outbox WHERE target = ?').all(DM_TARGET),
     ).toEqual([]);
+  });
+
+  it('takes one trusted review for one task, also after a restart (#321)', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'agent-bus-review-'));
+    const logged: unknown[] = [];
+    const listPullRequestReviews = vi.fn(() =>
+      Promise.resolve([
+        {
+          id: 7,
+          author: 'Octocat',
+          authorAssociation: 'NONE',
+          commitId: SHA,
+          body: '<!-- ai-review -->',
+          state: 'COMMENTED',
+          submittedAt: '2026-12-17T20:00:30Z',
+        },
+      ]),
+    );
+    const start = (reviewAuthors: string[]) =>
+      startBroker(
+        {
+          port: 0,
+          dataDir: dir,
+          tokens: TOKENS,
+          slack: { botToken: 'xoxb-test', appToken: 'xapp-test', userId: USER_ID },
+          reviewRepos: [REPO],
+          reviewAuthors,
+        },
+        {
+          log: (_level, message) => logged.push(message),
+          slackApi: new FakeSlack(),
+          connection: null,
+          digest: null,
+          now: () => now,
+          tickMs: 10,
+          github: {
+            mergedPullRequests: () => Promise.reject(new Error('unused')),
+            getReviewMaterial: () => Promise.reject(new Error('unused')),
+            getPullRequest: () => Promise.resolve(OPEN_PR),
+            listPullRequestReviews,
+          },
+        },
+      );
+    const add = (running: Broker) => {
+      const { session } = running.service.register({
+        platform: 'claude',
+        purpose: 'Author',
+        project: 'agent-bus',
+      });
+      const startedAt = now.toISOString();
+      const late = { platform: 'codex', route: 'session', startedAt, outcome: 'review_timeout' };
+      return new TaskStore(running.store, () => now).insertAutoApprovedTask(
+        reviewRow(session.id, [late as ReviewAttempt]),
+      ).id;
+    };
+    const read = (id: string) => broker && new TaskStore(broker.store).getTask(id);
+    try {
+      broker = await start(['octocat']);
+      const first = add(broker);
+      const second = add(broker);
+      now = new Date(now.getTime() + REVIEW_THRESHOLDS.claimWindowMs + 1);
+      await vi.waitFor(() =>
+        expect([read(first)?.state, read(second)?.state].sort()).toEqual([
+          'completed',
+          'submitted',
+        ]),
+      );
+      const other = read(first)?.state === 'completed' ? second : first;
+      await broker.stop();
+      broker = await start(['octocat']);
+      now = new Date(now.getTime() + 2 * REVIEW_THRESHOLDS.claimWindowMs + 1);
+      await vi.waitFor(() => expect(read(other)?.state).toBe('failed'));
+      expect(logged.join()).not.toContain('AGENT_BUS_REVIEW_AUTHORS');
+      await broker.stop();
+      broker = await start([]);
+      expect(logged.join()).toContain('AGENT_BUS_REVIEW_AUTHORS is not set');
+    } finally {
+      await broker?.stop();
+      broker = undefined;
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   afterEach(async () => {

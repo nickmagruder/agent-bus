@@ -1,9 +1,14 @@
 import { PLATFORM_STYLE, type WorkerPlatform } from '../shared/platform.ts';
 import { ReviewPostError, reviewUrl, type ReviewApp } from './github-app.ts';
 import type { GitHubApi } from './github.ts';
-import { findPostedReview, REVIEW_MARKER } from './review-router.ts';
+import {
+  findPostedReview,
+  REVIEW_MARKER,
+  taskMarker,
+  type PostedReviewSource,
+} from './review-router.ts';
 import { MATERIAL_MAX, type ReviewRef } from './review-tasks.ts';
-import type { TaskRecord } from './task-store.ts';
+import type { TaskRecord, TaskStore } from './task-store.ts';
 import { holdsSecret, type ReviewPosting } from './tasks.ts';
 
 /** Who wrote the review; `model` as its CLI reported it. */
@@ -48,18 +53,25 @@ function refOf(task: TaskRecord): ReviewRef {
 export class ReviewPoster {
   private readonly github: PosterGitHub;
   private readonly app: ReviewApp;
+  private readonly source: PostedReviewSource;
   /** Posts under way, so a repeated call joins the first instead of posting again. */
   private readonly posting = new Map<string, Promise<ReviewPosting>>();
   /** Workers whose post may have reached GitHub unseen: never sent a second time. */
   private readonly uncertain = new Set<string>();
+  /** Reviews already posted, so none is sent again even if the app isn't a trusted author. */
+  private readonly done = new Map<string, string>();
 
-  constructor(github: PosterGitHub, app: ReviewApp) {
+  /** `authors`: whose reviews count as posted (`AGENT_BUS_REVIEW_AUTHORS`). */
+  constructor(github: PosterGitHub, app: ReviewApp, authors: readonly string[], tasks: TaskStore) {
     this.github = github;
     this.app = app;
+    this.source = { github, authors, tasks };
   }
 
-  async isPosted(task: TaskRecord): Promise<boolean> {
-    return (await findPostedReview(task, this.github)) !== undefined;
+  /** The link of the review that counts for this task, if it is on GitHub. */
+  async postedUrl(task: TaskRecord): Promise<string | undefined> {
+    const found = await findPostedReview(task, this.source);
+    return found && reviewUrl(refOf(task), found.id);
   }
 
   /**
@@ -120,6 +132,8 @@ export class ReviewPoster {
     writer: ReviewWriter,
     held: () => boolean,
   ): Promise<ReviewPosting> {
+    const earlier = this.done.get(key);
+    if (earlier !== undefined) return { posted: true, url: earlier };
     const ref = refOf(task);
     const no = (reason: string): ReviewPosting => ({ posted: false, reason });
     const review = reviewText(text);
@@ -131,11 +145,12 @@ export class ReviewPoster {
       REVIEW_MARKER,
       `**AI review by ${PLATFORM_STYLE[writer.platform].label}** (${model}) of commit ${ref.headSha}, posted by agent-bus.`,
       review,
+      taskMarker(task.id),
     ].join('\n\n');
     // Again on the final text: what reviewText put in may complete a pattern.
     if (holdsSecret(body)) return no('the review holds something like a token or key');
     try {
-      const found = await findPostedReview(task, this.github);
+      const found = await findPostedReview(task, this.source);
       if (found) return { posted: true, url: reviewUrl(ref, found.id) };
       if (this.uncertain.has(key)) return no('an earlier post may still show up on GitHub');
       const changed = await this.changed(ref);
@@ -145,12 +160,14 @@ export class ReviewPoster {
       return no('GitHub could not be asked about the pull request');
     }
     try {
-      return { posted: true, url: await this.app.postReview(ref, body, held) };
+      const url = await this.app.postReview(ref, body, held);
+      this.done.set(key, url);
+      return { posted: true, url };
     } catch (error) {
       const reason = error instanceof ReviewPostError ? error.message : 'the post failed';
       if (error instanceof ReviewPostError && !error.uncertain) return no(reason);
       this.uncertain.add(key);
-      const found = await findPostedReview(task, this.github).catch(() => undefined);
+      const found = await findPostedReview(task, this.source).catch(() => undefined);
       return found ? { posted: true, url: reviewUrl(ref, found.id) } : no(reason);
     }
   }

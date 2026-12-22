@@ -32,6 +32,10 @@ export interface PullRequestHead {
 
 export interface PullRequestReviewSummary {
   id: number;
+  /** The reviewer's login (an app's ends in `[bot]`); null when the account is gone. */
+  author: string | null;
+  /** The reviewer's tie to the repo, e.g. `OWNER`. Never enough to trust a review (#321). */
+  authorAssociation: string;
   /** GitHub returns null when the original reviewed commit no longer exists. */
   commitId: string | null;
   body: string;
@@ -63,6 +67,8 @@ export const GITHUB = {
   reviewsPerPage: 100,
   /** Pages of recently updated closed PRs to scan; plenty for one day. */
   maxPages: 3,
+  /** Pages of one PR's reviews to read. If all are full, the newest may be unseen: an error. */
+  maxReviewPages: 10,
   /** Linked issues read for one review; any more are listed as unread. */
   maxIssues: 10,
   headers: {
@@ -98,6 +104,8 @@ const pullHeadSchema = z.object({
 const titledSchema = z.object({ title: z.string(), body: z.string().nullable() });
 const submittedReviewSchema = z.object({
   id: z.number().int().positive(),
+  user: z.object({ login: z.string() }).nullish(),
+  author_association: z.string(),
   commit_id: fullSha.nullable(),
   body: z.string().nullable(),
   state: z.enum(['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED']),
@@ -295,7 +303,9 @@ export function createGitHubApi(
     async listPullRequestReviews(repo, number) {
       const endpoint = pullEndpoint(repo, number);
       const reviews = new Map<number, PullRequestReviewSummary>();
-      for (let page = 1; page <= GITHUB.maxPages; page++) {
+      for (let page = 1; ; page++) {
+        // Oldest first, so stopping here could hide the review looked for (#321).
+        if (page > GITHUB.maxReviewPages) throw new Error(`too many reviews on ${repo}#${number}`);
         const query = `per_page=${GITHUB.reviewsPerPage}&page=${page}`;
         const response = await request(repo, `${endpoint}/reviews?${query}`, 'error');
         requireOk(response, repo);
@@ -305,6 +315,8 @@ export function createGitHubApi(
           const review = submittedReviewSchema.parse(entry);
           reviews.set(review.id, {
             id: review.id,
+            author: review.user?.login ?? null,
+            authorAssociation: review.author_association,
             commitId: review.commit_id,
             body: review.body ?? '',
             state: review.state,

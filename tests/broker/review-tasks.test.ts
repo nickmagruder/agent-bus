@@ -53,6 +53,10 @@ describe('buildReviewTitle', () => {
 describe('buildReviewBrief', () => {
   const brief = buildReviewBrief(REVIEW);
 
+  it('asks for the line that ties the review to its task (#321)', () => {
+    expect(brief).toContain("<!-- agent-bus-task: ID -->, where ID is this task's ID");
+  });
+
   it('carries the exact repo, PR and head SHA', () => {
     expect(brief).toContain('octo/agent-bus');
     expect(brief).toContain('7');

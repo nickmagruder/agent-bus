@@ -17,6 +17,7 @@ import type { SessionRecord, Store } from './store.ts';
 import type { TaskEvents } from './task-slack.ts';
 import {
   ACTOR,
+  reviewIdsIn,
   TASK_MODES,
   TaskStore,
   type ReviewMetadata,
@@ -721,7 +722,13 @@ export class TaskService {
     });
   }
 
-  /** Records a broker result only while the worker still holds a working task (D-O). */
+  /**
+   * Records a broker result only while the worker still holds a working task
+   * (D-O). A review another task took meanwhile doesn't complete an
+   * auto-approved one (#321): it stays held, and `ReviewRouter` follows it up
+   * as its worker has ended. Nothing would follow up a review approved by
+   * hand, whose result is the worker's text and may cite other reviews.
+   */
   completeForWorker(taskId: string, sessionId: string, result: TaskResult): TaskRecord | undefined {
     return this.closeForWorker(
       taskId,
@@ -746,6 +753,13 @@ export class TaskService {
     }
     let recipient: string | undefined;
     const moved = this.store.transaction(() => {
+      if (
+        result &&
+        task.autoApproved &&
+        reviewIdsIn(result).some((id) => this.tasks.reviewTaken(task, id))
+      ) {
+        return undefined;
+      }
       const after = this.tasks.moveTask(taskId, {
         from: task.state,
         to,
@@ -871,6 +885,24 @@ export class TaskService {
       }
       if (to === 'completed' && !result) {
         return refuse('bad_result', 'Give a result when you complete a task.');
+      }
+      if (to === 'completed' && result && task.review) {
+        const named = reviewIdsIn(result);
+        const taken = (id: number) => this.tasks.reviewTaken(task, id);
+        // Next to its own link, a text may cite only reviews that are taken:
+        // any other would be recorded nowhere, free for a second task.
+        const free = reviewIdsIn({ text: result.text, links: [] }).filter(
+          (id) => !named.includes(id) && !taken(id),
+        );
+        if (named.length > 1 || free.length > 0) {
+          return refuse('bad_result', "Name only this task's own review, and no other.");
+        }
+        if (named.some(taken)) {
+          return refuse(
+            'bad_result',
+            'That review already completed another task; this task needs its own review.',
+          );
+        }
       }
       if (caller.surface === 'worker' && task.autoApproved) {
         // The broker decides what happens to a review its worker can't finish (#315).

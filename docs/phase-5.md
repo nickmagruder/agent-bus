@@ -58,7 +58,7 @@ The one exception to P5-7's click: a typed review that the broker approved itsel
 
 - **Same gates:** `WorkerSupervisor.takeUnclaimedReview` applies the verified-platform check, `AGENT_BUS_WORKER_REPOS`, the managed-policy check and the D-M caps. The review must be auto-approved, its PR from another platform, and each platform's worker gets one try per review.
 - **A refusal never waits:** the router records `skipped_unavailable` or `worker_failed` and passes the review on in the same tick. The whole step has 90 s; a later answer starts nothing.
-- **Completion is checked:** `update_task(completed)` posts the review first (below); the turn's end only asks GitHub for the marked review at the task's commit (`findPostedReview`). The worker can't set such a task to `failed` or `submitted`.
+- **Completion is checked:** `update_task(completed)` posts the review first (below); the turn's end only asks GitHub for the marked review at the task's commit (`findPostedReview`), by a trusted author and not another task's (#321, below). The worker can't set such a task to `failed` or `submitted`.
 - **A run that ends any other way** (no review, a crash, a refused start, a broker restart) leaves the task held. The router's next tick completes it if the review is on GitHub, else passes it on as `worker_failed`. If GitHub can't be asked, it asks again for up to two review deadlines.
 - **A review taken back ends its worker's run** at the supervisor's next tick, key revoked.
 
@@ -68,12 +68,22 @@ A worker can't post: `AcpWorkerAdapter` rejects every permission request except 
 
 - **What the worker gets:** the PR's title, description, diff and linked issues of the same repo, fetched by the broker and framed as untrusted `material`. The head is checked again after the diff is read. A PR that is over 200,000 characters, holds something like a secret or can't be read starts no worker, and passes on as `worker_failed`.
 - **What it returns:** its review as `result_text` (up to 20,000 characters for this one result; no links). The stored result is only the review's link. A turn that ends without that call posts nothing.
-- **What is posted:** one `COMMENT` review with the `<!-- ai-review -->` marker and a line naming the platform, the model the CLI reported and the commit. The repo, PR and commit come only from the stored task, whatever the text says.
+- **What is posted:** one `COMMENT` review with the `<!-- ai-review -->` marker and a line naming the platform, the model the CLI reported and the commit, ending with a hidden `<!-- agent-bus-task: <id> -->` line (#321). The repo, PR and commit come only from the stored task, whatever the text says.
 - **Checked first, in order:** no secret and within the limit; not already posted; PR open and head unchanged; the worker still holds the task.
 - **Never twice:** a retry or a restarted broker finds the posted review on GitHub. After an unclear answer (a 5xx, or none) that worker's review is looked for but never sent again.
 - **A failed post** is logged as `worker.review_not_posted` with its reason (a status, never GitHub's text). The task stays with the worker until its turn ends, then passes on as `worker_failed`.
 - **The credential:** the app's key stays in the broker. Each post makes a new installation token for that one repo with `pull_requests: write`, kept in memory for the call.
 - **Not checked live:** the first real review under the app's name.
+
+### Whose review counts, and for which task (#321, 2026-12-22)
+
+- **Trusted authors:** `findPostedReview` takes a marked review only from a login in `AGENT_BUS_REVIEW_AUTHORS`, compared without case. `author_association` is read but never enough. Unset trusts nobody. An app's login is `<app name>[bot]`.
+- **One review, one task:** a review is skipped when its last line names another task, when another completed task's result names it, or when another task for that commit completed without naming a review and this one was posted while it was open. All of that is in GitHub or the `tasks` table, so it holds after a restart. The router checks again inside its transaction.
+- **Attended reviewers** still complete their task by reporting; the broker doesn't look up that review or its author. Their brief asks them to end the review with the same task line. The broker refuses a result whose review completed another task. Links count before text, so next to its own link a text may cite an earlier review that completed another task, but no other. A review approved by hand that a worker does is different: its result is the worker's text, whatever that cites. A review without the line can still be taken for another open task of that commit; it then counts for that one only.
+- **An untrusted app never posts twice:** the broker remembers each post while it runs, as `findPostedReview` would not see it.
+- **GitHub down with nobody left:** an unclaimed review that an earlier reviewer may still have posted waits for the next tick, for at most one more claim window from the first error, then fails. A broker restart starts that window again.
+- **At a worker's turn end** the task stores the link of the review that counted, checked again in the completing transaction.
+- **Very many reviews:** GitHub lists the oldest first, so from 1,000 reviews (10 full pages) the list is an error, never "no review".
 
 ### Questions of an ended worker (#306, 2026-12-21)
 

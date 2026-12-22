@@ -134,7 +134,7 @@ beforeEach(() => {
     notifier,
     questions,
     realpath: (p) => p,
-    reviews: new ReviewPoster(github, { postReview }),
+    reviews: new ReviewPoster(github, { postReview }, ['octocat'], records),
   };
   supervisor = new WorkerSupervisor(deps);
   router = new ReviewRouter({
@@ -145,6 +145,7 @@ beforeEach(() => {
       store,
       events: taskSlack,
       github,
+      reviewAuthors: ['octocat'],
       wake,
       log: silentLogger,
       onClaimTimeout: (task) => supervisor.takeUnclaimedReview(task),
@@ -166,6 +167,8 @@ const pass = (ms: number) => {
 };
 const posted = (): PullRequestReviewSummary => ({
   id: 7,
+  author: 'octocat',
+  authorAssociation: 'OWNER',
   commitId: HEAD,
   body: '<!-- ai-review -->\n\nNo findings.',
   state: 'COMMENTED',
@@ -282,6 +285,82 @@ describe('an unclaimed auto-approved review', () => {
     expect(get(task)).toMatchObject({ state: 'completed', result: { links: [REVIEW_LINK] } });
     expect(records.notices(author)).toEqual([{ taskId: task.id, notice: 'completed' }]);
     expect(dms()).toBe(0);
+  });
+
+  describe('and one unmarked review for two tasks (#321)', () => {
+    type Turn = { stopReason: 'end_turn'; text: string; truncated: boolean };
+    const turn: Turn = { stopReason: 'end_turn', text: 'I could not post.', truncated: false };
+
+    async function held() {
+      let finish: (turn: Turn) => void = () => undefined;
+      const task = await started({ prompt: new Promise((resolve) => (finish = resolve)) });
+      const by = service.register({ platform: 'codex', purpose: 'x', project: 'agent-bus' });
+      const other = review({ targetPlatform: 'codex' });
+      const { id } = by.session;
+      records.moveTask(other.id, { from: 'submitted', to: 'working', by: id, holder: id });
+      const report = () =>
+        tasks.updateTask({
+          platform: 'codex',
+          session: id,
+          key: by.key,
+          task: other.id,
+          state: 'completed',
+          result: { text: 'Done', links: [REVIEW_LINK] },
+        });
+      return { task, other, report, finish: () => finish(turn) };
+    }
+
+    it('names the review that counted when the turn ends, so no other task takes it', async () => {
+      const { task, other, report, finish } = await held();
+      listReviews.mockResolvedValue([posted()]);
+      finish();
+      await ended(task, 'completed');
+      expect(get(task)).toMatchObject({ state: 'completed', result: { links: [REVIEW_LINK] } });
+      expect(report).toThrow(/its own review/);
+      expect(get(other).state).toBe('working');
+    });
+
+    it('completes nothing at the turn end if the other task took it meanwhile', async () => {
+      const { task, other, report, finish } = await held();
+      // Taken after this worker's check read the finished tasks, before it completes.
+      const { completeForWorker } = tasks;
+      vi.spyOn(tasks, 'completeForWorker').mockImplementationOnce((...args) => {
+        report();
+        return completeForWorker.apply(tasks, args);
+      });
+      listReviews.mockResolvedValue([posted()]);
+      finish();
+      await ended(task, 'completed');
+      expect(get(other).state).toBe('completed');
+      expect(get(task).state).toBe('working');
+      await router.tick();
+      expect(get(task).state).not.toBe('completed');
+      expect(attempts(task)).toContainEqual(['claude', 'worker', 'worker_failed']);
+    });
+  });
+
+  it('approved by hand keeps its result when that cites an earlier review (#321)', async () => {
+    const earlier = review();
+    records.completeUnclaimedReview(earlier.id, 'Done', { text: 'Done', links: [REVIEW_LINK] });
+    const text = `Findings 1-3 of ${REVIEW_LINK} are fixed.`;
+    scripts.push({ prompt: Promise.resolve({ stopReason: 'end_turn', text, truncated: false }) });
+    const { review: details } = get(earlier);
+    const task = records.insertTask({
+      createdBy: author,
+      title: 'Review',
+      brief: 'Review it',
+      targetSession: null,
+      targetPlatform: 'claude',
+      targetProject: 'agent-bus',
+      approvalExpiresAt: now,
+      kind: 'review',
+      review: details ?? undefined,
+    });
+    records.decideApproval(task.id, 'approved', 'nick');
+    supervisor.spawn(get(task));
+    await ended(task, 'completed');
+    expect(get(task)).toMatchObject({ state: 'completed', result: { text } });
+    expect(records.notices(author)).toContainEqual({ taskId: task.id, notice: 'completed' });
   });
 
   it('sent to a named session is opened to the pool for its worker', async () => {
