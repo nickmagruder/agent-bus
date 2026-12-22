@@ -302,6 +302,8 @@ body). Fixed after the [#84](https://github.com/nickmagruder/agent-bus/pull/84) 
   and ts) returns the stored one.
 - `input-required` can be released too (Q8); it finishes only through
   `working`. Moves outside `TASK_TRANSITIONS` throw.
+  - Exception (#200): `completeUnclaimedReview` completes a `submitted`
+    auto-approved review, with no holder, when its review turned up late.
 - Schema: `result` must be valid JSON, an inbox pointer's message must
   belong to the same task, and indexes for sub-tasks and pending approvals.
 
