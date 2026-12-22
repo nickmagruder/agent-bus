@@ -67,6 +67,8 @@ export const GITHUB = {
   reviewsPerPage: 100,
   /** Pages of recently updated closed PRs to scan; plenty for one day. */
   maxPages: 3,
+  /** Pages of one PR's reviews to read. With more, the newest are unseen: an error. */
+  maxReviewPages: 10,
   /** Linked issues read for one review; any more are listed as unread. */
   maxIssues: 10,
   headers: {
@@ -301,7 +303,9 @@ export function createGitHubApi(
     async listPullRequestReviews(repo, number) {
       const endpoint = pullEndpoint(repo, number);
       const reviews = new Map<number, PullRequestReviewSummary>();
-      for (let page = 1; page <= GITHUB.maxPages; page++) {
+      for (let page = 1; ; page++) {
+        // Oldest first, so stopping here could hide the review looked for (#321).
+        if (page > GITHUB.maxReviewPages) throw new Error(`too many reviews on ${repo}#${number}`);
         const query = `per_page=${GITHUB.reviewsPerPage}&page=${page}`;
         const response = await request(repo, `${endpoint}/reviews?${query}`, 'error');
         requireOk(response, repo);

@@ -362,6 +362,20 @@ describe('review GitHub lookups', () => {
   });
 });
 
+describe('a pull request with very many reviews (#321)', () => {
+  const pages = (count: number) =>
+    Array.from({ length: count }, () =>
+      Array.from({ length: GITHUB.reviewsPerPage }, (_, id) => ({ id, state: 'PENDING' })),
+    );
+  const read = (count: number) =>
+    createGitHubApi({ fetch: fakeFetch(pages(count)).doFetch }).listPullRequestReviews(REPO, 42);
+
+  it('is an error past the limit, never a list without the newest reviews', async () => {
+    await expect(read(GITHUB.maxReviewPages - 1)).resolves.toEqual([]);
+    await expect(read(GITHUB.maxReviewPages)).rejects.toThrow(/too many reviews/);
+  });
+});
+
 describe('getReviewMaterial (#326)', () => {
   const read = (body: string | null) => {
     const seen: string[] = [];

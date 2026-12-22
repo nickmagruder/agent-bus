@@ -378,8 +378,9 @@ describe('one review, one task, by report (#321)', () => {
     complete(first, `${link(7)}: 0 blocking`);
     expect(() => complete(second, 'Done', [link(7)])).toThrow(/its own review/);
     expect(records.getTask(second)?.state).toBe('working');
+    expect(() => complete(second, 'Done', [link(7), link(71)])).toThrow(/no other/);
     // A longer ID that starts the same is another review.
-    expect(complete(second, link(71)).state).toBe('completed');
+    expect(complete(second, `Follows ${link(7)}`, [link(71)]).state).toBe('completed');
     // A blocker names no review, and is still a result.
     expect(complete(third, 'Blocked: no gh login').state).toBe('completed');
   });

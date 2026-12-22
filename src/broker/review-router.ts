@@ -243,6 +243,8 @@ export class ReviewRouter {
   private timer: NodeJS.Timeout | undefined;
   /** Reviews a tick is waiting on GitHub or the hook for. */
   private readonly following = new Set<string>();
+  /** When GitHub first couldn't be asked about an unclaimed review, by task and opening. */
+  private readonly unanswered = new Map<string, number>();
   private stopped = false;
 
   constructor(options: {
@@ -312,10 +314,12 @@ export class ReviewRouter {
     const since = task.openSince ?? task.createdAt;
     if (!this.isPast(since, REVIEW_THRESHOLDS.claimWindowMs)) return;
     let askAgain = false;
+    const opening = `${task.id} ${since}`;
     if (task.review?.attempts.some((attempt) => LATE.has(attempt.outcome))) {
       // An earlier reviewer may have posted after it was given up on.
       try {
         const posted = await this.findPosted(task, followUp);
+        this.unanswered.delete(opening);
         if (posted) {
           this.complete(task, posted, since, followUp);
           return;
@@ -323,8 +327,11 @@ export class ReviewRouter {
       } catch (error) {
         this.logGitHubError(task, error, followUp);
         // That review may be there, so with nobody left ask again before
-        // failing it, but only for one more claim window.
-        askAgain = !this.isPast(since, 2 * REVIEW_THRESHOLDS.claimWindowMs);
+        // failing it, but only for one more claim window from the first error.
+        const now = this.now().getTime();
+        const first = this.unanswered.get(opening) ?? now;
+        this.unanswered.set(opening, first);
+        askAgain = now - first < REVIEW_THRESHOLDS.claimWindowMs;
       }
     }
     let refused: SkippedWorker | undefined;
@@ -344,6 +351,7 @@ export class ReviewRouter {
         });
       }
     }
+    if (!askAgain) this.unanswered.delete(opening);
     this.passOn(task, 'claim_timeout', since, followUp, { refused, askAgain });
   }
 

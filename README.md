@@ -716,8 +716,9 @@ are made.
 ### 0.32.0 (2026-12-22)
 
 - **Only named authors' reviews complete a review task** ([#321](https://github.com/nickmagruder/agent-bus/issues/321), part of [#200](https://github.com/nickmagruder/agent-bus/issues/200)): the `<!-- ai-review -->` marker is public, so on a public repo anyone could post one. A marked review now counts only when its author is in the new `AGENT_BUS_REVIEW_AUTHORS` setting. A stranger's neither completes a task nor stops a worker's review from being posted. **Set it before turning on review auto-approval:** unset, nobody is trusted, and the broker warns at startup if review repos are set.
-- **One review completes one task:** a second open task for the same PR and commit needs its own review, also after a restart. A review agent-bus posts ends with a hidden line naming its task, and a completed task's result names its review. `update_task` refuses a result whose review already completed another task.
+- **One review completes one task:** a second open task for the same PR and commit needs its own review, also after a restart. A review agent-bus posts ends with a hidden line naming its task, and a completed task's result names its review. `update_task` refuses a result whose review already completed another task, or that links several. Reviewers are asked to end their review with that line too.
 - **A GitHub error no longer fails the last try at once:** when GitHub can't be asked about a late review and no reviewer is left, the task waits for the next tick, for at most one more claim window (2 minutes).
+- **More than 300 reviews on a PR** no longer hide the newest ones: up to 1,000 are read, and more is an error instead of "no review".
 
 ### 0.31.0 (2026-12-21)
 

@@ -79,9 +79,11 @@ A worker can't post: `AcpWorkerAdapter` rejects every permission request except 
 
 - **Trusted authors:** `findPostedReview` takes a marked review only from a login in `AGENT_BUS_REVIEW_AUTHORS`, compared without case. `author_association` is read but never enough. Unset trusts nobody. An app's login is `<app name>[bot]`.
 - **One review, one task:** a review is skipped when its last line names another task, when another completed task's result names it, or when another task for that commit completed without naming a review and this one was posted while it was open. All of that is in GitHub or the `tasks` table, so it holds after a restart. The router checks again inside its transaction.
-- **Attended reviewers** still complete their task by reporting; the broker doesn't look up that review or its author. It only refuses a result whose reviews all completed other tasks already.
+- **Attended reviewers** still complete their task by reporting; the broker doesn't look up that review or its author. Their brief asks them to end the review with the same task line. The broker refuses a result that links more than one review, or one that completed another task. Links count before text, so a text may cite an earlier review. A review without the line can still be taken for another open task of that commit; it then counts for that one only.
 - **An untrusted app never posts twice:** the broker remembers each post while it runs, as `findPostedReview` would not see it.
-- **GitHub down with nobody left:** an unclaimed review that an earlier reviewer may still have posted waits for the next tick, for at most one more claim window, then fails.
+- **GitHub down with nobody left:** an unclaimed review that an earlier reviewer may still have posted waits for the next tick, for at most one more claim window from the first error, then fails. A broker restart starts that window again.
+- **At a worker's turn end** the task stores the link of the review that counted, checked again in the completing transaction.
+- **Very many reviews:** GitHub lists the oldest first, so past 1,000 reviews the list is an error, never "no review".
 
 ### Questions of an ended worker (#306, 2026-12-21)
 

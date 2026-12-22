@@ -94,7 +94,7 @@ export interface SupervisorDeps {
   /** Closes a worker's open questions with its run (#306). */
   questions: Questions;
   /** Supplies the PR to a review worker and posts its review (#326). Unset, none is started. */
-  reviews?: Pick<ReviewPoster, 'isPosted' | 'material' | 'post'> | undefined;
+  reviews?: Pick<ReviewPoster, 'postedUrl' | 'material' | 'post'> | undefined;
   /** Resolves a repo root before each start (default: `realpathSync.native`); tests inject one. */
   realpath?: (p: string) => string;
 }
@@ -1009,11 +1009,14 @@ export class WorkerSupervisor {
             return await this.finish(live, 'failed', 'worker result contained sensitive data');
           }
           if (task.autoApproved) {
-            const unposted = await this.unpostedReview(task);
+            const review = await this.postedReview(task);
             if (this.stopped(live)) return;
-            if (unposted) return await this.finish(live, 'failed', unposted);
+            if ('missing' in review) return await this.finish(live, 'failed', review.missing);
+            // The review that counted, not the worker's word for it (#321).
+            live.result = { text: `Review posted: ${review.url}`, links: [review.url] };
+          } else {
+            live.result = recorded;
           }
-          live.result = recorded;
         }
         return await this.finish(live, 'completed', 'turn ended');
       }
@@ -1029,14 +1032,14 @@ export class WorkerSupervisor {
     }
   }
 
-  /** Why a worker that ended its turn didn't finish its review (#315), or undefined if it did. */
-  private async unpostedReview(task: TaskRecord): Promise<string | undefined> {
+  /** The review of a worker that ended its turn (#315), or why there is none. */
+  private async postedReview(task: TaskRecord): Promise<{ url: string } | { missing: string }> {
     try {
-      const posted = (await this.deps.reviews?.isPosted(task)) ?? false;
-      return posted ? undefined : 'worker posted no review';
+      const url = await this.deps.reviews?.postedUrl(task);
+      return url === undefined ? { missing: 'worker posted no review' } : { url };
     } catch (error) {
       this.deps.log('warn', 'could not check a review', { taskId: task.id, error: nameOf(error) });
-      return 'could not check GitHub for the review';
+      return { missing: 'could not check GitHub for the review' };
     }
   }
 

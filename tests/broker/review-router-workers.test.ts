@@ -287,6 +287,58 @@ describe('an unclaimed auto-approved review', () => {
     expect(dms()).toBe(0);
   });
 
+  describe('and one unmarked review for two tasks (#321)', () => {
+    type Turn = { stopReason: 'end_turn'; text: string; truncated: boolean };
+    const turn: Turn = { stopReason: 'end_turn', text: 'I could not post.', truncated: false };
+
+    async function held() {
+      let finish: (turn: Turn) => void = () => undefined;
+      const task = await started({ prompt: new Promise((resolve) => (finish = resolve)) });
+      const by = service.register({ platform: 'codex', purpose: 'x', project: 'agent-bus' });
+      const other = review({ targetPlatform: 'codex' });
+      const { id } = by.session;
+      records.moveTask(other.id, { from: 'submitted', to: 'working', by: id, holder: id });
+      const report = () =>
+        tasks.updateTask({
+          platform: 'codex',
+          session: id,
+          key: by.key,
+          task: other.id,
+          state: 'completed',
+          result: { text: 'Done', links: [REVIEW_LINK] },
+        });
+      return { task, other, report, finish: () => finish(turn) };
+    }
+
+    it('names the review that counted when the turn ends, so no other task takes it', async () => {
+      const { task, other, report, finish } = await held();
+      listReviews.mockResolvedValue([posted()]);
+      finish();
+      await ended(task, 'completed');
+      expect(get(task)).toMatchObject({ state: 'completed', result: { links: [REVIEW_LINK] } });
+      expect(report).toThrow(/its own review/);
+      expect(get(other).state).toBe('working');
+    });
+
+    it('completes nothing at the turn end if the other task took it meanwhile', async () => {
+      const { task, other, report, finish } = await held();
+      // Taken after this worker's check read the finished tasks, before it completes.
+      const { completeForWorker } = tasks;
+      vi.spyOn(tasks, 'completeForWorker').mockImplementationOnce((...args) => {
+        report();
+        return completeForWorker.apply(tasks, args);
+      });
+      listReviews.mockResolvedValue([posted()]);
+      finish();
+      await ended(task, 'completed');
+      expect(get(other).state).toBe('completed');
+      expect(get(task).state).toBe('working');
+      await router.tick();
+      expect(get(task).state).not.toBe('completed');
+      expect(attempts(task)).toContainEqual(['claude', 'worker', 'worker_failed']);
+    });
+  });
+
   it('sent to a named session is opened to the pool for its worker', async () => {
     const named = service.register({ platform: 'claude', purpose: 'x', project: 'agent-bus' });
     const task = await started({ prompt: 'hang' }, { targetSession: named.session.id });

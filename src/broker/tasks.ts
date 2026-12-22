@@ -722,7 +722,11 @@ export class TaskService {
     });
   }
 
-  /** Records a broker result only while the worker still holds a working task (D-O). */
+  /**
+   * Records a broker result only while the worker still holds a working task
+   * (D-O). A review another task took meanwhile completes nothing (#321): the
+   * task stays held, and `ReviewRouter` follows it up as its worker has ended.
+   */
   completeForWorker(taskId: string, sessionId: string, result: TaskResult): TaskRecord | undefined {
     return this.closeForWorker(
       taskId,
@@ -747,6 +751,13 @@ export class TaskService {
     }
     let recipient: string | undefined;
     const moved = this.store.transaction(() => {
+      if (
+        result &&
+        task.review &&
+        reviewIdsIn(result).some((id) => this.tasks.reviewTaken(task, id))
+      ) {
+        return undefined;
+      }
       const after = this.tasks.moveTask(taskId, {
         from: task.state,
         to,
@@ -875,7 +886,10 @@ export class TaskService {
       }
       if (to === 'completed' && result && task.review) {
         const named = reviewIdsIn(result);
-        if (named.length > 0 && named.every((id) => this.tasks.reviewTaken(task, id))) {
+        if (named.length > 1) {
+          return refuse('bad_result', "Link only this task's own review, and no other.");
+        }
+        if (named.some((id) => this.tasks.reviewTaken(task, id))) {
           return refuse(
             'bad_result',
             'That review already completed another task; this task needs its own review.',

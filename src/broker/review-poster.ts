@@ -68,8 +68,10 @@ export class ReviewPoster {
     this.source = { github, authors, tasks };
   }
 
-  async isPosted(task: TaskRecord): Promise<boolean> {
-    return (await findPostedReview(task, this.source)) !== undefined;
+  /** The link of the review that counts for this task, if it is on GitHub. */
+  async postedUrl(task: TaskRecord): Promise<string | undefined> {
+    const found = await findPostedReview(task, this.source);
+    return found && reviewUrl(refOf(task), found.id);
   }
 
   /**

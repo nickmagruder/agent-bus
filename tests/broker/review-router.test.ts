@@ -706,11 +706,11 @@ describe('ReviewRouter.tick', () => {
     });
 
     describe('with nobody left and GitHub not answering (#321)', () => {
-      async function lastOne(): Promise<TaskRecord> {
+      async function lastOne(router = ticker()): Promise<TaskRecord> {
         const task = await takenBack();
         read('copilot', window(95));
         listReviews.mockRejectedValue(new Error('GitHub answered 503'));
-        await ticker().tick();
+        await router.tick();
         expect(get(task)).toMatchObject({ state: 'submitted', targetPlatform: 'codex' });
         expect(outcomes(task)).toEqual([['antigravity', 'review_timeout']]);
         return task;
@@ -732,14 +732,28 @@ describe('ReviewRouter.tick', () => {
       });
 
       it('waits at most one more claim window', async () => {
-        const task = await lastOne();
+        const router = ticker();
+        const task = await lastOne(router);
         pass(claimWindowMs - 1);
-        await ticker().tick();
+        await router.tick();
         expect(get(task).state).toBe('submitted');
         pass(1);
-        await ticker().tick();
+        await router.tick();
         expect(get(task).state).toBe('failed');
         expect(records.notices(author.id)).toEqual([{ taskId: task.id, notice: 'failed' }]);
+      });
+
+      it('counts that window from the first error, however late the tick', async () => {
+        const task = await takenBack();
+        read('copilot', window(95));
+        listReviews.mockRejectedValue(new Error('GitHub answered 503'));
+        pass(10 * claimWindowMs);
+        const router = ticker();
+        await router.tick();
+        expect(get(task).state).toBe('submitted');
+        pass(claimWindowMs);
+        await router.tick();
+        expect(get(task).state).toBe('failed');
       });
     });
   });

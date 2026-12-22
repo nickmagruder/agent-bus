@@ -140,7 +140,7 @@ describe('ReviewPoster.post', () => {
     ['one written for another task', { body: '<!-- ai-review -->\n\n<!-- agent-bus-task: t2 -->' }],
   ])('still posts beside %s (#321)', async (_what, over) => {
     listPullRequestReviews.mockResolvedValue([{ ...onGitHub, ...over }]);
-    await expect(poster.isPosted(task)).resolves.toBe(false);
+    await expect(poster.postedUrl(task)).resolves.toBeUndefined();
     await expect(post()).resolves.toEqual({ posted: true, url: URL });
     expect(postReview).toHaveBeenCalledOnce();
   });
@@ -150,8 +150,10 @@ describe('ReviewPoster.post', () => {
     const body = postReview.mock.calls[0]?.[1] ?? '';
     expect(body).toMatch(/<!-- agent-bus-task: t1 -->$/);
     listPullRequestReviews.mockResolvedValue([{ ...onGitHub, body }]);
-    await expect(newPoster().isPosted(task)).resolves.toBe(true);
-    await expect(newPoster().isPosted({ ...task, id: 't2' })).resolves.toBe(false);
+    await expect(newPoster().postedUrl(task)).resolves.toContain(
+      `#pullrequestreview-${onGitHub.id}`,
+    );
+    await expect(newPoster().postedUrl({ ...task, id: 't2' })).resolves.toBeUndefined();
   });
 
   it('never posts twice when its own app is not a trusted author', async () => {

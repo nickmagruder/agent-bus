@@ -55,10 +55,17 @@ export interface TaskResult {
   links: string[];
 }
 
-/** The IDs of the GitHub reviews a result names, by their URLs' `#pullrequestreview-<id>`. */
-export function reviewIdsIn(result: TaskResult): number[] {
-  const found = [result.text, ...result.links].join('\n').matchAll(/#pullrequestreview-(\d+)/gi);
-  return [...new Set([...found].map(([, id]) => Number(id)))];
+/**
+ * The IDs of the GitHub reviews a result reports, by their URLs'
+ * `#pullrequestreview-<id>`: those in its links, or in its text if no link
+ * names one. So a text may cite an earlier review next to its own link.
+ */
+export function reviewIdsIn({ text, links }: TaskResult): number[] {
+  const idsOf = (from: string) => [
+    ...new Set([...from.matchAll(/#pullrequestreview-(\d+)/gi)].map(([, id]) => Number(id))),
+  ];
+  const linked = idsOf(links.join('\n'));
+  return linked.length > 0 ? linked : idsOf(text);
 }
 
 export interface TaskRecord {
