@@ -870,6 +870,9 @@ are made.
 ### 2026-12-22
 
 - **Docs: how to update a running broker** (part of [#308](https://github.com/nickmagruder/agent-bus/issues/308)): the README now covers backing up and restoring the database around a pull. See [Updating a running broker](#updating-a-running-broker).
+- Docs-only PRs no longer bump the version; their changelog entries go under a
+  date with no version number
+  ([#339](https://github.com/nickmagruder/agent-bus/issues/339)).
 
 ### 0.33.0 (2026-12-22)
 

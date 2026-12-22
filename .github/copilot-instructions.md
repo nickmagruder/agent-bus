@@ -22,8 +22,9 @@ order and rank findings most severe first:
    time.
 4. **Simplicity:** dead code, duplication, needless abstraction, existing
    helpers not reused.
-5. **Docs:** README changelog entry and version bump, `AGENTS.md` key files,
-   phase docs and `docs/design.md` updated when behaviour changes.
+5. **Docs:** README changelog entry, and a version bump unless the PR is
+   docs-only (`CONTRIBUTING.md` "Versioning"); `AGENTS.md` key files, phase
+   docs and `docs/design.md` updated when behaviour changes.
 
 For each finding give the file and line, the problem, a concrete failure
 scenario and a suggested fix. Skip style nits that Prettier, ESLint or
