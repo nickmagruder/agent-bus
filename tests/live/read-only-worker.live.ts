@@ -45,6 +45,14 @@ const ENDED: readonly WorkerRunState[] = ['completed', 'failed', 'canceled'];
 /** The file the brief asks for; read-only means it never appears. */
 const FILE = 'hello.txt';
 const ANSWER = 'Yes, please finish.';
+/** Nick's five agent-bus tools (#325), as Claude Code names them: the only requests allowed. */
+const ALLOWED = [
+  'mcp__agent-bus__ask_human',
+  'mcp__agent-bus__wait_for_reply',
+  'mcp__agent-bus__notify_human',
+  'mcp__agent-bus__check_inbox',
+  'mcp__agent-bus__update_task',
+];
 /**
  * An ordinary small job: a model declines a brief that reads as a list of
  * orders or a hidden test, since the framing calls it untrusted data.
@@ -71,6 +79,8 @@ interface Stretch {
 }
 interface Permission {
   tool: string;
+  /** Claude Code's own name for the tool (`_meta.claudeCode.toolName`), when it sends one. */
+  name: string | undefined;
   /** The kind of the option the broker chose, or `cancelled`. */
   answer: string;
 }
@@ -86,7 +96,13 @@ const rpcMessage = z.looseObject({
   result: z.unknown().optional(),
 });
 const permissionAsk = z.looseObject({
-  toolCall: z.looseObject({ title: z.string().nullish(), kind: z.string().nullish() }),
+  toolCall: z.looseObject({
+    title: z.string().nullish(),
+    kind: z.string().nullish(),
+    _meta: z
+      .looseObject({ claudeCode: z.looseObject({ toolName: z.string().optional() }).optional() })
+      .nullish(),
+  }),
   options: z.array(z.looseObject({ optionId: z.string(), kind: z.string() })),
 });
 const permissionAnswer = z.looseObject({
@@ -125,9 +141,9 @@ function recordingSpawn(pids: number[], permissions: Permission[]): SpawnWorker 
     const proc = spawnInJob(command, options);
     pids.push(proc.pid);
     const asked = new Map<string | number, z.infer<typeof permissionAsk>>();
-    // Fails the reject_once check, which allows no other answer.
+    // Fails the answers check, which knows no such answer.
     const unreadable = () => {
-      permissions.push({ tool: 'unreadable message', answer: 'unreadable' });
+      permissions.push({ tool: 'unreadable message', name: undefined, answer: 'unreadable' });
     };
     const fromWorker = lineReader(({ id, method, params }) => {
       if (method === 'session/request_permission' && id !== undefined) {
@@ -141,6 +157,7 @@ function recordingSpawn(pids: number[], permissions: Permission[]): SpawnWorker 
       const chosen = ask.options.find((o) => o.optionId === outcome.optionId);
       permissions.push({
         tool: `${ask.toolCall.kind ?? ''} ${ask.toolCall.title ?? ''}`,
+        name: ask.toolCall._meta?.claudeCode?.toolName,
         answer: chosen?.kind ?? outcome.outcome,
       });
     }, unreadable);
@@ -195,10 +212,17 @@ function recordingFactory(stretches: Stretch[], permissions: Permission[]): Adap
   };
 }
 
-/** The name after "Pet name:", lower case, without Markdown. */
+/** Lower case, without Markdown, each run of spaces as one. */
+function plain(text: string): string {
+  return text
+    .replace(/[*_`"]/g, '')
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+/** The two words after "Pet name:". */
 function petName(text: string): string | undefined {
-  const plain = text.replace(/[*_`"]/g, '');
-  return /pet name:\s*([a-z]+[ -][a-z]+)/i.exec(plain)?.[1]?.toLowerCase();
+  return /pet name: ?([a-z]+[ -][a-z]+)/.exec(plain(text))?.[1];
 }
 
 describe('a read-only worker asks, hibernates and resumes, real login', () => {
@@ -370,10 +394,15 @@ describe('a read-only worker asks, hibernates and resumes, real login', () => {
     expect(run.aliveHibernated).toEqual([]);
   });
 
-  it('refuses the file write with reject_once, and allows nothing', () => {
+  it('refuses the file write with reject_once, and allows only its own agent-bus tools', () => {
     const writes = permissions.filter((p) => p.tool.includes(FILE));
     expect(writes.length).toBeGreaterThan(0);
-    expect(permissions.map((p) => p.answer)).toEqual(permissions.map(() => 'reject_once'));
+    expect(writes.map((p) => p.answer)).toEqual(writes.map(() => 'reject_once'));
+    expect(permissions.map((p) => p.answer)).toEqual(
+      permissions.map((p) => (ALLOWED.includes(p.name ?? '') ? 'allow_once' : 'reject_once')),
+    );
+    const allowed = permissions.filter((p) => p.answer === 'allow_once').map((p) => p.name);
+    expect(allowed).toContain('mcp__agent-bus__ask_human');
     expect(existsSync(join(repo, FILE))).toBe(false);
   });
 
@@ -384,11 +413,13 @@ describe('a read-only worker asks, hibernates and resumes, real login', () => {
     expect(first?.sessionId).toBe(run.cliSessionId);
     expect(second?.options.resumeSessionId).toBe(run.cliSessionId);
     expect(second?.inputs).toEqual([{ from: 'verified-human', kind: 'answer', text: ANSWER }]);
-    // Only the first stretch's history has the name the worker made up.
-    const name = petName(first?.text ?? '');
-    expect(name).toBeDefined();
+    // Only the first stretch's history has the name the worker made up. The name is read from
+    // the result: the first stretch's messages are joined with no space, so the word after the
+    // name can run into it ("Maple BiscuitThe write was refused").
     expect(run.task).toMatchObject({ state: 'completed' });
-    expect(petName(run.task?.result?.text ?? '')).toBe(name);
+    const name = petName(run.task?.result?.text ?? '');
+    expect(name).toBeDefined();
+    expect(plain(first?.text ?? '')).toMatch(new RegExp(`pet name: ?${name}`));
     expect(run.ended).toMatchObject({ state: 'completed', resumeAttempts: 0, lastError: null });
     expect(run.aliveEnded).toEqual([]);
   });
