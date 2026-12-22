@@ -320,6 +320,17 @@ describe('an unclaimed auto-approved review', () => {
       expect(get(other).state).toBe('working');
     });
 
+    it('refuses update_task if the other task took the review once it was posted (#333)', async () => {
+      const { task, other, report } = await held();
+      postReview.mockImplementationOnce(() => {
+        report();
+        return Promise.resolve(REVIEW_LINK);
+      });
+      await expect(tasks.updateTaskChecked(update(task))).rejects.toThrow(/its own review/);
+      expect(get(other).state).toBe('completed');
+      expect(get(task).state).toBe('working');
+    });
+
     it('completes nothing at the turn end if the other task took it meanwhile', async () => {
       const { task, other, report, finish } = await held();
       // Taken after this worker's check read the finished tasks, before it completes.
@@ -361,6 +372,105 @@ describe('an unclaimed auto-approved review', () => {
     await ended(task, 'completed');
     expect(get(task)).toMatchObject({ state: 'completed', result: { text } });
     expect(records.notices(author)).toContainEqual({ taskId: task.id, notice: 'completed' });
+  });
+
+  describe("approved by hand, whose text cites an open task's review (#333)", () => {
+    const text = `Findings 1-3 of ${REVIEW_LINK} are fixed.`;
+    const prompt = () =>
+      Promise.resolve({ stopReason: 'end_turn' as const, text, truncated: false });
+
+    /** An attended review in work, and one a person approved, with its worker running. */
+    async function cited(script: FakeScript) {
+      const by = service.register({ platform: 'codex', purpose: 'x', project: 'agent-bus' });
+      const { id } = by.session;
+      const open = review({ targetPlatform: 'codex' });
+      records.moveTask(open.id, { from: 'submitted', to: 'working', by: id, holder: id });
+      const task = records.insertTask({
+        createdBy: author,
+        title: 'Review',
+        brief: 'Review it',
+        targetSession: null,
+        targetPlatform: 'claude',
+        targetProject: 'agent-bus',
+        approvalExpiresAt: now,
+        kind: 'review',
+        review: get(open).review ?? undefined,
+      });
+      records.decideApproval(task.id, 'approved', 'nick');
+      scripts.push(script);
+      supervisor.spawn(get(task));
+      const report = () =>
+        tasks.updateTask({
+          platform: 'codex',
+          session: id,
+          key: by.key,
+          task: open.id,
+          state: 'completed',
+          result: { text: 'Done', links: [REVIEW_LINK] },
+        });
+      return { open, task, report };
+    }
+    /** The worker's result, recorded at its turn end or by its own update_task. */
+    const ways: [string, () => Promise<Awaited<ReturnType<typeof cited>>>][] = [
+      [
+        'its turn end',
+        async () => {
+          const made = await cited({ prompt: prompt() });
+          await ended(made.task, 'completed');
+          return made;
+        },
+      ],
+      [
+        'update_task',
+        async () => {
+          const made = await cited({ prompt: 'hang' });
+          await vi.waitFor(() => expect(onlyRun(made.task).state).toBe('running'));
+          await tasks.updateTaskChecked(update(made.task, { result: { text, links: [] } }));
+          return made;
+        },
+      ],
+    ];
+
+    it.each(ways)('by %s, leaves that review to its own reviewer', async (_way, complete) => {
+      const { open, task, report } = await complete();
+      expect(get(task)).toMatchObject({ state: 'completed', result: { text } });
+      expect(report().state).toBe('completed');
+      expect(get(open).result?.links).toEqual([REVIEW_LINK]);
+    });
+
+    it.each(ways)('by %s, leaves that review to the router', async (_way, complete) => {
+      const { open, task } = await complete();
+      expect(get(task).state).toBe('completed');
+      listReviews.mockResolvedValue([posted()]);
+      pass(reviewDeadlineMs + 1);
+      await router.tick();
+      expect(get(open)).toMatchObject({ state: 'completed', result: { links: [REVIEW_LINK] } });
+    });
+
+    it('naming no review, does not hold back one posted while it was open', async () => {
+      const text = 'No findings.';
+      const { open, task } = await cited({
+        prompt: Promise.resolve({ stopReason: 'end_turn', text, truncated: false }),
+      });
+      listReviews.mockResolvedValue([posted()]);
+      await ended(task, 'completed');
+      pass(reviewDeadlineMs + 1);
+      await router.tick();
+      expect(get(open)).toMatchObject({ state: 'completed', result: { links: [REVIEW_LINK] } });
+    });
+
+    it('by update_task, is accepted when the cited review completed its task', async () => {
+      const { task, report } = await cited({ prompt: 'hang' });
+      await vi.waitFor(() => expect(onlyRun(task).state).toBe('running'));
+      report();
+      const several = `${text} So is ${REVIEW_LINK}1.`;
+      await tasks.updateTaskChecked(update(task, { result: { text: several, links: [] } }));
+      expect(get(task)).toMatchObject({ state: 'completed', result: { text: several } });
+      // The review still completed one task only, also for a store opened later.
+      const reopened = new TaskStore(store, () => now);
+      expect(reopened.reviewTaken(review(), 7)).toBe(true);
+      expect(reopened.reviewTaken(review(), 71)).toBe(false);
+    });
   });
 
   it('sent to a named session is opened to the pool for its worker', async () => {
