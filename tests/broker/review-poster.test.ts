@@ -59,12 +59,26 @@ describe('ReviewPoster.post', () => {
 
   it('never joins a token split around the marker, and mentions nobody', async () => {
     const half = 'x'.repeat(18);
-    await post(`ghp_${half}<!-- ai-review -->${half} @nick &#64;nick &#x40;nick &commat;nick`);
+    await post(
+      `ghp_${half}<!-- ai-review -->${half} @nick &#64;nick &#x40;nick &commat;nick &#64nick &#x40nick`,
+    );
     const body = postReview.mock.calls[0]?.[1] ?? '';
     expect(body).toContain(`ghp_${half} ${half}`);
     expect(holdsSecret(body)).toBe(false);
-    expect(body).not.toMatch(/(@|;)nick/);
-    expect(body.split('\u200Bnick')).toHaveLength(5);
+    expect(body).not.toMatch(/(@|;|64|40)nick/);
+    expect(body.split('\u200Bnick')).toHaveLength(7);
+  });
+
+  it.each([
+    '-----BEGIN<!-- ai-review -->PRIVATE KEY-----',
+    `AGENT_BUS_TOKEN_CLAUDE<!-- ai-review -->=${'x'.repeat(20)}`,
+  ])('refuses a secret that the final text completes (%#)', async (text) => {
+    expect(holdsSecret(text)).toBe(false);
+    await expect(post(text)).resolves.toEqual({
+      posted: false,
+      reason: 'the review holds something like a token or key',
+    });
+    expect(postReview).not.toHaveBeenCalled();
   });
 
   it('names no model the CLI did not report as a plain name', async () => {

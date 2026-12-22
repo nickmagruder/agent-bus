@@ -57,7 +57,7 @@ From the [#175 plan](plans/2026-12-10-phase-5-wave-2-worker-adapter.md) "Decisio
 The one exception to P5-7's click: a typed review that the broker approved itself (#200) and nobody claimed for 2 minutes gets a read-only worker without one.
 
 - **Same gates:** `WorkerSupervisor.takeUnclaimedReview` applies the verified-platform check, `AGENT_BUS_WORKER_REPOS`, the managed-policy check and the D-M caps. The review must be auto-approved, its PR from another platform, and each platform's worker gets one try per review.
-- **A refusal never waits:** the router records `skipped_unavailable` or `worker_failed` and passes the review on in the same tick. The whole step has 60 s; a later answer starts nothing.
+- **A refusal never waits:** the router records `skipped_unavailable` or `worker_failed` and passes the review on in the same tick. The whole step has 90 s; a later answer starts nothing.
 - **Completion is checked:** `update_task(completed)` posts the review first (below); the turn's end only asks GitHub for the marked review at the task's commit (`findPostedReview`). The worker can't set such a task to `failed` or `submitted`.
 - **A run that ends any other way** (no review, a crash, a refused start, a broker restart) leaves the task held. The router's next tick completes it if the review is on GitHub, else passes it on as `worker_failed`. If GitHub can't be asked, it asks again for up to two review deadlines.
 - **A review taken back ends its worker's run** at the supervisor's next tick, key revoked.

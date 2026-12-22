@@ -20,8 +20,11 @@ type PosterGitHub = Pick<
 /** A model name as a CLI reports it; anything else isn't repeated on GitHub. */
 const MODEL_ID = /^[\w.:[\]-]{1,80}$/;
 
-/** An `@`, typed or as an HTML entity, which GitHub would turn into a mention. */
-const AT_SIGN = /@|&#0*64;|&#x0*40;|&commat;/gi;
+/**
+ * An `@`, typed or as an HTML entity, which GitHub would turn into a mention.
+ * In raw HTML the numeric forms work without their semicolon.
+ */
+const AT_SIGN = /@|&#0*64(?!\d);?|&#x0*40(?![\da-f]);?|&commat;/gi;
 
 /**
  * The worker's text, safe to post. A space takes the marker's place, since
@@ -29,7 +32,7 @@ const AT_SIGN = /@|&#0*64;|&#x0*40;|&commat;/gi;
  * A zero-width space after each `@` keeps the review from notifying anyone.
  */
 function reviewText(text: string): string {
-  return text.replaceAll(REVIEW_MARKER, ' ').replace(AT_SIGN, '$&\u200B').trim();
+  return text.replaceAll(REVIEW_MARKER, ' ').replace(AT_SIGN, '@\u200B').trim();
 }
 
 function refOf(task: TaskRecord): ReviewRef {
@@ -121,6 +124,16 @@ export class ReviewPoster {
     const no = (reason: string): ReviewPosting => ({ posted: false, reason });
     const review = reviewText(text);
     if (!review) return no('the review is empty');
+    const model = MODEL_ID.test(writer.model ?? '')
+      ? `model \`${writer.model}\``
+      : 'model not reported';
+    const body = [
+      REVIEW_MARKER,
+      `**AI review by ${PLATFORM_STYLE[writer.platform].label}** (${model}) of commit ${ref.headSha}, posted by agent-bus.`,
+      review,
+    ].join('\n\n');
+    // Again on the final text: what reviewText put in may complete a pattern.
+    if (holdsSecret(body)) return no('the review holds something like a token or key');
     try {
       const found = await findPostedReview(task, this.github);
       if (found) return { posted: true, url: reviewUrl(ref, found.id) };
@@ -131,14 +144,6 @@ export class ReviewPoster {
     } catch {
       return no('GitHub could not be asked about the pull request');
     }
-    const model = MODEL_ID.test(writer.model ?? '')
-      ? `model \`${writer.model}\``
-      : 'model not reported';
-    const body = [
-      REVIEW_MARKER,
-      `**AI review by ${PLATFORM_STYLE[writer.platform].label}** (${model}) of commit ${ref.headSha}, posted by agent-bus.`,
-      review,
-    ].join('\n\n');
     try {
       return { posted: true, url: await this.app.postReview(ref, body, held) };
     } catch (error) {
