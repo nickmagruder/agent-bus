@@ -172,6 +172,9 @@ export type WorkerHibernate = (
   trigger: 'question' | 'input_required',
 ) => boolean;
 
+/** True when a worker's text holds a value it must never pass on (D-S); the supervisor knows them. */
+export type WorkerTextGuard = (sessionId: string, text: string) => boolean;
+
 /** Why a worker's ask or input-required is refused outside a running turn (D-P). */
 export const WORKER_NOT_RUNNING =
   "A read-only worker can ask only during its own running turn; this one isn't running.";
@@ -523,6 +526,35 @@ export class BusService {
     return this.workerHibernate?.(sessionId, trigger) ?? false;
   }
 
+  private workerTextGuard: WorkerTextGuard | undefined;
+
+  /** The supervisor checks worker-authored text for the run's private values (#177, D-S). */
+  setWorkerTextGuard(guard: WorkerTextGuard): void {
+    this.workerTextGuard = guard;
+  }
+
+  /**
+   * Refuses a read-only worker's call when any of its texts holds a secret
+   * or its own CLI session ID (T14, D-S). Every tool that passes a worker's
+   * words to Slack, the audit log or another agent calls this before it
+   * records anything; the refusal never repeats the text.
+   */
+  checkWorkerText(
+    session: SessionRecord,
+    action: string,
+    texts: readonly (string | undefined)[],
+  ): void {
+    if (session.surface !== 'worker') return;
+    if (!texts.some((text) => text !== undefined && this.workerTextGuard?.(session.id, text))) {
+      return;
+    }
+    this.deny(session.platform, session.id, 'secret_in_text', action);
+    throw new BusError(
+      'secret_in_text',
+      `The ${ACTION_TOOL[action] ?? action} text contains sensitive data; leave it out.`,
+    );
+  }
+
   /** True for a read-only worker's session (#177), whose calls never hold. */
   isWorker(sessionId: string): boolean {
     return this.store.getSession(sessionId)?.surface === 'worker';
@@ -710,7 +742,13 @@ export class BusService {
   }
 
   notify(input: NotifyInput): { route: Route } {
-    const session = this.keyedSession(input.platform, input.session, input.key, 'notify');
+    const session = this.keyedSession(
+      input.platform,
+      input.session,
+      input.key,
+      'notify',
+      (caller) => this.checkWorkerText(caller, 'notify', [input.text]),
+    );
     const { route } = this.deliver(session, input.urgency, toSlackMrkdwn(input.text), {
       source: 'mcp',
       text: input.text,
@@ -724,7 +762,18 @@ export class BusService {
    * the caps; at most QUESTION_LIMITS.openPerSession open at once.
    */
   ask(input: AskInput): QuestionRecord {
-    const session = this.keyedSession(input.platform, input.session, input.key, 'ask_human');
+    const session = this.keyedSession(
+      input.platform,
+      input.session,
+      input.key,
+      'ask_human',
+      (caller) =>
+        this.checkWorkerText(caller, 'ask_human', [
+          input.question,
+          input.defaultAnswer,
+          ...(input.options ?? []),
+        ]),
+    );
     const open = this.store.openQuestions(session.id).length;
     if (open >= QUESTION_LIMITS.openPerSession) {
       this.deny(session.platform, session.id, 'too_many_questions', 'ask_human');

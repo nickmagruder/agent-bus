@@ -589,10 +589,26 @@ export class Store {
   readonly db: DatabaseSync;
   private readonly now: () => Date;
 
-  constructor(file: string, options: { now?: () => Date } = {}) {
+  /**
+   * `readOnly` is for local scripts that read a running broker's database: it
+   * must exist at this schema version, and nothing can be written or migrated.
+   */
+  constructor(file: string, options: { now?: () => Date; readOnly?: boolean } = {}) {
+    this.now = options.now ?? (() => new Date());
+    if (options.readOnly) {
+      this.db = new DatabaseSync(file, { readOnly: true });
+      this.db.exec('PRAGMA busy_timeout = 5000;');
+      const version = this.schemaVersion;
+      if (version !== SCHEMA_VERSION) {
+        this.db.close();
+        throw new Error(
+          `Database schema v${version} doesn't match this checkout (v${SCHEMA_VERSION}).`,
+        );
+      }
+      return;
+    }
     if (file !== ':memory:') mkdirSync(path.dirname(file), { recursive: true });
     this.db = new DatabaseSync(file);
-    this.now = options.now ?? (() => new Date());
     this.db.exec(
       'PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;',
     );
