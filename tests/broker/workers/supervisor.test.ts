@@ -718,13 +718,19 @@ describe('cancel and the end of a run', () => {
   });
 
   it('the key is revoked and the process closed even when closing the task fails', async () => {
-    vi.spyOn(tasks, 'failForWorker').mockImplementation(() => {
+    const close = vi.spyOn(tasks, 'failForWorker').mockImplementation(() => {
       throw new Error('outbox down');
     });
     scripts.push({ start: new WorkerFailure('timeout', ADAPTER_TEXT) });
-    const run = await settled(supervisor.spawn(approved(newTask())).runId, 'failed');
+    const { runId } = supervisor.spawn(approved(newTask()));
     await vi.waitFor(() => expect(adapters[0]?.closed).toBe(true));
+    // Not final while its task is open, so the tick finds it and tries again (#329).
+    const run = await settled(runId, 'starting');
     expect(keyRevoked(run.sessionId)).toBe(true);
+    close.mockRestore();
+    supervisor.tick();
+    await settled(runId, 'failed');
+    expect(records.getTask(run.taskId)?.state).toBe('failed');
   });
 
   it('a failed run read while canceling still revokes the key and closes the process', async () => {
@@ -742,6 +748,25 @@ describe('cancel and the end of a run', () => {
     // The store recovered: the dead run is final and holds no cap slot.
     expect(runs.get(runId)?.state).toBe('canceled');
     expect(supervisor.canSpawn(newTask())).toBeUndefined();
+  });
+
+  it('a run that cannot be read is still cut off, and ended by the tick', async () => {
+    scripts.push({ prompt: 'hang' });
+    const task = approved(newTask());
+    const { runId } = supervisor.spawn(task);
+    const run = await settled(runId, 'running');
+    await vi.waitFor(() => expect(adapters[0]?.calls).toEqual(['start', 'prompt']));
+    const read = vi.spyOn(runs, 'get').mockImplementation(() => {
+      throw new Error('database is locked');
+    });
+    await supervisor.cancelForTask(task.id, 'canceled by Nick');
+    expect(keyRevoked(run.sessionId)).toBe(true);
+    // Its turn may be running: canceled too.
+    expect(adapters[0]?.calls).toEqual(['start', 'prompt', 'cancel', 'close']);
+    read.mockRestore();
+    expect(runs.get(runId)?.state).toBe('running');
+    supervisor.tick();
+    expect(runs.get(runId)?.state).toBe('canceled');
   });
 
   it('a failed run read before the start fails the run without starting it', async () => {

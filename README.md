@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.32.0 · [MIT license](LICENSE)
+**Version:** 0.32.1 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -712,6 +712,10 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.32.1 (2026-12-22)
+
+- **An ended worker's key can't stay valid** ([#329](https://github.com/nickmagruder/agent-bus/issues/329)): a run's end (its state, key, unfinished inputs and task) is now saved all together or not at all, for running and hibernated workers. If the store refuses any part, the key is revoked on its own and the process is closed at once, and the next tick ends the run, also after a restart. Until then, a running worker's run keeps its slot. The notice that a worker couldn't resume is part of the end too, so it is sent whole or tried again, unless the broker restarts first: the task then fails with the restart's message.
 
 ### 0.32.0 (2026-12-22)
 
