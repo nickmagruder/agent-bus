@@ -1,4 +1,5 @@
 import { fromSlackText } from '../shared/slack-text.ts';
+import { TERMINAL_TASK_STATES } from '../shared/task-states.ts';
 import type { Notifier, Questions } from './questions.ts';
 import type { TaskInbox } from './task-inbox.ts';
 import {
@@ -9,6 +10,7 @@ import {
   type SessionRecord,
   type Store,
 } from './store.ts';
+import type { TaskRecord } from './task-store.ts';
 
 /** A Slack `message` event, reduced to what routing needs (see slack/inbound.ts). */
 export interface InboundMessage {
@@ -25,7 +27,14 @@ export interface InboundMessage {
   hasFiles: boolean;
 }
 
-export type DropReason = 'bot' | 'subtype' | 'not_human' | 'empty' | 'task_closed';
+export type DropReason =
+  | 'bot'
+  | 'subtype'
+  | 'not_human'
+  | 'empty'
+  | 'task_closed'
+  /** Under a post of a worker whose run is over (#306). */
+  | 'worker_ended';
 
 export type InboundOutcome =
   | { action: 'routed' | 'duplicate'; sessionId: string; inboxId: number; questionId?: string }
@@ -78,6 +87,7 @@ export class Inbox {
   private readonly questions: Questions;
   private readonly notifier: Notifier;
   private readonly taskInbox: TaskInbox | undefined;
+  private endedWorkerTask: ((sessionId: string) => TaskRecord | undefined) | undefined;
 
   constructor(options: {
     store: Store;
@@ -100,6 +110,11 @@ export class Inbox {
     this.now = options.now ?? (() => new Date());
   }
 
+  /** The supervisor says whose replies reach nobody: a worker whose run is over, by its task (#306). */
+  setEndedWorkerTask(lookup: (sessionId: string) => TaskRecord | undefined): void {
+    this.endedWorkerTask = lookup;
+  }
+
   receive(message: InboundMessage): InboundOutcome {
     const reason = this.dropReason(message);
     if (reason) {
@@ -120,6 +135,11 @@ export class Inbox {
     if (task) return task;
     const session = this.sessionFor(message);
     if (!session) return this.unrouted(message);
+    const endedTask = this.endedWorkerTask?.(session.id);
+    // A Slack retry of a reply stored while the worker still ran is a duplicate, below.
+    if (endedTask && !this.store.findInbox(message.channel, message.ts)) {
+      return this.workerEnded(session, endedTask, message);
+    }
 
     const body = messageBody(message);
     const { record, inserted, questionId } = this.store.transaction(() => {
@@ -289,6 +309,36 @@ export class Inbox {
     return { action: 'task', ...outcome };
   }
 
+  /**
+   * My reply to a worker whose run is over (#306): nobody would read it, so
+   * it isn't stored. I'm told so under it, with where to reply instead, once
+   * per reply.
+   */
+  private workerEnded(
+    session: SessionRecord,
+    task: TaskRecord,
+    message: InboundMessage,
+  ): InboundOutcome {
+    const { channel, ts, threadTs } = message;
+    this.store.transaction(() => {
+      this.store.appendEvent({
+        kind: 'inbound.dropped',
+        platform: session.platform,
+        sessionId: session.id,
+        data: { reason: 'worker_ended', task: task.id, channel, ts },
+      });
+      this.store.enqueue({
+        target: DM_TARGET,
+        // A Slack retry of the same reply gets no second notice.
+        idemKey: `worker-ended-${channel}-${ts}`,
+        replyTo: this.store.postIdAt(channel, threadTs ?? ts) ?? null,
+        text: workerEndedText(session, task),
+      });
+    });
+    this.queue.kick();
+    return { action: 'dropped', reason: 'worker_ended' };
+  }
+
   private dropReason(message: InboundMessage): DropReason | undefined {
     if (message.botId || message.subtype === 'bot_message') return 'bot';
     if (!MESSAGE_SUBTYPES.has(message.subtype)) return 'subtype';
@@ -331,6 +381,15 @@ export class Inbox {
     const since = new Date(this.now().getTime() - HINT_THROTTLE_MS);
     return this.store.countEvents({ kind: 'inbound.hint', since }) === 0;
   }
+}
+
+/** Where I can reply instead of to an ended worker (#306). */
+function workerEndedText(session: SessionRecord, task: TaskRecord): string {
+  const where = TERMINAL_TASK_STATES.has(task.state)
+    ? `Its task \`${task.id}\` is ${task.state} too: reply in the thread of \`${task.createdBy}\`, ` +
+      'which created it, instead.'
+    : `Reply in the thread of its task \`${task.id}\` in #agents instead.`;
+  return `:warning: Not delivered: the worker \`${session.id}\` has ended. ${where}`;
 }
 
 function messageBody(message: InboundMessage): string {

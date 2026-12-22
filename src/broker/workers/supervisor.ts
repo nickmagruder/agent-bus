@@ -3,7 +3,7 @@ import { brokerSecrets, type BrokerConfig } from '../../shared/config.ts';
 import type { WorkerPlatform } from '../../shared/platform.ts';
 import type { Inbox, InboxTake } from '../inbox.ts';
 import type { Logger } from '../log.ts';
-import type { Notifier } from '../questions.ts';
+import type { Notifier, Questions } from '../questions.ts';
 import type { BusService } from '../service.ts';
 import type { QuestionRecord, SessionRecord, Store } from '../store.ts';
 import type { TaskInbox, TaskInboxItem } from '../task-inbox.ts';
@@ -84,6 +84,8 @@ export interface SupervisorDeps {
   inbox: Inbox;
   taskInbox: TaskInbox;
   notifier: Notifier;
+  /** Closes a worker's open questions with its run (#306). */
+  questions: Questions;
   /**
    * Whether an auto-approved review is on GitHub (#315), asked before its
    * worker may complete it, by `update_task` or by ending its turn. Rejects
@@ -158,6 +160,8 @@ export class WorkerSupervisor {
     );
     if (deps.beforeComplete) deps.tasks.setBeforeComplete(deps.beforeComplete);
     deps.service.setWorkerHibernate((sessionId, trigger) => this.hibernate(sessionId, trigger));
+    deps.runs.setOnEnd((run) => deps.questions.closeForEndedWorker(run.sessionId));
+    deps.inbox.setEndedWorkerTask((sessionId) => this.endedTask(sessionId));
     this.unsubscribe = deps.notifier.onNotify((sessionId) => this.onWake(sessionId));
   }
 
@@ -260,6 +264,13 @@ export class WorkerSupervisor {
   hasEnded(sessionId: string): boolean {
     const run = this.deps.runs.bySession(sessionId);
     return run !== undefined && !LIVE_STATES.has(run.state) && run.state !== 'hibernated';
+  }
+
+  /** The task of a worker whose run is over: a reply to its session reaches nobody (#306). */
+  private endedTask(sessionId: string): TaskRecord | undefined {
+    if (!this.hasEnded(sessionId)) return undefined;
+    const run = this.deps.runs.bySession(sessionId);
+    return run && this.records.getTask(run.taskId);
   }
 
   /** Before approval: only the ephemeral reply may carry details from the typed refusal. */
@@ -436,8 +447,23 @@ export class WorkerSupervisor {
     });
     if (!ended) return;
     this.deps.service.revokeKey(run.sessionId);
-    if (to === 'failed') this.deps.tasks.failForWorker(run.taskId, run.sessionId, reason);
+    if (to === 'failed') {
+      const note = this.withUnfinished(run.sessionId, reason);
+      this.deps.tasks.failForWorker(run.taskId, run.sessionId, note);
+    }
     this.showExpiry(run.id);
+  }
+
+  /** A failure notice's reason, pointing to any answer of Nick's the worker never used (#306). */
+  private withUnfinished(sessionId: string, reason: string): string {
+    try {
+      const note = this.deps.questions.unfinishedNote(sessionId);
+      return note ? `${reason}; ${note}` : reason;
+    } catch (error) {
+      // The pointer is extra: the task must still fail.
+      this.deps.log('error', 'worker answer check failed', { error: nameOf(error) });
+      return reason;
+    }
   }
 
   /**
@@ -501,7 +527,7 @@ export class WorkerSupervisor {
       tasks.failForWorker(
         run.taskId,
         run.sessionId,
-        'The broker restarted while the worker was running. ' +
+        `${this.withUnfinished(run.sessionId, 'The broker restarted while the worker was running')}. ` +
           `Take it over locally: node scripts/resume-worker.ts ${run.taskId}`,
       );
       return true;
@@ -1239,18 +1265,19 @@ export class WorkerSupervisor {
     if (owned) {
       this.guard(live, 'key revoke', () => this.deps.service.revokeKey(live.sessionId));
       let failedTask: TaskRecord | undefined;
+      const notice = to === 'failed' ? this.withUnfinished(live.sessionId, reason) : reason;
       this.guard(live, 'task close', () => {
         if (to === 'completed') {
           if (live.result)
             this.deps.tasks.completeForWorker(live.taskId, live.sessionId, live.result);
         } else {
-          failedTask = this.deps.tasks.failForWorker(live.taskId, live.sessionId, reason);
+          failedTask = this.deps.tasks.failForWorker(live.taskId, live.sessionId, notice);
         }
       });
       if (opts.resumeFailed && failedTask) {
         const task = failedTask;
         this.guard(live, 'resume failure notice', () =>
-          this.deps.taskSlack.resumeFailed(task, reason),
+          this.deps.taskSlack.resumeFailed(task, notice),
         );
       }
       this.guard(live, 'usage audit', () => {

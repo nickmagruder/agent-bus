@@ -1,0 +1,555 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Inbox } from '../../../src/broker/inbox.ts';
+import { Notifier, Questions } from '../../../src/broker/questions.ts';
+import { BusService } from '../../../src/broker/service.ts';
+import { CLICK_REPLIES } from '../../../src/broker/slack/inbound.ts';
+import { DM_TARGET, Store, type QuestionRecord } from '../../../src/broker/store.ts';
+import { TaskInbox } from '../../../src/broker/task-inbox.ts';
+import { TaskSlack } from '../../../src/broker/task-slack.ts';
+import { ACTOR, TaskStore, type TaskRecord } from '../../../src/broker/task-store.ts';
+import { TaskService } from '../../../src/broker/tasks.ts';
+import { WORKER_KEY_NAME, WORKER_SESSION_NAME } from '../../../src/broker/workers/acp-adapter.ts';
+import { WorkerRepos } from '../../../src/broker/workers/repos.ts';
+import {
+  WorkerRunStore,
+  type WorkerRunRecord,
+  type WorkerRunState,
+} from '../../../src/broker/workers/run-store.ts';
+import { WorkerSupervisor } from '../../../src/broker/workers/supervisor.ts';
+import { WORKER_CAPS, WorkerFailure } from '../../../src/broker/workers/types.ts';
+import { FakeAdapter, type FakeScript } from './fake-adapter.ts';
+import { TOKENS, USER_ID } from '../fakes.ts';
+
+// #306: a worker's questions close with its run, whatever ends it.
+
+const REPO = 'C:\\repos\\example';
+const DM = 'D_NICK';
+const ANSWER = 'Start with tasks.ts';
+
+let store: Store;
+let service: BusService;
+let tasks: TaskService;
+let records: TaskStore;
+let runs: WorkerRunStore;
+let questions: Questions;
+let inbox: Inbox;
+let deps: ConstructorParameters<typeof WorkerSupervisor>[0];
+let supervisor: WorkerSupervisor;
+let now: Date;
+let creator: { platform: 'codex'; session: string; key: string };
+let scripts: FakeScript[];
+let adapters: FakeAdapter[];
+let nextTs: number;
+const update =
+  vi.fn<(channel: string, ts: string, text: string, blocks: unknown[] | null) => void>();
+const reactions = vi.fn<(channel: string, ts: string, name: string) => void>();
+const logs = vi.fn();
+
+beforeEach(() => {
+  now = new Date('2026-12-21T20:00:00Z');
+  nextTs = 1;
+  scripts = [];
+  adapters = [];
+  update.mockReset();
+  reactions.mockReset();
+  logs.mockReset();
+  store = new Store(':memory:', { now: () => now });
+  service = new BusService(store, { kick: () => undefined }, () => now);
+  records = new TaskStore(store, () => now);
+  runs = new WorkerRunStore(store, () => now);
+  const notifier = new Notifier();
+  const common = {
+    store,
+    queue: { kick: () => undefined },
+    editor: { update },
+    humanUserId: USER_ID,
+    log: logs,
+    now: () => now,
+  };
+  questions = new Questions({ ...common, notifier });
+  const taskInbox = new TaskInbox(store, () => now);
+  inbox = new Inbox({ ...common, reactions: { add: reactions }, questions, notifier, taskInbox });
+  const taskSlack = new TaskSlack({ ...common, service });
+  const wake = (id: string) => notifier.notify(id);
+  tasks = new TaskService(store, service, () => now, taskSlack, wake);
+  const made = service.register({ platform: 'codex', purpose: 'Planning', project: 'agent-bus' });
+  creator = { platform: 'codex', session: made.session.id, key: made.key };
+  deps = {
+    store,
+    runs,
+    tasks,
+    taskSlack,
+    service,
+    repos: new WorkerRepos([{ root: REPO, project: 'agent-bus' }]),
+    config: {
+      port: 4123,
+      dataDir: 'C:\\data',
+      tokens: { claude: TOKENS.claude },
+      slack: { botToken: 'xoxb-test-bot', appToken: 'xapp-test-app', userId: USER_ID },
+    },
+    checkPolicy: () => Promise.resolve(),
+    factory: () => {
+      const adapter = new FakeAdapter(scripts.shift() ?? {});
+      adapters.push(adapter);
+      return Promise.resolve(adapter);
+    },
+    now: () => now,
+    bridgeEntry: 'C:\\repos\\agent-bus\\src\\cli\\mcp-bridge.ts',
+    port: 4123,
+    log: logs,
+    inbox,
+    taskInbox,
+    notifier,
+    questions,
+    realpath: (p) => p,
+  };
+  supervisor = new WorkerSupervisor(deps);
+});
+
+afterEach(async () => {
+  await supervisor.stopAll();
+  store.close();
+});
+
+/** The newest worker's bus identity, as its bridge stamps it into each call. */
+function asWorker(): { platform: 'claude'; session: string; key: string | undefined } {
+  const items = adapters.at(-1)?.startOptions?.mcpServers[0]?.env.map((e) => [e.name, e.value]);
+  const env = new Map(items as [string, string][]);
+  return {
+    platform: 'claude',
+    session: env.get(WORKER_SESSION_NAME) ?? '',
+    key: env.get(WORKER_KEY_NAME),
+  };
+}
+
+function ask(): void {
+  const asked = service.ask({
+    ...asWorker(),
+    question: 'Which file first?',
+    options: ['service.ts', 'tasks.ts'],
+    defaultAnswer: 'service.ts',
+  });
+  if (asked.postId !== null) sent(asked.postId);
+}
+
+/** Slack has the post now; returns its ts. */
+function sent(postId: number): string {
+  const ts = `9.${nextTs++}`;
+  store.markSent(postId, DM, ts);
+  return ts;
+}
+
+interface Asked {
+  task: TaskRecord;
+  run: WorkerRunRecord;
+  question: QuestionRecord;
+}
+
+/** A worker that asked in its first turn, once its run is in `state`. */
+async function asked(
+  state: WorkerRunState = 'hibernated',
+  first: FakeScript = {},
+  ...later: FakeScript[]
+): Promise<Asked> {
+  scripts.push({ onPrompt: () => ask(), ...first }, ...later);
+  const made = records.insertTask({
+    createdBy: creator.session,
+    title: 'Read the code',
+    brief: 'Read src/broker and report.',
+    targetSession: null,
+    targetPlatform: 'claude',
+    targetProject: 'agent-bus',
+    approvalExpiresAt: new Date(now.getTime() + 8 * 60 * 60_000),
+  });
+  deps.taskSlack.created(made);
+  const task = records.decideApproval(made.id, 'approved', ACTOR.nick);
+  if (!task) throw new Error('approval failed');
+  const run = await settled(supervisor.spawn(task).runId, state);
+  const row = store.db
+    .prepare('SELECT id FROM questions WHERE session_id = ?')
+    .get(run.sessionId) as { id: string };
+  return { task, run, question: reload(row.id) };
+}
+
+async function settled(runId: string, state: WorkerRunState): Promise<WorkerRunRecord> {
+  await vi.waitFor(() => expect(runs.get(runId)?.state).toBe(state));
+  return runs.get(runId) as WorkerRunRecord;
+}
+
+function reload(id: string): QuestionRecord {
+  const question = store.getQuestion(id);
+  if (!question) throw new Error(`no question ${id}`);
+  return question;
+}
+
+/** The question DM's blocks as Slack last got them. */
+function shown(question: QuestionRecord): string {
+  const ts = store.getPost(question.postId ?? -1)?.slackTs;
+  return JSON.stringify(update.mock.calls.filter((call) => call[1] === ts).at(-1)?.[3]);
+}
+
+function reminders(): string[] {
+  const rows = store.db
+    .prepare("SELECT text FROM outbox WHERE text LIKE '%Reminder:%' AND state != 'failed'")
+    .all() as { text: string }[];
+  return rows.map((row) => row.text);
+}
+
+function later(ms: number): void {
+  now = new Date(now.getTime() + ms);
+}
+
+function cancelByCreator(task: TaskRecord): void {
+  tasks.updateTask({ ...creator, task: task.id, state: 'canceled' });
+}
+
+/** Restarted broker: a new supervisor over the same store, the old one never stopped. */
+function restart(options: Partial<typeof deps> = {}): void {
+  supervisor = new WorkerSupervisor({ ...deps, ...options });
+  supervisor.reconcile();
+}
+
+async function expireAnd(run: WorkerRunRecord, action: 'release' | 'cancel'): Promise<void> {
+  later(WORKER_CAPS.hibernateTtlMs);
+  supervisor.tick();
+  const wait = runs.get(run.id)?.hibernateExpiresAt ?? '';
+  supervisor.decideExpiry(run.id, action, USER_ID, wait);
+  await settled(run.id, 'canceled');
+}
+
+describe("a worker's open questions close with its run", () => {
+  const endings: [string, WorkerRunState, () => Promise<Asked>][] = [
+    [
+      'it completes its task after asking',
+      'completed',
+      () =>
+        asked('completed', {
+          onPrompt: (brief) => {
+            ask();
+            tasks.updateTask({
+              ...asWorker(),
+              task: brief.taskId,
+              state: 'completed',
+              result: { text: 'All read.', links: [] },
+            });
+          },
+        }),
+    ],
+    [
+      'its turn crashes',
+      'failed',
+      () => asked('failed', { prompt: new WorkerFailure('exited', 'gone') }),
+    ],
+    ["its exit isn't seen", 'failed', () => asked('failed', { exitCode: null })],
+    [
+      'its task is canceled during the turn',
+      'canceled',
+      async () => {
+        const made = await asked('hibernating', { prompt: 'hang' });
+        cancelByCreator(made.task);
+        supervisor.tick();
+        return made;
+      },
+    ],
+    [
+      'its task is canceled while it sleeps',
+      'canceled',
+      async () => {
+        const made = await asked();
+        cancelByCreator(made.task);
+        supervisor.tick();
+        return made;
+      },
+    ],
+    [
+      'the broker stops during the turn',
+      'failed',
+      async () => {
+        const made = await asked('hibernating', { prompt: 'hang' });
+        await supervisor.stopAll();
+        return made;
+      },
+    ],
+    [
+      'the next broker finds it hibernating',
+      'failed',
+      async () => {
+        const made = await asked('hibernating', { prompt: 'hang' });
+        restart();
+        return made;
+      },
+    ],
+  ];
+
+  it.each(endings)('when %s', async (_name, state, end) => {
+    const { run, question } = await end();
+    await settled(run.id, state);
+    expect(store.openQuestions(run.sessionId)).toEqual([]);
+    expect(reload(question.id)).toMatchObject({ state: 'expired', closeReason: 'worker_ended' });
+    expect(shown(question)).toContain("the worker's run has ended");
+    expect(shown(question)).not.toContain('"actions"');
+    // A late click changes nothing and says why; no reminder and no expiry follow.
+    expect(questions.answerByButton(question.id, 1, USER_ID)).toBe('closed');
+    expect(CLICK_REPLIES.closed).toContain('its worker has ended');
+    const edits = update.mock.calls.length;
+    later(60 * 60_000);
+    questions.tick();
+    expect(reminders()).toEqual([]);
+    expect(update.mock.calls.length).toBe(edits);
+    expect(reload(question.id).answer).toBeNull();
+  });
+
+  it('a second question still open past the expiry DM closes on Release and on Cancel', async () => {
+    for (const action of ['release', 'cancel'] as const) {
+      const { run } = await asked();
+      // Only an unexpired question can still be open after 24 h: give it a longer life.
+      store.db.exec("UPDATE questions SET expires_at = '2027-01-01T00:00:00.000Z'");
+      await expireAnd(run, action);
+      expect(store.openQuestions(run.sessionId)).toEqual([]);
+    }
+  });
+
+  it('a hibernated run keeps its question open, and the answer resumes the worker', async () => {
+    const { run, question } = await asked();
+    restart(); // Reconciliation keeps hibernated runs, and their questions.
+    expect(reload(question.id).state).toBe('open');
+    later(15 * 60_000);
+    questions.tick();
+    expect(reminders()).toHaveLength(1);
+    expect(questions.answerByButton(question.id, 1, USER_ID)).toBe('answered');
+    await settled(run.id, 'completed');
+    expect(adapters.at(-1)?.resumes).toEqual([
+      [{ from: 'verified-human', kind: 'answer', text: 'tasks.ts' }],
+    ]);
+    // The worker finished its turn with the answer: the DM just says answered.
+    expect(shown(question)).toContain('Answered (button)');
+    expect(shown(question)).not.toContain("worker's run ended");
+  });
+
+  it("another session's questions stay open", async () => {
+    const attended = service.ask({ ...creator, question: 'Ship it?', defaultAnswer: 'wait' });
+    const { run } = await asked('failed', { exitCode: null });
+    expect(store.openQuestions(run.sessionId)).toEqual([]);
+    expect(reload(attended.id).state).toBe('open');
+  });
+
+  it('a reminder Slack never got is dropped, and a DM it never got goes out closed', async () => {
+    const { task, run, question } = await asked();
+    store.db.prepare("UPDATE outbox SET state = 'queued' WHERE id = ?").run(question.postId);
+    later(15 * 60_000);
+    questions.tick();
+    expect(reminders()).toHaveLength(1);
+    cancelByCreator(task);
+    supervisor.tick();
+    await settled(run.id, 'canceled');
+    expect(reminders()).toEqual([]);
+    const post = store.getPost(question.postId ?? -1);
+    expect(post?.state).toBe('queued');
+    expect(JSON.stringify(post?.blocks)).toContain("the worker's run has ended");
+    expect(JSON.stringify(post?.blocks)).not.toContain('"actions"');
+  });
+
+  it('the close and the end commit together', async () => {
+    const { task, run, question } = await asked();
+    vi.spyOn(store, 'closeQuestion').mockImplementationOnce(() => {
+      throw new Error('database is locked');
+    });
+    cancelByCreator(task);
+    supervisor.tick();
+    await vi.waitFor(() => expect(logs).toHaveBeenCalled());
+    expect(runs.get(run.id)?.state).toBe('hibernated');
+    expect(reload(question.id).state).toBe('open');
+    supervisor.tick();
+    await settled(run.id, 'canceled');
+    expect(reload(question.id).state).toBe('expired');
+  });
+
+  it("a DM that can't be redrawn doesn't keep the run or the question open", async () => {
+    const { task, run, question } = await asked();
+    update.mockImplementationOnce(() => {
+      throw new Error('no outbox');
+    });
+    cancelByCreator(task);
+    supervisor.tick();
+    await settled(run.id, 'canceled');
+    expect(reload(question.id).closeReason).toBe('worker_ended');
+  });
+});
+
+describe('an answer the worker never finished a turn with', () => {
+  const unused = "The worker's run ended before it finished a turn with this answer.";
+
+  function expectPointer(task: TaskRecord, question: QuestionRecord): void {
+    const { state, statusMessage } = records.getTask(task.id) ?? {};
+    expect(state).toBe('failed');
+    expect(statusMessage).toContain(`Nick's answer to ${question.id}`);
+    // The notice also reaches the task's creator: it names the question, never the answer.
+    expect(statusMessage).not.toContain(ANSWER);
+    expect(shown(question)).toContain(ANSWER);
+    expect(shown(question)).toContain(unused);
+  }
+
+  function answer(question: QuestionRecord): void {
+    questions.closeWithAnswer(question, ANSWER, 'reply');
+    questions.afterClose(question.id);
+  }
+
+  it('is pointed to when a resume is refused for good', async () => {
+    const { task, run, question } = await asked();
+    await supervisor.stopAll();
+    supervisor = new WorkerSupervisor({ ...deps, repos: new WorkerRepos([]) });
+    answer(question);
+    await settled(run.id, 'failed');
+    expectPointer(task, question);
+  });
+
+  it('is pointed to in the failed resume DM and thread line', async () => {
+    const refused = new WorkerFailure('refused', 'policy', 'policy_present');
+    const { task, run, question } = await asked('hibernated', {}, { start: refused });
+    answer(question);
+    await settled(run.id, 'failed');
+    expectPointer(task, question);
+    const lines = store.db
+      .prepare("SELECT text FROM outbox WHERE text LIKE '%couldn''t resume%'")
+      .all() as { text: string }[];
+    expect(lines).toHaveLength(2);
+    for (const { text } of lines) {
+      expect(text).toContain(question.id);
+      expect(text).not.toContain(ANSWER);
+    }
+  });
+
+  it('is pointed to after a broker restart, beside the takeover command', async () => {
+    const { task, run, question } = await asked('hibernated', {}, { resume: ['hang'] });
+    answer(question);
+    await settled(run.id, 'running');
+    restart();
+    expectPointer(task, question);
+    expect(records.getTask(task.id)?.statusMessage).toMatch(
+      new RegExp(`node scripts/resume-worker\\.ts ${task.id}$`),
+    );
+  });
+
+  it('shows on its DM when the task was canceled, with no failure notice', async () => {
+    const { task, run, question } = await asked('hibernating', { prompt: 'hang' });
+    answer(question);
+    cancelByCreator(task);
+    supervisor.tick();
+    await settled(run.id, 'canceled');
+    expect(shown(question)).toContain(unused);
+  });
+
+  it("a failure to look it up doesn't keep the task open", async () => {
+    const { task, run, question } = await asked();
+    await supervisor.stopAll();
+    supervisor = new WorkerSupervisor({ ...deps, repos: new WorkerRepos([]) });
+    vi.spyOn(questions, 'unfinishedNote').mockImplementationOnce(() => {
+      throw new Error('database is locked');
+    });
+    answer(question);
+    await settled(run.id, 'failed');
+    expect(records.getTask(task.id)).toMatchObject({
+      state: 'failed',
+      statusMessage: 'worker repo not allowed',
+    });
+  });
+});
+
+describe('a reply to a worker whose run has ended', () => {
+  function replyUnder(threadTs: string, ts: string) {
+    return inbox.receive({
+      channel: DM,
+      channelType: 'im',
+      ts,
+      threadTs,
+      user: USER_ID,
+      text: ANSWER,
+      hasFiles: false,
+    });
+  }
+
+  function notices(): { text: string; replyTo: number | null }[] {
+    return store.db
+      .prepare(
+        `SELECT text, reply_to AS replyTo FROM outbox
+         WHERE target = ? AND text LIKE '%Not delivered%' ORDER BY id`,
+      )
+      .all(DM_TARGET) as { text: string; replyTo: number | null }[];
+  }
+
+  const tsOf = (question: QuestionRecord) =>
+    store.getPost(question.postId ?? -1)?.slackTs ?? 'none';
+
+  it("isn't stored: Nick is told once, under his reply, where to reply instead", async () => {
+    const { task, run, question } = await asked('failed', { exitCode: null });
+    const reply = () => replyUnder(tsOf(question), '20.1');
+    expect(reply()).toEqual({ action: 'dropped', reason: 'worker_ended' });
+    expect(reply()).toEqual({ action: 'dropped', reason: 'worker_ended' });
+    expect(store.countUndelivered(run.sessionId)).toBe(0);
+    expect(reactions).not.toHaveBeenCalled();
+    expect(notices()).toHaveLength(1);
+    expect(notices()[0]?.replyTo).toBe(question.postId);
+    expect(notices()[0]?.text).toContain(`\`${task.id}\` is failed`);
+    expect(notices()[0]?.text).toContain(`thread of \`${creator.session}\``);
+  });
+
+  it("points to the task's thread while the task is still open", async () => {
+    const { task, run, question } = await asked();
+    await expireAnd(run, 'release');
+    expect(records.getTask(task.id)?.state).toBe('submitted');
+    replyUnder(tsOf(question), '20.1');
+    expect(notices()[0]?.text).toContain(`thread of its task \`${task.id}\` in #agents`);
+  });
+
+  it('covers its notify_human and expiry DMs', async () => {
+    const { run } = await asked();
+    await expireAnd(run, 'cancel');
+    const expiry = store.db
+      .prepare("SELECT id FROM outbox WHERE text LIKE '%has waited 24 h%'")
+      .get() as { id: number };
+    const ping = store.enqueue({ target: DM_TARGET, sessionId: run.sessionId, text: 'Halfway.' });
+    for (const [i, id] of [expiry.id, ping.id].entries()) {
+      expect(replyUnder(sent(id), `20.${i}`)).toMatchObject({ reason: 'worker_ended' });
+    }
+    expect(notices()).toHaveLength(2);
+  });
+
+  it('a retry of a reply stored before the end is still a duplicate', async () => {
+    const { task, run, question } = await asked('hibernating', { prompt: 'hang' });
+    expect(replyUnder(tsOf(question), '20.1')).toMatchObject({ action: 'routed' });
+    cancelByCreator(task);
+    supervisor.tick();
+    await settled(run.id, 'canceled');
+    expect(replyUnder(tsOf(question), '20.1')).toMatchObject({ action: 'duplicate' });
+    expect(notices()).toEqual([]);
+  });
+
+  it("another user's reply gets no notice", async () => {
+    const { question } = await asked('failed', { exitCode: null });
+    const outcome = inbox.receive({
+      channel: DM,
+      channelType: 'im',
+      ts: '20.1',
+      threadTs: tsOf(question),
+      user: 'U_OTHER',
+      text: ANSWER,
+      hasFiles: false,
+    });
+    expect(outcome).toEqual({ action: 'dropped', reason: 'not_human' });
+    expect(notices()).toEqual([]);
+  });
+
+  it('replies to attended sessions and hibernated workers are still routed', async () => {
+    const { run, question } = await asked();
+    const post = store.enqueue({ target: DM_TARGET, sessionId: creator.session, text: 'Done.' });
+    expect(replyUnder(sent(post.id), '20.1')).toMatchObject({
+      action: 'routed',
+      sessionId: creator.session,
+    });
+    expect(replyUnder(tsOf(question), '20.2')).toMatchObject({
+      action: 'routed',
+      sessionId: run.sessionId,
+      questionId: question.id,
+    });
+  });
+});

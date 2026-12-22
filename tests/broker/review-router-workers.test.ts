@@ -118,6 +118,7 @@ beforeEach(() => {
     inbox,
     taskInbox,
     notifier,
+    questions,
     realpath: (p) => p,
     beforeComplete: async (task) => (await findPostedReview(task, github)) !== undefined,
   };

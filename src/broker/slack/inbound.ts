@@ -85,7 +85,7 @@ export function toButtonClick(body: unknown, action: unknown): ButtonClick | und
 
 /** Feedback for a click that didn't answer, shown only to the clicker. */
 export const CLICK_REPLIES: Partial<Record<ButtonOutcome, string>> = {
-  closed: 'This question was already answered or has expired.',
+  closed: 'This question is closed: it was answered, it expired or its worker has ended.',
   not_human: 'Only Nick can answer agent questions.',
   unknown: 'agent-bus no longer knows this question.',
   invalid: 'That option is not part of this question.',

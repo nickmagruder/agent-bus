@@ -141,6 +141,7 @@ beforeEach(() => {
     inbox,
     taskInbox,
     notifier,
+    questions,
     realpath: (p: string) => resolved.get(p) ?? p,
   };
   supervisor = new WorkerSupervisor(deps);
@@ -1027,6 +1028,14 @@ describe('resume', () => {
     questions.afterClose(question.id);
   }
 
+  /** A failure notice that points to Nick's answer, which the worker never used (#306). */
+  function unusedAnswer(reason: string, sessionId: string): string {
+    const [row] = store.db
+      .prepare("SELECT id FROM questions WHERE session_id = ? AND state = 'answered'")
+      .all(sessionId) as { id: string }[];
+    return `${reason}; the worker never finished a turn with Nick's answer to ${row?.id ?? 'none'}`;
+  }
+
   function sendAsCreator(taskId: string, body: string): void {
     tasks.sendMessage({ platform: 'codex', session: creator, key: creatorKey, task: taskId, body });
   }
@@ -1565,7 +1574,7 @@ describe('resume', () => {
       expect(after.lastError).toBe(expectedError);
       expect(records.getTask(task.id)).toMatchObject({
         state: 'failed',
-        statusMessage: expectedError,
+        statusMessage: unusedAnswer(expectedError, run.sessionId),
       });
       expect(store.undeliveredOutcomes(run.sessionId).map((q) => q.answer)).toEqual([ANSWER]);
       expect(adapters).toHaveLength(4);
@@ -1712,7 +1721,10 @@ describe('resume', () => {
       const after = await settled(run.id, 'failed');
       expect(after).toMatchObject({ resumeAttempts: 0, lastError: reason });
       expect(hibernatedFroms(run.id)).toEqual(['hibernating']);
-      expect(records.getTask(task.id)).toMatchObject({ state: 'failed', statusMessage: reason });
+      expect(records.getTask(task.id)).toMatchObject({
+        state: 'failed',
+        statusMessage: unusedAnswer(reason, run.sessionId),
+      });
       expect(store.undeliveredOutcomes(run.sessionId).map((q) => q.answer)).toEqual([ANSWER]);
       expect(keyRevoked(run.sessionId)).toBe(true);
       expect(adapters).toHaveLength(2);
@@ -1742,7 +1754,7 @@ describe('resume', () => {
     expect(hibernatedFroms(run.id)).toEqual(['hibernating']);
     expect(records.getTask(task.id)).toMatchObject({
       state: 'failed',
-      statusMessage: 'worker start refused',
+      statusMessage: unusedAnswer('worker start refused', run.sessionId),
     });
     expect(store.undeliveredOutcomes(run.sessionId).map((q) => q.answer)).toEqual([ANSWER]);
     expect(keyRevoked(run.sessionId)).toBe(true);
@@ -1783,7 +1795,7 @@ describe('resume', () => {
     });
     expect(records.getTask(task.id)).toMatchObject({
       state: 'failed',
-      statusMessage: 'worker start refused',
+      statusMessage: unusedAnswer('worker start refused', run.sessionId),
     });
     expect(adapters).toHaveLength(4);
   });
@@ -1800,7 +1812,7 @@ describe('resume', () => {
     expect(hibernatedFroms(run.id)).toEqual(['hibernating']);
     expect(records.getTask(task.id)).toMatchObject({
       state: 'failed',
-      statusMessage: 'worker close failed',
+      statusMessage: unusedAnswer('worker close failed', run.sessionId),
     });
     expect(keyRevoked(run.sessionId)).toBe(true);
     expect(store.undeliveredOutcomes(run.sessionId).map((q) => q.answer)).toEqual([ANSWER]);
@@ -1827,7 +1839,7 @@ describe('resume', () => {
     expect(hibernatedFroms(run.id)).toEqual(['hibernating']);
     expect(records.getTask(task.id)).toMatchObject({
       state: 'failed',
-      statusMessage: 'worker failed: exited',
+      statusMessage: unusedAnswer('worker failed: exited', run.sessionId),
     });
     expect(keyRevoked(run.sessionId)).toBe(true);
     expect(store.undeliveredOutcomes(run.sessionId).map((q) => q.answer)).toEqual([ANSWER]);

@@ -211,7 +211,7 @@ describe('Store migrations', () => {
       const store = new Store(file);
       try {
         expect(store.schemaVersion).toBe(SCHEMA_VERSION);
-        expect(SCHEMA_VERSION).toBe(17);
+        expect(SCHEMA_VERSION).toBe(18);
         const [legacy] = store.heldPings('codex/x/0001');
         expect(legacy).toMatchObject({
           toolName: null,
@@ -221,6 +221,34 @@ describe('Store migrations', () => {
           postId: null,
         });
         expect(() => store.setHeldPingPost(legacy?.id ?? -1, 999_999)).toThrow();
+      } finally {
+        store.close();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('v18 keeps old questions, with no close reason, and refuses an unknown one', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'agent-bus-store-'));
+    try {
+      const file = path.join(dir, 'bus.db');
+      const at = '2026-12-21T10:00:00.000Z';
+      oldDatabase(
+        file,
+        17,
+        `INSERT INTO sessions (id, platform, project, channel, created_at, last_seen_at)
+         VALUES ('claude/x/0001', 'claude', 'x', 'proj-x', '${at}', '${at}');
+         INSERT INTO questions (id, session_id, text, default_answer, state, created_at, expires_at)
+         VALUES ('q-000001', 'claude/x/0001', 'A?', 'A', 'expired', '${at}', '${at}')`,
+      );
+      const store = new Store(file);
+      try {
+        expect(store.getQuestion('q-000001')).toMatchObject({
+          state: 'expired',
+          closeReason: null,
+        });
+        expect(() => store.db.exec("UPDATE questions SET close_reason = 'other'")).toThrow();
       } finally {
         store.close();
       }
