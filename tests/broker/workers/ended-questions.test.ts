@@ -209,6 +209,15 @@ function restart(options: Partial<typeof deps> = {}): void {
   supervisor.reconcile();
 }
 
+function keyWorks(who: ReturnType<typeof asWorker>): boolean {
+  try {
+    tasks.listTasks(who);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function expireAnd(run: WorkerRunRecord, action: 'release' | 'cancel'): Promise<void> {
   later(WORKER_CAPS.hibernateTtlMs);
   supervisor.tick();
@@ -402,15 +411,6 @@ describe("a worker's open questions close with its run", () => {
       };
     }
 
-    const keyWorks = (who: ReturnType<typeof asWorker>) => {
-      try {
-        tasks.listTasks(who);
-        return true;
-      } catch {
-        return false;
-      }
-    };
-
     const hangs: FakeScript = { resume: ['hang'] };
     const crashes: FakeScript = { resume: [new WorkerFailure('exited', 'gone')] };
     it.each([
@@ -500,6 +500,130 @@ describe("a worker's open questions close with its run", () => {
     supervisor.tick();
     await settled(run.id, 'canceled');
     expect(reload(question.id).closeReason).toBe('worker_ended');
+  });
+});
+
+// #329: nothing looks at a final run again, so an end that fails part-way must be rolled back and retried.
+describe("when one step of a run's end fails once", () => {
+  const refuse = () => {
+    throw new Error('database is locked');
+  };
+  const steps: [string, () => unknown][] = [
+    ['the move', () => vi.spyOn(runs, 'move').mockImplementationOnce(refuse)],
+    ['the key revoke', () => vi.spyOn(service, 'revokeKey').mockImplementationOnce(refuse)],
+    ['the task close', () => vi.spyOn(tasks, 'failForWorker').mockImplementationOnce(refuse)],
+  ];
+  const untake: [string, () => unknown] = [
+    'the input put-back',
+    () => vi.spyOn(inbox, 'untakeIds').mockImplementationOnce(refuse),
+  ];
+  const next: [string, () => void][] = [
+    ['a tick', () => supervisor.tick()],
+    ['a restart', () => restart()],
+  ];
+  const cases = (from: typeof steps) =>
+    from.flatMap(([step, fail]) => next.map(([name, go]) => [step, name, fail, go] as const));
+
+  const count = (kind: string) => store.countEvents({ kind, since: new Date(0) });
+  const finals = () => ['completed', 'failed', 'canceled'].map((s) => count(`worker.${s}`));
+
+  it.each(cases([...steps, untake]))(
+    'a live run is ended whole: %s, then %s',
+    async (_step, _next, fail, go) => {
+      const { task, run, question } = await asked('hibernated', {}, { resume: ['hang'] });
+      questions.closeWithAnswer(question, ANSWER, 'reply');
+      questions.afterClose(question.id);
+      await settled(run.id, 'running');
+      await vi.waitFor(() => expect(adapters[1]?.resumes).toHaveLength(1));
+      const who = asWorker();
+      expect(keyWorks(who)).toBe(true);
+      fail();
+      await supervisor.cancelForTask(task.id, 'canceled by Nick');
+      // Not final yet, but its key and process are already gone.
+      expect(adapters[1]?.closed).toBe(true);
+      expect(runs.get(run.id)?.state).toBe('running');
+      expect(keyWorks(who)).toBe(false);
+      expect(records.getTask(task.id)?.state).toBe('working');
+      go();
+      expect(['canceled', 'failed']).toContain(runs.get(run.id)?.state);
+      expect(keyWorks(who)).toBe(false);
+      expect(records.getTask(task.id)?.state).toBe('failed');
+      expect(store.undeliveredOutcomes(run.sessionId).map((q) => q.answer)).toEqual([ANSWER]);
+      supervisor.tick();
+      restart();
+      expect(finals().reduce((a, b) => a + b)).toBe(1);
+      expect(count('worker.usage')).toBe(1);
+    },
+  );
+
+  it.each(next)(
+    'a completed run still records its result: the task close, then %s',
+    async (name, go) => {
+      const { task, run, question } = await asked();
+      const close = vi.spyOn(tasks, 'completeForWorker').mockImplementationOnce(refuse);
+      questions.answerByButton(question.id, 1, USER_ID);
+      await vi.waitFor(() => expect(adapters[1]?.closed).toBe(true));
+      expect(close).toHaveBeenCalledOnce();
+      expect(keyWorks(asWorker())).toBe(false);
+      expect(records.getTask(task.id)?.state).toBe('working');
+      go();
+      // A restart no longer has the result: the task fails, with how to take it over.
+      const state = name === 'a tick' ? 'completed' : 'failed';
+      expect(runs.get(run.id)?.state).toBe(state);
+      expect(records.getTask(task.id)?.state).toBe(state);
+    },
+  );
+
+  it.each(cases(steps))(
+    'a hibernated run is ended whole: %s, then %s',
+    async (_step, _next, fail, go) => {
+      const { task, run } = await asked();
+      const who = asWorker();
+      expect(keyWorks(who)).toBe(true);
+      await supervisor.stopAll();
+      // Its repo is no longer allowed, so the next wake ends it as failed.
+      deps = { ...deps, repos: new WorkerRepos([]) };
+      supervisor = new WorkerSupervisor(deps);
+      fail();
+      supervisor.tick();
+      await vi.waitFor(() => expect(keyWorks(who)).toBe(false));
+      expect(runs.get(run.id)?.state).toBe('hibernated');
+      expect(records.getTask(task.id)?.state).toBe('working');
+      go();
+      supervisor.tick(); // A restart keeps hibernated runs: its first tick ends this one.
+      await settled(run.id, 'failed');
+      expect(keyWorks(who)).toBe(false);
+      expect(records.getTask(task.id)).toMatchObject({
+        state: 'failed',
+        statusMessage: 'worker repo not allowed',
+      });
+      supervisor.tick();
+      expect(finals()).toEqual([0, 1, 0]);
+    },
+  );
+
+  it('the key of a run whose end keeps failing is revoked once', async () => {
+    const { run } = await asked();
+    await supervisor.stopAll();
+    supervisor = new WorkerSupervisor({ ...deps, repos: new WorkerRepos([]) });
+    const close = vi.spyOn(tasks, 'failForWorker').mockImplementation(refuse);
+    for (let tries = 1; tries <= 3; tries++) {
+      supervisor.tick();
+      await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(tries));
+    }
+    expect(runs.get(run.id)?.state).toBe('hibernated');
+    expect(count('session.key_revoked')).toBe(1);
+  });
+
+  it('a normal end is one move, one failure notice and one usage event', async () => {
+    const { run } = await asked('failed', { exitCode: null });
+    supervisor.tick();
+    restart();
+    expect(runs.get(run.id)?.state).toBe('failed');
+    expect(finals()).toEqual([0, 1, 0]);
+    expect(count('task.notice')).toBe(1);
+    expect(count('worker.usage')).toBe(1);
+    expect(count('session.key_revoked')).toBe(1);
   });
 });
 
