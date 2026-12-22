@@ -2481,6 +2481,32 @@ describe('resume', () => {
       expect(records.getTask(task.id)?.state).toBe('failed');
     });
 
+    it("a lost worker's key that can't be revoked at start is revoked by the tick, once", async () => {
+      const { run } = await hibernated({}, { start: 'hang' });
+      answer(run.sessionId);
+      await settled(run.id, 'resuming');
+      const revoke = vi.spyOn(service, 'revokeKey').mockImplementation(() => {
+        throw new Error('database is locked');
+      });
+      const fail = vi.spyOn(tasks, 'failForWorker').mockImplementation(() => {
+        throw new Error('database is locked');
+      });
+      expect(restart()).toEqual({ failed: 0, kept: 0 });
+      expect(count('session.key_revoked')).toBe(0);
+      expect(() => tasks.listTasks(asWorker(1))).not.toThrow();
+      revoke.mockRestore();
+      supervisor.tick();
+      expect(runs.get(run.id)?.state).toBe('resuming');
+      expect(() => tasks.listTasks(asWorker(1))).toThrow();
+      fail.mockRestore();
+      supervisor.tick();
+      expect(runs.get(run.id)?.state).toBe('failed');
+      // Failed at last, it's forgotten: later ticks don't touch it.
+      const read = vi.spyOn(runs, 'get');
+      supervisor.tick();
+      expect(read).not.toHaveBeenCalledWith(run.id);
+    });
+
     it("the tick never fails this broker's own runs", async () => {
       restart();
       scripts.push({ prompt: 'hang' });
