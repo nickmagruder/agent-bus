@@ -132,7 +132,8 @@ export class ReviewRouter {
   private readonly now: () => Date;
   private readonly followUp: ReviewFollowUp | undefined;
   private timer: NodeJS.Timeout | undefined;
-  private ticking: Promise<void> | undefined;
+  /** Reviews a tick is waiting on GitHub or the hook for. */
+  private readonly following = new Set<string>();
   private stopped = false;
 
   constructor(options: {
@@ -171,21 +172,17 @@ export class ReviewRouter {
    * Moves on each open auto-approved review whose time ran out: one nobody
    * claimed goes to the next reviewer; a claimed one is completed if its
    * review is on GitHub, else taken back and passed on. With nobody left it
-   * fails and its creator hears. A call during a tick joins that tick.
+   * fails and its creator hears. A review an earlier tick still waits on is
+   * left to that tick, so one slow answer holds up no other review.
    */
-  tick(): Promise<void> {
-    this.ticking ??= this.followOpenReviews().finally(() => {
-      this.ticking = undefined;
-    });
-    return this.ticking;
-  }
-
-  private async followOpenReviews(): Promise<void> {
+  async tick(): Promise<void> {
     const { followUp } = this;
     if (!followUp) throw new Error('This ReviewRouter only chooses reviewers');
     if (this.stopped) return;
     await Promise.all(
       this.tasks.listOpenAutoReviewTasks().map(async (task) => {
+        if (this.following.has(task.id)) return;
+        this.following.add(task.id);
         try {
           if (task.holder === null) await this.followUnclaimed(task, followUp);
           else await this.followClaimed(task, task.holder, followUp);
@@ -194,6 +191,8 @@ export class ReviewRouter {
             task: task.id,
             error: errorMessage(error),
           });
+        } finally {
+          this.following.delete(task.id);
         }
       }),
     );
@@ -202,6 +201,18 @@ export class ReviewRouter {
   private async followUnclaimed(task: TaskRecord, followUp: ReviewFollowUp): Promise<void> {
     const since = task.openSince ?? task.createdAt;
     if (!this.isPast(since, REVIEW_THRESHOLDS.claimWindowMs)) return;
+    if (task.review?.attempts.some((attempt) => attempt.outcome === 'review_timeout')) {
+      // An earlier reviewer may have posted after its deadline.
+      try {
+        const posted = await this.postedReview(task, followUp);
+        if (posted) {
+          this.complete(task, posted, since, followUp);
+          return;
+        }
+      } catch (error) {
+        this.logGitHubError(task, error, followUp);
+      }
+    }
     if (followUp.onClaimTimeout) {
       try {
         if (await followUp.onClaimTimeout(task)) return;
@@ -226,19 +237,23 @@ export class ReviewRouter {
     try {
       posted = await this.postedReview(task, followUp);
     } catch (error) {
-      followUp.log('warn', 'could not check GitHub for a review', {
-        task: task.id,
-        error: errorMessage(error),
-      });
+      this.logGitHubError(task, error, followUp);
       // Its review may be there, so ask again; but only for one more
       // deadline, or a long outage would hold the review silently.
       if (!this.isPast(since, 2 * REVIEW_THRESHOLDS.reviewDeadlineMs)) return;
     }
-    if (posted) this.complete(task, holder, posted, since, followUp);
+    if (posted) this.complete(task, posted, since, followUp);
     else this.passOn(task, 'review_timeout', since, followUp);
   }
 
-  /** The marked review at the task's head SHA, if one was submitted. */
+  private logGitHubError(task: TaskRecord, error: unknown, followUp: ReviewFollowUp): void {
+    followUp.log('warn', 'could not check GitHub for a review', {
+      task: task.id,
+      error: errorMessage(error),
+    });
+  }
+
+  /** The newest marked review at the task's head SHA submitted since it was opened, if any. */
   private async postedReview(
     task: TaskRecord,
     followUp: ReviewFollowUp,
@@ -246,18 +261,22 @@ export class ReviewRouter {
     const { review } = task;
     if (!review || !followUp.github) throw new Error('no GitHub client');
     const reviews = await followUp.github.listPullRequestReviews(review.repo, review.prNumber);
-    return reviews.find(
-      (candidate) =>
-        candidate.state !== 'PENDING' &&
-        candidate.commitId === review.headSha &&
-        candidate.body.includes(REVIEW_MARKER),
-    );
+    // GitHub's times have whole seconds.
+    const opened = Math.floor(Date.parse(task.createdAt) / 1000) * 1000;
+    return reviews
+      .filter(
+        (candidate) =>
+          candidate.state !== 'PENDING' &&
+          candidate.commitId === review.headSha &&
+          candidate.body.includes(REVIEW_MARKER) &&
+          Date.parse(candidate.submittedAt) >= opened,
+      )
+      .sort((a, b) => Date.parse(b.submittedAt) - Date.parse(a.submittedAt))[0];
   }
 
-  /** Closes a review its holder posted but never reported. */
+  /** Closes a review that is on GitHub but was never reported, held or taken back. */
   private complete(
     task: TaskRecord,
-    holder: string,
     posted: PullRequestReviewSummary,
     since: string,
     followUp: ReviewFollowUp,
@@ -266,13 +285,25 @@ export class ReviewRouter {
       const current = this.unchanged(task);
       if (!current?.review) return false;
       const { repo, prNumber, headSha, attempts } = current.review;
+      const { holder } = current;
       this.tasks.recordReviewAttempts(
         task.id,
         attempts.length,
-        this.endedAttempt(current, 'completed', since, followUp),
+        // Whoever posted it, the platform it waits for now never claimed it.
+        this.endedAttempt(
+          current,
+          holder === null ? 'claim_timeout' : 'completed',
+          since,
+          followUp,
+        ),
       );
       const by = ACTOR.broker;
-      if (current.state === 'input-required') {
+      const statusMessage = 'Result recorded by the broker.';
+      const result = {
+        text: `The review of ${repo}#${prNumber} at ${headSha.slice(0, 7)} is on GitHub.`,
+        links: [`https://github.com/${repo}/pull/${prNumber}#pullrequestreview-${posted.id}`],
+      };
+      if (current.state === 'input-required' && holder !== null) {
         // Completed only ever follows working (TASK_TRANSITIONS).
         this.tasks.moveTask(task.id, {
           from: 'input-required',
@@ -281,17 +312,17 @@ export class ReviewRouter {
           expectedHolder: holder,
         });
       }
-      const completed = this.tasks.moveTask(task.id, {
-        from: 'working',
-        to: 'completed',
-        by,
-        expectedHolder: holder,
-        statusMessage: 'Result recorded by the broker.',
-        result: {
-          text: `The review of ${repo}#${prNumber} at ${headSha.slice(0, 7)} is on GitHub.`,
-          links: [`https://github.com/${repo}/pull/${prNumber}#pullrequestreview-${posted.id}`],
-        },
-      });
+      const completed =
+        holder === null
+          ? this.tasks.completeUnclaimedReview(task.id, statusMessage, result)
+          : this.tasks.moveTask(task.id, {
+              from: 'working',
+              to: 'completed',
+              by,
+              expectedHolder: holder,
+              statusMessage,
+              result,
+            });
       if (!completed) throw new Error(`Could not complete review ${task.id}`);
       this.tasks.addNotice(task.createdBy, task.id, 'completed');
       followUp.events.moved(completed, current.state, by);

@@ -472,6 +472,36 @@ export class TaskStore {
   }
 
   /**
+   * Completes an unclaimed auto-approved review whose review turned up after
+   * its reviewer ran out of time (#200). Broker-only, and apart from
+   * `moveTask`: every other task completes from working. Compare and swap;
+   * undefined when it was claimed or closed first. Audited as `task.state`.
+   */
+  completeUnclaimedReview(
+    id: string,
+    statusMessage: string,
+    result: TaskResult,
+  ): TaskRecord | undefined {
+    return this.store.transaction(() => {
+      const at = this.timestamp();
+      const changed = this.store.db
+        .prepare(
+          `UPDATE tasks SET state = 'completed', status_message = ?, result = ?,
+             updated_at = ?, closed_at = ?
+           WHERE id = ? AND state = 'submitted' AND auto_approved = 1`,
+        )
+        .run(statusMessage, JSON.stringify(result), at, at, id).changes;
+      if (changed === 0) return undefined;
+      this.store.appendEvent({
+        kind: 'task.state',
+        sessionId: null,
+        data: { task: id, from: 'submitted', to: 'completed', by: ACTOR.broker },
+      });
+      return found(this.getTask(id), id);
+    });
+  }
+
+  /**
    * Decides a pending approval (compare and swap on `pending` and on the task
    * still being submitted); undefined when it was already decided or the task
    * moved on. Canceling or expiring the approval cancels the task in the same

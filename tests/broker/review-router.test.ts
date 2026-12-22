@@ -392,6 +392,18 @@ describe('ReviewRouter.tick', () => {
     expect(new TaskInbox(store, () => now).take(agy, 'check_inbox').items).toEqual([]);
   });
 
+  it('drops that notice too when the review failed with nobody else to try', async () => {
+    read('codex', window(95));
+    read('copilot', window(95));
+    const agy = session('antigravity');
+    const task = review({ targetSession: agy.id });
+    records.addNotice(agy.id, task.id, 'approved');
+    pass(claimWindowMs + 1);
+    await ticker().tick();
+    expect(get(task)).toMatchObject({ state: 'failed', targetSession: agy.id });
+    expect(new TaskInbox(store, () => now).take(agy, 'check_inbox').items).toEqual([]);
+  });
+
   it('tries each platform once, never the author, then fails and tells the creator', async () => {
     read('claude', window(0));
     const task = review();
@@ -532,6 +544,7 @@ describe('ReviewRouter.tick', () => {
     ['another commit', { commitId: 'b'.repeat(40) }],
     ['a commit GitHub no longer has', { commitId: null }],
     ['no marker', { body: 'No findings.' }],
+    ['one posted before the task was opened', { submittedAt: '2026-12-21T19:59:59Z' }],
   ])('does not take %s for the review', async (_what, over) => {
     const task = review();
     claim(task, session('antigravity'));
@@ -539,6 +552,71 @@ describe('ReviewRouter.tick', () => {
     listReviews.mockResolvedValue([posted(over)]);
     await ticker().tick();
     expect(get(task)).toMatchObject({ state: 'submitted', targetPlatform: 'codex' });
+  });
+
+  it('takes the newest review, and one from the second the task was opened', async () => {
+    pass(400);
+    const task = review();
+    claim(task, session('antigravity'));
+    pass(reviewDeadlineMs + 1);
+    listReviews.mockResolvedValue([
+      posted({ id: 8, submittedAt: '2026-12-21T20:05:00Z' }),
+      // GitHub's times have whole seconds, so this may be after the task.
+      posted({ id: 7, submittedAt: '2026-12-21T20:00:00Z' }),
+    ]);
+    await ticker().tick();
+    expect(get(task).result?.links).toEqual([
+      'https://github.com/octo/agent-bus/pull/42#pullrequestreview-8',
+    ]);
+  });
+
+  describe('a review posted after its reviewer ran out of time', () => {
+    async function takenBack(): Promise<TaskRecord> {
+      const task = review();
+      claim(task, session('antigravity'));
+      pass(reviewDeadlineMs + 1);
+      await ticker().tick();
+      expect(get(task)).toMatchObject({ state: 'submitted', targetPlatform: 'codex' });
+      listReviews.mockClear();
+      pass(claimWindowMs + 1);
+      return task;
+    }
+
+    it('completes the task before the hook or the next reviewer is tried', async () => {
+      const task = await takenBack();
+      listReviews.mockResolvedValue([posted()]);
+      const onClaimTimeout = vi.fn(() => true);
+      await ticker({ onClaimTimeout }).tick();
+      expect(onClaimTimeout).not.toHaveBeenCalled();
+      expect(get(task)).toMatchObject({
+        state: 'completed',
+        holder: null,
+        result: { links: ['https://github.com/octo/agent-bus/pull/42#pullrequestreview-7'] },
+      });
+      expect(get(task).closedAt).not.toBeNull();
+      // Codex never claimed it, so it isn't credited with the review.
+      expect(outcomes(task)).toEqual([
+        ['antigravity', 'review_timeout'],
+        ['codex', 'claim_timeout'],
+      ]);
+      expect(records.notices(author.id)).toEqual([{ taskId: task.id, notice: 'completed' }]);
+      expect(events('task.review_fallback')).toBe(1);
+    });
+
+    it('is still passed on when there is none, or GitHub cannot be asked', async () => {
+      const task = await takenBack();
+      listReviews.mockRejectedValue(new Error('GitHub answered 503'));
+      await ticker().tick();
+      expect(listReviews).toHaveBeenCalledTimes(1);
+      expect(get(task)).toMatchObject({ state: 'submitted', targetPlatform: 'copilot' });
+    });
+  });
+
+  it('does not ask GitHub about a review nobody has claimed yet', async () => {
+    review();
+    pass(claimWindowMs + 1);
+    await ticker().tick();
+    expect(listReviews).not.toHaveBeenCalled();
   });
 
   it.each([true, false])(
@@ -639,6 +717,22 @@ describe('ReviewRouter.tick', () => {
       pass(claimWindowMs + 1);
       await ticker({ onClaimTimeout }).tick();
       expect(get(task).targetPlatform).toBe('codex');
+    });
+
+    it('holds up only its own review when it never answers', async () => {
+      const [hung, other] = [review(), review()];
+      pass(claimWindowMs + 1);
+      const onClaimTimeout = vi.fn((task: TaskRecord) =>
+        task.id === hung.id ? new Promise<boolean>(() => undefined) : false,
+      );
+      const router = ticker({ onClaimTimeout });
+      void router.tick();
+      await vi.waitFor(() => expect(get(other).targetPlatform).toBe('codex'));
+      pass(claimWindowMs + 1);
+      await router.tick();
+      expect(get(other).targetPlatform).toBe('copilot');
+      expect(get(hung)).toEqual(hung);
+      expect(onClaimTimeout.mock.calls.filter(([task]) => task.id === hung.id)).toHaveLength(1);
     });
 
     it('leaves a review that was claimed while the hook ran', async () => {

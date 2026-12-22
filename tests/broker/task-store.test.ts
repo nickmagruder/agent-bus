@@ -377,6 +377,38 @@ describe('moveTask', () => {
     expect(tasks.moveTask(auto.id, fail)).toMatchObject({ state: 'failed', holder: null });
   });
 
+  it('completes unclaimed only an auto-approved review that is still open', () => {
+    const review = {
+      createdBy: CLAUDE,
+      title: 'Review',
+      brief: 'Review',
+      targetSession: null,
+      targetPlatform: 'codex',
+      targetProject: 'clankers',
+      approvalExpiresAt: new Date('2026-12-30T00:00:00Z'),
+      kind: 'review',
+      review: {
+        repo: 'octo/clankers',
+        prNumber: 42,
+        headSha: 'a'.repeat(40),
+        authorPlatform: 'claude',
+        attempts: [],
+      },
+    } satisfies NewTask;
+    const result = { text: 'Found.', links: [] };
+    const complete = (id: string) => tasks.completeUnclaimedReview(id, 'Found.', result);
+    const byNick = tasks.insertTask(review);
+    expect(complete(byNick.id)).toBeUndefined();
+    tasks.decideApproval(byNick.id, 'approved', ACTOR.nick);
+    expect(complete(byNick.id)).toBeUndefined();
+    const claimed = tasks.insertAutoApprovedTask(review);
+    tasks.moveTask(claimed.id, { from: 'submitted', to: 'working', by: CODEX, holder: CODEX });
+    expect(complete(claimed.id)).toBeUndefined();
+    const open = tasks.insertAutoApprovedTask(review);
+    expect(complete(open.id)).toMatchObject({ state: 'completed', holder: null, result });
+    expect(complete(open.id)).toBeUndefined();
+  });
+
   it('allows exactly the moves in TASK_TRANSITIONS', () => {
     for (const from of TASK_STATES) {
       for (const to of TASK_STATES) {
