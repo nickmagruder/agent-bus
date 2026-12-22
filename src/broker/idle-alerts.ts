@@ -44,7 +44,7 @@ const QUESTION_CHARS = 300;
 /** A `?` ending a line, with any `(yes/no)`, closing quotes, brackets or Markdown marks after it. */
 const ASKS = /[?？]["'”’»)\]*_`~]*(?:\s*[([]y(?:es)?\s?\/\s?no?[)\]][*_]*)?$/iu;
 const HEADING = /^#{1,6}\s/;
-const FENCE = /^\s*(?:```|~~~)/;
+const FENCE = /^\s*(?:`{3,}[^`]*|~{3,}.*)$/;
 
 /** `- x`, `1. x`, `A) x`, `Option A: x`, `**Option B (recommended):** x`. */
 const LIST_LINE =

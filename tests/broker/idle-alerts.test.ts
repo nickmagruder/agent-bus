@@ -108,6 +108,7 @@ describe('closingQuestion', () => {
     ['Merge now?\n\n**Option A:** merge\n\n**Option B:** wait', 'Merge now?'],
     ['Merge now?\n\n**Option A (recommended)**: merge\n\nOption B: wait', 'Merge now?'],
     ['Run this?\n\n```sh\nnpm ci\n```', 'Run this?'],
+    ['Merge it?\n- A\n- B\n```npm ci```', 'Merge it?\n- A\n- B\n```npm ci```'],
     // Cut inside a code block: the first fence closes it.
     ['x…code\n```\n\nRun this?\n\n```sh\nnpm ci\n```', 'Run this?'],
   ])('finds the question in %j', (message, question) => {

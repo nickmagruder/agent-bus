@@ -200,8 +200,9 @@ the agent forgot `ask_human`:
 - **When:** 5 minutes after the turn ended, then every 30 minutes. Nothing goes
   out from 22:00 to 07:00 (the broker computer's time zone); a waiting alert is
   sent at 07:00. Alerts survive a broker restart, but hooks sent while the
-  broker is down are lost: a session that moved on meanwhile can still get one
-  DM, until its next hook.
+  broker is down are lost: a session that moved on meanwhile can still get
+  DMs every 30 minutes, until its next hook or until I press **Stop
+  reminding**.
 - **What ends it:** any later hook or keyed agent-bus call from the session,
   `SessionEnd`, my reply in its thread or DM, or my answer to an `ask_human`
   from that turn. An idle notification and a background subagent's own hooks
