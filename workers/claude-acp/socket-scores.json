@@ -1,6 +1,6 @@
 {
   "scoredOn": "2026-12-10",
-  "source": "Socket depscore (MCP), non-optional packages of package-lock.json",
+  "source": "Socket depscore (MCP), non-optional packages of package-lock.json; hono@4.13.28 rescored 2026-12-22",
   "floor": {
     "supplyChain": 90,
     "vulnerability": 100
@@ -217,7 +217,7 @@
       "supplyChain": 66,
       "vulnerability": 100
     },
-    "hono@4.13.24": {
+    "hono@4.13.28": {
       "supplyChain": 99,
       "vulnerability": 100
     },
