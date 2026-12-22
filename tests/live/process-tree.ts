@@ -16,6 +16,8 @@ const winProcess = z.object({
   ParentProcessId: z.number(),
   Name: z.string(),
   CommandLine: z.string().nullable(),
+  /** When it started, in ms; null when Windows doesn't say. */
+  Created: z.number().nullable(),
 });
 export type WinProcess = z.infer<typeof winProcess>;
 
@@ -27,19 +29,29 @@ export async function processes(): Promise<WinProcess[]> {
       '-NoProfile',
       '-NonInteractive',
       '-Command',
-      'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress',
+      'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine,@{n="Created";e={if ($_.CreationDate) {[math]::Floor($_.CreationDate.ToFileTimeUtc() / 10000)}}} | ConvertTo-Json -Compress',
     ],
     { maxBuffer: 64 * 1024 * 1024, windowsHide: true },
   );
   return z.array(winProcess).parse(JSON.parse(stdout));
 }
 
+/**
+ * True when `p` was started by `parent`. Windows keeps a dead parent's PID on
+ * its children and reuses PIDs, so a process older than `parent` is some
+ * earlier process's child (a git daemon from days ago, say).
+ */
+function isChild(p: WinProcess, parent: WinProcess): boolean {
+  if (p.ParentProcessId !== parent.ProcessId || p.ProcessId === parent.ProcessId) return false;
+  return p.Created === null || parent.Created === null || p.Created >= parent.Created;
+}
+
 /** `root` and every process below it. */
 export function treeOf(all: readonly WinProcess[], root: number): WinProcess[] {
   const tree = all.filter((p) => p.ProcessId === root);
   for (let i = 0; i < tree.length; i++) {
-    const pid = tree[i]?.ProcessId;
-    tree.push(...all.filter((p) => p.ParentProcessId === pid && p.ProcessId !== pid));
+    const parent = tree[i];
+    if (parent) tree.push(...all.filter((p) => isChild(p, parent)));
   }
   return tree;
 }

@@ -30,6 +30,19 @@ export const WORKER_MILESTONES = { minGapMs: 30_000 } as const;
 /** The name of the one `mcpServers` item that may carry the worker's own bus token (D-F). */
 export const AGENT_BUS_MCP_NAME = 'agent-bus';
 
+/**
+ * The agent-bus tools a read-only worker may use for its own task (#325, Nick
+ * 2026-12-21): the only permission requests ever allowed, one call at a time.
+ * `WORKER_TOOLS` in `service.ts` is the broker's own, separate check.
+ */
+export const WORKER_ALLOWED_BUS_TOOLS: ReadonlySet<string> = new Set([
+  'ask_human',
+  'wait_for_reply',
+  'notify_human',
+  'check_inbox',
+  'update_task',
+]);
+
 /** ACP v1 `McpServerStdio`: an MCP server the agent starts. `command` is absolute. */
 export interface AcpMcpServer {
   name: string;
@@ -96,6 +109,13 @@ export interface WorkerProfile {
     response: unknown;
   }): Promise<void>;
   onSessionUpdate(update: unknown): 'ok' | 'violation';
+  /**
+   * The agent-bus tool a permission request's `toolCall` is for (`ask_human`),
+   * read only from fields the CLI sets, never from the title or anything else
+   * the model writes. `undefined` when it is another tool or can't be told for
+   * certain (#325).
+   */
+  busTool(toolCall: unknown): string | undefined;
 }
 
 /** What a worker run starts with. `ownToken` may appear only in the `agent-bus` item (D-F). */
