@@ -382,6 +382,24 @@ export const MIGRATIONS: readonly string[] = [
   `
   ALTER TABLE questions ADD COLUMN close_reason TEXT CHECK (close_reason IN ('worker_ended'));
   `,
+
+  // v19 (#341): a session that ended its turn on a question to me, and its
+  // reminders. One open alert per session; a closed one says how it ended.
+  `
+  CREATE TABLE idle_alerts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL REFERENCES sessions (id),
+    question TEXT NOT NULL,
+    armed_at TEXT NOT NULL,
+    due_at TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'open'
+      CHECK (state IN ('open', 'moved', 'ended', 'answered', 'stopped')),
+    sent_count INTEGER NOT NULL DEFAULT 0,
+    post_id INTEGER REFERENCES outbox (id),
+    closed_at TEXT
+  );
+  CREATE UNIQUE INDEX idle_alerts_open ON idle_alerts (session_id) WHERE state = 'open';
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
@@ -501,6 +519,7 @@ export interface OutboxRecord {
   /** An edit: replaces message `editTs` in channel `target` rather than posting. */
   editTs: string | null;
   createdAt: string;
+  sentAt: string | null;
   /** When the network first failed this post (#105); null while it hasn't. */
   failingSince: string | null;
 }
@@ -1764,6 +1783,7 @@ function toOutbox(row: Row): OutboxRecord {
     replyTo: row.reply_to === null || row.reply_to === undefined ? null : Number(row.reply_to),
     editTs: nullableString(row.edit_ts),
     createdAt: String(row.created_at),
+    sentAt: nullableString(row.sent_at),
     failingSince: nullableString(row.failing_since),
   };
 }

@@ -268,6 +268,8 @@ export interface HookInput {
   surface?: HookSurface | undefined;
   /** True when a Codex hook payload had `transcript_path` `null` or `""` (ephemeral helper, #259). */
   ephemeral?: boolean | undefined;
+  /** Fired inside a subagent, which shares the session's app ID (#341). */
+  subagent?: boolean | undefined;
 }
 
 export type HookAction =
@@ -581,6 +583,13 @@ export class BusService {
     this.editor = editor;
   }
 
+  private idleAlerts: IdleAlertHooks | undefined;
+
+  /** Turns on the DM for a session left idle on a question to me (#341). */
+  useIdleAlerts(alerts: IdleAlertHooks): void {
+    this.idleAlerts = alerts;
+  }
+
   private budget: { headroom(platform: Platform): Headroom } | undefined;
 
   /** Shows each platform's quota left on agent cards (#70). */
@@ -875,6 +884,11 @@ export class BusService {
     // Anything but the prompt itself means the session moved on: a prompt it
     // was waiting on has been answered in the app, so its held DM is dropped.
     if (!PROMPT_EVENTS.has(input.event)) this.cancelHeldPings(session, input.event, input);
+    // Anything it does itself ends its idle alert; an idle notification or a
+    // background subagent's work says nothing about the question to me (#341).
+    if (input.event !== 'Notification' && !input.subagent) {
+      this.idleAlerts?.clear(session.id, 'moved');
+    }
 
     switch (input.event) {
       case 'SessionStart':
@@ -938,6 +952,9 @@ export class BusService {
         if (reason) {
           return { session: session.id, action: 'blocked', reason };
         }
+        if (session.surface !== 'worker' && !input.subagent && !this.isHelper(session)) {
+          this.idleAlerts?.arm(session, input.lastMessage);
+        }
         if (!input.stopHookActive || this.lastStopBlocked(session)) {
           // stop_hook_active: a Stop hook already kept the agent going. If it was
           // ours, the agent has now dealt with my replies and really is waiting.
@@ -994,8 +1011,26 @@ export class BusService {
       kind: 'hook',
       platform,
       sessionId: session.id,
-      data: { event: input.event, action, source: input.source ?? null },
+      data: {
+        event: input.event,
+        action,
+        source: input.source ?? null,
+        ...(input.event === 'SessionStart' && isCodexDesktopHelperStart(platform, session, input)
+          ? { helper: true }
+          : {}),
+      },
     });
+  }
+
+  /** Whether the session last started as a Codex Desktop helper: nobody reads its questions. */
+  private isHelper(session: SessionRecord): boolean {
+    if (session.platform !== 'codex') return false;
+    const start = this.store.latestEvent({
+      kind: 'hook',
+      sessionId: session.id,
+      dataField: { name: 'event', value: 'SessionStart' },
+    });
+    return start?.helper === true;
   }
 
   /**
@@ -1093,6 +1128,7 @@ export class BusService {
     const session = this.store.findByAppSession(platform, input.appSessionId);
     if (!session) return { session: '', action: 'ignored' };
     this.cancelHeldPings(session, input.event);
+    this.idleAlerts?.clear(session.id, 'ended');
     const released = this.leases?.atSessionEnd(session) ?? [];
     const action: HookAction = released.length > 0 ? 'released' : 'ignored';
     this.auditHook(platform, session, input, action);
@@ -1349,7 +1385,12 @@ export class BusService {
         let result: HookAction;
         let postId: number | undefined;
         if (this.approvals && approval?.state === 'waiting') {
-          result = this.approvals.post(approval, ping, session, this.approvalDmAllowed(session));
+          result = this.approvals.post(
+            approval,
+            ping,
+            session,
+            this.urgentDmAllowed(session, 'approval'),
+          );
         } else {
           ({ action: result, postId } = this.hookPing(session, 'permission', 'urgent', ping.text));
         }
@@ -1446,13 +1487,13 @@ export class BusService {
   }
 
   /**
-   * Whether an approval DM may go out under the session's caps: false
+   * Whether an approval or idle DM may go out under the session's caps: false
    * exactly where an urgent notify would be refused (and audited the same
    * way). Only a store failure throws.
    */
-  approvalDmAllowed(session: SessionRecord): boolean {
+  urgentDmAllowed(session: SessionRecord, action: 'approval' | 'idle_alert'): boolean {
     try {
-      this.checkCaps(session, 'urgent', 'approval');
+      this.checkCaps(session, 'urgent', action);
       return true;
     } catch (error) {
       if (error instanceof BusError && error.code === 'rate_limited') return false;
@@ -1703,6 +1744,7 @@ export class BusService {
     // An agent can't call tools while a permission prompt waits on me, so a
     // call means any prompt was answered in the app.
     this.cancelHeldPings(session, 'mcp');
+    this.idleAlerts?.clear(session.id, 'moved');
     return session;
   }
 
@@ -1775,6 +1817,12 @@ export interface LeaseHooks {
   atPrompt(session: SessionRecord): string | undefined;
   /** Releases the ended session's leases; the repos it let go (#100). */
   atSessionEnd(session: SessionRecord): string[];
+}
+
+/** What idle alerts need to hear from hooks (#341): see `idle-alerts.ts`. */
+export interface IdleAlertHooks {
+  arm(session: SessionRecord, message: string | undefined): void;
+  clear(sessionId: string, outcome: 'moved' | 'ended'): void;
 }
 
 function joinContext(...parts: (string | undefined)[]): string | undefined {
@@ -1939,7 +1987,7 @@ function codeBlock(text: string): string {
   return '```' + escapeSlackText(truncate(text)).replaceAll('```', "'''") + '```';
 }
 
-function quote(text: string): string {
+export function quote(text: string): string {
   return toSlackMrkdwn(truncate(text))
     .split('\n')
     .map((line) => `> ${line}`)

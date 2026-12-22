@@ -1,0 +1,559 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import type { App } from '@slack/bolt';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { closingQuestion, IDLE_REPLIES, IdleAlerts } from '../../src/broker/idle-alerts.ts';
+import { silentLogger } from '../../src/broker/log.ts';
+import { startBroker as startRealBroker } from '../../src/broker/main.ts';
+import { BusService, LIMITS, type HookInput } from '../../src/broker/service.ts';
+import { registerIdleActions, toIdleClick } from '../../src/broker/slack/inbound.ts';
+import { DM_TARGET, Store } from '../../src/broker/store.ts';
+import { TaskStore } from '../../src/broker/task-store.ts';
+import type { Platform } from '../../src/shared/platform.ts';
+import { hashSessionKey, mintSessionKey } from '../../src/shared/session-key.ts';
+import { FakeSlack, TOKENS, USER_ID } from './fakes.ts';
+
+/** #341: a session idle on a question to me gets me a DM, even if the agent forgot to ask. */
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const ASKS = 'The PR is ready.\n\nShould I merge it?';
+
+let now: Date;
+let store: Store;
+let service: BusService;
+let alerts: IdleAlerts;
+let edits: { ts: string; text: string; blocks: unknown[] }[];
+
+/** A broker (re)started on the current database. */
+function startBroker(): void {
+  service = new BusService(store, { kick: () => undefined }, () => now);
+  alerts = new IdleAlerts({
+    store,
+    queue: { kick: () => undefined },
+    allowed: (session) => service.urgentDmAllowed(session, 'idle_alert'),
+    humanUserId: USER_ID,
+    editor: { update: (_channel, ts, text, blocks) => edits.push({ ts, text, blocks }) },
+    log: silentLogger,
+    now: () => now,
+    timeZone: 'UTC',
+  });
+  service.useIdleAlerts(alerts);
+}
+
+beforeEach(() => {
+  now = new Date('2026-11-17T12:00:00Z');
+  store = new Store(':memory:', { now: () => now });
+  edits = [];
+  startBroker();
+});
+
+afterEach(() => store.close());
+
+function hook(event: string, extra: Partial<HookInput> = {}, platform: Platform = 'claude') {
+  return service.hook(platform, { event, appSessionId: 'app-1', project: 'demo', ...extra });
+}
+
+function stop(lastMessage: string | undefined = ASKS, extra: Partial<HookInput> = {}) {
+  return hook('Stop', { lastMessage, ...extra }).session;
+}
+
+function dms() {
+  return store.db
+    .prepare(
+      "SELECT id, text, blocks, state FROM outbox WHERE target = ? AND text LIKE '%Its turn ended%'",
+    )
+    .all(DM_TARGET) as { id: number; text: string; blocks: string; state: string }[];
+}
+
+/** Lets time pass, ticks, delivers what was queued to "Slack"; returns the DMs sent by this tick. */
+function pass(ms: number, deliver = true): number {
+  now = new Date(now.getTime() + ms);
+  const sent = alerts.tick();
+  if (deliver) {
+    for (const dm of dms().filter(({ state }) => state === 'queued')) {
+      store.markSent(dm.id, 'D1', `ts-${dm.id}`);
+    }
+  }
+  return sent;
+}
+
+function states(): string[] {
+  const rows = store.db.prepare('SELECT state FROM idle_alerts ORDER BY id').all();
+  return rows.map((row) => String(row.state));
+}
+
+function keyFor(session: string): string {
+  const key = mintSessionKey();
+  store.setSessionKeyHash(session, hashSessionKey(key));
+  return key;
+}
+
+describe('closingQuestion', () => {
+  it.each([
+    ['Done.\n\nMerge it?', 'Merge it?'],
+    ['Which one?\n- A\n- B', 'Which one?\n- A\n- B'],
+    ['**Merge it?**', '**Merge it?**'],
+    ['Keep it (yes/no?)', 'Keep it (yes/no?)'],
+    ['よい？', 'よい？'],
+    ['Which one?\n\n1. A\n2. B', 'Which one?'],
+    ['Merge now?\n\nI recommend yes.', 'Merge now?'],
+    ['Merge now?\n\n- A: yes\n  now\n- B: no\n\n**Recommended:** A.', 'Merge now?'],
+    [`${'x'.repeat(400)}\nMerge it?`, 'Merge it?'],
+  ])('finds the question in %j', (message, question) => {
+    expect(closingQuestion(message)).toBe(question);
+  });
+
+  it.each([
+    'Done.',
+    'Why? Because.',
+    'Is it?\n\nYes, done.',
+    'Is it?\n\nNo. I kept it.',
+    '- a\n- b',
+    '',
+    undefined,
+    'https://x.test/?a=1',
+  ])('takes %j as finished', (message) => {
+    expect(closingQuestion(message)).toBeUndefined();
+  });
+});
+
+describe('the timer', () => {
+  it('DMs me after 5 minutes, naming the session and the question, then every 30', () => {
+    const session = stop();
+    expect(pass(5 * MINUTE - 1)).toBe(0);
+    expect(pass(1)).toBe(1);
+    expect(dms()[0]?.text).toContain(`\`${session}\` needs you`);
+    expect(dms()[0]?.text).toContain('> Should I merge it?');
+    expect(pass(29 * MINUTE)).toBe(0);
+    expect(pass(MINUTE)).toBe(1);
+    // The earlier DM loses its buttons.
+    expect(JSON.stringify(edits.at(-1)?.blocks)).not.toContain('agentbus_idle');
+    expect(pass(30 * MINUTE)).toBe(1);
+  });
+
+  it.each([
+    ['a finished turn', 'All merged.'],
+    ['a turn waiting on its own workers', 'Two workers are building it; I will report back.'],
+    ['a stop with no message (Antigravity)', undefined],
+  ])('stays quiet for %s', (_name, message) => {
+    hook('Stop', { lastMessage: message });
+    expect(pass(HOUR)).toBe(0);
+    expect(states()).toEqual([]);
+  });
+
+  it('starts afresh when the session stops on another question', () => {
+    stop();
+    pass(4 * MINUTE);
+    stop('Or close it?');
+    expect(pass(4 * MINUTE)).toBe(0);
+    expect(pass(MINUTE)).toBe(1);
+    expect(dms()[0]?.text).toContain('Or close it?');
+  });
+
+  it.each(['UserPromptSubmit', 'PostToolUse', 'PermissionRequest', 'SessionStart', 'SessionEnd'])(
+    '%s ends it, and the DM says so',
+    (event) => {
+      stop();
+      pass(5 * MINUTE);
+      hook(event);
+      expect(edits).toHaveLength(1);
+      expect(JSON.stringify(edits[0]?.blocks)).not.toContain('agentbus_idle');
+      expect(pass(HOUR)).toBe(0);
+    },
+  );
+
+  it('a finished turn or a keyed tool call ends it', () => {
+    const session = stop();
+    stop('All done.');
+    expect(states()).toEqual(['moved']);
+    stop();
+    service.notify({
+      platform: 'claude',
+      session,
+      key: keyFor(session),
+      text: 'x',
+      urgency: 'fyi',
+    });
+    expect(states()).toEqual(['moved', 'moved']);
+  });
+
+  it('an idle notification or a background subagent is not activity', () => {
+    stop();
+    hook('PostToolUse', { toolName: 'Read', subagent: true });
+    hook('Notification', { notificationType: 'idle_prompt' });
+    expect(pass(5 * MINUTE)).toBe(1);
+  });
+
+  it('a stop blocked by my replies does not arm it', () => {
+    stop();
+    service.hook(
+      'claude',
+      { event: 'Stop', appSessionId: 'app-1', project: 'demo', lastMessage: ASKS },
+      () => 'Nick replied: yes',
+    );
+    expect(pass(HOUR)).toBe(0);
+  });
+
+  it('ignores broker workers and Codex Desktop helpers', () => {
+    const worker = service.registerWorker({ platform: 'claude', project: 'demo', taskId: 't' });
+    store.db
+      .prepare("UPDATE sessions SET app_session_id = 'worker-app' WHERE id = ?")
+      .run(worker.session.id);
+    expect(stop(ASKS, { appSessionId: 'worker-app' })).toBe(worker.session.id);
+    for (const [app, extra] of [
+      ['fork', { source: 'fork' }],
+      ['ephemeral', { source: 'startup', ephemeral: true }],
+    ] as const) {
+      hook('SessionStart', { appSessionId: app, surface: 'desktop', ...extra }, 'codex');
+      hook('Stop', { appSessionId: app, lastMessage: ASKS }, 'codex');
+    }
+    expect(states()).toEqual([]);
+    hook('SessionStart', { appSessionId: 'real', surface: 'desktop', source: 'startup' }, 'codex');
+    hook('Stop', { appSessionId: 'real', lastMessage: ASKS }, 'codex');
+    expect(states()).toEqual(['open']);
+  });
+});
+
+describe('quiet hours, outages and caps', () => {
+  it('holds from 22:00 to 07:00', () => {
+    now = new Date('2026-11-17T21:54:59Z');
+    stop();
+    expect(pass(5 * MINUTE)).toBe(1); // 21:59:59
+    expect(pass(30 * MINUTE)).toBe(0);
+    now = new Date('2026-11-18T06:59:00Z');
+    expect(pass(0)).toBe(0);
+    expect(pass(MINUTE)).toBe(1);
+  });
+
+  it('still ends overnight', () => {
+    now = new Date('2026-11-17T22:00:00Z');
+    stop();
+    pass(HOUR);
+    hook('UserPromptSubmit');
+    expect(pass(10 * HOUR)).toBe(0);
+  });
+
+  it('survives a broker restart, and sends one DM after a long outage', () => {
+    stop();
+    pass(5 * MINUTE);
+    startBroker();
+    expect(pass(3 * HOUR)).toBe(1);
+    expect(pass(MINUTE)).toBe(0);
+    startBroker();
+    hook('UserPromptSubmit');
+    expect(pass(HOUR)).toBe(0);
+  });
+
+  it('queues no second DM while Slack is down, and drops it once the session moves', () => {
+    stop();
+    expect(pass(5 * MINUTE, false)).toBe(1);
+    expect(pass(2 * HOUR, false)).toBe(0);
+    hook('UserPromptSubmit');
+    expect(dms().map(({ state }) => state)).not.toContain('queued');
+    expect(store.nextQueued(DM_TARGET)).toBeUndefined();
+  });
+
+  it('waits 30 minutes from when a late DM really went out', () => {
+    stop();
+    pass(5 * MINUTE, false);
+    expect(pass(2 * HOUR)).toBe(0); // Slack is back.
+    expect(pass(MINUTE)).toBe(0);
+    expect(pass(28 * MINUTE)).toBe(0);
+    expect(pass(MINUTE)).toBe(1);
+  });
+
+  it('holds a DM Slack was too slow to take until the morning', () => {
+    now = new Date('2026-11-17T21:54:00Z');
+    stop();
+    expect(pass(5 * MINUTE, false)).toBe(1);
+    pass(MINUTE, false);
+    expect(store.nextQueued(DM_TARGET)).toBeUndefined();
+    expect(pass(9 * HOUR)).toBe(1);
+  });
+
+  it('corrects a DM that was already on its way when the session moved', () => {
+    stop();
+    pass(5 * MINUTE, false);
+    const sending = store.nextQueued(DM_TARGET);
+    if (!sending) throw new Error('no DM queued');
+    hook('UserPromptSubmit');
+    store.markSent(sending.id, 'D1', 'ts-1', sending);
+    const edit = store.nextQueued('D1');
+    expect(edit).toMatchObject({ editTs: 'ts-1' });
+    expect(JSON.stringify(edit?.blocks)).not.toContain('agentbus_idle');
+  });
+
+  it('waits for room under the hourly caps, and counts towards them', () => {
+    const session = stop();
+    for (let i = 0; i < LIMITS.urgentPerSession; i++) {
+      store.appendEvent({ kind: 'notify', sessionId: session, data: { urgency: 'urgent' } });
+    }
+    expect(pass(5 * MINUTE)).toBe(0);
+    expect(pass(56 * MINUTE)).toBe(1);
+    const since = new Date(now.getTime() - MINUTE);
+    expect(store.countEvents({ kind: 'notify', sessionId: session, since })).toBe(1);
+  });
+
+  it('leaves the session as idle as it was', () => {
+    const session = stop();
+    const seen = store.getSession(session)?.lastSeenAt;
+    pass(5 * MINUTE);
+    expect(seen).toBeDefined();
+    expect(store.getSession(session)?.lastSeenAt).toBe(seen);
+  });
+});
+
+describe('what I was already asked', () => {
+  it('a DM about an open ask_human counts as the first alert', () => {
+    const session = stop('Working.');
+    service.ask({
+      platform: 'claude',
+      session,
+      key: keyFor(session),
+      question: 'Merge?',
+      defaultAnswer: 'wait',
+    });
+    stop();
+    expect(pass(29 * MINUTE)).toBe(0);
+    expect(pass(MINUTE)).toBe(1);
+  });
+
+  it('so does a task of its own awaiting my approval', () => {
+    const session = stop('Working.');
+    new TaskStore(store, () => now).insertTask({
+      createdBy: session,
+      title: 'Build it',
+      brief: 'Do it.',
+      targetSession: null,
+      targetPlatform: 'codex',
+      targetProject: 'demo',
+      approvalExpiresAt: new Date(now.getTime() + 24 * HOUR),
+    });
+    stop();
+    expect(pass(29 * MINUTE)).toBe(0);
+    expect(pass(MINUTE)).toBe(1);
+  });
+
+  it('so does an urgent notify_human from that turn, but not an older one', () => {
+    const session = stop('Working.');
+    const text = 'Merge?';
+    service.notify({ platform: 'claude', session, key: keyFor(session), text, urgency: 'urgent' });
+    stop();
+    expect(pass(29 * MINUTE)).toBe(0);
+    expect(pass(MINUTE)).toBe(1);
+
+    service.notify({ platform: 'claude', session, key: keyFor(session), text, urgency: 'urgent' });
+    now = new Date(now.getTime() + MINUTE);
+    hook('UserPromptSubmit');
+    stop();
+    expect(pass(5 * MINUTE)).toBe(1);
+  });
+
+  it('my reply in its thread ends it; a reply from before does not', () => {
+    const session = stop('Working.');
+    const reply = (ts: string) =>
+      store.addToInbox({
+        sessionId: session,
+        slackUser: USER_ID,
+        body: 'yes',
+        slackChannelId: 'D1',
+        slackTs: ts,
+      });
+    reply('1.1');
+    now = new Date(now.getTime() + MINUTE);
+    stop();
+    expect(pass(5 * MINUTE)).toBe(1);
+    reply('1.2');
+    expect(pass(30 * MINUTE)).toBe(0);
+    expect(states()).toEqual(['answered']);
+    expect(JSON.stringify(edits.at(-1)?.blocks)).toContain('You answered in Slack');
+  });
+
+  it('an answer to an older question does not end it', () => {
+    const session = stop('Working.');
+    const key = keyFor(session);
+    const old = service.ask({
+      platform: 'claude',
+      session,
+      key,
+      question: 'Another topic?',
+      defaultAnswer: 'wait',
+    });
+    now = new Date(now.getTime() + HOUR);
+    hook('UserPromptSubmit');
+    stop();
+    store.closeQuestion(old.id, {
+      state: 'answered',
+      answer: 'yes',
+      answeredBy: USER_ID,
+      source: 'button',
+    });
+    expect(pass(5 * MINUTE)).toBe(1);
+  });
+
+  it('my answer to an ask_human ends it', () => {
+    const session = stop('Working.');
+    const question = service.ask({
+      platform: 'claude',
+      session,
+      key: keyFor(session),
+      question: 'Merge?',
+      defaultAnswer: 'wait',
+    });
+    stop();
+    store.closeQuestion(question.id, {
+      state: 'answered',
+      answer: 'yes',
+      answeredBy: USER_ID,
+      source: 'button',
+    });
+    expect(pass(HOUR)).toBe(0);
+    expect(states()).toEqual(['answered']);
+  });
+});
+
+describe('the DM', () => {
+  it('neutralises Slack markup and session keys', () => {
+    const key = mintSessionKey();
+    stop(`<!channel> use ${key}?`);
+    pass(5 * MINUTE);
+    const [dm] = dms();
+    expect(dm?.text).toContain('&lt;!channel&gt;');
+    expect(`${dm?.text}${dm?.blocks}`).not.toContain('<!channel>');
+    expect(`${dm?.text}${dm?.blocks}`).not.toContain(key);
+    expect(JSON.stringify(store.db.prepare('SELECT * FROM idle_alerts').all())).not.toContain(key);
+  });
+
+  it('never costs a hook its reply when the alert fails', () => {
+    const session = stop('Working.');
+    store.db.exec('DROP TABLE idle_alerts');
+    expect(stop()).toBe(session);
+    expect(hook('SessionStart').context).toContain(session);
+  });
+});
+
+describe('Snooze and Stop reminding', () => {
+  const body = { user: { id: USER_ID } };
+
+  /** Clicks a button on the latest DM through the Bolt handler; returns the replies to the clicker. */
+  async function click(choice: 'snooze' | 'stop', userId = USER_ID, target = alerts) {
+    type Handler = (args: object) => Promise<void>;
+    const handlers: Handler[] = [];
+    const app = { action: (_pattern: unknown, handler: Handler) => handlers.push(handler) };
+    registerIdleActions(app as unknown as App, target, silentLogger);
+    const blocks = JSON.parse(dms().at(-1)?.blocks ?? '[]') as { block_id?: string }[];
+    const ack = vi.fn(() => Promise.resolve());
+    const replies: unknown[] = [];
+    await handlers[0]?.({
+      ack,
+      body: { user: { id: userId } },
+      action: {
+        type: 'button',
+        action_id: `agentbus_idle_${choice}`,
+        block_id: blocks.find((block) => block.block_id)?.block_id,
+      },
+      respond: (message: { text: string }) => {
+        replies.push(message.text);
+        return Promise.resolve();
+      },
+    });
+    expect(ack).toHaveBeenCalledOnce();
+    return replies;
+  }
+
+  it('Snooze holds the next DM for 2 hours, also over a restart', async () => {
+    stop();
+    pass(5 * MINUTE);
+    expect(await click('snooze')).toEqual([]);
+    expect(JSON.stringify(edits.at(-1)?.blocks)).toContain('Snoozed for 2 hours');
+    startBroker();
+    expect(pass(2 * HOUR - 1)).toBe(0);
+    expect(pass(1)).toBe(1);
+  });
+
+  it('Stop ends it for this question only', async () => {
+    stop();
+    pass(5 * MINUTE);
+    expect(await click('stop')).toEqual([]);
+    expect(pass(3 * HOUR)).toBe(0);
+    expect(await click('snooze')).toEqual([IDLE_REPLIES.closed]);
+    stop();
+    expect(pass(5 * MINUTE)).toBe(1);
+  });
+
+  it('ignores and audits anyone else', async () => {
+    stop();
+    pass(5 * MINUTE);
+    expect(await click('stop', 'U0SOMEONE')).toEqual([IDLE_REPLIES.not_human]);
+    expect(states()).toEqual(['open']);
+    expect(store.latestEventOfKind('inbound.dropped')?.data).toMatchObject({ reason: 'not_human' });
+  });
+
+  it('says so when handling a click fails', async () => {
+    stop();
+    pass(5 * MINUTE);
+    const broken = {
+      decide: () => {
+        throw new Error('database is locked');
+      },
+    } as unknown as IdleAlerts;
+    expect(await click('stop', USER_ID, broken)).toEqual([
+      expect.stringContaining('Something went wrong'),
+    ]);
+  });
+
+  it('ignores payloads that are not its buttons', () => {
+    const action = { type: 'button', action_id: 'agentbus_idle_stop', block_id: '1' };
+    expect(toIdleClick(body, action)).toEqual({ alertId: '1', choice: 'stop', userId: USER_ID });
+    expect(toIdleClick(body, { ...action, action_id: 'agentbus_idle_other' })).toBeUndefined();
+    expect(toIdleClick(body, { ...action, block_id: undefined })).toBeUndefined();
+    expect(toIdleClick(body, { ...action, type: 'static_select' })).toBeUndefined();
+    expect(toIdleClick({}, action)).toBeUndefined();
+    expect(toIdleClick(body, null)).toBeUndefined();
+  });
+});
+
+it('runs in the broker: a Stop over HTTP becomes a DM, also when it came due while off', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'agent-bus-idle-'));
+  // A zone where it's midday now, so quiet hours never hold this test's DM.
+  const offset = new Date().getUTCHours() - 12;
+  const timeZone = `Etc/GMT${offset < 0 ? '' : '+'}${offset}`;
+  const slack = new FakeSlack();
+  const start = () =>
+    startRealBroker(
+      {
+        port: 0,
+        dataDir: dir,
+        tokens: TOKENS,
+        slack: { botToken: 'xoxb-test', appToken: 'xapp-test', userId: USER_ID },
+      },
+      {
+        log: silentLogger,
+        slackApi: slack,
+        connection: null,
+        queueOptions: { minIntervalMs: 0 },
+        digest: { timeZone },
+        tickMs: 60_000,
+      },
+    );
+  let broker = await start();
+  try {
+    const response = await fetch(`http://127.0.0.1:${broker.port}/hook`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${TOKENS.claude}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ event: 'Stop', appSessionId: 'app-1', lastMessage: ASKS }),
+    });
+    expect(response.status).toBe(200);
+    broker.store.db.exec("UPDATE idle_alerts SET due_at = '2026-01-01T00:00:00.000Z'");
+    await broker.stop();
+    broker = await start();
+    await vi.waitFor(() => {
+      expect(slack.posts.some(({ text }) => text.includes('Its turn ended'))).toBe(true);
+    });
+  } finally {
+    await broker.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
