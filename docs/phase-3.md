@@ -619,6 +619,8 @@ Built in [`src/broker/task-slack.ts`](../src/broker/task-slack.ts) (the
   gets `waiting_at`, a DM with **Cancel** (and the "no session seen" hint
   when no session that could take it was seen), and a thread line. A task
   still awaiting approval is never flagged; it expires instead.
+- **Not auto-approved reviews (#200):** they never get either flag or DM.
+  `ReviewRouter.tick` passes them to the next reviewer within minutes.
 - **Clicks:** only mine count (others dropped, audited `inbound.dropped`
   via `flag_button`). The task comes from the block ID and the action
   from the action ID. The flag must still stand when I click; otherwise
