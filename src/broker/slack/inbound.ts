@@ -262,6 +262,8 @@ export interface WorkerClick {
   runId: string;
   action: WorkerExpiryAction;
   userId: string;
+  /** The wait the DM was about (its expiry), from the button's value. */
+  wait: string;
 }
 
 /** Reads a worker expiry DM's Resume, Release or Cancel click from a `block_actions` payload. */
@@ -271,8 +273,10 @@ export function toWorkerClick(body: unknown, action: unknown): WorkerClick | und
   const match = WORKER_ACTION.exec(str(a.action_id) ?? '');
   const runId = str(a.block_id);
   const user = (body as { user?: { id?: unknown } } | null)?.user?.id;
-  if (a.type !== 'button' || !match || !runId || typeof user !== 'string') return undefined;
-  return { runId, action: match[1] as WorkerExpiryAction, userId: user };
+  const wait = str(a.value);
+  if (a.type !== 'button' || !match || !runId || !wait || typeof user !== 'string')
+    return undefined;
+  return { runId, action: match[1] as WorkerExpiryAction, userId: user, wait };
 }
 
 /**
@@ -290,7 +294,7 @@ export function registerWorkerActions(
     const click = toWorkerClick(body, action);
     if (!click) return;
     try {
-      const outcome = workers.decideExpiry(click.runId, click.action, click.userId);
+      const outcome = workers.decideExpiry(click.runId, click.action, click.userId, click.wait);
       const reply = WORKER_CLICK_REPLIES[outcome];
       if (reply)
         await respond({ response_type: 'ephemeral', replace_original: false, text: reply });

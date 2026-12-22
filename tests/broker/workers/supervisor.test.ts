@@ -1905,6 +1905,36 @@ describe('resume', () => {
       return rows.map((row) => store.getPost(row.id) as OutboxRecord);
     }
 
+    /** A click on the buttons of the run's current wait, or of the one given. */
+    function decide(
+      runId: string,
+      action: 'resume' | 'release' | 'cancel',
+      user = USER_ID,
+      wait = runs.get(runId)?.hibernateExpiresAt ?? '',
+    ) {
+      return supervisor.decideExpiry(runId, action, user, wait);
+    }
+
+    /** Nick's reply in the thread of the expiry DM, once Slack has it. */
+    function replyUnder(dm: OutboxRecord | undefined, text: string, ts: string) {
+      store.db
+        .prepare(
+          "UPDATE outbox SET state = 'sent', slack_channel_id = 'D1', slack_ts = '9.1' WHERE id = ?",
+        )
+        .run(dm?.id ?? -1);
+      return deps.inbox.receive({
+        channel: 'D1',
+        channelType: 'im',
+        ts,
+        threadTs: '9.1',
+        user: USER_ID,
+        text,
+        hasFiles: false,
+      });
+    }
+
+    const shown = () => JSON.stringify(expiryDms()[0]?.blocks);
+
     /** The buttons on a DM, as `[action_id, block_id]`. */
     function buttons(dm: OutboxRecord | undefined): string[][] {
       const blocks = (dm?.blocks ?? []) as {
@@ -1915,6 +1945,14 @@ describe('resume', () => {
       return blocks
         .filter((block) => block.type === 'actions')
         .flatMap((block) => (block.elements ?? []).map((e) => [e.action_id, block.block_id ?? '']));
+    }
+
+    /** What a DM's buttons carry: the wait they decide. */
+    function buttonValue(dm: OutboxRecord | undefined): string {
+      const blocks = (dm?.blocks ?? []) as { elements?: { value?: string }[] }[];
+      const values = blocks.flatMap((b) => (b.elements ?? []).flatMap((e) => e.value ?? []));
+      expect(new Set(values).size).toBe(1);
+      return values[0] ?? '';
     }
 
     const threeButtons = (runId: string) =>
@@ -1982,6 +2020,18 @@ describe('resume', () => {
       expect(expiryDms()).toHaveLength(1);
     });
 
+    it('a DM whose record fails is not queued, so the next tick sends only one', async () => {
+      await hibernated();
+      pass24h();
+      vi.spyOn(runs, 'recordExpiryDm').mockImplementationOnce(() => {
+        throw new Error('database is locked');
+      });
+      supervisor.tick();
+      expect(expiryDms()).toEqual([]);
+      supervisor.tick();
+      expect(expiryDms()).toHaveLength(1);
+    });
+
     it('a run that expired while the broker was down gets its DM on the first tick', async () => {
       const { run } = await hibernated();
       await supervisor.stopAll();
@@ -2031,9 +2081,81 @@ describe('resume', () => {
       ]);
       expect(buttons(expiryDms()[0])).toEqual([]);
       for (const action of ['resume', 'release', 'cancel'] as const) {
-        expect(supervisor.decideExpiry(run.id, action, USER_ID)).toBe('closed');
+        expect(decide(run.id, action, USER_ID)).toBe('closed');
       }
       expect(runs.get(run.id)?.state).toBe('completed');
+    });
+
+    it("a reply under the expiry DM reaches only that run's worker, and resumes it", async () => {
+      const { run } = await expired(needsInput);
+      const other = storedRun(OTHER, ['running', 'hibernating', 'hibernated']);
+      expect(replyUnder(expiryDms()[0], 'The main repo', '9.2')).toMatchObject({
+        action: 'routed',
+        sessionId: run.sessionId,
+      });
+      await settled(run.id, 'completed');
+      expect(adapters[1]?.resumes).toEqual([
+        [{ from: 'verified-human', kind: 'reply', text: 'The main repo' }],
+      ]);
+      expect(store.countUndelivered(other.sessionId)).toBe(0);
+      expect(store.countUndelivered(creator)).toBe(0);
+      expect(runs.get(other.id)?.state).toBe('hibernated');
+    });
+
+    it('a reply under the DM of a released run starts nothing and leaves its task open', async () => {
+      const { task, run } = await expired();
+      expect(decide(run.id, 'release')).toBe('released');
+      replyUnder(expiryDms()[0], 'The main repo', '9.2');
+      supervisor.tick();
+      await pause();
+      expect(runs.get(run.id)?.state).toBe('canceled');
+      expect(adapters).toHaveLength(1);
+      expect(records.getTask(task.id)).toMatchObject({ state: 'submitted', holder: null });
+    });
+
+    it("an old wait's buttons do nothing during the next wait, even once its DM is out", async () => {
+      const { task, run } = await expired({}, { onResume: () => ask(1) });
+      const old = buttonValue(expiryDms()[0]);
+      expect(old).toBe(run.hibernateExpiresAt);
+      answer(run.sessionId);
+      await vi.waitFor(() => expect(count('worker.hibernated')).toBe(2));
+      pass24h();
+      supervisor.tick();
+      const second = buttonValue(expiryDms()[1]);
+      expect(second).not.toBe(old);
+      for (const action of ['resume', 'release', 'cancel'] as const) {
+        expect(decide(run.id, action, USER_ID, old)).toBe('closed');
+      }
+      expect(runs.get(run.id)?.state).toBe('hibernated');
+      expect(store.countUndelivered(run.sessionId)).toBe(0);
+      expect(records.getTask(task.id)).toMatchObject({ state: 'working', holder: run.sessionId });
+      expect(buttons(expiryDms()[1])).toEqual(threeButtons(run.id));
+      expect(decide(run.id, 'cancel', USER_ID, second)).toBe('canceled');
+    });
+
+    it('a click never takes the task from a later holder', async () => {
+      const { task, run } = await expired();
+      records.moveTask(task.id, {
+        from: 'working',
+        to: 'submitted',
+        by: ACTOR.nick,
+        expectedHolder: run.sessionId,
+      });
+      const later = service.register({ platform: 'claude', purpose: 'Work', project: 'agent-bus' });
+      records.moveTask(task.id, {
+        from: 'submitted',
+        to: 'working',
+        by: later.session.id,
+        holder: later.session.id,
+      });
+      for (const action of ['resume', 'release', 'cancel'] as const) {
+        expect(decide(run.id, action)).toBe('closed');
+      }
+      expect(records.getTask(task.id)).toMatchObject({
+        state: 'working',
+        holder: later.session.id,
+      });
+      expect(store.countUndelivered(run.sessionId)).toBe(0);
     });
 
     it('a worker that asks again after its expiry DM gets a new one 24 h later', async () => {
@@ -2043,7 +2165,7 @@ describe('resume', () => {
       supervisor.tick();
       expect(expiryDms()).toHaveLength(1);
       // Before the new wait expires, no click acts on it.
-      expect(supervisor.decideExpiry(run.id, 'cancel', USER_ID)).toBe('closed');
+      expect(decide(run.id, 'cancel', USER_ID)).toBe('closed');
       expect(runs.get(run.id)?.state).toBe('hibernated');
       pass24h();
       supervisor.tick();
@@ -2053,8 +2175,8 @@ describe('resume', () => {
 
     it('Resume resumes the exact session, asking it to carry on without an answer', async () => {
       const { task, run } = await expired(needsInput);
-      expect(supervisor.decideExpiry(run.id, 'resume', USER_ID)).toBe('resumed');
-      expect(supervisor.decideExpiry(run.id, 'resume', USER_ID)).toBe('closed');
+      expect(decide(run.id, 'resume', USER_ID)).toBe('resumed');
+      expect(decide(run.id, 'resume', USER_ID)).toBe('closed');
       await settled(run.id, 'completed');
       expect(adapters).toHaveLength(2);
       expect(adapters[1]?.startOptions?.resumeSessionId).toBe('cli-session-1');
@@ -2067,8 +2189,8 @@ describe('resume', () => {
     it('a Resume a cap blocks waits for a slot, once, and can still be canceled', async () => {
       const { run } = await expired();
       const blocker = storedRun(REPO, ['running']);
-      expect(supervisor.decideExpiry(run.id, 'resume', USER_ID)).toBe('resumed');
-      expect(supervisor.decideExpiry(run.id, 'resume', USER_ID)).toBe('resumed');
+      expect(decide(run.id, 'resume', USER_ID)).toBe('resumed');
+      expect(decide(run.id, 'resume', USER_ID)).toBe('resumed');
       await pause();
       expect(runs.get(run.id)).toMatchObject({ state: 'hibernated', resumeAttempts: 0 });
       expect(buttons(expiryDms()[0]).map(([action]) => action)).toEqual([
@@ -2084,19 +2206,45 @@ describe('resume', () => {
 
     it('a Resume whose start fails keeps its input for the retry', async () => {
       const { run } = await expired({}, { start: new WorkerFailure('exited', ADAPTER_TEXT) });
-      expect(supervisor.decideExpiry(run.id, 'resume', USER_ID)).toBe('resumed');
+      expect(decide(run.id, 'resume', USER_ID)).toBe('resumed');
       await vi.waitFor(() => expect(runs.get(run.id)?.resumeAttempts).toBe(1));
+      // Waiting for the retry, it can be released or canceled again.
+      expect(buttons(expiryDms()[0]).map(([action]) => action)).toEqual([
+        'agentbus_worker_release',
+        'agentbus_worker_cancel',
+      ]);
       supervisor.tick();
       await settled(run.id, 'completed');
       expect(adapters[2]?.resumes).toEqual([CARRY_ON]);
       expect(expiryDms()).toHaveLength(1);
     });
 
+    it('a resumed run that then fails shows as failed on the DM', async () => {
+      const { run } = await expired(
+        {},
+        { start: new WorkerFailure('refused', ADAPTER_TEXT, 'policy_present') },
+      );
+      expect(decide(run.id, 'resume')).toBe('resumed');
+      expect(shown()).toContain('The worker resumed');
+      await settled(run.id, 'failed');
+      expect(shown()).toContain("The worker's run failed");
+      expect(shown()).not.toContain('The worker resumed');
+    });
+
+    it('a resume the broker restart ended shows as failed on the DM', async () => {
+      const { run } = await expired({}, { start: 'hang' });
+      expect(decide(run.id, 'resume')).toBe('resumed');
+      expect(shown()).toContain('The worker resumed');
+      supervisor = new WorkerSupervisor(deps);
+      expect(supervisor.reconcile()).toEqual({ failed: 1, kept: 0 });
+      expect(shown()).toContain("The worker's run failed");
+    });
+
     it('Resume for a repo no longer allowlisted ends the run and says closed', async () => {
       const { run } = await expired();
       await supervisor.stopAll();
       supervisor = new WorkerSupervisor({ ...deps, repos: new WorkerRepos([]) });
-      expect(supervisor.decideExpiry(run.id, 'resume', USER_ID)).toBe('closed');
+      expect(decide(run.id, 'resume', USER_ID)).toBe('closed');
       expect(runs.get(run.id)).toMatchObject({
         state: 'failed',
         lastError: 'worker repo not allowed',
@@ -2110,7 +2258,7 @@ describe('resume', () => {
     ] as const)('Release puts an %s task back in its pool', async (state, first) => {
       const { task, run } = await expired(first);
       expect(records.getTask(task.id)?.state).toBe(state);
-      expect(supervisor.decideExpiry(run.id, 'release', USER_ID)).toBe('released');
+      expect(decide(run.id, 'release', USER_ID)).toBe('released');
       expect(runs.get(run.id)).toMatchObject({ state: 'canceled', resumeTrigger: null });
       expect(keyRevoked(run.sessionId)).toBe(true);
       expect(records.getTask(task.id)).toMatchObject({
@@ -2122,7 +2270,7 @@ describe('resume', () => {
       expect(buttons(expiryDms()[0])).toEqual([]);
       expect(JSON.stringify(expiryDms()[0]?.blocks)).toContain('Released');
       // The old worker stays ended, whatever arrives.
-      expect(supervisor.decideExpiry(run.id, 'resume', USER_ID)).toBe('closed');
+      expect(decide(run.id, 'resume', USER_ID)).toBe('closed');
       notifier.notify(run.sessionId);
       supervisor.tick();
       await pause();
@@ -2134,13 +2282,13 @@ describe('resume', () => {
       const { task, run } = await expired(needsInput);
       const woken: string[] = [];
       notifier.onNotify((sessionId) => woken.push(sessionId));
-      expect(supervisor.decideExpiry(run.id, 'cancel', USER_ID)).toBe('canceled');
+      expect(decide(run.id, 'cancel', USER_ID)).toBe('canceled');
       expect(runs.get(run.id)).toMatchObject({ state: 'canceled', resumeTrigger: null });
       expect(keyRevoked(run.sessionId)).toBe(true);
       expect(records.getTask(task.id)?.state).toBe('canceled');
       expect(woken).toContain(creator);
       expect(JSON.stringify(expiryDms()[0]?.blocks)).toContain('Canceled');
-      expect(supervisor.decideExpiry(run.id, 'release', USER_ID)).toBe('closed');
+      expect(decide(run.id, 'release', USER_ID)).toBe('closed');
     });
 
     it.each(['release', 'cancel'] as const)(
@@ -2150,7 +2298,7 @@ describe('resume', () => {
         vi.spyOn(service, 'revokeKey').mockImplementationOnce(() => {
           throw new Error('database is locked');
         });
-        expect(() => supervisor.decideExpiry(run.id, action, USER_ID)).toThrow();
+        expect(() => decide(run.id, action, USER_ID)).toThrow();
         expect(runs.get(run.id)?.state).toBe('hibernated');
         expect(records.getTask(task.id)).toMatchObject({ state: 'working', holder: run.sessionId });
         expect(buttons(expiryDms()[0])).toEqual(threeButtons(run.id));
@@ -2161,10 +2309,8 @@ describe('resume', () => {
       "only Nick's %s click counts; another user's is audited",
       async (action) => {
         const { task, run } = await expired();
-        expect(supervisor.decideExpiry(run.id, action, 'U_STRANGER')).toBe('not_human');
-        expect(supervisor.decideExpiry('w-'.padEnd(200, 'x'), action, 'U_STRANGER')).toBe(
-          'not_human',
-        );
+        expect(decide(run.id, action, 'U_STRANGER')).toBe('not_human');
+        expect(decide('w-'.padEnd(200, 'x'), action, 'U_STRANGER')).toBe('not_human');
         await pause();
         expect(runs.get(run.id)?.state).toBe('hibernated');
         expect(records.getTask(task.id)).toMatchObject({ state: 'working', holder: run.sessionId });
@@ -2187,9 +2333,9 @@ describe('resume', () => {
 
     it('a click for an unknown run, or one hibernated but not expired, is closed', async () => {
       const { run } = await hibernated();
-      expect(supervisor.decideExpiry('w-00000000', 'resume', USER_ID)).toBe('closed');
+      expect(decide('w-00000000', 'resume', USER_ID)).toBe('closed');
       for (const action of ['resume', 'release', 'cancel'] as const) {
-        expect(supervisor.decideExpiry(run.id, action, USER_ID)).toBe('closed');
+        expect(decide(run.id, action, USER_ID)).toBe('closed');
       }
       expect(runs.get(run.id)?.state).toBe('hibernated');
       expect(keyRevoked(run.sessionId)).toBe(false);
@@ -2307,6 +2453,41 @@ describe('resume', () => {
         runId: stuck.id,
         error: 'Error',
       });
+      // The tick tries it again, so it doesn't hold its slot until the next restart.
+      supervisor.tick();
+      expect(runs.get(stuck.id)).toMatchObject({ state: 'failed', lastError: 'broker restarted' });
+      expect(runs.active()).toEqual([]);
+    });
+
+    it('a run whose last step fails is left whole, then failed on the next tick', async () => {
+      const { task, run } = await hibernated({}, { start: 'hang' });
+      answer(run.sessionId);
+      await settled(run.id, 'resuming');
+      const fail = vi.spyOn(tasks, 'failForWorker').mockImplementation(() => {
+        throw new Error('database is locked');
+      });
+      expect(restart()).toEqual({ failed: 0, kept: 0 });
+      supervisor.tick();
+      expect(fail).toHaveBeenCalledTimes(2);
+      expect(runs.get(run.id)?.state).toBe('resuming');
+      expect(store.undeliveredOutcomes(run.sessionId)).toEqual([]);
+      expect(records.getTask(task.id)).toMatchObject({ state: 'working', holder: run.sessionId });
+      // Its key is revoked, once, whatever else fails.
+      expect(count('session.key_revoked')).toBe(1);
+      fail.mockRestore();
+      supervisor.tick();
+      expect(runs.get(run.id)?.state).toBe('failed');
+      expect(store.undeliveredOutcomes(run.sessionId).map((q) => q.answer)).toEqual([ANSWER]);
+      expect(records.getTask(task.id)?.state).toBe('failed');
+    });
+
+    it("the tick never fails this broker's own runs", async () => {
+      restart();
+      scripts.push({ prompt: 'hang' });
+      const { runId } = supervisor.spawn(approved(newTask()));
+      await settled(runId, 'running');
+      supervisor.tick();
+      expect(runs.get(runId)?.state).toBe('running');
     });
   });
 });

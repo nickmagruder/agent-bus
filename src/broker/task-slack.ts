@@ -325,6 +325,8 @@ export class TaskSlack implements TaskEvents {
     const message = workerExpiryMessage(task, run);
     const dm = this.store.enqueue({
       target: DM_TARGET,
+      // My reply under this DM goes to the worker (`Inbox` routes by the post's session).
+      sessionId: run.sessionId,
       text: message.text,
       blocks: message.blocks,
     });
@@ -1312,7 +1314,8 @@ export function workerExpiryMessage(
     action_id: `agentbus_worker_${action}`,
     ...(style ? { style } : {}),
     text: { type: 'plain_text', text: label, emoji: false },
-    value: run.id,
+    // The wait this DM is about: a click decides no later one.
+    value: run.hibernateExpiresAt ?? '',
   });
   return {
     text,

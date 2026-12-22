@@ -86,6 +86,7 @@ it.each([false, true])(
 );
 
 describe('worker expiry DM click', () => {
+  const WAIT = '2026-12-18T20:00:00.000Z';
   type Handler = (input: {
     ack: () => Promise<void>;
     body: unknown;
@@ -118,6 +119,7 @@ describe('worker expiry DM click', () => {
         type: 'button',
         action_id: 'agentbus_worker_release',
         block_id: 'w-0123abcd',
+        value: WAIT,
         ...action,
       },
       respond,
@@ -130,9 +132,16 @@ describe('worker expiry DM click', () => {
       type: 'button',
       action_id: `agentbus_worker_${action}`,
       block_id: 'w-0123abcd',
+      value: WAIT,
     };
     const body = { user: { id: 'U_TEST' } };
-    expect(toWorkerClick(body, button)).toEqual({ runId: 'w-0123abcd', action, userId: 'U_TEST' });
+    expect(toWorkerClick(body, button)).toEqual({
+      runId: 'w-0123abcd',
+      action,
+      userId: 'U_TEST',
+      wait: WAIT,
+    });
+    expect(toWorkerClick(body, { ...button, value: undefined })).toBeUndefined();
     expect(toWorkerClick({}, button)).toBeUndefined();
     expect(toWorkerClick(body, { ...button, block_id: '' })).toBeUndefined();
     expect(toWorkerClick(body, { ...button, type: 'static_select' })).toBeUndefined();
@@ -145,7 +154,7 @@ describe('worker expiry DM click', () => {
     async (outcome) => {
       const { order, decide, respond } = await click(() => outcome);
       expect(order).toEqual(['ack', 'decide']);
-      expect(decide).toHaveBeenCalledExactlyOnceWith('w-0123abcd', 'release', 'U_TEST');
+      expect(decide).toHaveBeenCalledExactlyOnceWith('w-0123abcd', 'release', 'U_TEST', WAIT);
       expect(respond).not.toHaveBeenCalled();
     },
   );

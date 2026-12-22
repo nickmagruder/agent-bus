@@ -136,6 +136,8 @@ export class WorkerSupervisor {
   /** Sessions with a wake queued for the next microtask (coalesced, Task 7a). */
   private readonly waking = new Set<string>();
   private readonly unsubscribe: () => void;
+  /** Runs a dead broker left that `reconcile` couldn't fail yet, and whether their key is revoked. */
+  private readonly orphans = new Map<string, { revoked: boolean }>();
   private stopping = false;
 
   constructor(deps: SupervisorDeps) {
@@ -353,27 +355,42 @@ export class WorkerSupervisor {
    * broker and still hold the CLI session). Its key is revoked, the inputs
    * its turn never finished with go back, and its task fails with the local
    * takeover command. `hibernated` runs stay. Call it once, before any
-   * request or click, and only once this broker owns the port.
+   * request or click, and only once this broker owns the port. The tick
+   * tries again any run it couldn't fail.
    */
   reconcile(): { failed: number; kept: number } {
+    // Only this broker's predecessors' runs: it has started none of its own yet.
+    for (const run of this.deps.runs.active()) this.orphans.set(run.id, { revoked: false });
+    return { failed: this.failOrphans(), kept: this.deps.runs.hibernated().length };
+  }
+
+  /** Fails every orphan left; one that throws is rolled back, its key revoked, and kept to retry. */
+  private failOrphans(): number {
     let failed = 0;
-    for (const run of this.deps.runs.active()) {
+    for (const [runId, orphan] of this.orphans) {
       try {
-        if (this.failOrphan(run)) failed++;
+        const run = this.deps.runs.get(runId);
+        if (run && LIVE_STATES.has(run.state) && this.failOrphan(run)) failed++;
+        this.orphans.delete(runId);
+        this.showExpiry(runId);
       } catch (error) {
-        this.deps.log('error', 'worker reconcile failed', { runId: run.id, error: nameOf(error) });
-        // Rolled back: at least the lost worker's key must not outlive it.
-        try {
-          this.deps.service.revokeKey(run.sessionId);
-        } catch (revokeError) {
-          this.deps.log('error', 'worker key revoke failed', {
-            runId: run.id,
-            error: nameOf(revokeError),
-          });
-        }
+        this.deps.log('error', 'worker reconcile failed', { runId, error: nameOf(error) });
+        if (!orphan.revoked) orphan.revoked = this.revokeOrphanKey(runId);
       }
     }
-    return { failed, kept: this.deps.runs.hibernated().length };
+    return failed;
+  }
+
+  /** The lost worker's key must not outlive it, even while its run can't be failed. */
+  private revokeOrphanKey(runId: string): boolean {
+    try {
+      const run = this.deps.runs.get(runId);
+      if (run) this.deps.service.revokeKey(run.sessionId);
+      return true;
+    } catch (error) {
+      this.deps.log('error', 'worker key revoke failed', { runId, error: nameOf(error) });
+      return false;
+    }
   }
 
   private failOrphan(run: WorkerRunRecord): boolean {
@@ -439,13 +456,19 @@ export class WorkerSupervisor {
 
   /**
    * A click on a hibernated worker's expiry DM (Task 8). Only Nick's counts
-   * (T5), and only while the run still waits past that expiry with its task
-   * (`closed` otherwise), checked in the transaction that acts. Resume
+   * (T5), and only while the run still waits past the expiry the DM was
+   * about (`wait`, from its button) with its task (`closed` otherwise: an
+   * old DM never decides a later wait), checked in the transaction that acts. Resume
    * leaves the worker an input, so a resume the caps block, a retry or a
    * restart keeps it; Release ends the run and reopens the task to its pool;
    * Cancel ends both.
    */
-  decideExpiry(runId: string, action: WorkerExpiryAction, userId: string): WorkerExpiryOutcome {
+  decideExpiry(
+    runId: string,
+    action: WorkerExpiryAction,
+    userId: string,
+    wait: string,
+  ): WorkerExpiryOutcome {
     const { store, runs, service, taskSlack } = this.deps;
     if (userId !== this.deps.config.slack.userId) {
       const run = runs.get(runId);
@@ -464,7 +487,8 @@ export class WorkerSupervisor {
     }
     const decided = store.transaction(() => {
       const run = runs.get(runId);
-      const post = run?.state === 'hibernated' ? runs.expiryPost(run) : undefined;
+      const waits = run?.state === 'hibernated' && run.hibernateExpiresAt === wait;
+      const post = waits ? runs.expiryPost(run) : undefined;
       const task = run && this.records.getTask(run.taskId);
       if (!run || post === undefined || !heldBy(task, run.sessionId)) return undefined;
       store.appendEvent({
@@ -596,12 +620,13 @@ export class WorkerSupervisor {
   }
 
   /**
-   * Cancels a live run whose task was canceled meanwhile (by Nick or its
+   * Fails what `reconcile` couldn't, cancels a live run whose task was canceled meanwhile (by Nick or its
    * creator), DMs Nick once about each `hibernated` run past its expiry
    * (Task 8), and wakes every `hibernated` run: a resume a cap blocked, or
    * a canceled task's run, is handled here (D-M, Task 7a).
    */
   tick(): void {
+    this.failOrphans();
     for (const live of [...this.live.values()]) {
       if (live.finishing || this.records.getTask(live.taskId)?.state !== 'canceled') continue;
       this.cancelForTask(live.taskId, 'task canceled').catch((error: unknown) => {
@@ -1135,6 +1160,8 @@ export class WorkerSupervisor {
         });
       });
     }
+    // A resume that ended badly mustn't leave its expiry DM saying it resumed.
+    if (to !== 'completed') this.showExpiry(live.runId);
     if (to === 'failed') this.deps.log('warn', 'worker run failed', { runId: live.runId, reason });
     // An unreadable state may be running: cancel its turn too (fail closed).
     if (cancelTurn && from !== 'starting' && from !== 'resuming' && live.adapter) {
