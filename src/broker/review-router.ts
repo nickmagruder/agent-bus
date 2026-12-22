@@ -21,6 +21,8 @@ export const REVIEW_THRESHOLDS = {
   claimWindowMs: 2 * 60_000,
   /** How long a claimed review may take, from the claim. */
   reviewDeadlineMs: 15 * 60_000,
+  /** How long `onClaimTimeout` may take: over the worker policy check's own 30 s. */
+  hookMs: 60_000,
   tickMs: 30_000,
 } as const;
 
@@ -111,6 +113,41 @@ const SPENT: ReadonlySet<ReviewAttempt['outcome']> = new Set([
   'worker_failed',
 ]);
 
+/** Attempts whose reviewer may still have posted afterwards. */
+const LATE: ReadonlySet<ReviewAttempt['outcome']> = new Set(['review_timeout', 'worker_failed']);
+
+/**
+ * The newest marked review at an auto-approved task's head SHA submitted
+ * since the task was opened, if any. The one rule for "this review was done":
+ * the router's deadlines and a worker's completion (#315) both use it. Rejects
+ * when GitHub can't be asked.
+ */
+export async function findPostedReview(
+  task: TaskRecord,
+  github: Pick<GitHubApi, 'listPullRequestReviews'> | undefined,
+): Promise<PullRequestReviewSummary | undefined> {
+  const { review } = task;
+  if (!review || !github) throw new Error('no GitHub client');
+  const reviews = await github.listPullRequestReviews(review.repo, review.prNumber);
+  // GitHub's times have whole seconds.
+  const opened = Math.floor(Date.parse(task.createdAt) / 1000) * 1000;
+  return reviews
+    .filter(
+      (candidate) =>
+        candidate.state !== 'PENDING' &&
+        candidate.commitId === review.headSha &&
+        candidate.body.includes(REVIEW_MARKER) &&
+        Date.parse(candidate.submittedAt) >= opened,
+    )
+    .sort((a, b) => Date.parse(b.submittedAt) - Date.parse(a.submittedAt))[0];
+}
+
+/**
+ * What `onClaimTimeout` did: true when it dealt with the review, false when
+ * it has nothing to offer, or why no worker could take it.
+ */
+export type ClaimTimeoutResult = boolean | 'skipped_unavailable' | 'worker_failed';
+
 /** What `tick` needs, beyond choosing a reviewer. */
 export interface ReviewFollowUp {
   store: Store;
@@ -120,10 +157,30 @@ export interface ReviewFollowUp {
   wake: (sessionId: string) => void;
   log: Logger;
   /**
-   * A review nobody claimed in time: true when it was dealt with (#315 starts
-   * a worker), so it stays where it is. Asked again each tick while unclaimed.
+   * A review nobody claimed in time: true when it was dealt with (a worker
+   * started), so it stays where it is. Asked again each tick while unclaimed,
+   * and passed on if it takes over `hookMs`; what it does later must check
+   * that the review hasn't moved.
    */
-  onClaimTimeout?: (task: TaskRecord) => boolean | Promise<boolean>;
+  onClaimTimeout?: (task: TaskRecord) => ClaimTimeoutResult | Promise<ClaimTimeoutResult>;
+  /** Whether a holder is a read-only worker whose run is over: its review is followed up at once. */
+  workerEnded?: (sessionId: string) => boolean;
+}
+
+type SkippedWorker = Exclude<ClaimTimeoutResult, boolean>;
+
+/** `work`, or a rejection after `ms`; `work` itself carries on. */
+async function withTimeout<T>(work: T | Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+    timer.unref();
+  });
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export class ReviewRouter {
@@ -171,7 +228,8 @@ export class ReviewRouter {
   /**
    * Moves on each open auto-approved review whose time ran out: one nobody
    * claimed goes to the next reviewer; a claimed one is completed if its
-   * review is on GitHub, else taken back and passed on. With nobody left it
+   * review is on GitHub, else taken back and passed on, at its deadline or
+   * once the worker that held it has ended. With nobody left it
    * fails and its creator hears. A review an earlier tick still waits on is
    * left to that tick, so one slow answer holds up no other review.
    */
@@ -201,10 +259,10 @@ export class ReviewRouter {
   private async followUnclaimed(task: TaskRecord, followUp: ReviewFollowUp): Promise<void> {
     const since = task.openSince ?? task.createdAt;
     if (!this.isPast(since, REVIEW_THRESHOLDS.claimWindowMs)) return;
-    if (task.review?.attempts.some((attempt) => attempt.outcome === 'review_timeout')) {
-      // An earlier reviewer may have posted after its deadline.
+    if (task.review?.attempts.some((attempt) => LATE.has(attempt.outcome))) {
+      // An earlier reviewer may have posted after it was given up on.
       try {
-        const posted = await this.postedReview(task, followUp);
+        const posted = await findPostedReview(task, followUp.github);
         if (posted) {
           this.complete(task, posted, since, followUp);
           return;
@@ -213,9 +271,16 @@ export class ReviewRouter {
         this.logGitHubError(task, error, followUp);
       }
     }
+    let refused: SkippedWorker | undefined;
     if (followUp.onClaimTimeout) {
       try {
-        if (await followUp.onClaimTimeout(task)) return;
+        const result = await withTimeout(
+          followUp.onClaimTimeout(task),
+          REVIEW_THRESHOLDS.hookMs,
+          'review claim-timeout hook took too long',
+        );
+        if (result === true) return;
+        if (result !== false) refused = result;
       } catch (error) {
         followUp.log('warn', 'review claim-timeout hook failed', {
           task: task.id,
@@ -223,7 +288,7 @@ export class ReviewRouter {
         });
       }
     }
-    this.passOn(task, 'claim_timeout', since, followUp);
+    this.passOn(task, 'claim_timeout', since, followUp, refused);
   }
 
   private async followClaimed(
@@ -232,10 +297,11 @@ export class ReviewRouter {
     followUp: ReviewFollowUp,
   ): Promise<void> {
     const since = this.tasks.claimedAt(task.id, holder) ?? task.openSince ?? task.createdAt;
-    if (!this.isPast(since, REVIEW_THRESHOLDS.reviewDeadlineMs)) return;
+    const workerEnded = followUp.workerEnded?.(holder) ?? false;
+    if (!workerEnded && !this.isPast(since, REVIEW_THRESHOLDS.reviewDeadlineMs)) return;
     let posted: PullRequestReviewSummary | undefined;
     try {
-      posted = await this.postedReview(task, followUp);
+      posted = await findPostedReview(task, followUp.github);
     } catch (error) {
       this.logGitHubError(task, error, followUp);
       // Its review may be there, so ask again; but only for one more
@@ -243,7 +309,7 @@ export class ReviewRouter {
       if (!this.isPast(since, 2 * REVIEW_THRESHOLDS.reviewDeadlineMs)) return;
     }
     if (posted) this.complete(task, posted, since, followUp);
-    else this.passOn(task, 'review_timeout', since, followUp);
+    else this.passOn(task, workerEnded ? 'worker_failed' : 'review_timeout', since, followUp);
   }
 
   private logGitHubError(task: TaskRecord, error: unknown, followUp: ReviewFollowUp): void {
@@ -251,27 +317,6 @@ export class ReviewRouter {
       task: task.id,
       error: errorMessage(error),
     });
-  }
-
-  /** The newest marked review at the task's head SHA submitted since it was opened, if any. */
-  private async postedReview(
-    task: TaskRecord,
-    followUp: ReviewFollowUp,
-  ): Promise<PullRequestReviewSummary | undefined> {
-    const { review } = task;
-    if (!review || !followUp.github) throw new Error('no GitHub client');
-    const reviews = await followUp.github.listPullRequestReviews(review.repo, review.prNumber);
-    // GitHub's times have whole seconds.
-    const opened = Math.floor(Date.parse(task.createdAt) / 1000) * 1000;
-    return reviews
-      .filter(
-        (candidate) =>
-          candidate.state !== 'PENDING' &&
-          candidate.commitId === review.headSha &&
-          candidate.body.includes(REVIEW_MARKER) &&
-          Date.parse(candidate.submittedAt) >= opened,
-      )
-      .sort((a, b) => Date.parse(b.submittedAt) - Date.parse(a.submittedAt))[0];
   }
 
   /** Closes a review that is on GitHub but was never reported, held or taken back. */
@@ -331,13 +376,19 @@ export class ReviewRouter {
     if (done) followUp.wake(task.createdBy);
   }
 
-  /** Gives a review to the next reviewer, or fails it when nobody is left. */
+  /**
+   * Gives a review to the next reviewer, or fails it when nobody is left.
+   * `refused`: why the platform's worker couldn't take it either, recorded
+   * after its `claim_timeout`, which uses up the platform's turn.
+   */
   private passOn(
     task: TaskRecord,
-    outcome: 'claim_timeout' | 'review_timeout',
+    outcome: 'claim_timeout' | 'review_timeout' | 'worker_failed',
     since: string,
     followUp: ReviewFollowUp,
+    refused?: SkippedWorker,
   ): void {
+    if (this.stopped) return; // The store may already be closed.
     const exhausted = followUp.store.transaction(() => {
       const current = this.unchanged(task);
       if (!current?.review) return false;
@@ -351,7 +402,11 @@ export class ReviewRouter {
         new Set([from, ...spent.map((attempt) => attempt.platform)]),
         loopingPlatforms(followUp.store, this.tasks, parent, current.targetProject),
       );
-      const ended = [this.endedAttempt(current, outcome, since, followUp), ...skipped];
+      const ended = [
+        this.endedAttempt(current, outcome, since, followUp),
+        ...(refused ? [this.instantAttempt(from, 'worker', refused)] : []),
+        ...skipped,
+      ];
       const by = ACTOR.broker;
       const held = current.holder === null ? {} : { expectedHolder: current.holder };
 
@@ -459,8 +514,17 @@ export class ReviewRouter {
   }
 
   private skippedAttempt(platform: Platform, outcome: SkipOutcome): ReviewAttempt {
+    return this.instantAttempt(platform, 'session', outcome);
+  }
+
+  /** An attempt that ended as it began: a platform or worker that couldn't be tried. */
+  private instantAttempt(
+    platform: Platform,
+    route: ReviewAttempt['route'],
+    outcome: SkipOutcome | SkippedWorker,
+  ): ReviewAttempt {
     const at = this.now().toISOString();
-    return { platform, route: 'session', startedAt: at, endedAt: at, outcome };
+    return { platform, route, startedAt: at, endedAt: at, outcome };
   }
 
   /**

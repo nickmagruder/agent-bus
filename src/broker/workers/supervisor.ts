@@ -40,7 +40,11 @@ export type SpawnRefusal =
   | 'global_cap'
   | 'hourly_cap'
   | 'not_pending'
-  | 'unavailable';
+  | 'unavailable'
+  // Only for a review started without a click (#315):
+  | 'not_review'
+  | 'own_platform'
+  | 'already_ran';
 
 /** What a worker's ask_human or input-required returns, at once (D-P). */
 export const WORKER_HIBERNATE_TEXT =
@@ -80,6 +84,12 @@ export interface SupervisorDeps {
   inbox: Inbox;
   taskInbox: TaskInbox;
   notifier: Notifier;
+  /**
+   * Whether an auto-approved review is on GitHub (#315), asked before its
+   * worker may complete it, by `update_task` or by ending its turn. Rejects
+   * when GitHub can't be asked. Unset, no worker completes one.
+   */
+  beforeComplete?: (task: TaskRecord) => Promise<boolean>;
   /** Resolves a repo root before each start (default: `realpathSync.native`); tests inject one. */
   realpath?: (p: string) => string;
 }
@@ -146,6 +156,7 @@ export class WorkerSupervisor {
     deps.service.setWorkerTextGuard((sessionId, text) =>
       sensitive(text, this.privateValues(sessionId)),
     );
+    if (deps.beforeComplete) deps.tasks.setBeforeComplete(deps.beforeComplete);
     deps.service.setWorkerHibernate((sessionId, trigger) => this.hibernate(sessionId, trigger));
     this.unsubscribe = deps.notifier.onNotify((sessionId) => this.onWake(sessionId));
   }
@@ -184,6 +195,71 @@ export class WorkerSupervisor {
   /** Why `task` can't get a worker at click time (its approval still pending), if it can't. */
   canSpawn(task: TaskRecord): SpawnRefusal | undefined {
     return this.stopping ? 'unavailable' : this.refusal(task, 'pending');
+  }
+
+  /**
+   * Why an unclaimed auto-approved review can't get a worker now, if it
+   * can't (#315). No click stands behind it, so it must be a typed review
+   * the broker approved itself, of another platform's PR, and each platform's
+   * worker gets one try. A named session it was sent to doesn't count: its
+   * claim window is over.
+   */
+  canSpawnApproved(task: TaskRecord): SpawnRefusal | undefined {
+    if (this.stopping) return 'unavailable';
+    if (!task.autoApproved || !task.review) return 'not_review';
+    if (task.review.authorPlatform === task.targetPlatform) return 'own_platform';
+    if (this.deps.runs.forTask(task.id).some((run) => run.platform === task.targetPlatform)) {
+      return 'already_ran';
+    }
+    return this.refusal({ ...task, targetSession: null }, 'approved');
+  }
+
+  /**
+   * Starts a read-only worker for a review `canSpawnApproved` allows (#315),
+   * opening it to the pool first. Throws SpawnRefusedError, changing nothing,
+   * if it's refused or the review was claimed, closed or passed on since
+   * `task` was read.
+   */
+  spawnApprovedReadOnly(task: TaskRecord): { runId: string } {
+    // Before the store, which may already be closed.
+    if (this.stopping) throw new SpawnRefusedError('unavailable');
+    return this.deps.store.transaction(() => {
+      const current = this.records.getTask(task.id);
+      if (current?.targetPlatform !== task.targetPlatform || current.openSince !== task.openSince) {
+        throw new SpawnRefusedError('not_pending');
+      }
+      const refusal = this.canSpawnApproved(current);
+      if (refusal) throw new SpawnRefusedError(refusal);
+      return this.spawn(this.records.openReviewToPool(current.id) ?? current);
+    });
+  }
+
+  /**
+   * `ReviewRouter`'s `onClaimTimeout` (#315): true once a worker has the
+   * review, else why not, so the router passes it on at once. Nothing is
+   * queued or retried, and nobody is asked.
+   */
+  async takeUnclaimedReview(
+    task: TaskRecord,
+  ): Promise<true | 'skipped_unavailable' | 'worker_failed'> {
+    try {
+      const refusal = this.canSpawnApproved(task);
+      if (refusal) throw new SpawnRefusedError(refusal);
+      if (await this.preflight(task)) return 'worker_failed';
+      this.spawnApprovedReadOnly(task);
+      return true;
+    } catch (error) {
+      if (!(error instanceof SpawnRefusedError)) throw error;
+      const { refusal } = error;
+      this.deps.log('info', 'no worker for an unclaimed review', { taskId: task.id, refusal });
+      return 'skipped_unavailable';
+    }
+  }
+
+  /** Whether `sessionId` is a worker whose run is over: it does nothing more with its task. */
+  hasEnded(sessionId: string): boolean {
+    const run = this.deps.runs.bySession(sessionId);
+    return run !== undefined && !LIVE_STATES.has(run.state) && run.state !== 'hibernated';
   }
 
   /** Before approval: only the ephemeral reply may carry details from the typed refusal. */
@@ -296,7 +372,7 @@ export class WorkerSupervisor {
    * Input may have arrived for a worker session (Task 7a). A live run takes
    * it when its turn ends (D-Q); a `hibernated` run resumes, caps allowing
    * (D-M), once its take finds input (D-P). A run whose task was canceled
-   * while it slept ends canceled, and one whose repo is no longer the
+   * or taken back while it slept ends canceled, and one whose repo is no longer the
    * project's allowlisted repo (D-I) ends failed, before anything is taken.
    */
   private wake(sessionId: string): void {
@@ -307,7 +383,8 @@ export class WorkerSupervisor {
     const run = this.deps.runs.bySession(sessionId);
     if (run?.state !== 'hibernated') return;
     const task = this.records.getTask(run.taskId);
-    if (task?.state === 'canceled') return this.endHibernated(run, 'canceled', 'task canceled');
+    const lost = lostTask(task, sessionId);
+    if (lost) return this.endHibernated(run, 'canceled', lost);
     if (!heldBy(task, sessionId)) return;
     const repo = this.deps.repos.forProject(task.targetProject);
     if (repo?.root.toLowerCase() !== run.repoRoot.toLowerCase()) {
@@ -634,16 +711,19 @@ export class WorkerSupervisor {
   }
 
   /**
-   * Fails what `reconcile` couldn't, cancels a live run whose task was canceled meanwhile (by Nick or its
-   * creator), DMs Nick once about each `hibernated` run past its expiry
+   * Fails what `reconcile` couldn't, cancels a live run whose task was
+   * canceled (by Nick or its creator) or taken back meanwhile (a review past
+   * its deadline, #315), DMs Nick once about each `hibernated` run past its expiry
    * (Task 8), and wakes every `hibernated` run: a resume a cap blocked, or
    * a canceled task's run, is handled here (D-M, Task 7a).
    */
   tick(): void {
     this.failOrphans();
     for (const live of [...this.live.values()]) {
-      if (live.finishing || this.records.getTask(live.taskId)?.state !== 'canceled') continue;
-      this.cancelForTask(live.taskId, 'task canceled').catch((error: unknown) => {
+      if (live.finishing) continue;
+      const lost = lostTask(this.records.getTask(live.taskId), live.sessionId);
+      if (!lost) continue;
+      this.finish(live, 'canceled', lost, true).catch((error: unknown) => {
         this.deps.log('error', 'worker cancel failed', { runId: live.runId, error: nameOf(error) });
       });
     }
@@ -814,6 +894,11 @@ export class WorkerSupervisor {
           if ([result.text, ...recorded.links].some((text) => sensitive(text, live.secrets))) {
             return await this.finish(live, 'failed', 'worker result contained sensitive data');
           }
+          if (task.autoApproved) {
+            const unposted = await this.unpostedReview(task);
+            if (this.stopped(live)) return;
+            if (unposted) return await this.finish(live, 'failed', unposted);
+          }
           live.result = recorded;
         }
         return await this.finish(live, 'completed', 'turn ended');
@@ -827,6 +912,17 @@ export class WorkerSupervisor {
           await this.finish(live, 'failed', reason);
         }
       }
+    }
+  }
+
+  /** Why a worker that ended its turn didn't finish its review (#315), or undefined if it did. */
+  private async unpostedReview(task: TaskRecord): Promise<string | undefined> {
+    try {
+      const posted = (await this.deps.beforeComplete?.(task)) ?? false;
+      return posted ? undefined : 'worker posted no review';
+    } catch (error) {
+      this.deps.log('warn', 'could not check a review', { taskId: task.id, error: nameOf(error) });
+      return 'could not check GitHub for the review';
     }
   }
 
@@ -872,9 +968,8 @@ export class WorkerSupervisor {
     const now = this.deps.now();
     try {
       // A cancel that came during the close ends the run, key and all.
-      if (this.records.getTask(live.taskId)?.state === 'canceled') {
-        return await this.end(live, 'canceled', 'task canceled', false);
-      }
+      const lost = lostTask(this.records.getTask(live.taskId), live.sessionId);
+      if (lost) return await this.end(live, 'canceled', lost, false);
       const moved = this.deps.runs.move(live.runId, 'hibernating', 'hibernated', {
         hibernatedAt: now,
         hibernateExpiresAt: new Date(now.getTime() + WORKER_CAPS.hibernateTtlMs),
@@ -909,13 +1004,13 @@ export class WorkerSupervisor {
 
   /**
    * True when the run's own turn must stop here: something already ends
-   * it, or its task was canceled (which this starts ending as canceled).
+   * it, or its task was canceled or taken back (which this starts ending as canceled).
    */
   private stopped(live: LiveRun): boolean {
     if (live.finishing) return true;
-    let canceled: boolean;
+    let lost: string | undefined;
     try {
-      canceled = this.records.getTask(live.taskId)?.state === 'canceled';
+      lost = lostTask(this.records.getTask(live.taskId), live.sessionId);
     } catch (error) {
       // Fail closed: a task that can't be read ends the run.
       this.deps.log('error', 'worker task read failed', {
@@ -925,8 +1020,8 @@ export class WorkerSupervisor {
       void this.finish(live, 'failed', 'worker failed: store error');
       return true;
     }
-    if (!canceled) return false;
-    void this.finish(live, 'canceled', 'task canceled', true);
+    if (!lost) return false;
+    void this.finish(live, 'canceled', lost, true);
     return true;
   }
 
@@ -1242,6 +1337,16 @@ function heldBy(task: TaskRecord | undefined, sessionId: string): task is TaskRe
   return (
     task?.holder === sessionId && (task.state === 'working' || task.state === 'input-required')
   );
+}
+
+/**
+ * Why a run must stop, if its task is no longer its to work on: canceled, or
+ * taken back (nobody or someone else holds it). A task the worker closed
+ * itself keeps its holder.
+ */
+function lostTask(task: TaskRecord | undefined, sessionId: string): string | undefined {
+  if (task?.state === 'canceled') return 'task canceled';
+  return task && task.holder !== sessionId ? 'task taken back' : undefined;
 }
 
 /** A failure's reason word, never its message (which may name paths or settings, D-T). */

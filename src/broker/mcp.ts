@@ -33,7 +33,7 @@ import {
 import { TASK_LIMITS, type TaskService, type TaskTarget } from './tasks.ts';
 import { WORKER_HIBERNATE_TEXT } from './workers/supervisor.ts';
 
-export const SERVER_INFO = { name: 'agent-bus', version: '0.30.17' } as const;
+export const SERVER_INFO = { name: 'agent-bus', version: '0.30.18' } as const;
 
 export interface McpDeps {
   service: BusService;
@@ -659,13 +659,13 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
       },
     },
     async ({ session, key, task, state, note, result_text, links }) =>
-      run(() => {
+      runAsync(async () => {
         if (links !== undefined && result_text === undefined) {
           throw new BusError('bad_result', 'Links go with result_text.');
         }
         const result =
           result_text === undefined ? undefined : { text: result_text, links: links ?? [] };
-        const updated = deps.tasks.updateTask({
+        const updated = await deps.tasks.updateTaskChecked({
           platform,
           session,
           key,
