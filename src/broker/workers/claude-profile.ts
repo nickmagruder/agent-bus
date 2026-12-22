@@ -187,7 +187,13 @@ const busToolCall = z.looseObject({
   }),
 });
 
-/** The agent-bus tool a Claude permission request is for, else `undefined` (#325). */
+/**
+ * The agent-bus tool a Claude permission request is for, else `undefined`
+ * (#325). A subagent's call (`parentToolUseId` beside the name) counts the
+ * same: it uses the worker's one bridge and identity, under the same broker
+ * checks. Refusing it couldn't be relied on, since the adapter leaves
+ * `parentToolUseId` out when it can't place the subagent.
+ */
 function claudeBusTool(toolCall: unknown): string | undefined {
   const parsed = busToolCall.safeParse(toolCall);
   if (!parsed.success) return undefined;

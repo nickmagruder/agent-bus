@@ -677,7 +677,7 @@ are made.
 
 ### 0.30.21 (2026-12-21)
 
-- **Workers can use their own agent-bus tools** ([#325](https://github.com/nickmagruder/agent-bus/issues/325), part of [#177](https://github.com/nickmagruder/agent-bus/issues/177)): a read-only worker's permission request is now allowed, one call at a time, for `ask_human`, `wait_for_reply`, `notify_human`, `check_inbox` and `update_task` on its own `agent-bus` server. Before, every request was refused, so a real worker could never ask Nick a question. The tool is matched exactly on the name, server and server source that Claude Code sets, never on the title; file writes, shell commands, other servers and other agent-bus tools are still refused. The brief now starts by saying that `session` and `key` are filled in, without giving either. The broker still refuses a worker's `wait_for_reply`.
+- **Workers can use their own agent-bus tools** ([#325](https://github.com/nickmagruder/agent-bus/issues/325), part of [#177](https://github.com/nickmagruder/agent-bus/issues/177)): a read-only worker's permission request is now allowed, one call at a time, for `ask_human`, `wait_for_reply`, `notify_human`, `check_inbox` and `update_task` on its own `agent-bus` server. Before, every request was refused, so a real worker could never ask Nick a question. The tool is matched exactly on the name, server and server source that Claude Code sets, never on the title; file writes, shell commands, other servers and other agent-bus tools are still refused. The brief now starts by saying that `session` and `key` are filled in, without giving either, and the bridge hides the worker's own session ID in broker replies, as it already hid keys. The broker still refuses a worker's `wait_for_reply`.
 
 ### 0.30.19 (2026-12-21)
 

@@ -75,6 +75,7 @@ const CLAUDE_SCENARIOS = new Set([
   'tool-permission',
   'tool-permission-same-id',
   'tool-permission-on-cancel',
+  'tool-permission-no-turn',
   'effort-reset-on-load',
   'load-replays-auto',
   'drift-in-config-answer',
@@ -185,8 +186,20 @@ const option = (optionId: string, kind: string): object => ({
 });
 const toolCall = { toolCallId: 't1', title: 'Edit a file' };
 
-/** `tool-permission*`: asks for the tool call the brief holds, as JSON. */
-let briefCall: unknown;
+/**
+ * `tool-permission*`: asks for the tool call the brief holds, as JSON;
+ * `tool-permission-no-turn` for this allowed one, before any brief.
+ */
+let briefCall: unknown = {
+  toolCallId: 't3',
+  title: 'ask_human',
+  _meta: {
+    claudeCode: {
+      toolName: 'mcp__agent-bus__ask_human',
+      mcpServer: { name: 'agent-bus', source: 'dynamic' },
+    },
+  },
+};
 const askTool = (): void =>
   ask('session/request_permission', {
     sessionId: session,
@@ -377,7 +390,9 @@ function adapter(m: Message): void {
           lines.map((l) => `${JSON.stringify({ jsonrpc: '2.0', ...l })}\n`).join(''),
         );
       }
-      return send({ id: m.id, result: { configOptions: configOptions() } });
+      send({ id: m.id, result: { configOptions: configOptions() } });
+      if (scenario === 'tool-permission-no-turn') askTool();
+      return;
     }
     case 'session/prompt':
       return turn(m);

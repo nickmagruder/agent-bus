@@ -375,6 +375,8 @@ The same suite and setup as Task 7a above (`claude-agent-acp@0.117.0`, Claude Co
 - **Decision (Nick, 2026-12-21):** "Allow only the agent-bus tools a worker needs for its own task: ask_human, wait_for_reply, notify_human, check_inbox and update_task." It replaces "`reject_once` for every permission request" for those five only.
 - **The real request** (`claude-agent-acp@0.117.0`, Claude Code 2.1.337): an MCP tool's `toolCall._meta.claudeCode` holds `toolName` (`mcp__agent-bus__ask_human`) and `mcpServer` (`{ name: 'agent-bus', source: 'dynamic' }`), copied from Claude Code's `can_use_tool` request. The options are `allow_once`, `allow_always` and `reject_once`. A `Write` request has no `_meta`.
 - **The match:** all three values, exactly. `source` matters because the SDK says to base trust on it rather than the name; `dynamic` is a server passed in by the client, unlike a user, project or plugin server that took the name. A CLI that doesn't send `mcpServer` gets every request refused.
+- **Subagents:** a call from one of the worker's subagents is allowed the same way. It uses the same bridge, identity and broker checks, and the adapter can't always say that a request came from a subagent.
+- **Identity stays in the bridge (D-H):** an `update_task` reply names the task's `holder`, the worker's own session, so the bridge replaces that ID with `<worker session>` in every reply, as it does keys.
 - **`wait_for_reply` is allowed here but still refused by the broker:** `WORKER_TOOLS` doesn't list it. A worker doesn't need it, since `ask_human` hibernates it and the answer resumes it.
 
 ### Spike checklist (Waves 2–3)

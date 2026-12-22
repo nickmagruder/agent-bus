@@ -486,6 +486,24 @@ describe('worker permission requests (#325)', () => {
     expect(results).toEqual(ALLOWED.map(() => ({ answer: choose('allow'), denied: 0 })));
   });
 
+  it("allows a subagent's call: same server, identity and broker checks", async () => {
+    const call = toolCallOf({
+      toolName: 'mcp__agent-bus__ask_human',
+      parentToolUseId: 'toolu_parent',
+      mcpServer: OWN_SERVER,
+    });
+    expect(await answersTo([call])).toEqual([{ answer: choose('allow'), denied: 0 }]);
+  });
+
+  it('refuses an allowed tool while no turn is running', async () => {
+    const h = claudeWorker('tool-permission-no-turn');
+    await h.start();
+    const answers = () => h.lines().filter((l) => l.method === undefined) as { result?: unknown }[];
+    await vi.waitFor(() => expect(answers()).toHaveLength(1));
+    expect(answers()[0]?.result).toEqual(choose('reject'));
+    await h.adapter.close();
+  });
+
   it('refuses everything else', { timeout: 20_000 }, async () => {
     const results = await answersTo(REFUSED.map(([, toolCall]) => toolCall));
     // Paired with its name, so a failure says which case was let through.
