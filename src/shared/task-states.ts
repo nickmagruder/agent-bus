@@ -46,7 +46,8 @@ export const A2A_TASK_STATE = {
 /**
  * The moves the store allows. Who may make each move (holder, creator, me)
  * is the tools' rule (#59); the store only refuses moves that make no sense.
- * - submitted: claimed (working), declined (rejected) or canceled.
+ * - submitted: claimed (working), declined (rejected), canceled, or failed by
+ *   the broker when no reviewer can take an auto-approved review (#200).
  * - working: asks back (input-required), finishes, fails, is canceled, or is
  *   released by me when stuck (back to submitted, grilling Q8).
  * - input-required: answered (working), failed, canceled, or released when
@@ -55,7 +56,7 @@ export const A2A_TASK_STATE = {
  *   first, so "completed" always follows work.
  */
 export const TASK_TRANSITIONS: Readonly<Record<TaskState, readonly TaskState[]>> = {
-  submitted: ['working', 'rejected', 'canceled'],
+  submitted: ['working', 'rejected', 'canceled', 'failed'],
   working: ['input-required', 'completed', 'failed', 'canceled', 'submitted'],
   'input-required': ['working', 'failed', 'canceled', 'submitted'],
   completed: [],

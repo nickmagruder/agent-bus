@@ -262,6 +262,10 @@ describe('update_task', () => {
 
     const pooled = approvedTask(claude, pool);
     expectBusError(() => update(codex, pooled, { state: 'rejected' }), 'not_allowed');
+    // Only the broker fails an unclaimed task (#200).
+    for (const who of [claude, codex]) {
+      expectBusError(() => update(who, pooled, { state: 'failed', note: 'No' }), 'not_allowed');
+    }
 
     const claimedFirst = approvedTask(claude, { session: codex.id });
     claim(codex, claimedFirst);

@@ -6,8 +6,9 @@ import type { Store } from './store.ts';
  * I, approving it, can see which platform has room. Platforms meter
  * differently, so what compares is the percent left in the tightest window
  * (the one most used) and when it resets. A reading replaces the platform's
- * last one and goes in the audit log. No routing decision uses it (D2: I
- * approve every task anyway).
+ * last one and goes in the audit log. Only the reviewer
+ * choice for auto-approved reviews routes by it (`review-router.ts`, #200);
+ * I approve every other task anyway (D2).
  *
  * Sources: Codex from its own app-server (the broker asks, `codex-limits.ts`);
  * Claude Code from what its sessions report (self-reported, #70 part 2);
