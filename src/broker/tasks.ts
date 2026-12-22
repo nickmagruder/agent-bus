@@ -211,9 +211,6 @@ export interface ListTasksInput {
   task?: string | undefined;
 }
 
-/** What to do about a result refused for a review it only cites (#333). */
-const REMOVE_CITED = 'Remove links to other reviews from result_text and links.';
-
 export class TaskService {
   private readonly store: Store;
   private readonly service: BusService;
@@ -903,13 +900,13 @@ export class TaskService {
         if (named.length > 1 || free.length > 0) {
           return refuse(
             'bad_result',
-            `Name only this task's own review, and no other. ${REMOVE_CITED}`,
+            "Name only this task's own review, and no other. Remove links to other reviews from result_text and links.",
           );
         }
         if (named.some(taken)) {
           return refuse(
             'bad_result',
-            `That review already completed another task; this task needs its own review. ${REMOVE_CITED}`,
+            'That review already completed another task; this task needs its own review. If you only cited it, remove its link from result_text and links.',
           );
         }
       }

@@ -320,6 +320,17 @@ describe('an unclaimed auto-approved review', () => {
       expect(get(other).state).toBe('working');
     });
 
+    it('refuses update_task if the other task took the review once it was posted (#333)', async () => {
+      const { task, other, report } = await held();
+      postReview.mockImplementationOnce(() => {
+        report();
+        return Promise.resolve(REVIEW_LINK);
+      });
+      await expect(tasks.updateTaskChecked(update(task))).rejects.toThrow(/its own review/);
+      expect(get(other).state).toBe('completed');
+      expect(get(task).state).toBe('working');
+    });
+
     it('completes nothing at the turn end if the other task took it meanwhile', async () => {
       const { task, other, report, finish } = await held();
       // Taken after this worker's check read the finished tasks, before it completes.
@@ -431,6 +442,18 @@ describe('an unclaimed auto-approved review', () => {
       const { open, task } = await complete();
       expect(get(task).state).toBe('completed');
       listReviews.mockResolvedValue([posted()]);
+      pass(reviewDeadlineMs + 1);
+      await router.tick();
+      expect(get(open)).toMatchObject({ state: 'completed', result: { links: [REVIEW_LINK] } });
+    });
+
+    it('naming no review, does not hold back one posted while it was open', async () => {
+      const text = 'No findings.';
+      const { open, task } = await cited({
+        prompt: Promise.resolve({ stopReason: 'end_turn', text, truncated: false }),
+      });
+      listReviews.mockResolvedValue([posted()]);
+      await ended(task, 'completed');
       pass(reviewDeadlineMs + 1);
       await router.tick();
       expect(get(open)).toMatchObject({ state: 'completed', result: { links: [REVIEW_LINK] } });
