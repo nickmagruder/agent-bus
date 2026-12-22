@@ -39,8 +39,11 @@ below, and [`AGENTS.md`](AGENTS.md) holds the agent-facing version.
 - **Never skip the hooks** (`--no-verify`): the pre-commit hook runs the
   linters and the secret scan.
 - **Versioning:** semver in `package.json` and the README; every change gets
-  a changelog entry (newest first). PATCH for fixes and docs, MINOR for new
-  features, MAJOR for breaking changes.
+  a changelog entry (newest first). PATCH for fixes, dependency updates and
+  config, MINOR for new features, MAJOR for breaking changes. A docs-only PR
+  (nothing but Markdown docs, memory and agent rules) doesn't bump the
+  version: file its entry under a `### YYYY-MM-DD` heading with no number, at
+  the top of the changelog.
 
 ## Coding standards
 

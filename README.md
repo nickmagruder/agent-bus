@@ -749,6 +749,12 @@ are made.
 
 ## Changelog
 
+### 2026-12-22
+
+- Docs-only PRs no longer bump the version; their changelog entries go under a
+  date with no version number
+  ([#339](https://github.com/nickmagruder/agent-bus/issues/339)).
+
 ### 0.33.0 (2026-12-22)
 
 - **A session left idle on a question to me sends a DM** ([#341](https://github.com/nickmagruder/agent-bus/issues/341)): when a turn ends on a question and nothing happens for 5 minutes, the broker DMs me what the session waits for, even if the agent never messaged me. It repeats every 30 minutes outside quiet hours (22:00 to 07:00) until I answer, snooze or stop it, or the session moves on. See [Idle alerts](#idle-alerts).

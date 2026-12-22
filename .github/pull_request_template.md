@@ -9,5 +9,5 @@ Closes #
 
 ## Docs
 
-- [ ] README changelog entry and version bump
+- [ ] README changelog entry, and a version bump unless the PR is docs-only
 - [ ] `AGENTS.md` key files, phase docs or `docs/design.md`, where affected
