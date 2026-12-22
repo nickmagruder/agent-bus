@@ -33,7 +33,7 @@ import {
 import { TASK_LIMITS, type TaskService, type TaskTarget } from './tasks.ts';
 import { WORKER_HIBERNATE_TEXT } from './workers/supervisor.ts';
 
-export const SERVER_INFO = { name: 'agent-bus', version: '0.30.19' } as const;
+export const SERVER_INFO = { name: 'agent-bus', version: '0.30.21' } as const;
 
 export interface McpDeps {
   service: BusService;

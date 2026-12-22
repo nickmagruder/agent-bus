@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'nod
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AcpWorkerAdapter,
   MCP_BRIDGE_ENTRY,
@@ -18,9 +18,11 @@ import { RpcError, type RpcConnection } from '../../../src/broker/workers/jsonrp
 import { PROFILES } from '../../../src/broker/workers/profiles.ts';
 import type { SpawnWorker } from '../../../src/broker/workers/spawn.ts';
 import {
+  WORKER_ALLOWED_BUS_TOOLS,
   WorkerFailure,
   type WorkerBrief,
   type WorkerStartOptions,
+  type WorkerUpdate,
 } from '../../../src/broker/workers/types.ts';
 import { workerEnv } from '../../../src/shared/child-env.ts';
 import { directSpawn } from './direct-spawn.ts';
@@ -366,6 +368,158 @@ describe('claudeProfile.afterSession', () => {
     const s = stubRequest(() => modeOption('default'));
     await claudeProfile.afterSession({ request: s.request, sessionId: 'old', response: null });
     expect(s.sent.map((c) => c.params)).toEqual([FORCE_DEFAULT('old')]);
+  });
+});
+
+// #325: the five agent-bus tools a worker may use, named by fields the CLI sets.
+const ALLOWED = ['ask_human', 'wait_for_reply', 'notify_human', 'check_inbox', 'update_task'];
+const OWN_SERVER = { name: 'agent-bus', source: 'dynamic' };
+
+/** A permission request's tool call as `claude-agent-acp` 0.117.0 sends it. */
+const toolCallOf = (claudeCode: unknown, title = 'Use a tool') => ({
+  toolCallId: 'toolu_1',
+  title,
+  rawInput: { question: 'May I?' },
+  _meta: { claudeCode },
+});
+const busCall = (tool: string, mcpServer: unknown = OWN_SERVER) =>
+  toolCallOf({ toolName: `mcp__agent-bus__${tool}`, mcpServer });
+
+/** Every tool call that must be refused, by what is wrong with it. */
+const REFUSED: [string, unknown][] = [
+  ['a file write', toolCallOf({ toolName: 'Write' })],
+  ['a file write with no meta', { toolCallId: 't', title: 'Write hello.txt', kind: 'edit' }],
+  ['a shell command', toolCallOf({ toolName: 'Bash' })],
+  [
+    'a shell command said to come from agent-bus',
+    toolCallOf({ toolName: 'Bash', mcpServer: OWN_SERVER }),
+  ],
+  ...['register', 'send_message', 'list_tasks', 'claim_task', 'create_task', 'claim_lease'].map(
+    (tool): [string, unknown] => [`another agent-bus tool (${tool})`, busCall(tool)],
+  ),
+  [
+    'the same tool name on another server',
+    toolCallOf({
+      toolName: 'mcp__other__ask_human',
+      mcpServer: { name: 'other', source: 'dynamic' },
+    }),
+  ],
+  [
+    'an agent-bus tool name served by another server',
+    busCall('ask_human', { name: 'other', source: 'dynamic' }),
+  ],
+  [
+    'another server under the agent-bus server name',
+    toolCallOf({ toolName: 'mcp__other__ask_human', mcpServer: OWN_SERVER }),
+  ],
+  ...['user', 'project', 'local', 'plugin', 'managed', 'claudeai', 'sdk', 'Dynamic', ''].map(
+    (source): [string, unknown] => [
+      `an agent-bus server from elsewhere (${source || 'empty'})`,
+      busCall('ask_human', { name: 'agent-bus', source }),
+    ],
+  ),
+  ['no server', toolCallOf({ toolName: 'mcp__agent-bus__ask_human' })],
+  ['a server with no source', busCall('ask_human', { name: 'agent-bus' })],
+  [
+    'a title that imitates an allowed tool',
+    toolCallOf({ toolName: 'Write' }, 'mcp__agent-bus__ask_human'),
+  ],
+  [
+    'input and other fields that imitate an allowed tool',
+    {
+      toolCallId: 'mcp__agent-bus__ask_human',
+      title: 'mcp__agent-bus__ask_human',
+      name: 'mcp__agent-bus__ask_human',
+      toolName: 'mcp__agent-bus__ask_human',
+      rawInput: { _meta: busCall('ask_human')._meta, toolName: 'mcp__agent-bus__ask_human' },
+    },
+  ],
+  ['no tool name', toolCallOf({ mcpServer: OWN_SERVER })],
+  [
+    'a tool name that is not text',
+    toolCallOf({ toolName: ['mcp__agent-bus__ask_human'], mcpServer: OWN_SERVER }),
+  ],
+  ...[
+    'ASK_HUMAN',
+    'ask_human ',
+    ' ask_human',
+    'ask_human\n',
+    'ask_human__x',
+    'x__ask_human',
+    '',
+  ].map((tool): [string, unknown] => [`a near miss (${JSON.stringify(tool)})`, busCall(tool)]),
+  ['a bare tool name', toolCallOf({ toolName: 'ask_human', mcpServer: OWN_SERVER })],
+  ['no tool call', null],
+];
+
+describe('worker permission requests (#325)', () => {
+  const choose = (optionId: string) => ({ outcome: { outcome: 'selected', optionId } });
+  /** Runs one turn per tool call in one session, each asking once; the answer and denials of each. */
+  async function answersTo(toolCalls: readonly unknown[], scenario = 'tool-permission') {
+    const h = claudeWorker(scenario);
+    await h.start();
+    const denied: number[] = [];
+    for (const toolCall of toolCalls) {
+      const updates: WorkerUpdate[] = [];
+      const turn = h.adapter.prompt({ ...BRIEF, brief: JSON.stringify(toolCall) }, (u) =>
+        updates.push(u),
+      );
+      if (scenario === 'tool-permission-on-cancel') {
+        await vi.waitFor(() => expect(h.methods()).toContain('session/prompt'));
+        await h.adapter.cancel();
+      }
+      await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' });
+      denied.push(updates.filter((u) => u.kind === 'denied').length);
+    }
+    await h.adapter.close();
+    const answers = h.lines().filter((l) => l.method === undefined) as { result?: unknown }[];
+    expect(answers).toHaveLength(toolCalls.length);
+    return answers.map((a, i) => ({ answer: a.result, denied: denied[i] }));
+  }
+
+  it("the allowlist is Nick's five tools", () => {
+    expect([...WORKER_ALLOWED_BUS_TOOLS].sort()).toEqual([...ALLOWED].sort());
+  });
+
+  it('allows each of the five on its own agent-bus server, once', async () => {
+    const results = await answersTo(ALLOWED.map((tool) => busCall(tool)));
+    expect(results).toEqual(ALLOWED.map(() => ({ answer: choose('allow'), denied: 0 })));
+  });
+
+  it("allows a subagent's call: same server, identity and broker checks", async () => {
+    const call = toolCallOf({
+      toolName: 'mcp__agent-bus__ask_human',
+      parentToolUseId: 'toolu_parent',
+      mcpServer: OWN_SERVER,
+    });
+    expect(await answersTo([call])).toEqual([{ answer: choose('allow'), denied: 0 }]);
+  });
+
+  it('refuses an allowed tool while no turn is running', async () => {
+    const h = claudeWorker('tool-permission-no-turn');
+    await h.start();
+    const answers = () => h.lines().filter((l) => l.method === undefined) as { result?: unknown }[];
+    await vi.waitFor(() => expect(answers()).toHaveLength(1));
+    expect(answers()[0]?.result).toEqual(choose('reject'));
+    await h.adapter.close();
+  });
+
+  it('refuses everything else', { timeout: 20_000 }, async () => {
+    const results = await answersTo(REFUSED.map(([, toolCall]) => toolCall));
+    // Paired with its name, so a failure says which case was let through.
+    expect(results.map((result, i) => [REFUSED[i]?.[0], result])).toEqual(
+      REFUSED.map(([name]) => [name, { answer: choose('reject'), denied: 1 }]),
+    );
+  });
+
+  it('refuses when the allow_once option shares its id with allow_always', async () => {
+    const results = await answersTo([busCall('ask_human')], 'tool-permission-same-id');
+    expect(results).toEqual([{ answer: choose('no'), denied: 1 }]);
+  });
+
+  it('refuses a request that arrives once the turn is being cancelled', async () => {
+    const results = await answersTo([busCall('ask_human')], 'tool-permission-on-cancel');
+    expect(results).toEqual([{ answer: choose('reject'), denied: 1 }]);
   });
 });
 

@@ -5,6 +5,7 @@ import { PassThrough } from 'node:stream';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { silentLogger } from '../../src/broker/log.ts';
 import { startBroker, type Broker } from '../../src/broker/main.ts';
+import { ACTOR, TaskStore } from '../../src/broker/task-store.ts';
 import { runMcpBridge, USAGE } from '../../src/cli/mcp-bridge.ts';
 import { FakeSlack, TOKENS, USER_ID } from '../broker/fakes.ts';
 
@@ -494,10 +495,14 @@ function recordingBroker() {
   return { bodies, fetch };
 }
 
-function workerBridge(s: ReturnType<typeof createStreams>, fetch?: typeof globalThis.fetch) {
+function workerBridge(
+  s: ReturnType<typeof createStreams>,
+  fetch?: typeof globalThis.fetch,
+  env: NodeJS.ProcessEnv = {},
+) {
   return runMcpBridge({
     argv: ['claude'],
-    env: { AGENT_BUS_TOKEN_CLAUDE: TOKENS.claude, AGENT_BUS_PORT: '47100', ...WORKER },
+    env: { AGENT_BUS_TOKEN_CLAUDE: TOKENS.claude, AGENT_BUS_PORT: '47100', ...WORKER, ...env },
     stdin: s.stdin,
     stdout: s.stdout,
     stderr: s.stderr,
@@ -573,6 +578,56 @@ describe('runMcpBridge worker mode', () => {
     expect(s.out()).toContain('abk_[hidden]');
     expect(s.out()).not.toContain(WORKER.AGENT_BUS_WORKER_KEY);
     expect(s.out()).not.toContain(MODEL_KEY);
+    s.stdin.end();
+    expect(await run).toBe(0);
+  });
+
+  it("hides the worker's session and key in the real broker's update_task reply (#325)", async () => {
+    const { service, store, port } = broker;
+    const { session: creator } = service.register({
+      platform: 'codex',
+      purpose: 'Planning',
+      project: 'example',
+    });
+    const tasks = new TaskStore(store);
+    const { id } = tasks.insertTask({
+      createdBy: creator.id,
+      title: 'Read the code',
+      brief: 'Read it and report.',
+      targetSession: null,
+      targetPlatform: 'claude',
+      targetProject: 'example',
+      approvalExpiresAt: new Date(Date.now() + 60 * 60_000),
+    });
+    tasks.decideApproval(id, 'approved', ACTOR.nick);
+    const { session, key } = service.registerWorker({
+      platform: 'claude',
+      project: 'example',
+      taskId: id,
+    });
+    tasks.moveTask(id, {
+      from: 'submitted',
+      to: 'working',
+      by: session.id,
+      holder: session.id,
+    });
+
+    const s = createStreams();
+    const run = workerBridge(s, undefined, {
+      AGENT_BUS_PORT: String(port),
+      AGENT_BUS_WORKER_SESSION: session.id,
+      AGENT_BUS_WORKER_KEY: key,
+    });
+    const args = { session: 'filled-in', key: 'filled-in', task: id, note: 'Halfway there' };
+    s.stdin.write(call(6, 'update_task', args));
+    await vi.waitFor(() => expect(s.messages().some((m) => m.id === 6)).toBe(true));
+    expect(s.messages().find((m) => m.id === 6)).toMatchObject({
+      result: { structuredContent: { task: { id, holder: '<worker session>' } } },
+    });
+    expect(s.out()).not.toContain(session.id);
+    expect(s.out()).not.toContain(key);
+    // Other sessions stay readable: the worker may need to know who asked.
+    expect(s.out()).toContain(creator.id);
     s.stdin.end();
     expect(await run).toBe(0);
   });

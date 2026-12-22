@@ -15,7 +15,8 @@
  * every forwarded `tools/call` gets them as its `session` and `key`
  * arguments, replacing whatever the model sent, and `register` is refused
  * here, never forwarded. One without the other refuses to start. Neither
- * value is ever written to stdout or stderr.
+ * value is ever written to stdout or stderr: broker replies that name the
+ * session (`update_task`'s `holder`) say `<worker session>` instead (#325).
  */
 import type { Readable, Writable } from 'node:stream';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -59,6 +60,12 @@ function scrubToken(text: string, secrets: Secrets): string {
   }
   // Any other session key (one the model sent, say) is blanked too.
   return redactSessionKeys(out.replace(/\bBearer\s+\S+/gi, 'Bearer <token>'));
+}
+
+/** A broker reply as the worker's model may see it: no session key, and not its own session ID. */
+function hideIdentity(message: JSONRPCMessage, worker: WorkerIdentity): JSONRPCMessage {
+  const text = redactSessionKeys(JSON.stringify(message));
+  return JSON.parse(text.replaceAll(worker.session, '<worker session>')) as JSONRPCMessage;
 }
 
 function describeError(error: unknown, seen = new Set<unknown>()): string {
@@ -342,10 +349,8 @@ export async function runMcpBridge(options: McpBridgeOptions): Promise<number> {
     if ('id' in message && !('method' in message) && message.id !== undefined) {
       pending.delete(message.id);
     }
-    // A worker never needs a key: none reaches the model, even if a reply echoes one.
-    sendDownstream(
-      worker ? (JSON.parse(redactSessionKeys(JSON.stringify(message))) as JSONRPCMessage) : message,
-    );
+    // A worker never needs its identity: none reaches the model, even if a reply echoes it.
+    sendDownstream(worker ? hideIdentity(message, worker) : message);
   };
 
   upstream.onerror = (error) => {
