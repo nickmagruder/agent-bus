@@ -77,11 +77,12 @@ export function extractHookRequest(
     toolIdRejected,
     toolInputHash: hashToolInvocation(toolName, toolInput),
     toolAction: computerAction(toolName, toolInput),
-    lastMessage: clip(str(payload.last_assistant_message), HOOK_LIMITS.text),
+    lastMessage: clipMiddle(str(payload.last_assistant_message), HOOK_LIMITS.text),
     stopHookActive: dialect.extractStopActive(payload),
     invocationNum: nonNegativeInt(payload.invocationNum),
     surface: options.surface,
     ephemeral: isCodexEphemeral(options.platform, payload),
+    subagent: str(payload.agent_id) ? true : undefined,
   };
   return Object.fromEntries(
     Object.entries(request).filter(([, value]) => value !== undefined),
@@ -354,4 +355,12 @@ function firstString(value: unknown): string | undefined {
 function clip(value: string | undefined, max: number): string | undefined {
   if (value === undefined) return undefined;
   return value.length > max ? `${value.slice(0, max - 1)}…` : value;
+}
+
+/** How much of a long final message's end is kept: it holds the question to me (#341). */
+const TAIL_CHARS = 600;
+
+function clipMiddle(value: string | undefined, max: number): string | undefined {
+  if (value === undefined || value.length <= max) return value;
+  return `${value.slice(0, max - TAIL_CHARS - 1)}…${value.slice(-TAIL_CHARS)}`;
 }
