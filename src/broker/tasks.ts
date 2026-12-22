@@ -886,7 +886,10 @@ export class TaskService {
       if (to === 'completed' && !result) {
         return refuse('bad_result', 'Give a result when you complete a task.');
       }
-      if (to === 'completed' && result && task.review) {
+      // A worker's result for a review approved by hand is its text, whatever
+      // that cites, as at its turn end (`completeForWorker`, #333).
+      const citesOnly = caller.surface === 'worker' && !task.autoApproved;
+      if (to === 'completed' && result && task.review && !citesOnly) {
         const named = reviewIdsIn(result);
         const taken = (id: number) => this.tasks.reviewTaken(task, id);
         // Next to its own link, a text may cite only reviews that are taken:
@@ -895,12 +898,15 @@ export class TaskService {
           (id) => !named.includes(id) && !taken(id),
         );
         if (named.length > 1 || free.length > 0) {
-          return refuse('bad_result', "Name only this task's own review, and no other.");
+          return refuse(
+            'bad_result',
+            "Name only this task's own review, and no other. Remove links to other reviews from result_text and links.",
+          );
         }
         if (named.some(taken)) {
           return refuse(
             'bad_result',
-            'That review already completed another task; this task needs its own review.',
+            'That review already completed another task; this task needs its own review. If you only cited it, remove its link from result_text and links.',
           );
         }
       }

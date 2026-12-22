@@ -748,6 +748,10 @@ are made.
 - The `Stop` hook now keeps the end of a long final message as well as its start, and hooks fired inside a subagent say so (`subagent`). **Restart the broker after updating:** an older one refuses hooks with that field, so subagents' hooks do nothing until then.
 - Migration v19 adds `idle_alerts`.
 
+### 0.32.2 (2026-12-22)
+
+- **A review that a result only cites is no longer taken for the one that completed it** ([#333](https://github.com/nickmagruder/agent-bus/issues/333)): when a worker does a review you approved by hand, its result is its text. A review cited there can now still complete its own task, and `update_task` accepts that text as the end of the worker's turn does. Other reviewers whose result is refused for a cited review are told to remove the link. One review still completes only one task.
+
 ### 0.32.1 (2026-12-22)
 
 - **An ended worker's key can't stay valid** ([#329](https://github.com/nickmagruder/agent-bus/issues/329)): a run's end (its state, key, unfinished inputs and task) is now saved all together or not at all, for running and hibernated workers. If the store refuses any part, the key is revoked on its own and the process is closed at once, and the next tick ends the run, also after a restart. Until then, a running worker's run keeps its slot. The notice that a worker couldn't resume is part of the end too, so it is sent whole or tried again, unless the broker restarts first: the task then fails with the restart's message.

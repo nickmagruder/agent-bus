@@ -390,6 +390,53 @@ describe('one review, one task, by report (#321)', () => {
     // A blocker names no review, and is still a result.
     expect(complete(third, 'Blocked: no gh login').state).toBe('completed');
   });
+
+  it('tells a reviewer who only cites another review to remove its link (#333)', () => {
+    const [author, reviewer] = [agent('claude'), agent('antigravity')];
+    const tasks = makeTasks(() => Promise.resolve(OPEN_PR));
+    const by = reviewer.id;
+    const complete = (text: string, links: string[] = []) => {
+      const task = records.insertAutoApprovedTask(reviewRow(author.id));
+      records.moveTask(task.id, { from: 'submitted', to: 'working', by, holder: by });
+      return tasks.updateTask({
+        platform: reviewer.platform,
+        session: by,
+        key: reviewer.key,
+        task: task.id,
+        state: 'completed',
+        result: { text, links },
+      });
+    };
+    complete('Done', [link(7)]);
+    expect(() => complete(`Blocked: ${link(7)} covers it`)).toThrow(
+      /If you only cited it, remove its link from result_text/,
+    );
+    expect(() => complete(`See ${link(9)}`, [link(8)])).toThrow(
+      /Remove links to other reviews from result_text/,
+    );
+    expect(complete('Blocked: an earlier review covers it').state).toBe('completed');
+  });
+
+  it('counts a review approved by hand when no worker did it (#333)', () => {
+    const [author, reviewer] = [agent('claude'), agent('antigravity')];
+    const tasks = makeTasks(() => Promise.resolve(OPEN_PR));
+    const by = reviewer.id;
+    const complete = () => {
+      const task = records.insertTask(reviewRow(author.id));
+      records.decideApproval(task.id, 'approved', ACTOR.nick);
+      records.moveTask(task.id, { from: 'submitted', to: 'working', by, holder: by });
+      return tasks.updateTask({
+        platform: reviewer.platform,
+        session: by,
+        key: reviewer.key,
+        task: task.id,
+        state: 'completed',
+        result: { text: 'Done', links: [link(7)] },
+      });
+    };
+    expect(complete()).toMatchObject({ state: 'completed', autoApproved: false });
+    expect(complete).toThrow(/its own review/);
+  });
 });
 
 describe('initial-target fallback (#313)', () => {
