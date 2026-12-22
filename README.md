@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.30.17 · [MIT license](LICENSE)
+**Version:** 0.30.19 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -674,6 +674,10 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.30.19 (2026-12-21)
+
+- **Live read-only worker check** ([#311](https://github.com/nickmagruder/agent-bus/issues/311), part of [#177](https://github.com/nickmagruder/agent-bus/issues/177), Task 10a): `npm run test:live -- read-only-worker` runs one task through the real broker and a real Claude worker in a scratch repo, with a recording Slack stand-in. It checks the refused file write, hibernation with no process left, the resume of the same CLI session, the completed task and the session-ID sweep. **It fails today:** a real worker's own `ask_human` call is refused by the read-only permission handler, so it can't ask Nick or hibernate yet. Keep workers switched off until that is fixed.
 
 ### 0.30.17 (2026-12-21)
 

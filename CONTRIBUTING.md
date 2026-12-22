@@ -92,7 +92,7 @@ below, and [`AGENTS.md`](AGENTS.md) holds the agent-facing version.
     `AGENT_BUS_CLAUDE_EXE` set to the native `claude.exe`. Run it for
     changes to `src/broker/workers/`, the worker environment in
     `src/shared/child-env.ts`, the pinned adapter in `workers/claude-acp/`,
-    and after a Claude Code update. It spends a few Haiku turns, and runs
+    and after a Claude Code update. It spends a few Haiku and Sonnet turns, and runs
     that use the real login leave transcripts in the real config's
     `projects` folder (the suite names them at the end).
   - A failing security row in either suite blocks the change: report it,
