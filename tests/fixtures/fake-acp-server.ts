@@ -72,6 +72,9 @@ const CLAUDE_SCENARIOS = new Set([
   'drift-mid-turn',
   'late-default-update',
   'exit-plan-permission',
+  'tool-permission',
+  'tool-permission-same-id',
+  'tool-permission-on-cancel',
   'effort-reset-on-load',
   'load-replays-auto',
   'drift-in-config-answer',
@@ -182,11 +185,38 @@ const option = (optionId: string, kind: string): object => ({
 });
 const toolCall = { toolCallId: 't1', title: 'Edit a file' };
 
+/** `tool-permission*`: asks for the tool call the brief holds, as JSON. */
+let briefCall: unknown;
+const askTool = (): void =>
+  ask('session/request_permission', {
+    sessionId: session,
+    toolCall: briefCall,
+    options:
+      scenario === 'tool-permission-same-id'
+        ? [
+            option('same', 'allow_once'),
+            option('same', 'allow_always'),
+            option('no', 'reject_once'),
+          ]
+        : [
+            option('always', 'allow_always'),
+            option('allow', 'allow_once'),
+            option('reject', 'reject_once'),
+          ],
+  });
+
 /** The prompt part of each adapter scenario. */
 function turn(m: Message): void {
   turnId = m.id;
   const text = JSON.stringify(m.params);
   if (text.includes('SLOW-CANCEL-ANSWER')) cancelDelay = 400;
+  if (scenario?.startsWith('tool-permission')) {
+    const { prompt } = m.params as { prompt: { text: string }[] };
+    const line = prompt[0]?.text.split('\n').find((l) => l.startsWith('brief: ')) ?? '';
+    briefCall = JSON.parse(JSON.parse(line.slice('brief: '.length)) as string);
+    if (scenario !== 'tool-permission-on-cancel') askTool();
+    return;
+  }
   switch (scenario) {
     case 'drift-mid-turn':
       return update({ sessionUpdate: 'current_mode_update', currentModeId: 'acceptEdits' });
@@ -268,6 +298,7 @@ function adapter(m: Message): void {
     return;
   }
   if (m.method === 'session/cancel') {
+    if (scenario === 'tool-permission-on-cancel') return askTool();
     if (scenario !== 'slow-cancel') setTimeout(() => endTurn('cancelled'), cancelDelay);
     return;
   }

@@ -4,7 +4,8 @@ import type { WorkerProfile } from './types.ts';
 
 /**
  * A profile for a platform that hasn't passed #174's spikes: no session meta,
- * no-op hooks and `verified: false`, so `createWorkerAdapter` refuses it.
+ * no-op hooks, no agent-bus tool ever recognised and `verified: false`, so
+ * `createWorkerAdapter` refuses it.
  */
 export function unverifiedProfile(platform: WorkerPlatform): WorkerProfile {
   return Object.freeze({
@@ -13,6 +14,7 @@ export function unverifiedProfile(platform: WorkerPlatform): WorkerProfile {
     sessionMeta: () => undefined,
     afterSession: () => Promise.resolve(),
     onSessionUpdate: () => 'ok' as const,
+    busTool: () => undefined,
   });
 }
 

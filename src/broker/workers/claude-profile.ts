@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { RpcError, type RpcConnection } from './jsonrpc.ts';
-import { WORKER_LIMITS, WorkerFailure, type WorkerProfile } from './types.ts';
+import { AGENT_BUS_MCP_NAME, WORKER_LIMITS, WorkerFailure, type WorkerProfile } from './types.ts';
 
 const MODE_OPTION = 'mode';
 const DEFAULT_MODE = 'default';
@@ -166,10 +166,40 @@ function checkModeUpdate(update: unknown): 'ok' | 'violation' {
   return modeLike.every((o) => o.currentValue === DEFAULT_MODE) ? 'ok' : 'violation';
 }
 
+const BUS_TOOL_PREFIX = `mcp__${AGENT_BUS_MCP_NAME}__`;
+/**
+ * `_meta.claudeCode` of a permission request's tool call: Claude Code's own
+ * tool name and the MCP server serving it. `claude-agent-acp` copies both from
+ * the `canUseTool` callback; the title and `rawInput` hold model-written text
+ * and are never read. `source` says where the server came from: `dynamic` is
+ * one passed in `mcpServers`, unlike a user, project or plugin server that
+ * took the same name.
+ */
+const busToolCall = z.looseObject({
+  _meta: z.looseObject({
+    claudeCode: z.looseObject({
+      toolName: z.string(),
+      mcpServer: z.looseObject({
+        name: z.literal(AGENT_BUS_MCP_NAME),
+        source: z.literal('dynamic'),
+      }),
+    }),
+  }),
+});
+
+/** The agent-bus tool a Claude permission request is for, else `undefined` (#325). */
+function claudeBusTool(toolCall: unknown): string | undefined {
+  const parsed = busToolCall.safeParse(toolCall);
+  if (!parsed.success) return undefined;
+  const { toolName } = parsed.data._meta.claudeCode;
+  return toolName.startsWith(BUS_TOOL_PREFIX) ? toolName.slice(BUS_TOOL_PREFIX.length) : undefined;
+}
+
 /**
  * Claude Code over `claude-agent-acp` with #174's lockdowns: the start
  * lockdown in `afterSession`, then every later mode report in
- * `onSessionUpdate`.
+ * `onSessionUpdate`. `busTool` names the agent-bus tool a permission request
+ * is for.
  */
 export const claudeProfile: WorkerProfile = Object.freeze({
   platform: 'claude' as const,
@@ -191,4 +221,5 @@ export const claudeProfile: WorkerProfile = Object.freeze({
     await enforceDefaultMode(request, sessionId);
   },
   onSessionUpdate: checkModeUpdate,
+  busTool: claudeBusTool,
 });
