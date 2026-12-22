@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.30.12 · [MIT license](LICENSE)
+**Version:** 0.30.13 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -659,6 +659,10 @@ are made.
 
 ## Changelog
 
+### 0.30.13 (2026-12-21)
+
+- **Approved plans in GitHub issues:** updated `docs/plans/README.md`, `AGENTS.md` and the vendored planning skills' `UPSTREAM.md` files so approved implementation plans live in GitHub issues (with linked sub-issues for multi-PR work) rather than committed plan files; migrated active plans into [#177](https://github.com/nickmagruder/agent-bus/issues/177), [#200](https://github.com/nickmagruder/agent-bus/issues/200) and [#238](https://github.com/nickmagruder/agent-bus/issues/238) and removed the three migrated files.
+
 ### 0.30.12 (2026-12-21)
 
 - **Worker expiry and restarts** (Part of [#177](https://github.com/nickmagruder/agent-bus/issues/177), Task 8): a read-only worker that has waited hibernated for 24 h gets Nick one DM with **Resume** (carry on without an answer; it waits if the worker caps are full), **Release** (end the worker and reopen the task to its pool) and **Cancel**. Only Nick's clicks count, and only for the wait that DM is about; a late answer, or a reply under the DM, still resumes it, and the DM then shows what happened. At start the broker fails the runs a stopped or crashed one left with a process: keys revoked, unread input put back, and the task failed with `node scripts/resume-worker.ts <taskId>`. Hibernated runs carry over.
@@ -757,7 +761,7 @@ are made.
 ### 0.29.47 (2026-12-17)
 
 - Record completion and verification of the shared worker factory in the
-  [Codex integration plan](docs/plans/2026-12-12-codex-integration.md).
+  [Codex integration plan (#238)](https://github.com/nickmagruder/agent-bus/issues/238).
 
 ### 0.29.46 (2026-12-17)
 
