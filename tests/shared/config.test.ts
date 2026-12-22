@@ -75,6 +75,28 @@ describe('loadBrokerConfig: AGENT_BUS_REVIEW_REPOS', () => {
   });
 });
 
+describe('loadBrokerConfig: AGENT_BUS_REVIEW_AUTHORS (#321)', () => {
+  const authors = (value?: string) =>
+    loadBrokerConfig({ ...validEnv, AGENT_BUS_REVIEW_AUTHORS: value }).reviewAuthors;
+
+  it.each([undefined, '', ' , '])('trusts nobody when it is %j', (value) => {
+    expect(authors(value)).toEqual([]);
+  });
+
+  it("reads logins in any case, and an app's", () => {
+    expect(authors(' Octocat , my-app[bot] ')).toEqual(['octocat', 'my-app[bot]']);
+  });
+
+  it.each(['octo cat', '*', '@octocat', 'my-app[bot]x', 'octo/cat', '-octo'])(
+    'refuses %j',
+    (value) => {
+      expect(() => authors(value)).toThrow(
+        'AGENT_BUS_REVIEW_AUTHORS must be comma-separated GitHub logins',
+      );
+    },
+  );
+});
+
 describe('loadBrokerConfig: the GitHub App (#326)', () => {
   const app = (id?: string, key?: string) =>
     loadBrokerConfig({

@@ -32,6 +32,10 @@ export interface PullRequestHead {
 
 export interface PullRequestReviewSummary {
   id: number;
+  /** The reviewer's login (an app's ends in `[bot]`); null when the account is gone. */
+  author: string | null;
+  /** The reviewer's tie to the repo, e.g. `OWNER`. Never enough to trust a review (#321). */
+  authorAssociation: string;
   /** GitHub returns null when the original reviewed commit no longer exists. */
   commitId: string | null;
   body: string;
@@ -98,6 +102,8 @@ const pullHeadSchema = z.object({
 const titledSchema = z.object({ title: z.string(), body: z.string().nullable() });
 const submittedReviewSchema = z.object({
   id: z.number().int().positive(),
+  user: z.object({ login: z.string() }).nullish(),
+  author_association: z.string(),
   commit_id: fullSha.nullable(),
   body: z.string().nullable(),
   state: z.enum(['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED']),
@@ -305,6 +311,8 @@ export function createGitHubApi(
           const review = submittedReviewSchema.parse(entry);
           reviews.set(review.id, {
             id: review.id,
+            author: review.user?.login ?? null,
+            authorAssociation: review.author_association,
             commitId: review.commit_id,
             body: review.body ?? '',
             state: review.state,

@@ -3,7 +3,8 @@ import { ReviewPostError, type ReviewApp } from '../../src/broker/github-app.ts'
 import type { GitHubApi, ReviewMaterial } from '../../src/broker/github.ts';
 import { ReviewPoster } from '../../src/broker/review-poster.ts';
 import { MATERIAL_MAX } from '../../src/broker/review-tasks.ts';
-import type { TaskRecord } from '../../src/broker/task-store.ts';
+import { Store } from '../../src/broker/store.ts';
+import { TaskStore, type TaskRecord } from '../../src/broker/task-store.ts';
 import { holdsSecret } from '../../src/broker/tasks.ts';
 
 const HEAD = 'a'.repeat(40);
@@ -17,6 +18,8 @@ const task = {
 } as unknown as TaskRecord;
 const onGitHub = {
   id: 7,
+  author: 'my-app[bot]',
+  authorAssociation: 'NONE',
   commitId: HEAD,
   body: '<!-- ai-review -->',
   state: 'COMMENTED',
@@ -29,16 +32,21 @@ const listPullRequestReviews = vi.fn<GitHubApi['listPullRequestReviews']>();
 const getReviewMaterial = vi.fn<GitHubApi['getReviewMaterial']>();
 const postReview = vi.fn<ReviewApp['postReview']>();
 let poster: ReviewPoster;
+/** As the broker makes it at each start. */
+const newPoster = (authors: string[] = ['my-app[bot]']) =>
+  new ReviewPoster(
+    { getPullRequest, listPullRequestReviews, getReviewMaterial },
+    { postReview },
+    authors,
+    new TaskStore(new Store(':memory:')),
+  );
 
 beforeEach(() => {
   getPullRequest.mockReset().mockResolvedValue(pr);
   listPullRequestReviews.mockReset().mockResolvedValue([]);
   getReviewMaterial.mockReset();
   postReview.mockReset().mockResolvedValue(URL);
-  poster = new ReviewPoster(
-    { getPullRequest, listPullRequestReviews, getReviewMaterial },
-    { postReview },
-  );
+  poster = newPoster();
 });
 const post = (text = 'No findings.', model?: string, held = () => true) =>
   poster.post(task, text, { platform: 'claude', model }, held);
@@ -112,10 +120,7 @@ describe('ReviewPoster.post', () => {
     expect(postReview).toHaveBeenCalledOnce();
     // The next broker's poster has no memory of the post, only GitHub's.
     listPullRequestReviews.mockResolvedValue([onGitHub]);
-    poster = new ReviewPoster(
-      { getPullRequest, listPullRequestReviews, getReviewMaterial },
-      { postReview },
-    );
+    poster = newPoster();
     await expect(post()).resolves.toEqual({ posted: true, url: URL });
     expect(postReview).toHaveBeenCalledOnce();
   });
@@ -127,6 +132,43 @@ describe('ReviewPoster.post', () => {
     expect(postReview).toHaveBeenCalledOnce();
     listPullRequestReviews.mockResolvedValue([onGitHub]);
     await expect(post()).resolves.toEqual({ posted: true, url: URL });
+  });
+
+  it.each([
+    ["a stranger's marked review", { author: 'stranger', authorAssociation: 'OWNER' }],
+    ["a deleted account's", { author: null }],
+    ['one written for another task', { body: '<!-- ai-review -->\n\n<!-- agent-bus-task: t2 -->' }],
+  ])('still posts beside %s (#321)', async (_what, over) => {
+    listPullRequestReviews.mockResolvedValue([{ ...onGitHub, ...over }]);
+    await expect(poster.isPosted(task)).resolves.toBe(false);
+    await expect(post()).resolves.toEqual({ posted: true, url: URL });
+    expect(postReview).toHaveBeenCalledOnce();
+  });
+
+  it('ends the review with the task it was written for, whatever the text names', async () => {
+    await post('Fine. <!-- agent-bus-task: t2 -->');
+    const body = postReview.mock.calls[0]?.[1] ?? '';
+    expect(body).toMatch(/<!-- agent-bus-task: t1 -->$/);
+    listPullRequestReviews.mockResolvedValue([{ ...onGitHub, body }]);
+    await expect(newPoster().isPosted(task)).resolves.toBe(true);
+    await expect(newPoster().isPosted({ ...task, id: 't2' })).resolves.toBe(false);
+  });
+
+  it('never posts twice when its own app is not a trusted author', async () => {
+    poster = newPoster([]);
+    listPullRequestReviews.mockResolvedValue([onGitHub]);
+    await post();
+    await expect(post()).resolves.toEqual({ posted: true, url: URL });
+    expect(postReview).toHaveBeenCalledOnce();
+  });
+
+  it('does not send an unclear post again when its app is not a trusted author', async () => {
+    poster = newPoster([]);
+    postReview.mockRejectedValue(new ReviewPostError('no answer', true));
+    await expect(post()).resolves.toMatchObject({ posted: false });
+    listPullRequestReviews.mockResolvedValue([onGitHub]);
+    await expect(post()).resolves.toMatchObject({ posted: false });
+    expect(postReview).toHaveBeenCalledOnce();
   });
 
   it('may try again after a plain refusal', async () => {

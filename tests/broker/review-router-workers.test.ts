@@ -134,7 +134,7 @@ beforeEach(() => {
     notifier,
     questions,
     realpath: (p) => p,
-    reviews: new ReviewPoster(github, { postReview }),
+    reviews: new ReviewPoster(github, { postReview }, ['octocat'], records),
   };
   supervisor = new WorkerSupervisor(deps);
   router = new ReviewRouter({
@@ -145,6 +145,7 @@ beforeEach(() => {
       store,
       events: taskSlack,
       github,
+      reviewAuthors: ['octocat'],
       wake,
       log: silentLogger,
       onClaimTimeout: (task) => supervisor.takeUnclaimedReview(task),
@@ -166,6 +167,8 @@ const pass = (ms: number) => {
 };
 const posted = (): PullRequestReviewSummary => ({
   id: 7,
+  author: 'octocat',
+  authorAssociation: 'OWNER',
   commitId: HEAD,
   body: '<!-- ai-review -->\n\nNo findings.',
   state: 'COMMENTED',

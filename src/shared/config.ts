@@ -41,6 +41,27 @@ const repoList = (envName: string) =>
       `${envName} must be comma-separated owner/name repos`,
     );
 
+/** A GitHub login; an app's ends in `[bot]`. */
+const LOGIN_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?(?:\[bot\])?$/;
+
+/**
+ * `AGENT_BUS_REVIEW_AUTHORS` (#321): comma-separated GitHub logins whose
+ * reviews may complete a review task, lowercased since logins ignore case.
+ */
+const reviewAuthorList = z
+  .string()
+  .optional()
+  .transform((value) =>
+    (value ?? '')
+      .split(',')
+      .map((login) => login.trim().toLowerCase())
+      .filter((login) => login.length > 0),
+  )
+  .refine(
+    (logins) => logins.every((login) => LOGIN_PATTERN.test(login)),
+    'AGENT_BUS_REVIEW_AUTHORS must be comma-separated GitHub logins',
+  );
+
 /**
  * `AGENT_BUS_LEASE_REPOS` (#31): comma-separated project names (the repo
  * folder name sessions report) whose repos are leased to one session at a time.
@@ -157,6 +178,7 @@ const envSchema = z
     AGENT_BUS_REVIEW_REPOS: repoList('AGENT_BUS_REVIEW_REPOS').transform((repos) =>
       repos.map((repo) => repo.toLowerCase()),
     ),
+    AGENT_BUS_REVIEW_AUTHORS: reviewAuthorList,
     AGENT_BUS_GITHUB_TOKEN: z.string().min(1).optional(),
     AGENT_BUS_GITHUB_APP_ID: z
       .string()
@@ -231,6 +253,8 @@ export interface BrokerConfig {
   githubApp?: GitHubAppConfig | undefined;
   /** GitHub repos eligible for typed review auto-approval (#200); empty allows none. */
   reviewRepos?: readonly string[];
+  /** Lowercase logins whose GitHub reviews may complete a review task (#321); empty trusts nobody. */
+  reviewAuthors?: readonly string[];
   /** ask_human / wait_for_reply hold limit; unset keeps the 150 s default. */
   holdSeconds?: number | undefined;
   /** Project names whose repos are leased (#31); empty: no leases. */
@@ -273,7 +297,7 @@ export function defaultDataDir(localAppData: string | undefined): string {
 /** Validates the environment. Error messages name variables, never their values. */
 export function loadBrokerConfig(
   env: NodeJS.ProcessEnv = process.env,
-): BrokerConfig & { reviewRepos: readonly string[] } {
+): BrokerConfig & { reviewRepos: readonly string[]; reviewAuthors: readonly string[] } {
   const parsed = envSchema.safeParse(env);
   if (!parsed.success) {
     throw new Error(`Invalid environment:\n${z.prettifyError(parsed.error)}`);
@@ -297,6 +321,7 @@ export function loadBrokerConfig(
         ? { appId: e.AGENT_BUS_GITHUB_APP_ID, privateKey: e.AGENT_BUS_GITHUB_APP_PRIVATE_KEY }
         : undefined,
     reviewRepos: e.AGENT_BUS_REVIEW_REPOS,
+    reviewAuthors: e.AGENT_BUS_REVIEW_AUTHORS,
     holdSeconds: e.AGENT_BUS_HOLD_SECONDS,
     leaseRepos: e.AGENT_BUS_LEASE_REPOS,
     remoteApprovals: e.AGENT_BUS_REMOTE_APPROVALS,

@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.31.0 · [MIT license](LICENSE)
+**Version:** 0.32.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -319,6 +319,7 @@ User environment variables, never files:
 | `AGENT_BUS_GITHUB_TOKEN`           | Optional; read-only token (fine-grained: Pull requests: read, plus Issues: read for review workers) for private repos. Public repos need none                                                                                                                                                                              |
 | `AGENT_BUS_GITHUB_APP_ID`          | Optional; Client ID or App ID of the GitHub App that posts review workers' reviews. Set it together with the key, or neither. Unset: no review workers start                                                                                                                                                               |
 | `AGENT_BUS_GITHUB_APP_PRIVATE_KEY` | Optional; that app's `.pem` file as one line of base64                                                                                                                                                                                                                                                                     |
+| `AGENT_BUS_REVIEW_AUTHORS`         | Optional; comma-separated GitHub logins whose marked reviews may complete an auto-approved review task, e.g. `<your login>,<app name>[bot]`. Being the repo's owner or a collaborator isn't enough. Unset: nobody's                                                                                                        |
 | `AGENT_BUS_COPILOT_BILLING_TOKEN`  | Optional; fine-grained token with only Account permissions → Plan: read. Shows Copilot's quota left from GitHub's billing API. Unset: Copilot shows as unknown                                                                                                                                                             |
 | `AGENT_BUS_COPILOT_CREDITS`        | Optional; your Copilot plan's monthly AI credits (default `1500`, Copilot Pro; Pro+ `7000`)                                                                                                                                                                                                                                |
 | `AGENT_BUS_LEASE_REPOS`            | Optional; comma-separated project names (as sessions report them: lowercase letters, digits, hyphens, up to 40 characters, not `misc`) leased to one session at a time                                                                                                                                                     |
@@ -351,11 +352,15 @@ Do these steps yourself: no agent should see the key.
    file downloads once).
 4. Install the app on your account, for only the repos whose reviews
    agent-bus should post.
-5. Store both values, then restart the broker from a new terminal:
+5. Store both values, and the logins whose reviews count: yours, for reviews
+   posted through your `gh` login, and the app's, which is its name in the
+   app's URL (`github.com/apps/<app name>`) plus `[bot]`. Then restart the
+   broker from a new terminal:
 
    ```powershell
    [Environment]::SetEnvironmentVariable("AGENT_BUS_GITHUB_APP_ID", "<client ID or app ID>", "User")
    [Environment]::SetEnvironmentVariable("AGENT_BUS_GITHUB_APP_PRIVATE_KEY", [Convert]::ToBase64String([IO.File]::ReadAllBytes("<path to the .pem>")), "User")
+   [Environment]::SetEnvironmentVariable("AGENT_BUS_REVIEW_AUTHORS", "<your login>,<app name>[bot]", "User")
    ```
 
 6. Delete the `.pem`, or move it to your password manager.
@@ -707,6 +712,12 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.32.0 (2026-12-22)
+
+- **Only named authors' reviews complete a review task** ([#321](https://github.com/nickmagruder/agent-bus/issues/321), part of [#200](https://github.com/nickmagruder/agent-bus/issues/200)): the `<!-- ai-review -->` marker is public, so on a public repo anyone could post one. A marked review now counts only when its author is in the new `AGENT_BUS_REVIEW_AUTHORS` setting. A stranger's neither completes a task nor stops a worker's review from being posted. **Set it before turning on review auto-approval:** unset, nobody is trusted, and the broker warns at startup if review repos are set.
+- **One review completes one task:** a second open task for the same PR and commit needs its own review, also after a restart. A review agent-bus posts ends with a hidden line naming its task, and a completed task's result names its review. `update_task` refuses a result whose review already completed another task.
+- **A GitHub error no longer fails the last try at once:** when GitHub can't be asked about a late review and no reviewer is left, the task waits for the next tick, for at most one more claim window (2 minutes).
 
 ### 0.31.0 (2026-12-21)
 

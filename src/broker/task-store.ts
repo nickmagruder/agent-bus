@@ -55,6 +55,12 @@ export interface TaskResult {
   links: string[];
 }
 
+/** The IDs of the GitHub reviews a result names, by their URLs' `#pullrequestreview-<id>`. */
+export function reviewIdsIn(result: TaskResult): number[] {
+  const found = [result.text, ...result.links].join('\n').matchAll(/#pullrequestreview-(\d+)/gi);
+  return [...new Set([...found].map(([, id]) => Number(id)))];
+}
+
 export interface TaskRecord {
   /** `t-` and 6 hex characters. */
   id: string;
@@ -391,6 +397,26 @@ export class TaskStore {
       )
       .all() as Row[];
     return rows.map(toTask);
+  }
+
+  /** The other completed review tasks of a review task's PR. Tasks are never deleted. */
+  completedReviewsOfPr(task: TaskRecord): TaskRecord[] {
+    if (!task.review) return [];
+    const rows = this.store.db
+      .prepare(
+        `SELECT * FROM tasks WHERE kind = 'review' AND state = 'completed' AND id <> ?
+           AND lower(json_extract(review_json, '$.repo')) = lower(?)
+           AND json_extract(review_json, '$.prNumber') = ?`,
+      )
+      .all(task.id, task.review.repo, task.review.prNumber) as Row[];
+    return rows.map(toTask);
+  }
+
+  /** Whether a GitHub review already completed another task: one review, one task (#321). */
+  reviewTaken(task: TaskRecord, reviewId: number): boolean {
+    return this.completedReviewsOfPr(task).some(
+      ({ result }) => result !== null && reviewIdsIn(result).includes(reviewId),
+    );
   }
 
   /**

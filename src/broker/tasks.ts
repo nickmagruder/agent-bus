@@ -17,6 +17,7 @@ import type { SessionRecord, Store } from './store.ts';
 import type { TaskEvents } from './task-slack.ts';
 import {
   ACTOR,
+  reviewIdsIn,
   TASK_MODES,
   TaskStore,
   type ReviewMetadata,
@@ -871,6 +872,15 @@ export class TaskService {
       }
       if (to === 'completed' && !result) {
         return refuse('bad_result', 'Give a result when you complete a task.');
+      }
+      if (to === 'completed' && result && task.review) {
+        const named = reviewIdsIn(result);
+        if (named.length > 0 && named.every((id) => this.tasks.reviewTaken(task, id))) {
+          return refuse(
+            'bad_result',
+            'That review already completed another task; this task needs its own review.',
+          );
+        }
       }
       if (caller.surface === 'worker' && task.autoApproved) {
         // The broker decides what happens to a review its worker can't finish (#315).
