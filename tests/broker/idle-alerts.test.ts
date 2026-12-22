@@ -10,6 +10,7 @@ import { BusService, LIMITS, type HookInput } from '../../src/broker/service.ts'
 import { registerIdleActions, toIdleClick } from '../../src/broker/slack/inbound.ts';
 import { DM_TARGET, Store } from '../../src/broker/store.ts';
 import { TaskStore } from '../../src/broker/task-store.ts';
+import { extractHookRequest } from '../../src/cli/hook-extract.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { hashSessionKey, mintSessionKey } from '../../src/shared/session-key.ts';
 import { FakeSlack, TOKENS, USER_ID } from './fakes.ts';
@@ -101,6 +102,14 @@ describe('closingQuestion', () => {
     ['Merge now?\n\nI recommend yes.', 'Merge now?'],
     ['Merge now?\n\n- A: yes\n  now\n- B: no\n\n**Recommended:** A.', 'Merge now?'],
     [`${'x'.repeat(400)}\nMerge it?`, 'Merge it?'],
+    [`${'x'.repeat(400)}?`, `…${'x'.repeat(298)}?`],
+    ['Should I merge it? (yes/no)', 'Should I merge it? (yes/no)'],
+    ['**Merge it?** [y/n]', '**Merge it?** [y/n]'],
+    ['Merge now?\n\n**Option A:** merge\n\n**Option B:** wait', 'Merge now?'],
+    ['Merge now?\n\n**Option A (recommended)**: merge\n\nOption B: wait', 'Merge now?'],
+    ['Run this?\n\n```sh\nnpm ci\n```', 'Run this?'],
+    // Cut inside a code block: the first fence closes it.
+    ['x…code\n```\n\nRun this?\n\n```sh\nnpm ci\n```', 'Run this?'],
   ])('finds the question in %j', (message, question) => {
     expect(closingQuestion(message)).toBe(question);
   });
@@ -114,6 +123,11 @@ describe('closingQuestion', () => {
     '',
     undefined,
     'https://x.test/?a=1',
+    ' \n\n ',
+    'Why? (It was slow.)',
+    'All merged.\n\n## What changed?\n\n- Fixed a\n- Fixed b',
+    'Done.\n\n```\nMerge it?\n```',
+    'Done.\n\n~~~\nMerge it?\n\n- a\n~~~',
   ])('takes %j as finished', (message) => {
     expect(closingQuestion(message)).toBeUndefined();
   });
@@ -424,6 +438,41 @@ describe('the DM', () => {
     expect(`${dm?.text}${dm?.blocks}`).not.toContain('<!channel>');
     expect(`${dm?.text}${dm?.blocks}`).not.toContain(key);
     expect(JSON.stringify(store.db.prepare('SELECT * FROM idle_alerts').all())).not.toContain(key);
+  });
+
+  it('blanks a key that the cut to 300 characters would split', () => {
+    const key = mintSessionKey();
+    // The cut falls right after the key's `abk_` prefix.
+    stop(`${'y'.repeat(50)} ${key} ${'x'.repeat(254)}?`);
+    pass(5 * MINUTE);
+    const [dm] = dms();
+    expect(dm?.text).toContain('xxx?');
+    const stored = JSON.stringify(store.db.prepare('SELECT * FROM idle_alerts').all());
+    expect(`${dm?.text}${dm?.blocks}${stored}`).not.toContain(key.slice(-8));
+  });
+
+  it('finds a question above long options in a message the hook had to shorten', () => {
+    const options = [1, 2, 3].map((n) => `${n}. ${'o'.repeat(300)}`).join('\n');
+    const request = extractHookRequest({
+      hook_event_name: 'Stop',
+      session_id: 'app-1',
+      last_assistant_message: `${'x'.repeat(2_200)}\n\nWhich way should I go?\n\n${options}\n\nI recommend 1.`,
+    });
+    stop(request?.lastMessage);
+    expect(pass(5 * MINUTE)).toBe(1);
+    expect(dms()[0]?.text).toContain('> Which way should I go?');
+  });
+
+  it('one alert that fails does not hold up the others', () => {
+    const broken = stop();
+    const other = stop(ASKS, { appSessionId: 'app-2' });
+    const getSession = store.getSession.bind(store);
+    vi.spyOn(store, 'getSession').mockImplementation((id) => {
+      if (id === broken) throw new Error('boom');
+      return getSession(id);
+    });
+    expect(pass(5 * MINUTE)).toBe(1);
+    expect(dms()[0]?.text).toContain(`\`${other}\` needs you`);
   });
 
   it('never costs a hook its reply when the alert fails', () => {

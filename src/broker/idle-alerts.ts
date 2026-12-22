@@ -10,8 +10,8 @@ import { DM_TARGET, type SessionRecord, type Store } from './store.ts';
  * Idle alerts (#341): a session that ends its turn on a question to me and
  * then sits idle gets me a DM, repeated until I answer, snooze or stop it, or
  * the session moves on. The final message decides, so it works when the agent
- * forgets `ask_human`. Rows live in SQLite: a restart loses nothing, and a
- * long outage sends one DM, not a backlog. Nothing is ever answered for me.
+ * forgets `ask_human`. Rows live in SQLite, so alerts survive a restart,
+ * and a long outage sends one DM, not a backlog. Nothing is ever answered for me.
  */
 export const IDLE_ALERT = {
   /** The first DM goes out this long after the turn ended. */
@@ -41,10 +41,14 @@ export const IDLE_REPLIES: Partial<Record<IdleOutcome, string>> = {
 /** Longest question kept and shown. */
 const QUESTION_CHARS = 300;
 
-/** A `?` ending a line, with any closing quotes, brackets or Markdown marks after it. */
-const ASKS = /[?？]["'”’»)\]*_`~]*$/u;
+/** A `?` ending a line, with any `(yes/no)`, closing quotes, brackets or Markdown marks after it. */
+const ASKS = /[?？]["'”’»)\]*_`~]*(?:\s*[([]y(?:es)?\s?\/\s?no?[)\]][*_]*)?$/iu;
+const HEADING = /^#{1,6}\s/;
+const FENCE = /^\s*(?:```|~~~)/;
 
-const LIST_LINE = /^\s*(?:[-*•]|\d{1,2}[.)]|[A-Za-z][.)])\s/;
+/** `- x`, `1. x`, `A) x`, `Option A: x`, `**Option B (recommended):** x`. */
+const LIST_LINE =
+  /^\s*(?:[-*•]|\**(?:(?:option|choice)\s+)?(?:[a-z]|\d{1,2})(?:\s\(recommended\))?[.):*]+)\s/i;
 const RECOMMENDS =
   /^\W*(?:(?:I(?:['’]d| would)? |my )?(?:recommend|suggest)|I['’]d (?:pick|go with))/i;
 
@@ -56,18 +60,36 @@ function followsQuestion(paragraph: string): boolean {
   );
 }
 
+/** Drops fenced code. Reads from the end, since a long message may be cut inside a block. */
+function withoutCode(message: string): string {
+  let inside = false;
+  return message
+    .split('\n')
+    .reverse()
+    .filter((line) => {
+      if (!FENCE.test(line)) return !inside;
+      inside = !inside;
+      return false;
+    })
+    .reverse()
+    .join('\n');
+}
+
 /**
  * The question a final message leaves me with: its last paragraph, when a line
  * of it ends in a question mark. Options and a recommendation below it are
- * skipped. Undefined when the turn just finished.
+ * skipped, and code and headings never ask. Undefined when the turn just
+ * finished. Keys are blanked first: half of one, after the cut, would not be.
  */
 export function closingQuestion(message: string | undefined): string | undefined {
-  const paragraphs = message?.trim().split(/\n\s*\n/) ?? [];
+  const paragraphs = withoutCode(redactSessionKeys(message ?? ''))
+    .trim()
+    .split(/\n\s*\n/);
   const last = paragraphs.findLast((part) => asks(part) || !followsQuestion(part));
   const asking = last
     ?.split('\n')
     .map((line) => line.trim())
-    .filter((line) => ASKS.test(line));
+    .filter(lineAsks);
   if (!last || !asking?.length) return undefined;
   if (last.length <= QUESTION_CHARS) return last;
   const line = asking.at(-1) ?? last;
@@ -75,7 +97,11 @@ export function closingQuestion(message: string | undefined): string | undefined
 }
 
 function asks(paragraph: string): boolean {
-  return paragraph.split('\n').some((line) => ASKS.test(line.trim()));
+  return paragraph.split('\n').some((line) => lineAsks(line.trim()));
+}
+
+function lineAsks(line: string): boolean {
+  return ASKS.test(line) && !HEADING.test(line);
 }
 
 type AlertState = 'open' | 'moved' | 'ended' | 'answered' | 'stopped';
@@ -160,7 +186,7 @@ export class IdleAlerts implements IdleAlertHooks {
         .prepare(
           `INSERT INTO idle_alerts (session_id, question, armed_at, due_at) VALUES (?, ?, ?, ?)`,
         )
-        .run(session.id, redactSessionKeys(question), now.toISOString(), later(now, 'afterMs'));
+        .run(session.id, question, now.toISOString(), later(now, 'afterMs'));
       this.audit(session.id, 'idle.armed', {});
     });
   }
@@ -188,7 +214,12 @@ export class IdleAlerts implements IdleAlertHooks {
   tick(): number {
     let sent = 0;
     for (const alert of this.open('1 = 1')) {
-      if (this.store.transaction(() => this.step(alert))) sent++;
+      // One alert that fails must not hold up the others, or the DMs already queued.
+      try {
+        if (this.store.transaction(() => this.step(alert))) sent++;
+      } catch (error) {
+        this.log?.('error', 'idle alert failed', { alert: alert.id, error: errorMessage(error) });
+      }
     }
     if (sent > 0) this.queue.kick();
     return sent;

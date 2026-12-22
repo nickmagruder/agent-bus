@@ -190,12 +190,18 @@ DM ([#341](https://github.com/nickmagruder/agent-bus/issues/341)), even when
 the agent forgot `ask_human`:
 
 - **What counts:** the final message's last paragraph has a line ending in `?`.
-  A list of options or a recommendation after the question is skipped. A turn
-  that ends any other way (finished, or waiting on its own workers) stays
-  quiet, so a request without a question mark is missed.
+  A list of options or a recommendation after the question is skipped, and so
+  are code blocks and headings. A turn that ends any other way (finished, or
+  waiting on its own workers) stays quiet, so a request without a question
+  mark is missed, and so is a question in a heading, with other text below it,
+  or more than 1,600 characters before the end of a message over 2,000. A
+  summary that opens with its own question in bold (`**What changed?**`)
+  alerts by mistake, because agents write real questions that way too.
 - **When:** 5 minutes after the turn ended, then every 30 minutes. Nothing goes
   out from 22:00 to 07:00 (the broker computer's time zone); a waiting alert is
-  sent at 07:00. A broker restart loses nothing.
+  sent at 07:00. Alerts survive a broker restart, but hooks sent while the
+  broker is down are lost: a session that moved on meanwhile can still get one
+  DM, until its next hook.
 - **What ends it:** any later hook or keyed agent-bus call from the session,
   `SessionEnd`, my reply in its thread or DM, or my answer to an `ask_human`
   from that turn. An idle notification and a background subagent's own hooks
