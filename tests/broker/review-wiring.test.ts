@@ -446,6 +446,22 @@ describe('initial-target fallback (#313)', () => {
     expect(tasks.listTasks({ platform: 'antigravity', session: agy.id, key: agy.key })).toEqual([]);
   });
 
+  it('keeps model and effort for the platform they were meant for, and drops them on a reroute', async () => {
+    const claude = agent('claude');
+    const tasks = makeTasks(() => Promise.resolve(OPEN_PR));
+    const request = reviewReq(claude, { model: 'gemini-pro', effort: 'high' });
+    expect(await tasks.createReviewTask(request)).toMatchObject({
+      targetPlatform: 'antigravity',
+      model: 'gemini-pro',
+      effort: 'high',
+    });
+    quota('antigravity', 95);
+    const moved = await tasks.createReviewTask(request);
+    expect(moved.targetPlatform).toBe('codex');
+    expect(moved.model).toBeUndefined();
+    expect(moved.effort).toBeUndefined();
+  });
+
   it('never reroutes a review that waits for Nick', async () => {
     const claude = agent('claude');
     quota('antigravity', 95);
@@ -643,7 +659,12 @@ describe('MCP & broker wiring for typed reviews', () => {
       const reroutedText = (rerouted.content as { text: string }[]).map((c) => c.text).join('\n');
       expect(reroutedText).toContain('for any codex session');
       expect(reroutedText).toContain('Skipped: claude (over 80% of its quota used)');
-      expect(rerouted.structuredContent).toMatchObject({ state: 'submitted', autoApproved: true });
+      expect(rerouted.structuredContent).toMatchObject({
+        state: 'submitted',
+        autoApproved: true,
+        target: 'codex/agent-bus',
+        skipped: [{ platform: 'claude', outcome: 'skipped_quota' }],
+      });
 
       // Codex's queue is full too, and Copilot's quota is unknown, so it's next; then nobody.
       const results: { state?: string; text: string }[] = [];

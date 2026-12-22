@@ -354,7 +354,16 @@ export class TaskService {
         : { target, attempts: [] };
       const draft = this.prepare(
         caller,
-        { ...input, title, brief, to: choice.target ?? target },
+        {
+          ...input,
+          title,
+          brief,
+          to: choice.target ?? target,
+          // Another platform doesn't have the model and effort asked of this one.
+          ...(choice.target && choice.target.platform !== target.platform
+            ? { model: undefined, effort: undefined }
+            : {}),
+        },
         refuse,
         [],
         // The router checked the queue of the target it chose.

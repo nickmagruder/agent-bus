@@ -394,7 +394,10 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
             head_sha: z.string().min(1).max(64).describe('Exact 40-char lowercase hex head SHA.'),
           })
           .optional()
-          .describe('Required when kind is "review"; omit title and brief for auto-approval.'),
+          .describe(
+            'Required when kind is "review"; omit title and brief for auto-approval. An auto-approved ' +
+              'review goes to another platform when the one you name is full or low on quota.',
+          ),
         to_session: z.string().max(80).optional().describe('A session ID from list_agents.'),
         to_platform: z
           .enum(PLATFORMS)
@@ -491,7 +494,16 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
             task: task.id,
             state: task.state,
             approval: task.approval,
-            ...(task.autoApproved ? { autoApproved: true } : {}),
+            ...(task.autoApproved
+              ? {
+                  autoApproved: true,
+                  target: task.targetSession ?? `${task.targetPlatform}/${task.targetProject}`,
+                  skipped: (task.review?.attempts ?? []).map(({ platform, outcome }) => ({
+                    platform,
+                    outcome,
+                  })),
+                }
+              : {}),
             approvalExpiresAt: task.approvalExpiresAt,
             parent: task.parentId,
             hops: task.hops,
