@@ -160,7 +160,10 @@ const envSchema = z
     AGENT_BUS_GITHUB_TOKEN: z.string().min(1).optional(),
     AGENT_BUS_GITHUB_APP_ID: z
       .string()
-      .regex(/^[A-Za-z0-9._-]{1,64}$/, "AGENT_BUS_GITHUB_APP_ID must be the app's client ID")
+      .regex(
+        /^[A-Za-z0-9._-]{1,64}$/,
+        "AGENT_BUS_GITHUB_APP_ID must be the app's client ID or app ID",
+      )
       .optional(),
     AGENT_BUS_GITHUB_APP_PRIVATE_KEY: base64RsaKey,
     AGENT_BUS_LEASE_REPOS: leaseRepoList,

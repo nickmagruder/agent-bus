@@ -86,6 +86,7 @@ describe('loadBrokerConfig: the GitHub App (#326)', () => {
   it('is off by default, and needs both the ID and the key', () => {
     expect(app()).toBeUndefined();
     expect(app('Iv1.abc', APP_KEY)).toEqual({ appId: 'Iv1.abc', privateKey: APP_KEY });
+    expect(app('1234567', APP_KEY)?.appId).toBe('1234567');
     expect(() => app('Iv1.abc')).toThrow('Set both AGENT_BUS_GITHUB_APP_ID');
     expect(() => app(undefined, APP_KEY)).toThrow('Set both AGENT_BUS_GITHUB_APP_ID');
   });

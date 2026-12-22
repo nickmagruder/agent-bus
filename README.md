@@ -317,7 +317,7 @@ User environment variables, never files:
 | `AGENT_BUS_DATA_DIR`               | Optional; default `%LOCALAPPDATA%\agent-bus`                                                                                                                                                                                                                                                                               |
 | `AGENT_BUS_DIGEST_REPOS`           | Optional; comma-separated `owner/name` repos whose merged PRs the daily digest lists                                                                                                                                                                                                                                       |
 | `AGENT_BUS_GITHUB_TOKEN`           | Optional; read-only token (fine-grained: Pull requests: read, plus Issues: read for review workers) for private repos. Public repos need none                                                                                                                                                                              |
-| `AGENT_BUS_GITHUB_APP_ID`          | Optional; Client ID of the GitHub App that posts review workers' reviews. Set it together with the key, or neither. Unset: no review workers start                                                                                                                                                                         |
+| `AGENT_BUS_GITHUB_APP_ID`          | Optional; Client ID or App ID of the GitHub App that posts review workers' reviews. Set it together with the key, or neither. Unset: no review workers start                                                                                                                                                               |
 | `AGENT_BUS_GITHUB_APP_PRIVATE_KEY` | Optional; that app's `.pem` file as one line of base64                                                                                                                                                                                                                                                                     |
 | `AGENT_BUS_COPILOT_BILLING_TOKEN`  | Optional; fine-grained token with only Account permissions → Plan: read. Shows Copilot's quota left from GitHub's billing API. Unset: Copilot shows as unknown                                                                                                                                                             |
 | `AGENT_BUS_COPILOT_CREDITS`        | Optional; your Copilot plan's monthly AI credits (default `1500`, Copilot Pro; Pro+ `7000`)                                                                                                                                                                                                                                |
@@ -347,14 +347,14 @@ Do these steps yourself: no agent should see the key.
    this repo. Untick Webhook → Active.
 2. Set Repository permissions → **Pull requests: Read and write**, and leave
    everything else at "No access". Allow installing on this account only.
-3. Create it, note its **Client ID**, and generate a **private key** (a `.pem`
+3. Create it, note its **Client ID** (the numeric App ID works too), and generate a **private key** (a `.pem`
    file downloads once).
 4. Install the app on your account, for only the repos whose reviews
    agent-bus should post.
 5. Store both values, then restart the broker from a new terminal:
 
    ```powershell
-   [Environment]::SetEnvironmentVariable("AGENT_BUS_GITHUB_APP_ID", "<client ID>", "User")
+   [Environment]::SetEnvironmentVariable("AGENT_BUS_GITHUB_APP_ID", "<client ID or app ID>", "User")
    [Environment]::SetEnvironmentVariable("AGENT_BUS_GITHUB_APP_PRIVATE_KEY", [Convert]::ToBase64String([IO.File]::ReadAllBytes("<path to the .pem>")), "User")
    ```
 

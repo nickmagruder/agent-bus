@@ -29,7 +29,7 @@ const bearer = (init?: RequestInit) =>
 describe('createReviewApp', () => {
   it('posts one COMMENT review with a token for that repo and permission only', async () => {
     const { app, calls } = setup(found(), token(), Response.json({ id: 7 }));
-    await expect(app.postReview(ref, 'Body')).resolves.toBe(
+    await expect(app.postReview(ref, 'Body', () => true)).resolves.toBe(
       'https://github.com/octo/agent-bus/pull/42#pullrequestreview-7',
     );
     expect(calls.map(({ url, init }) => [init.method, new URL(url).pathname])).toEqual([
@@ -52,7 +52,7 @@ describe('createReviewApp', () => {
 
   it('signs a short-lived JWT with the app key', async () => {
     const { app, calls } = setup(found(), token(), Response.json({ id: 7 }));
-    await app.postReview(ref, 'Body');
+    await app.postReview(ref, 'Body', () => true);
     const [header = '', claims = '', signature = ''] = bearer(calls[0]?.init).split('.');
     const signed = Buffer.from(`${header}.${claims}`);
     expect(
@@ -68,6 +68,13 @@ describe('createReviewApp', () => {
     expect(exp - iat).toBeLessThanOrEqual(600);
   });
 
+  it('sends no review once the task was taken back, even with a token in hand', async () => {
+    const { app, calls } = setup(found(), token(), Response.json({ id: 7 }));
+    const taken = app.postReview(ref, 'Body', () => calls.length < 2);
+    await expect(taken).rejects.toMatchObject({ message: /taken back/, uncertain: false });
+    expect(calls).toHaveLength(2);
+  });
+
   it.each([
     ['not installed', [new Response(TOKEN, { status: 404 })], 'app installation: 404', false],
     ['no token', [found(), undefined], 'installation token: no answer', false],
@@ -79,7 +86,7 @@ describe('createReviewApp', () => {
     '(%s) says whether the review may be there, never what was sent',
     async (_what, answers, message, uncertain) => {
       const { app } = setup(...answers);
-      await expect(app.postReview(ref, 'Body')).rejects.toMatchObject({
+      await expect(app.postReview(ref, 'Body', () => true)).rejects.toMatchObject({
         message: `GitHub ${message}`,
         uncertain,
       });

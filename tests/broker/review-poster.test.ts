@@ -4,6 +4,7 @@ import type { GitHubApi, ReviewMaterial } from '../../src/broker/github.ts';
 import { ReviewPoster } from '../../src/broker/review-poster.ts';
 import { MATERIAL_MAX } from '../../src/broker/review-tasks.ts';
 import type { TaskRecord } from '../../src/broker/task-store.ts';
+import { holdsSecret } from '../../src/broker/tasks.ts';
 
 const HEAD = 'a'.repeat(40);
 const ref = { repo: 'octo/agent-bus', prNumber: 42, headSha: HEAD };
@@ -54,6 +55,16 @@ describe('ReviewPoster.post', () => {
     );
     expect(body?.split('<!-- ai-review -->')).toHaveLength(2);
     expect(body).toContain('evil/repo/pull/1');
+  });
+
+  it('never joins a token split around the marker, and mentions nobody', async () => {
+    const half = 'x'.repeat(18);
+    await post(`ghp_${half}<!-- ai-review -->${half} @nick &#64;nick &#x40;nick &commat;nick`);
+    const body = postReview.mock.calls[0]?.[1] ?? '';
+    expect(body).toContain(`ghp_${half} ${half}`);
+    expect(holdsSecret(body)).toBe(false);
+    expect(body).not.toMatch(/(@|;)nick/);
+    expect(body.split('\u200Bnick')).toHaveLength(5);
   });
 
   it('names no model the CLI did not report as a plain name', async () => {

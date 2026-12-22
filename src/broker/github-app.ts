@@ -11,8 +11,11 @@ import type { ReviewRef } from './review-tasks.ts';
  * caller.
  */
 export interface ReviewApp {
-  /** Posts `body` on the ref's own PR and commit; resolves to the review's URL. */
-  postReview(ref: ReviewRef, body: string): Promise<string>;
+  /**
+   * Posts `body` on the ref's own PR and commit; resolves to the review's URL.
+   * `held` is asked last, right before the review is sent.
+   */
+  postReview(ref: ReviewRef, body: string, held: () => boolean): Promise<string>;
 }
 
 /** Why a review wasn't posted. Holds a step and a status, never a response, key or token. */
@@ -84,7 +87,7 @@ export function createReviewApp(
   };
 
   return {
-    async postReview(ref, body) {
+    async postReview(ref, body, held) {
       const pull = pullEndpoint(ref.repo, ref.prNumber);
       const jwt = appJwt(config.appId, key, now());
       let token: string;
@@ -106,6 +109,8 @@ export function createReviewApp(
         // Nothing has been posted yet, whatever went wrong.
         throw new ReviewPostError(error instanceof Error ? error.message : 'GitHub App failed');
       }
+      // Those two calls take time, and the task may have been taken back since.
+      if (!held()) throw new ReviewPostError('the review was taken back');
       const review = await call('review', `/repos/${ref.repo}${pull}/reviews`, token, idSchema, {
         commit_id: ref.headSha,
         event: 'COMMENT',

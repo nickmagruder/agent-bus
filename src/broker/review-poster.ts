@@ -20,6 +20,18 @@ type PosterGitHub = Pick<
 /** A model name as a CLI reports it; anything else isn't repeated on GitHub. */
 const MODEL_ID = /^[\w.:[\]-]{1,80}$/;
 
+/** An `@`, typed or as an HTML entity, which GitHub would turn into a mention. */
+const AT_SIGN = /@|&#0*64;|&#x0*40;|&commat;/gi;
+
+/**
+ * The worker's text, safe to post. A space takes the marker's place, since
+ * dropping it could join a token split around it, after the secret check.
+ * A zero-width space after each `@` keeps the review from notifying anyone.
+ */
+function reviewText(text: string): string {
+  return text.replaceAll(REVIEW_MARKER, ' ').replace(AT_SIGN, '$&\u200B').trim();
+}
+
 function refOf(task: TaskRecord): ReviewRef {
   if (!task.review) throw new Error('not a review task');
   return task.review;
@@ -81,7 +93,7 @@ export class ReviewPoster {
     return text;
   }
 
-  /** `held`: whether the worker still has the task, asked again right before posting. */
+  /** `held`: whether the worker still has the task, asked again right before the review is sent. */
   post(
     task: TaskRecord,
     text: string,
@@ -107,7 +119,7 @@ export class ReviewPoster {
   ): Promise<ReviewPosting> {
     const ref = refOf(task);
     const no = (reason: string): ReviewPosting => ({ posted: false, reason });
-    const review = text.replaceAll(REVIEW_MARKER, '').trim();
+    const review = reviewText(text);
     if (!review) return no('the review is empty');
     try {
       const found = await findPostedReview(task, this.github);
@@ -128,7 +140,7 @@ export class ReviewPoster {
       review,
     ].join('\n\n');
     try {
-      return { posted: true, url: await this.app.postReview(ref, body) };
+      return { posted: true, url: await this.app.postReview(ref, body, held) };
     } catch (error) {
       const reason = error instanceof ReviewPostError ? error.message : 'the post failed';
       if (error instanceof ReviewPostError && !error.uncertain) return no(reason);
