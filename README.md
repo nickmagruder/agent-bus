@@ -680,6 +680,10 @@ are made.
 - **Local worker takeover** ([#310](https://github.com/nickmagruder/agent-bus/issues/310), part of [#177](https://github.com/nickmagruder/agent-bus/issues/177), Task 9): `node scripts/resume-worker.ts <taskId>` opens an ended read-only worker's Claude session in your terminal. It reads the database read-only, refuses a run that is still active or hibernated, and never prints the session ID.
 - **Worker text guard on every route:** a worker's `notify_human`, `ask_human` and `send_message` are now refused, like its `update_task` was, when they hold a broker secret or its own CLI session ID, in any letter case. The check also covers a worker that is hibernated or still resuming. A new test runs a worker's whole life and scans every table, Slack post, log line and tool result for the ID.
 
+### 0.30.14 (2026-12-21)
+
+- **Reviewer choice by quota** (Part of [#200](https://github.com/nickmagruder/agent-bus/issues/200), Task 4a, [#313](https://github.com/nickmagruder/agent-bus/issues/313)): an auto-approved review whose requested reviewer has a full queue, or any current quota window over 80% used, now goes to the platform with the most quota left instead of being refused. Unknown or stale quota ranks last, and the PR author's platform is never picked. The task records each reviewer passed over and why, and `create_task` says so. With nobody left, the task opens `failed` and the creator's thread is told. Reviews that wait for Nick are never rerouted.
+
 ### 0.30.13 (2026-12-21)
 
 - **Approved plans in GitHub issues:** updated `docs/plans/README.md`, `AGENTS.md` and the vendored planning skills' `UPSTREAM.md` files so approved implementation plans live in GitHub issues (with linked sub-issues for multi-PR work) rather than committed plan files; migrated active plans into [#177](https://github.com/nickmagruder/agent-bus/issues/177), [#200](https://github.com/nickmagruder/agent-bus/issues/200) and [#238](https://github.com/nickmagruder/agent-bus/issues/238) and removed the three migrated files.

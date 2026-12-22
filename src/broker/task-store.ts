@@ -310,6 +310,7 @@ export class TaskStore {
    * swap); returns the updated task, or undefined when another change got
    * there first. The same statement also checks:
    * - a claim (submitted → working): the task is approved (D2), and sets the holder;
+   * - a failure while unclaimed (submitted → failed): the task is an auto-approved review (#200);
    * - a move out of working or input-required: the holder is still
    *   `expectedHolder`, so a stale holder can't close a re-claimed task.
    * A release (back to submitted) clears the holder; a final state stamps
@@ -361,6 +362,8 @@ export class TaskStore {
       const where = ['id = ?', 'state = ?'];
       const whereValues: string[] = [id, move.from];
       if (claim) where.push("approval = 'approved'");
+      // Only an auto-approved review fails unclaimed: no reviewer had room (#200).
+      if (move.from === 'submitted' && move.to === 'failed') where.push('auto_approved = 1');
       if (HELD_STATES.has(move.from)) {
         where.push('holder = ?');
         whereValues.push(move.expectedHolder ?? '');

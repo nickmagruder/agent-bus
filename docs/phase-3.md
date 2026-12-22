@@ -824,8 +824,8 @@ Built (`src/broker/budget.ts`, `src/broker/codex-limits.ts`):
   It isn't built: the app-server answers with no Codex session running, so
   the fallback would only help when the Codex app itself is missing, and
   then there's no Codex to hand work to either.
-- **No routing on it (D2):** nothing chooses a target by quota. I approve
-  every task anyway.
+- **Routing on it:** only auto-approved PR reviews choose a target by quota
+  (#200, `src/broker/review-router.ts`). I approve every other task (D2).
 
 **Claude Code ([#70](https://github.com/nickmagruder/agent-bus/issues/70) part 2, 0.26.0, 2026-11-29).**
 Nothing outside the agent can read Claude Code's plan limits, so a desktop
