@@ -41,9 +41,9 @@ below, and [`AGENTS.md`](AGENTS.md) holds the agent-facing version.
 - **Versioning:** semver in `package.json` and the README; every change gets
   a changelog entry (newest first). PATCH for fixes, dependency updates and
   config, MINOR for new features, MAJOR for breaking changes. A docs-only PR
-  (nothing but Markdown docs, memory and agent rules) doesn't bump the
-  version: file its entry under a `### YYYY-MM-DD` heading with no number, at
-  the top of the changelog.
+  (nothing but Markdown docs and their images, memory and agent rules) doesn't
+  bump the version: file its entry under a `### YYYY-MM-DD` heading with no
+  number, at the top of the changelog.
 
 ## Coding standards
 
