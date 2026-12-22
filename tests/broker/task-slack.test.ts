@@ -8,13 +8,13 @@ import { toTaskClick } from '../../src/broker/slack/inbound.ts';
 import { PostQueue } from '../../src/broker/slack/queue.ts';
 import { DM_TARGET, Store, type OutboxRecord } from '../../src/broker/store.ts';
 import { TaskInbox } from '../../src/broker/task-inbox.ts';
-import { TASK_SLACK, TaskSlack } from '../../src/broker/task-slack.ts';
+import { TASK_SLACK, TaskSlack, workerExpiryMessage } from '../../src/broker/task-slack.ts';
 import { TaskStore, type TaskRecord } from '../../src/broker/task-store.ts';
 import { TaskService, type TaskTarget } from '../../src/broker/tasks.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { ManagedPolicyError } from '../../src/broker/workers/managed-policy.ts';
 import { WorkerRepos } from '../../src/broker/workers/repos.ts';
-import { WorkerRunStore } from '../../src/broker/workers/run-store.ts';
+import { WorkerRunStore, type WorkerRunRecord } from '../../src/broker/workers/run-store.ts';
 import { SpawnRefusedError, WorkerSupervisor } from '../../src/broker/workers/supervisor.ts';
 import { WORKER_CAPS } from '../../src/broker/workers/types.ts';
 import { FakeSlack, TOKENS, USER_ID } from './fakes.ts';
@@ -1008,5 +1008,77 @@ describe('resumeFailed', () => {
       expect(text).not.toContain('`code`');
       expect(text).not.toMatch(/<@U1>|<@U2>|<!channel>|<!here>/);
     }
+  });
+});
+
+describe('worker expiry DM', () => {
+  function waiting(): { task: TaskRecord; run: WorkerRunRecord } {
+    const codex = agent('codex');
+    const task = tasks.createTask({
+      platform: codex.platform,
+      session: codex.id,
+      key: codex.key,
+      title: 'Fix <@U1> <!channel> & `code`',
+      brief: 'Details.',
+      to: { platform: 'claude', project: 'clankers' },
+    });
+    const { session } = service.registerWorker({
+      platform: 'claude',
+      project: 'clankers',
+      taskId: task.id,
+    });
+    const runs = new WorkerRunStore(store, () => now);
+    const run = runs.insert({
+      taskId: task.id,
+      sessionId: session.id,
+      platform: 'claude',
+      mode: 'read_only',
+      repoRoot: 'C:/repos/example',
+    });
+    return { task: fresh(task), run: { ...run, state: 'hibernated' } };
+  }
+
+  it('escapes the title and names the run only as the block ID', () => {
+    const { task, run } = waiting();
+    const message = workerExpiryMessage(task, run);
+    expect(message.text).toContain('has waited 24 h for an answer.');
+    const all = JSON.stringify(message);
+    expect(all).toContain('&lt;@U1&gt;');
+    expect(all).not.toMatch(/<@U1>|<!channel>/);
+    expect(all).not.toContain(run.sessionId);
+    const actions = message.blocks.find((b) => (b as { type: string }).type === 'actions');
+    expect(actions).toMatchObject({
+      block_id: run.id,
+      elements: [
+        { action_id: 'agentbus_worker_resume', text: { text: 'Resume' } },
+        { action_id: 'agentbus_worker_release', text: { text: 'Release' } },
+        { action_id: 'agentbus_worker_cancel', text: { text: 'Cancel' } },
+      ],
+    });
+  });
+
+  it('a sent DM is edited to show what became of the run', () => {
+    const { task, run } = waiting();
+    const post = slackTasks.workerExpired(task, run);
+    expect(store.getPost(post)).toMatchObject({ target: DM_TARGET, state: 'queued' });
+    store.db
+      .prepare(
+        "UPDATE outbox SET state = 'sent', slack_channel_id = 'D1', slack_ts = '9.1' WHERE id = ?",
+      )
+      .run(post);
+    const states = [
+      ['resuming', task, 'resumed'],
+      ['failed', task, 'failed'],
+      ['canceled', task, 'Released'],
+      ['canceled', { ...task, state: 'canceled' }, 'Canceled'],
+    ] as const;
+    for (const [state, shown, words] of states) {
+      slackTasks.showWorkerExpiry(post, shown, { ...run, state }, false);
+      const edit = edits.at(-1);
+      expect(edit).toMatchObject({ channel: 'D1', ts: '9.1' });
+      expect(JSON.stringify(edit?.blocks)).toContain(words);
+      expect(JSON.stringify(edit?.blocks)).not.toContain('agentbus_worker_');
+    }
+    expect(edits).toHaveLength(states.length);
   });
 });

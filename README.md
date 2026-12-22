@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.30.11 · [MIT license](LICENSE)
+**Version:** 0.30.12 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -658,6 +658,10 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.30.12 (2026-12-21)
+
+- **Worker expiry and restarts** (Part of [#177](https://github.com/nickmagruder/agent-bus/issues/177), Task 8): a read-only worker that has waited hibernated for 24 h gets Nick one DM with **Resume** (carry on without an answer; it waits if the worker caps are full), **Release** (end the worker and reopen the task to its pool) and **Cancel**. Only Nick's clicks count, and only for the wait that DM is about; a late answer, or a reply under the DM, still resumes it, and the DM then shows what happened. At start the broker fails the runs a stopped or crashed one left with a process: keys revoked, unread input put back, and the task failed with `node scripts/resume-worker.ts <taskId>`. Hibernated runs carry over.
 
 ### 0.30.11 (2026-12-21)
 

@@ -21,6 +21,8 @@ import {
   type SpawnRefusal,
   type WorkerSupervisor,
 } from './workers/supervisor.ts';
+import type { WorkerRunRecord } from './workers/run-store.ts';
+import { WORKER_CAPS } from './workers/types.ts';
 
 /**
  * Tasks in Slack (#61, part 1). Each new task gets a thread in #agents
@@ -82,6 +84,12 @@ type SpawnClickOutcome =
 export const FLAG_ACTION = /^agentbus_flag_(cancel|release)$/;
 
 export type FlagClickOutcome = 'canceled' | 'released' | 'unflagged' | 'not_human' | 'unknown';
+
+/** Button `action_id`s on a hibernated worker's expiry DM (#177, Task 8); the block ID is the run ID. */
+export const WORKER_ACTION = /^agentbus_worker_(resume|release|cancel)$/;
+
+export type WorkerExpiryAction = 'resume' | 'release' | 'cancel';
+export type WorkerExpiryOutcome = 'resumed' | 'released' | 'canceled' | 'closed' | 'not_human';
 
 /** What the task rules tell Slack about, inside the same transaction as the change. */
 export interface TaskEvents {
@@ -309,6 +317,31 @@ export class TaskSlack implements TaskEvents {
       this.mirror(task, line, 'state');
       this.store.enqueue({ target: DM_TARGET, text: line });
     });
+    this.kickAfterCommit();
+  }
+
+  /** My DM that a hibernated worker's 24 h passed (Task 8); returns its outbox post. */
+  workerExpired(task: TaskRecord, run: WorkerRunRecord): number {
+    const message = workerExpiryMessage(task, run);
+    const dm = this.store.enqueue({
+      target: DM_TARGET,
+      // My reply under this DM goes to the worker (`Inbox` routes by the post's session).
+      sessionId: run.sessionId,
+      text: message.text,
+      blocks: message.blocks,
+    });
+    this.kickAfterCommit();
+    return dm.id;
+  }
+
+  /** Shows where a worker's run stands on its expiry DM. */
+  showWorkerExpiry(
+    postId: number,
+    task: TaskRecord,
+    run: WorkerRunRecord,
+    resumeQueued: boolean,
+  ): void {
+    this.showPost(postId, workerExpiryMessage(task, run, resumeQueued));
     this.kickAfterCommit();
   }
 
@@ -607,8 +640,27 @@ export class TaskSlack implements TaskEvents {
       return 'unflagged';
     }
     const to = action === 'release' ? 'submitted' : 'canceled';
+    const woken = this.moveByNick(task, to);
+    if (!woken) {
+      const current = this.tasks.getTask(task.id);
+      if (current) this.refreshFlag(current);
+      this.queue.kick();
+      return 'unflagged';
+    }
+    for (const sessionId of woken) this.wake?.(sessionId);
+    this.queue.kick();
+    return to === 'canceled' ? 'canceled' : 'released';
+  }
+
+  /**
+   * My Cancel or Release of a task (a flag DM's, or a worker's expiry DM's):
+   * the move, the notices and the thread lines, in one transaction. Returns
+   * the sessions to wake once it commits; undefined, with nothing changed,
+   * when the task moved on meanwhile.
+   */
+  moveByNick(task: TaskRecord, to: 'submitted' | 'canceled'): string[] | undefined {
     const woken: string[] = [];
-    const after = this.store.transaction(() => {
+    return this.store.transaction(() => {
       const held = task.state === 'working' || task.state === 'input-required';
       const moved = this.tasks.moveTask(task.id, {
         from: task.state,
@@ -631,17 +683,8 @@ export class TaskSlack implements TaskEvents {
         );
       }
       this.moved(moved, task.state, ACTOR.nick);
-      return moved;
+      return woken;
     });
-    if (!after) {
-      const current = this.tasks.getTask(task.id);
-      if (current) this.refreshFlag(current);
-      this.queue.kick();
-      return 'unflagged';
-    }
-    for (const sessionId of woken) this.wake?.(sessionId);
-    this.queue.kick();
-    return to === 'canceled' ? 'canceled' : 'released';
   }
 
   /**
@@ -711,9 +754,13 @@ export class TaskSlack implements TaskEvents {
   private refreshFlag(task: TaskRecord): void {
     if (task.flagPostId === null || task.flagKind === null) return;
     const seen = task.flagKind === 'stuck' ? this.holderSeenAt(task) : undefined;
-    const message = flagMessage(task, seen, undefined);
-    if (this.store.updateQueuedPost(task.flagPostId, message.text, message.blocks)) return;
-    const post = this.store.getPost(task.flagPostId);
+    this.showPost(task.flagPostId, flagMessage(task, seen, undefined));
+  }
+
+  /** Rewrites a post of ours: in the queue if it's still there, or by an edit in Slack. */
+  private showPost(postId: number, message: { text: string; blocks: unknown[] }): void {
+    if (this.store.updateQueuedPost(postId, message.text, message.blocks)) return;
+    const post = this.store.getPost(postId);
     if (post?.state === 'sent' && post.slackChannelId && post.slackTs) {
       this.editor.update(post.slackChannelId, post.slackTs, message.text, message.blocks);
     }
@@ -856,11 +903,7 @@ export class TaskSlack implements TaskEvents {
             postId,
             members.map((task) => ({ task, ...hints(task) })),
           );
-    if (this.store.updateQueuedPost(postId, message.text, message.blocks)) return;
-    const post = this.store.getPost(postId);
-    if (post?.state === 'sent' && post.slackChannelId && post.slackTs) {
-      this.editor.update(post.slackChannelId, post.slackTs, message.text, message.blocks);
-    }
+    this.showPost(postId, message);
   }
 
   private safeTick(): void {
@@ -1246,6 +1289,67 @@ export function flagMessage(
   };
 }
 
+/**
+ * A hibernated worker's expiry DM (#177, Task 8): Resume, Release and Cancel
+ * while its run still waits (no Resume once one is queued behind the worker
+ * caps), then what became of it.
+ */
+export function workerExpiryMessage(
+  task: TaskRecord,
+  run: WorkerRunRecord,
+  resumeQueued = false,
+): { text: string; blocks: unknown[] } {
+  const hours = WORKER_CAPS.hibernateTtlMs / 3_600_000;
+  const text = `:hourglass: The worker for \`${title(task)}\` has waited ${hours} h for an answer.`;
+  const section = { type: 'section', text: { type: 'mrkdwn', text } };
+  const context = (line: string) => ({
+    type: 'context',
+    elements: [{ type: 'mrkdwn', text: line }],
+  });
+  if (run.state !== 'hibernated') {
+    return { text, blocks: [section, context(workerExpiryOutcome(task, run))] };
+  }
+  const button = (action: WorkerExpiryAction, label: string, style?: 'primary' | 'danger') => ({
+    type: 'button',
+    action_id: `agentbus_worker_${action}`,
+    ...(style ? { style } : {}),
+    text: { type: 'plain_text', text: label, emoji: false },
+    // The wait this DM is about: a click decides no later one.
+    value: run.hibernateExpiresAt ?? '',
+  });
+  return {
+    text,
+    blocks: [
+      section,
+      {
+        type: 'actions',
+        block_id: run.id,
+        elements: [
+          ...(resumeQueued ? [] : [button('resume', 'Resume', 'primary')]),
+          button('release', 'Release'),
+          button('cancel', 'Cancel', 'danger'),
+        ],
+      },
+      context(
+        (resumeQueued
+          ? 'Resume is queued: the worker starts when the worker limits allow. '
+          : 'Resume tells the worker to carry on without an answer. ') +
+          'Release ends the worker and opens the task to its pool again. Cancel ends both. ' +
+          'Or leave it: a late answer still resumes the worker.',
+      ),
+    ],
+  };
+}
+
+/** Where a worker's run went once its expiry DM stopped standing. */
+function workerExpiryOutcome(task: TaskRecord, run: WorkerRunRecord): string {
+  if (run.state === 'failed') return ":x: The worker's run failed: see the task's thread.";
+  if (run.state !== 'canceled') return ':arrow_forward: The worker resumed.';
+  return task.state === 'canceled'
+    ? ':no_entry_sign: Canceled.'
+    : ':arrows_counterclockwise: Released: open to claim again.';
+}
+
 /** When a task last became open to claim: approved, or given back. */
 function openSince(task: TaskRecord): string {
   return task.openSince ?? task.approvedAt ?? task.updatedAt;
@@ -1308,4 +1412,10 @@ export const FLAG_CLICK_REPLIES: Partial<Record<FlagClickOutcome, string>> = {
   unflagged: 'This task no longer needs you: it was claimed, closed, or its holder came back.',
   not_human: 'Only Nick can cancel or release agent tasks.',
   unknown: 'agent-bus no longer knows this task.',
+};
+
+/** Feedback for an expiry DM click that changed nothing, shown only to the clicker. */
+export const WORKER_CLICK_REPLIES: Partial<Record<WorkerExpiryOutcome, string>> = {
+  closed: "The worker isn't waiting on this message any more: see its task's thread.",
+  not_human: 'Only Nick can resume, release or cancel a worker.',
 };

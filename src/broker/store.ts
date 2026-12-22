@@ -1022,6 +1022,30 @@ export class Store {
   }
 
   /**
+   * What a session was given via `via` and hasn't confirmed: message and
+   * question IDs, as `undelivered` and `undeliveredOutcomes` would give them
+   * (a question's replies go with it). For restart reconciliation (#177, D-R).
+   */
+  deliveredVia(
+    sessionId: string,
+    via: DeliveryVia,
+  ): { messageIds: number[]; questionIds: string[] } {
+    const messages = this.db
+      .prepare(
+        `SELECT id FROM inbox
+         WHERE session_id = ? AND delivered_via = ? AND question_id IS NULL ORDER BY id`,
+      )
+      .all(sessionId, via) as Row[];
+    const questions = this.db
+      .prepare('SELECT id FROM questions WHERE session_id = ? AND delivered_via = ? ORDER BY id')
+      .all(sessionId, via) as Row[];
+    return {
+      messageIds: messages.map((row) => Number(row.id)),
+      questionIds: questions.map((row) => String(row.id)),
+    };
+  }
+
+  /**
    * Undoes a delivery the agent never received (a Stop hook whose response
    * didn't reach the app). Only rows delivered via `via` are touched.
    */

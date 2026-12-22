@@ -330,11 +330,12 @@ Task 4a starts after [#239](https://github.com/nickmagruder/agent-bus/issues/239
   - `WorkerSupervisor.decideExpiry(runId, action, userId): 'resumed' | 'released' | 'canceled' | 'closed' | 'not_human'`: **Resume** resumes with the input "Nick asks you to carry on without an answer"; **Release** ends the run `canceled`, revokes the key and puts the task back in its pool (`working` or `input-required` → `submitted`, holder cleared, as the stuck-flag Release does for both held states); **Cancel** cancels the task and the run
   - `WorkerSupervisor.reconcile(): { failed: number; kept: number }` per D-R, run once at broker start
 
-- [ ] **Step 1: Write the failing tests:** `the expiry DM is sent once when hibernate_expires_at passes`; `a run that expired while the broker was down gets its DM on the first tick`; `a late answer after the expiry DM still resumes`; `Resume`, `Release` and `Cancel` each do what they say, only for Nick, and only while the run is still hibernated (`closed` otherwise); `reconcile fails starting, running and resuming runs and their tasks`; `reconcile fails hibernating runs and revokes their keys`; `Release puts an input-required task back in its pool`; `reconcile keeps hibernated runs`; `reconcile revokes the keys of every run it fails`; `reconcile untakes the worker_resume inputs of the runs it fails`.
-- [ ] **Step 2: Run** the files; expected: FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** the files (PASS), then `npm run check` and `npm run guards`.
-- [ ] **Step 5: Commit** `Expire hibernated workers and reconcile runs on restart`.
+- [x] **Step 1: Write the failing tests:** `the expiry DM is sent once when hibernate_expires_at passes`; `a run that expired while the broker was down gets its DM on the first tick`; `a late answer after the expiry DM still resumes`; `Resume`, `Release` and `Cancel` each do what they say, only for Nick, and only while the run is still hibernated (`closed` otherwise); `reconcile fails starting, running and resuming runs and their tasks`; `reconcile fails hibernating runs and revokes their keys`; `Release puts an input-required task back in its pool`; `reconcile keeps hibernated runs`; `reconcile revokes the keys of every run it fails`; `reconcile untakes the worker_resume inputs of the runs it fails`.
+  - Built with these additions: the expiry DM goes out once per 24 h wait, not once per run (a worker that asks again after a late answer gets a new expiry and could otherwise wait unseen), and not at all while input already waits on a cap; Resume is stored as an inbox input from Nick, so a cap-blocked resume, a retry or a restart keeps it; clicks count only once that wait's DM went out, and `decideExpiry` takes that wait's expiry from the button as a fourth argument, so an old DM never decides a later wait; the DM is redrawn when the run moves on or fails, and Nick's reply under it is an input; the tick retries a run `reconcile` couldn't fail.
+- [x] **Step 2: Run** the files; expected: FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** the files (PASS), then `npm run check` and `npm run guards`.
+- [x] **Step 5: Commit** `Expire hibernated workers and reconcile runs on restart`.
 
 ### Task 9: `scripts/resume-worker.ts` and the T14 sweep
 

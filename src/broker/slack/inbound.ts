@@ -14,7 +14,11 @@ import {
   TASK_CLICK_REPLIES,
   type TaskClickAction,
   type TaskSlack,
+  WORKER_ACTION,
+  WORKER_CLICK_REPLIES,
+  type WorkerExpiryAction,
 } from '../task-slack.ts';
+import type { WorkerSupervisor } from '../workers/supervisor.ts';
 
 /**
  * Reduces a Slack `message` event to the fields the inbox routes on.
@@ -249,6 +253,58 @@ export function registerFlagActions(app: App, taskSlack: TaskSlack, log: Logger)
         response_type: 'ephemeral',
         replace_original: false,
         text: 'Something went wrong; the task is unchanged. Try again, or see the broker log.',
+      }).catch(() => undefined);
+    }
+  });
+}
+
+export interface WorkerClick {
+  runId: string;
+  action: WorkerExpiryAction;
+  userId: string;
+  /** The wait the DM was about (its expiry), from the button's value. */
+  wait: string;
+}
+
+/** Reads a worker expiry DM's Resume, Release or Cancel click from a `block_actions` payload. */
+export function toWorkerClick(body: unknown, action: unknown): WorkerClick | undefined {
+  if (typeof action !== 'object' || action === null) return undefined;
+  const a = action as Record<string, unknown>;
+  const match = WORKER_ACTION.exec(str(a.action_id) ?? '');
+  const runId = str(a.block_id);
+  const user = (body as { user?: { id?: unknown } } | null)?.user?.id;
+  const wait = str(a.value);
+  if (a.type !== 'button' || !match || !runId || !wait || typeof user !== 'string')
+    return undefined;
+  return { runId, action: match[1] as WorkerExpiryAction, userId: user, wait };
+}
+
+/**
+ * Handles Resume, Release and Cancel on a hibernated worker's expiry DM
+ * (#177, Task 8). The run comes from the block ID and the action from the
+ * action ID; only Nick's clicks count (T5). Acks first, then acts.
+ */
+export function registerWorkerActions(
+  app: App,
+  workers: Pick<WorkerSupervisor, 'decideExpiry'>,
+  log: Logger,
+): void {
+  app.action(WORKER_ACTION, async ({ ack, body, action, respond }) => {
+    await ack();
+    const click = toWorkerClick(body, action);
+    if (!click) return;
+    try {
+      const outcome = workers.decideExpiry(click.runId, click.action, click.userId, click.wait);
+      const reply = WORKER_CLICK_REPLIES[outcome];
+      if (reply)
+        await respond({ response_type: 'ephemeral', replace_original: false, text: reply });
+      else log('info', `worker ${outcome} by button`, { run: click.runId });
+    } catch (error) {
+      log('error', 'Slack worker button handling failed', { error: errorMessage(error) });
+      await respond({
+        response_type: 'ephemeral',
+        replace_original: false,
+        text: 'Something went wrong; the worker is unchanged. Try again, or see the broker log.',
       }).catch(() => undefined);
     }
   });

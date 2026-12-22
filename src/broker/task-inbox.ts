@@ -256,6 +256,25 @@ export class TaskInbox {
     this.confirmVia(pointerIds, 'worker_resume', 'worker_resume_confirmed');
   }
 
+  /** Whether messages on `taskId` wait for this session: a worker's next resume input (#177). */
+  hasMessages(sessionId: string, taskId: string): boolean {
+    const row = this.store.db
+      .prepare(
+        `SELECT 1 FROM task_inbox
+         WHERE session_id = ? AND task_id = ? AND kind = 'message' AND delivered_at IS NULL`,
+      )
+      .get(sessionId, taskId);
+    return row !== undefined;
+  }
+
+  /** Pointers a session was given via `via` and hasn't confirmed (#177, D-R). */
+  deliveredVia(sessionId: string, via: DeliveryVia): number[] {
+    const rows = this.store.db
+      .prepare('SELECT id FROM task_inbox WHERE session_id = ? AND delivered_via = ? ORDER BY id')
+      .all(sessionId, via) as Row[];
+    return rows.map((row) => Number(row.id));
+  }
+
   private confirmVia(pointerIds: readonly number[], from: string, to: string): void {
     if (pointerIds.length === 0) return;
     this.store.db

@@ -29,6 +29,7 @@ import {
   registerInbound,
   registerLeaseActions,
   registerTaskActions,
+  registerWorkerActions,
 } from './slack/inbound.ts';
 import { Notifier, Questions } from './questions.ts';
 import { PostQueue } from './slack/queue.ts';
@@ -361,6 +362,11 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
       notifier,
     });
     taskSlack.useWorkers(workerSupervisor);
+    // Like the approvals above, only once the port is ours, and before any
+    // request or click: runs the last broker left behind have no process here (D-R).
+    const reconciled = workerSupervisor.reconcile();
+    if (reconciled.failed > 0) log('warn', 'worker runs failed by the restart', reconciled);
+    if (connection) registerWorkerActions(connection.app, workerSupervisor, log);
     await connection?.start();
   } catch (error) {
     taskSlack.stop();
