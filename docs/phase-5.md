@@ -379,6 +379,8 @@ The same suite and setup as Task 7a above (`claude-agent-acp@0.117.0`, Claude Co
 - **Identity stays in the bridge (D-H):** an `update_task` reply names the task's `holder`, the worker's own session, so the bridge replaces that ID with `<worker session>` in every reply, as it does keys.
 - **`wait_for_reply` is allowed here but still refused by the broker:** `WORKER_TOOLS` doesn't list it. A worker doesn't need it, since `ask_human` hibernates it and the answer resumes it.
 
+- **Live check (`read-only-worker`, three runs, 2026-12-21): not yet a full pass.** In every run the worker's write was refused, it asked Nick, hibernated with no live process, resumed the same session and completed its task, and the T14 sweep was clean. Each run failed one line of the third check, each time a fault in the test: messages joined with no space (run 1), a look at the processes before the teardown had finished (run 2), and an old `git` daemon counted as the worker's because Windows had reused its dead parent's PID (run 3). All three are fixed; a run with the last fix is still to do.
+
 ### Spike checklist (Waves 2–3)
 
 - **S2.1 (ACP matrix, #174):** `agy acp`, `copilot --acp` (`interactive: false`, no `elicitation.form`), and vetted `claude-agent-acp` (via `process.execPath`, no `--bare`) pass `session/new` (`mcpServers`), `session/update`, `session/request_permission` deny, `session/cancel`, `session/load` resume, and hook suppression. **Claude: passed 2026-12-10 (above). `agy acp` and `copilot --acp`: pending for quota.**
