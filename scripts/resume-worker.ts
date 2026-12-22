@@ -132,7 +132,9 @@ export async function resumeWorker(options: ResumeWorkerOptions): Promise<Resume
     const command = buildResumeCommand(run, cliSessionId, options.env, exe);
     return { output: '', exitCode: await (options.run ?? runInteractive)(command) };
   } catch (error) {
-    return failed(errorMessage(error).replaceAll(cliSessionId, '[cli session]'));
+    // Any letter case; `CLI_SESSION_ID` allows no regex metacharacters.
+    const id = new RegExp(cliSessionId, 'gi');
+    return failed(errorMessage(error).replace(id, '[cli session]'));
   }
 }
 

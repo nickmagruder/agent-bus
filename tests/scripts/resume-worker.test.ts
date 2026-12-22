@@ -224,11 +224,11 @@ describe('resumeWorker', () => {
 
   it('keeps the session ID out of a failure to start', async () => {
     addRun(['failed']);
-    run.mockRejectedValue(new Error(`spawn failed: claude --resume ${CLI_ID}`));
+    run.mockRejectedValue(new Error(`spawn failed: ${CLI_ID} ${CLI_ID.toUpperCase()}`));
     const result = await resume();
     expect(result.exitCode).toBe(1);
-    expect(result.output).toContain('[cli session]');
-    expect(result.output).not.toContain(CLI_ID);
+    expect(result.output).toContain('spawn failed: [cli session] [cli session]');
+    expect(result.output.toLowerCase()).not.toContain(CLI_ID.toLowerCase());
   });
 
   it('says so when claude.exe is not usable', async () => {
