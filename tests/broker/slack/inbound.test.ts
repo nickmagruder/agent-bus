@@ -1,8 +1,20 @@
 import type { App } from '@slack/bolt';
 import { describe, expect, it, vi } from 'vitest';
 import type { Logger } from '../../../src/broker/log.ts';
-import { registerTaskActions, toTaskClick } from '../../../src/broker/slack/inbound.ts';
-import { TASK_ACTION, type TaskSlack } from '../../../src/broker/task-slack.ts';
+import {
+  registerTaskActions,
+  registerWorkerActions,
+  toTaskClick,
+  toWorkerClick,
+} from '../../../src/broker/slack/inbound.ts';
+import {
+  TASK_ACTION,
+  WORKER_ACTION,
+  WORKER_CLICK_REPLIES,
+  type TaskSlack,
+  type WorkerExpiryOutcome,
+} from '../../../src/broker/task-slack.ts';
+import type { WorkerSupervisor } from '../../../src/broker/workers/supervisor.ts';
 
 describe('Spawn Read-Only task click', () => {
   it('reads spawn_ro from a Slack button payload', () => {
@@ -72,3 +84,96 @@ it.each([false, true])(
     });
   },
 );
+
+describe('worker expiry DM click', () => {
+  type Handler = (input: {
+    ack: () => Promise<void>;
+    body: unknown;
+    action: unknown;
+    respond: (message: unknown) => Promise<void>;
+  }) => Promise<void>;
+
+  /** One click through the registered handler: the order of its steps, its replies and logs. */
+  async function click(
+    decideExpiry: () => WorkerExpiryOutcome,
+    action: Record<string, string> = {},
+  ) {
+    const register = vi.fn();
+    const log = vi.fn<Logger>();
+    const order: string[] = [];
+    const decide = vi.fn<WorkerSupervisor['decideExpiry']>(() => {
+      order.push('decide');
+      return decideExpiry();
+    });
+    registerWorkerActions({ action: register } as unknown as App, { decideExpiry: decide }, log);
+    const handler = register.mock.calls.find(([p]) => p === WORKER_ACTION)?.[1] as Handler;
+    const respond = vi.fn(() => Promise.resolve());
+    await handler({
+      ack: () => {
+        order.push('ack');
+        return Promise.resolve();
+      },
+      body: { user: { id: 'U_TEST' } },
+      action: {
+        type: 'button',
+        action_id: 'agentbus_worker_release',
+        block_id: 'w-0123abcd',
+        ...action,
+      },
+      respond,
+    });
+    return { order, decide, respond, log };
+  }
+
+  it.each(['resume', 'release', 'cancel'])('reads %s with its run and user', (action) => {
+    const button = {
+      type: 'button',
+      action_id: `agentbus_worker_${action}`,
+      block_id: 'w-0123abcd',
+    };
+    const body = { user: { id: 'U_TEST' } };
+    expect(toWorkerClick(body, button)).toEqual({ runId: 'w-0123abcd', action, userId: 'U_TEST' });
+    expect(toWorkerClick({}, button)).toBeUndefined();
+    expect(toWorkerClick(body, { ...button, block_id: '' })).toBeUndefined();
+    expect(toWorkerClick(body, { ...button, type: 'static_select' })).toBeUndefined();
+    expect(toWorkerClick(body, { ...button, action_id: 'agentbus_worker_spawn' })).toBeUndefined();
+    expect(toWorkerClick(body, null)).toBeUndefined();
+  });
+
+  it.each(['resumed', 'released', 'canceled'] as const)(
+    'acks first and says nothing more when %s: the DM shows it',
+    async (outcome) => {
+      const { order, decide, respond } = await click(() => outcome);
+      expect(order).toEqual(['ack', 'decide']);
+      expect(decide).toHaveBeenCalledExactlyOnceWith('w-0123abcd', 'release', 'U_TEST');
+      expect(respond).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['closed', 'not_human'] as const)('answers %s only to the clicker', async (outcome) => {
+    const { respond } = await click(() => outcome);
+    expect(respond).toHaveBeenCalledExactlyOnceWith({
+      response_type: 'ephemeral',
+      replace_original: false,
+      text: WORKER_CLICK_REPLIES[outcome],
+    });
+    expect(WORKER_CLICK_REPLIES[outcome]).toBeTruthy();
+  });
+
+  it('acks but decides nothing for a click it cannot read', async () => {
+    const { order } = await click(() => 'canceled', { block_id: '' });
+    expect(order).toEqual(['ack']);
+  });
+
+  it('a failure is logged and answered, never thrown', async () => {
+    const { respond, log } = await click(() => {
+      throw new Error('database is locked');
+    });
+    expect(respond).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ response_type: 'ephemeral', replace_original: false }),
+    );
+    expect(log).toHaveBeenCalledWith('error', 'Slack worker button handling failed', {
+      error: 'database is locked',
+    });
+  });
+});

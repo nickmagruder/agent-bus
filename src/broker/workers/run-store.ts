@@ -205,6 +205,43 @@ export class WorkerRunStore {
     return row?.from_state === 'running';
   }
 
+  /** Records the expiry DM (an outbox post) sent for the run's current wait (Task 8). */
+  recordExpiryDm(run: WorkerRunRecord, postId: number): void {
+    this.store.appendEvent({
+      kind: 'worker.expiry_dm',
+      platform: run.platform,
+      sessionId: run.sessionId,
+      data: {
+        runId: run.id,
+        taskId: run.taskId,
+        post: postId,
+        expiresAt: run.hibernateExpiresAt,
+      },
+    });
+  }
+
+  /**
+   * The expiry DM's outbox post for the run's current wait, if one went out
+   * (Task 8). Each hibernation has its own expiry, so a worker that asks
+   * again after a late answer can get another; a retried resume keeps both
+   * its expiry and its DM.
+   */
+  expiryPost(run: WorkerRunRecord): number | undefined {
+    const row = this.store.db
+      .prepare(
+        `SELECT json_extract(data, '$.post') AS post
+           FROM events
+          WHERE session_id = ?
+            AND kind = 'worker.expiry_dm'
+            AND json_extract(data, '$.runId') = ?
+            AND json_extract(data, '$.expiresAt') = ?
+          ORDER BY id DESC
+          LIMIT 1`,
+      )
+      .get(run.sessionId, run.id, run.hibernateExpiresAt) as { post: number } | undefined;
+    return row && Number(row.post);
+  }
+
   /**
    * Moves a run from `from` to `to` if it's still in `from` (compare and
    * swap); undefined when it isn't (or there's no such run). Throws

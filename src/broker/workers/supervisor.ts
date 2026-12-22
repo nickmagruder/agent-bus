@@ -7,14 +7,19 @@ import type { Notifier } from '../questions.ts';
 import type { BusService } from '../service.ts';
 import type { QuestionRecord, SessionRecord, Store } from '../store.ts';
 import type { TaskInbox, TaskInboxItem } from '../task-inbox.ts';
-import { agentText, type TaskSlack } from '../task-slack.ts';
+import {
+  agentText,
+  type TaskSlack,
+  type WorkerExpiryAction,
+  type WorkerExpiryOutcome,
+} from '../task-slack.ts';
 import { TaskStore, type TaskRecord, type TaskResult } from '../task-store.ts';
 import { holdsSecret, TASK_LIMITS, type TaskService } from '../tasks.ts';
 import { agentBusMcpServer } from './acp-adapter.ts';
 import { isVerifiedWorker, type AdapterFactory } from './factory.ts';
 import { ManagedPolicyError } from './managed-policy.ts';
 import type { WorkerRepo, WorkerRepos } from './repos.ts';
-import type { WorkerRunState, WorkerRunStore } from './run-store.ts';
+import type { WorkerRunRecord, WorkerRunState, WorkerRunStore } from './run-store.ts';
 import {
   WORKER_CAPS,
   WORKER_LIMITS,
@@ -41,6 +46,9 @@ export type SpawnRefusal =
 export const WORKER_HIBERNATE_TEXT =
   "agent-bus: your question is with Nick. End your turn now: don't call wait_for_reply or keep " +
   'working on anything that depends on the answer. This session resumes with his answer when it comes.';
+
+/** What a Resume click on the expiry DM tells the worker, as Nick's word (D-K, Task 8). */
+const CARRY_ON_TEXT = 'Nick asks you to carry on without an answer';
 
 export class SpawnRefusedError extends Error {
   readonly refusal: SpawnRefusal;
@@ -117,7 +125,9 @@ interface LiveRun {
  * starts the adapter read-only in the task's repo, runs the first turn, and
  * ends the run (adapter closed, key revoked, task result and usage recorded).
  * A worker that asks hibernates at its turn's end (Task 6, D-P) and
- * resumes its exact CLI session when input arrives (Task 7a).
+ * resumes its exact CLI session when input arrives (Task 7a). One that waited
+ * 24 h gets Nick a DM to decide it, and runs a dead broker left behind are
+ * failed at the next start (Task 8).
  */
 export class WorkerSupervisor {
   private readonly deps: SupervisorDeps;
@@ -282,12 +292,7 @@ export class WorkerSupervisor {
     if (run?.state !== 'hibernated') return;
     const task = this.records.getTask(run.taskId);
     if (task?.state === 'canceled') return this.endHibernated(run, 'canceled', 'task canceled');
-    if (
-      task?.holder !== sessionId ||
-      (task.state !== 'working' && task.state !== 'input-required')
-    ) {
-      return;
-    }
+    if (!heldBy(task, sessionId)) return;
     const repo = this.deps.repos.forProject(task.targetProject);
     if (repo?.root.toLowerCase() !== run.repoRoot.toLowerCase()) {
       return this.endHibernated(run, 'failed', 'worker repo not allowed');
@@ -314,6 +319,7 @@ export class WorkerSupervisor {
       throw error;
     }
     if (!made) return;
+    this.showExpiry(run.id);
     const { taken, key } = made;
     const live2 = this.newLive(run.id, task.id, sessionId, run.platform as WorkerPlatform, key);
     live2.taken = taken;
@@ -338,6 +344,176 @@ export class WorkerSupervisor {
     if (!ended) return;
     this.deps.service.revokeKey(run.sessionId);
     if (to === 'failed') this.deps.tasks.failForWorker(run.taskId, run.sessionId, reason);
+    this.showExpiry(run.id);
+  }
+
+  /**
+   * Broker start (D-R): a run with a process belongs to the broker that
+   * died, so it fails, `hibernating` ones too (the worker may outlive its
+   * broker and still hold the CLI session). Its key is revoked, the inputs
+   * its turn never finished with go back, and its task fails with the local
+   * takeover command. `hibernated` runs stay. Call it once, before any
+   * request or click, and only once this broker owns the port.
+   */
+  reconcile(): { failed: number; kept: number } {
+    let failed = 0;
+    for (const run of this.deps.runs.active()) {
+      try {
+        if (this.failOrphan(run)) failed++;
+      } catch (error) {
+        this.deps.log('error', 'worker reconcile failed', { runId: run.id, error: nameOf(error) });
+        // Rolled back: at least the lost worker's key must not outlive it.
+        try {
+          this.deps.service.revokeKey(run.sessionId);
+        } catch (revokeError) {
+          this.deps.log('error', 'worker key revoke failed', {
+            runId: run.id,
+            error: nameOf(revokeError),
+          });
+        }
+      }
+    }
+    return { failed, kept: this.deps.runs.hibernated().length };
+  }
+
+  private failOrphan(run: WorkerRunRecord): boolean {
+    const { store, runs, service, inbox, taskInbox, tasks } = this.deps;
+    return store.transaction(() => {
+      const reason = 'broker restarted';
+      const patch = { lastError: reason, resumeTrigger: null, reason };
+      if (!runs.move(run.id, run.state, 'failed', patch)) return false;
+      service.revokeKey(run.sessionId);
+      const session = store.getSession(run.sessionId);
+      if (session) {
+        const { messageIds, questionIds } = store.deliveredVia(session.id, 'worker_resume');
+        inbox.untakeIds(session, messageIds, questionIds, 'worker_resume');
+        const pointers = taskInbox.deliveredVia(session.id, 'worker_resume');
+        taskInbox.untakeIds(session, pointers, 'worker_resume');
+      }
+      tasks.failForWorker(
+        run.taskId,
+        run.sessionId,
+        'The broker restarted while the worker was running. ' +
+          `Take it over locally: node scripts/resume-worker.ts ${run.taskId}`,
+      );
+      return true;
+    });
+  }
+
+  /** Whether input waits for a hibernated run: it resumes with it as soon as the caps allow. */
+  private hasInput(run: WorkerRunRecord): boolean {
+    return (
+      this.deps.store.countUndelivered(run.sessionId) > 0 ||
+      this.deps.store.undeliveredOutcomes(run.sessionId).length > 0 ||
+      this.deps.taskInbox.hasMessages(run.sessionId, run.taskId)
+    );
+  }
+
+  /**
+   * A hibernated run's 24 h passed: one DM to Nick for this wait, recorded
+   * with it. None when input already waits (it's about to resume), or when
+   * the task isn't the worker's any more.
+   */
+  private expire(run: WorkerRunRecord): void {
+    this.deps.store.transaction(() => {
+      if (this.deps.runs.expiryPost(run) !== undefined || this.hasInput(run)) return;
+      const task = this.records.getTask(run.taskId);
+      if (!heldBy(task, run.sessionId)) return;
+      this.deps.runs.recordExpiryDm(run, this.deps.taskSlack.workerExpired(task, run));
+    });
+  }
+
+  /** Redraws the expiry DM of a run's current wait, if it got one. A DM never fails a move. */
+  private showExpiry(runId: string): void {
+    try {
+      const run = this.deps.runs.get(runId);
+      const post = run && this.deps.runs.expiryPost(run);
+      const task = run && this.records.getTask(run.taskId);
+      if (!run || post === undefined || !task) return;
+      const queued = run.state === 'hibernated' && this.hasInput(run);
+      this.deps.taskSlack.showWorkerExpiry(post, task, run, queued);
+    } catch (error) {
+      this.deps.log('error', 'worker expiry DM failed', { runId, error: nameOf(error) });
+    }
+  }
+
+  /**
+   * A click on a hibernated worker's expiry DM (Task 8). Only Nick's counts
+   * (T5), and only while the run still waits past that expiry with its task
+   * (`closed` otherwise), checked in the transaction that acts. Resume
+   * leaves the worker an input, so a resume the caps block, a retry or a
+   * restart keeps it; Release ends the run and reopens the task to its pool;
+   * Cancel ends both.
+   */
+  decideExpiry(runId: string, action: WorkerExpiryAction, userId: string): WorkerExpiryOutcome {
+    const { store, runs, service, taskSlack } = this.deps;
+    if (userId !== this.deps.config.slack.userId) {
+      const run = runs.get(runId);
+      store.appendEvent({
+        kind: 'inbound.dropped',
+        sessionId: run?.sessionId ?? null,
+        // The block ID comes from the clicker's payload: audit a real run or a cut string.
+        data: {
+          reason: 'not_human',
+          user: userId.slice(0, 40),
+          run: run?.id ?? runId.slice(0, 20),
+          via: 'worker_button',
+        },
+      });
+      return 'not_human';
+    }
+    const decided = store.transaction(() => {
+      const run = runs.get(runId);
+      const post = run?.state === 'hibernated' ? runs.expiryPost(run) : undefined;
+      const task = run && this.records.getTask(run.taskId);
+      if (!run || post === undefined || !heldBy(task, run.sessionId)) return undefined;
+      store.appendEvent({
+        kind: 'worker.expiry_decided',
+        platform: run.platform,
+        sessionId: run.sessionId,
+        data: { runId, taskId: task.id, action },
+      });
+      if (action === 'resume') {
+        // One per DM, however often it's clicked; not a Slack message, so it gets no ✅.
+        if (!this.hasInput(run)) {
+          store.addToInbox({
+            sessionId: run.sessionId,
+            slackUser: userId,
+            body: CARRY_ON_TEXT,
+            slackChannelId: '',
+            slackTs: `worker-expiry-${post}`,
+          });
+        }
+        return { sessionId: run.sessionId, woken: [] };
+      }
+      const reason = action === 'release' ? 'released by Nick' : 'canceled by Nick';
+      const ended = runs.move(runId, 'hibernated', 'canceled', { resumeTrigger: null, reason });
+      service.revokeKey(run.sessionId);
+      const woken = taskSlack.moveByNick(task, action === 'release' ? 'submitted' : 'canceled');
+      // Can't happen inside this transaction; if it does, nothing changes.
+      if (!ended || !woken) throw new Error('worker run changed while deciding its expiry');
+      return { sessionId: run.sessionId, woken };
+    });
+    if (!decided) {
+      this.showExpiry(runId);
+      return 'closed';
+    }
+    if (action !== 'resume') {
+      for (const sessionId of decided.woken) this.deps.notifier.notify(sessionId);
+      this.showExpiry(runId);
+      return action === 'release' ? 'released' : 'canceled';
+    }
+    try {
+      this.wake(decided.sessionId);
+    } catch (error) {
+      // The input is stored: the tick tries again.
+      this.deps.log('error', 'worker wake failed', { error: nameOf(error) });
+    }
+    const state = runs.get(runId)?.state;
+    if (state === 'resuming') return 'resumed';
+    if (state !== 'hibernated') return 'closed';
+    this.showExpiry(runId);
+    return 'resumed';
   }
 
   /**
@@ -421,7 +597,8 @@ export class WorkerSupervisor {
 
   /**
    * Cancels a live run whose task was canceled meanwhile (by Nick or its
-   * creator), and wakes every `hibernated` run: a resume a cap blocked, or
+   * creator), DMs Nick once about each `hibernated` run past its expiry
+   * (Task 8), and wakes every `hibernated` run: a resume a cap blocked, or
    * a canceled task's run, is handled here (D-M, Task 7a).
    */
   tick(): void {
@@ -430,6 +607,13 @@ export class WorkerSupervisor {
       this.cancelForTask(live.taskId, 'task canceled').catch((error: unknown) => {
         this.deps.log('error', 'worker cancel failed', { runId: live.runId, error: nameOf(error) });
       });
+    }
+    for (const run of this.deps.runs.hibernatedDue(this.deps.now())) {
+      try {
+        this.expire(run);
+      } catch (error) {
+        this.deps.log('error', 'worker expiry failed', { runId: run.id, error: nameOf(error) });
+      }
     }
     for (const run of this.deps.runs.hibernated()) this.onWake(run.sessionId);
   }
@@ -796,10 +980,7 @@ export class WorkerSupervisor {
       }
       // A worker that closed or released its task before crashing must not
       // strand the run in `hibernated` where `wake()` would ignore it.
-      if (
-        task?.holder !== live.sessionId ||
-        (task.state !== 'working' && task.state !== 'input-required')
-      ) {
+      if (!heldBy(task, live.sessionId)) {
         return await this.end(live, 'failed', reason, false);
       }
     } catch (error) {
@@ -834,6 +1015,7 @@ export class WorkerSupervisor {
     }
     if (moved) {
       live.taken = undefined;
+      this.showExpiry(live.runId);
       return;
     }
     await this.end(live, 'failed', 'worker hibernation failed', false, {
@@ -1012,6 +1194,13 @@ function outcomeInput(q: QuestionRecord): WorkerInput {
   return q.state === 'answered'
     ? { from: 'verified-human', kind: 'answer', text: q.answer ?? '' }
     : { from: 'verified-human', kind: 'expired', text: q.text };
+}
+
+/** Whether the worker's session still holds the task, so its run may go on. */
+function heldBy(task: TaskRecord | undefined, sessionId: string): task is TaskRecord {
+  return (
+    task?.holder === sessionId && (task.state === 'working' || task.state === 'input-required')
+  );
 }
 
 /** A failure's reason word, never its message (which may name paths or settings, D-T). */
