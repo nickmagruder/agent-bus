@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.30.22 · [MIT license](LICENSE)
+**Version:** 0.30.23 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -674,6 +674,11 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.30.23 (2026-12-21)
+
+- **Typed reviewers return only the review URL and finding counts** ([#322](https://github.com/nickmagruder/agent-bus/issues/322), part of [clankers#239](https://github.com/nickmagruder/clankers/issues/239)): the broker-built review brief asks for the URL and the counts of blocking and non-blocking findings, or the blocker, instead of a repeat of the posted review. A review that could not be posted still reports what blocked it and any findings not saved elsewhere.
+- **`code-review` skill re-synced** from clankers `pr-review`, which adds its "Final message" section.
 
 ### 0.30.22 (2026-12-21)
 

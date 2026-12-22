@@ -9,8 +9,8 @@ Adapted from mattpocock/skills, skills/engineering/code-review/SKILL.md
 Copyright (c) 2026 Matt Pocock. Changes: runs unattended in pull request
 review (fixed point is the PR base, spec is the linked issue, never asks the
 user); one pass in two sections instead of parallel sub-agents; standards
-sources for clankers-managed repos added; a scoped "Re-review" section
-added. This is
+sources for clankers-managed repos added; scoped "Re-review" and "Final
+message" sections added. This is
 a vendored copy: the canonical file is clankers
 skills/pr-review/SKILL.md (source, license and adaptations in
 UPSTREAM.md there). Edit the canonical file and re-sync.
@@ -160,6 +160,20 @@ When a local session posts the review through the repo owner's `gh` login
 (not GitHub's own reviewer), put the line `<!-- ai-review -->` in its body
 so the merge guard hook recognises it as an AI review (clankers
 `standards/git.md`, "PR review policy").
+
+## Final message
+
+This is for a local session or subagent that posts the review; it doesn't
+shorten the review itself. Whoever asked for it reads it on the pull
+request, so reply with one or two lines: the review's URL and the number of
+blocking and non-blocking findings. Blocking means hard violations, bugs,
+security findings and unmet requirements, earlier ones still unfixed
+included. Don't repeat the findings, the scope or the check results.
+Anything the author needs to know, such as a check you couldn't run, goes
+in the review.
+
+If you couldn't post the review, say what blocked it, and include the
+findings if they aren't saved anywhere else.
 
 ## Re-review
 

@@ -67,6 +67,18 @@ describe('buildReviewBrief', () => {
     expect(brief).toContain('standards/git.md');
   });
 
+  it('asks for only the review URL and finding counts, or the blocker', () => {
+    expect(brief).toContain(
+      'Return only the review URL and the counts of blocking and non-blocking findings, or the blocker.',
+    );
+  });
+
+  it('keeps the findings when the review could not be posted', () => {
+    expect(brief).toContain(
+      'If you could not post the review, say what blocked it, and include the findings if they are not saved anywhere else.',
+    );
+  });
+
   it('is deterministic and contains no caller text', () => {
     expect(buildReviewBrief(REVIEW)).toBe(brief);
     expect(brief.length).toBeLessThan(2000);
