@@ -1,16 +1,28 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Budget, BUDGET, type BudgetWindow } from '../../src/broker/budget.ts';
+import type { PullRequestReviewSummary } from '../../src/broker/github.ts';
+import { silentLogger } from '../../src/broker/log.ts';
 import {
   rankReviewCandidates,
   REVIEW_PLATFORM_TIEBREAK,
   REVIEW_THRESHOLDS,
   ReviewRouter,
+  type ReviewFollowUp,
 } from '../../src/broker/review-router.ts';
 import { BusService } from '../../src/broker/service.ts';
-import { Store } from '../../src/broker/store.ts';
-import { TaskStore } from '../../src/broker/task-store.ts';
+import { DM_TARGET, Store, type SessionRecord } from '../../src/broker/store.ts';
+import { TaskInbox } from '../../src/broker/task-inbox.ts';
+import { TASK_SLACK, TaskSlack } from '../../src/broker/task-slack.ts';
+import {
+  ACTOR,
+  TaskStore,
+  type NewTask,
+  type ReviewAttempt,
+  type TaskRecord,
+} from '../../src/broker/task-store.ts';
 import { TASK_LIMITS } from '../../src/broker/tasks.ts';
 import { PLATFORMS, type Platform } from '../../src/shared/platform.ts';
+import { USER_ID } from './fakes.ts';
 
 let store: Store;
 let service: BusService;
@@ -209,5 +221,605 @@ describe('ReviewRouter.selectInitialTarget', () => {
     expect(
       router().selectInitialTarget(pool('claude'), 'claude', 'agent-bus').attempts[0],
     ).toMatchObject({ platform: 'claude', outcome: 'skipped_unavailable' });
+  });
+});
+
+describe('ReviewRouter.tick', () => {
+  const HEAD = 'a'.repeat(40);
+  const { claimWindowMs, reviewDeadlineMs } = REVIEW_THRESHOLDS;
+  let slack: TaskSlack;
+  let woken: string[];
+  let listReviews: ReturnType<
+    typeof vi.fn<(repo: string, number: number) => Promise<PullRequestReviewSummary[]>>
+  >;
+  let author: SessionRecord;
+
+  beforeEach(() => {
+    woken = [];
+    listReviews = vi.fn(() => Promise.resolve([]));
+    slack = new TaskSlack({
+      store,
+      service,
+      queue: { kick: () => undefined },
+      editor: { update: () => undefined },
+      humanUserId: USER_ID,
+      log: silentLogger,
+      now: () => now,
+    });
+    author = session('claude');
+    // Antigravity is asked first, then Codex, then Copilot.
+    read('antigravity', window(10));
+    read('codex', window(20));
+    read('copilot', window(30));
+  });
+
+  const session = (platform: Platform): SessionRecord =>
+    service.register({ platform, purpose: 'x', project: 'agent-bus' }).session;
+  const ticker = (over: Partial<ReviewFollowUp> = {}) =>
+    new ReviewRouter({
+      tasks: records,
+      budget,
+      now: () => now,
+      followUp: {
+        store,
+        events: slack,
+        github: { listPullRequestReviews: listReviews },
+        wake: (id) => woken.push(id),
+        log: silentLogger,
+        ...over,
+      },
+    });
+  const pass = (ms: number) => {
+    now = new Date(now.getTime() + ms);
+  };
+  function review(over: Partial<NewTask> = {}): TaskRecord {
+    const task = records.insertAutoApprovedTask({
+      createdBy: author.id,
+      title: 'Review',
+      brief: 'Review',
+      targetSession: null,
+      targetPlatform: 'antigravity',
+      targetProject: 'agent-bus',
+      approvalExpiresAt: now,
+      kind: 'review',
+      review: {
+        repo: 'octo/agent-bus',
+        prNumber: 42,
+        headSha: HEAD,
+        authorPlatform: 'claude',
+        rule: 'typed_review_v1',
+        attempts: [],
+      },
+      ...over,
+    });
+    slack.autoApproved(task, 'typed_review_v1');
+    return get(task);
+  }
+  function get(task: TaskRecord): TaskRecord {
+    const found = records.getTask(task.id);
+    if (!found) throw new Error('no task');
+    return found;
+  }
+  function claim(task: TaskRecord, holder: SessionRecord): TaskRecord {
+    const claimed = records.moveTask(task.id, {
+      from: 'submitted',
+      to: 'working',
+      by: holder.id,
+      holder: holder.id,
+    });
+    if (!claimed) throw new Error('not claimed');
+    return claimed;
+  }
+  const ask = (task: TaskRecord, holder: SessionRecord) =>
+    records.moveTask(task.id, {
+      from: 'working',
+      to: 'input-required',
+      by: holder.id,
+      expectedHolder: holder.id,
+      statusMessage: 'Which issue?',
+    });
+  const outcomes = (task: TaskRecord) =>
+    get(task).review?.attempts.map((attempt) => [attempt.platform, attempt.outcome]);
+  const events = (kind: string) =>
+    Number(store.db.prepare('SELECT COUNT(*) AS n FROM events WHERE kind = ?').get(kind)?.n);
+  const dms = () =>
+    Number(store.db.prepare('SELECT COUNT(*) AS n FROM outbox WHERE target = ?').get(DM_TARGET)?.n);
+  const offers = (to: SessionRecord) =>
+    new TaskInbox(store, () => now)
+      .take(to, 'check_inbox')
+      .items.filter((item) => item.kind === 'offer')
+      .map((item) => item.task.id);
+  const posted = (over: Partial<PullRequestReviewSummary> = {}): PullRequestReviewSummary => ({
+    id: 7,
+    commitId: HEAD,
+    body: '<!-- ai-review -->\n\nNo findings.',
+    state: 'COMMENTED',
+    submittedAt: now.toISOString(),
+    ...over,
+  });
+
+  it('leaves a review alone until its claim window has passed', async () => {
+    const task = review();
+    pass(claimWindowMs);
+    await ticker().tick();
+    expect(get(task)).toEqual(task);
+  });
+
+  it('sends an unclaimed review to the next pool, which is offered it with a fresh window', async () => {
+    const agy = session('antigravity');
+    const codex = session('codex');
+    const task = review({ targetSession: agy.id, model: 'gemini-pro', effort: 'high' });
+    expect(offers(codex)).toEqual([]);
+    pass(claimWindowMs + 1);
+    await ticker().tick();
+    const moved = get(task);
+    expect(moved).toMatchObject({
+      state: 'submitted',
+      targetSession: null,
+      targetPlatform: 'codex',
+      openSince: now.toISOString(),
+    });
+    expect(moved.review?.attempts).toEqual([
+      {
+        platform: 'antigravity',
+        route: 'session',
+        startedAt: task.openSince,
+        endedAt: now.toISOString(),
+        outcome: 'claim_timeout',
+      },
+    ]);
+    // They were meant for the platform it left.
+    expect(moved.model).toBeUndefined();
+    expect(moved.effort).toBeUndefined();
+    expect(offers(codex)).toEqual([task.id]);
+    expect(store.latestEventOfKind('task.review_fallback')?.data).toEqual({
+      task: task.id,
+      from: 'antigravity',
+      to: 'codex',
+      reason: 'claim_timeout',
+    });
+    pass(claimWindowMs);
+    await ticker().tick();
+    expect(get(task).targetPlatform).toBe('codex');
+  });
+
+  it("drops the notice a named reviewer hadn't read when its review moved on", async () => {
+    const agy = session('antigravity');
+    const task = review({ targetSession: agy.id });
+    records.addNotice(agy.id, task.id, 'approved');
+    pass(claimWindowMs + 1);
+    await ticker().tick();
+    expect(new TaskInbox(store, () => now).take(agy, 'check_inbox').items).toEqual([]);
+  });
+
+  it('drops that notice too when the review failed with nobody else to try', async () => {
+    read('codex', window(95));
+    read('copilot', window(95));
+    const agy = session('antigravity');
+    const task = review({ targetSession: agy.id });
+    records.addNotice(agy.id, task.id, 'approved');
+    pass(claimWindowMs + 1);
+    await ticker().tick();
+    expect(get(task)).toMatchObject({ state: 'failed', targetSession: agy.id });
+    expect(new TaskInbox(store, () => now).take(agy, 'check_inbox').items).toEqual([]);
+  });
+
+  it('tries each platform once, never the author, then fails and tells the creator', async () => {
+    read('claude', window(0));
+    const task = review();
+    const router = ticker();
+    for (let i = 0; i < 5; i++) {
+      pass(claimWindowMs + 1);
+      await router.tick();
+    }
+    expect(outcomes(task)).toEqual([
+      ['antigravity', 'claim_timeout'],
+      ['codex', 'claim_timeout'],
+      ['copilot', 'claim_timeout'],
+    ]);
+    expect(get(task)).toMatchObject({ state: 'failed', holder: null });
+    expect(get(task).closedAt).not.toBeNull();
+    expect(records.notices(author.id)).toEqual([{ taskId: task.id, notice: 'failed' }]);
+    expect(woken).toEqual([author.id]);
+    expect(events('task.review_fallback')).toBe(2);
+    const lines = store.db
+      .prepare("SELECT text FROM outbox WHERE session_id = ? AND text LIKE '%Review exhausted%'")
+      .all(author.id);
+    expect(lines).toHaveLength(1);
+    expect(dms()).toBe(0);
+  });
+
+  it('records who it skipped, and gives one only skipped before another chance', async () => {
+    read('codex', window(95));
+    const task = review();
+    pass(claimWindowMs + 1);
+    await ticker().tick();
+    expect(get(task).targetPlatform).toBe('copilot');
+    expect(outcomes(task)).toEqual([
+      ['antigravity', 'claim_timeout'],
+      ['codex', 'skipped_quota'],
+    ]);
+    read('codex', window(5));
+    pass(claimWindowMs + 1);
+    await ticker().tick();
+    expect(get(task)).toMatchObject({ state: 'submitted', targetPlatform: 'codex' });
+  });
+
+  it("never passes a review to a pool that would hand work back up the author's chain", async () => {
+    const parent = records.insertTask({
+      createdBy: session('codex').id,
+      title: 'Build it',
+      brief: 'Open a PR.',
+      targetSession: author.id,
+      targetPlatform: 'claude',
+      targetProject: 'agent-bus',
+      approvalExpiresAt: now,
+    });
+    const task = review({ parentId: parent.id });
+    pass(claimWindowMs + 1);
+    await ticker().tick();
+    expect(get(task).targetPlatform).toBe('copilot');
+    expect(outcomes(task)).toEqual([
+      ['antigravity', 'claim_timeout'],
+      ['codex', 'skipped_unavailable'],
+    ]);
+  });
+
+  describe.each(['working', 'input-required'] as const)('a review left %s', (state) => {
+    function held(): { task: TaskRecord; holder: SessionRecord } {
+      const holder = session('antigravity');
+      const task = review();
+      pass(60_000);
+      claim(task, holder);
+      if (state === 'input-required') ask(task, holder);
+      return { task, holder };
+    }
+
+    it('has the whole deadline from its claim, which notes do not extend', async () => {
+      const { task, holder } = held();
+      pass(reviewDeadlineMs);
+      records.noteTask(task.id, holder.id, 'Still reading');
+      await ticker().tick();
+      expect(listReviews).not.toHaveBeenCalled();
+      pass(1);
+      await ticker().tick();
+      expect(get(task).targetPlatform).toBe('codex');
+    });
+
+    it('is taken back and passed on when no review was posted', async () => {
+      const { task } = held();
+      const claimedAt = now.toISOString();
+      const codex = session('codex');
+      pass(reviewDeadlineMs + 1);
+      await ticker().tick();
+      expect(listReviews).toHaveBeenCalledWith('octo/agent-bus', 42);
+      expect(get(task)).toMatchObject({
+        state: 'submitted',
+        holder: null,
+        targetSession: null,
+        targetPlatform: 'codex',
+        statusMessage: null,
+        openSince: now.toISOString(),
+      });
+      expect(get(task).review?.attempts).toEqual([
+        expect.objectContaining({ outcome: 'review_timeout', startedAt: claimedAt }),
+      ]);
+      expect(offers(codex)).toEqual([task.id]);
+    });
+
+    it('is completed when its marked review is on GitHub', async () => {
+      const { task, holder } = held();
+      pass(reviewDeadlineMs + 1);
+      listReviews.mockResolvedValue([posted({ id: 6, body: 'Looks fine.' }), posted()]);
+      await ticker().tick();
+      expect(get(task)).toMatchObject({
+        state: 'completed',
+        holder: holder.id,
+        result: { links: ['https://github.com/octo/agent-bus/pull/42#pullrequestreview-7'] },
+      });
+      expect(outcomes(task)).toEqual([['antigravity', 'completed']]);
+      expect(records.notices(author.id)).toEqual([{ taskId: task.id, notice: 'completed' }]);
+      expect(woken).toEqual([author.id]);
+      expect(events('task.review_fallback')).toBe(0);
+    });
+
+    it('fails when nobody else is left', async () => {
+      read('codex', window(95));
+      read('copilot', window(95));
+      const { task } = held();
+      pass(reviewDeadlineMs + 1);
+      await ticker().tick();
+      expect(get(task).state).toBe('failed');
+      expect(outcomes(task)).toEqual([
+        ['antigravity', 'review_timeout'],
+        ['codex', 'skipped_quota'],
+        ['copilot', 'skipped_quota'],
+      ]);
+      expect(records.notices(author.id)).toEqual([{ taskId: task.id, notice: 'failed' }]);
+    });
+  });
+
+  it.each([
+    ['a pending review', { state: 'PENDING' }],
+    ['another commit', { commitId: 'b'.repeat(40) }],
+    ['a commit GitHub no longer has', { commitId: null }],
+    ['no marker', { body: 'No findings.' }],
+    ['one posted before the task was opened', { submittedAt: '2026-12-21T19:59:59Z' }],
+  ])('does not take %s for the review', async (_what, over) => {
+    const task = review();
+    claim(task, session('antigravity'));
+    pass(reviewDeadlineMs + 1);
+    listReviews.mockResolvedValue([posted(over)]);
+    await ticker().tick();
+    expect(get(task)).toMatchObject({ state: 'submitted', targetPlatform: 'codex' });
+  });
+
+  it('takes the newest review, and one from the second the task was opened', async () => {
+    pass(400);
+    const task = review();
+    claim(task, session('antigravity'));
+    pass(reviewDeadlineMs + 1);
+    listReviews.mockResolvedValue([
+      posted({ id: 8, submittedAt: '2026-12-21T20:05:00Z' }),
+      // GitHub's times have whole seconds, so this may be after the task.
+      posted({ id: 7, submittedAt: '2026-12-21T20:00:00Z' }),
+    ]);
+    await ticker().tick();
+    expect(get(task).result?.links).toEqual([
+      'https://github.com/octo/agent-bus/pull/42#pullrequestreview-8',
+    ]);
+  });
+
+  describe('a review posted after its reviewer ran out of time', () => {
+    async function takenBack(): Promise<TaskRecord> {
+      const task = review();
+      claim(task, session('antigravity'));
+      pass(reviewDeadlineMs + 1);
+      await ticker().tick();
+      expect(get(task)).toMatchObject({ state: 'submitted', targetPlatform: 'codex' });
+      listReviews.mockClear();
+      pass(claimWindowMs + 1);
+      return task;
+    }
+
+    it('completes the task before the hook or the next reviewer is tried', async () => {
+      const task = await takenBack();
+      listReviews.mockResolvedValue([posted()]);
+      const onClaimTimeout = vi.fn(() => true);
+      await ticker({ onClaimTimeout }).tick();
+      expect(onClaimTimeout).not.toHaveBeenCalled();
+      expect(get(task)).toMatchObject({
+        state: 'completed',
+        holder: null,
+        result: { links: ['https://github.com/octo/agent-bus/pull/42#pullrequestreview-7'] },
+      });
+      expect(get(task).closedAt).not.toBeNull();
+      // Codex never claimed it, so it isn't credited with the review.
+      expect(outcomes(task)).toEqual([
+        ['antigravity', 'review_timeout'],
+        ['codex', 'claim_timeout'],
+      ]);
+      expect(records.notices(author.id)).toEqual([{ taskId: task.id, notice: 'completed' }]);
+      expect(events('task.review_fallback')).toBe(1);
+    });
+
+    it('is still passed on when there is none, or GitHub cannot be asked', async () => {
+      const task = await takenBack();
+      listReviews.mockRejectedValue(new Error('GitHub answered 503'));
+      await ticker().tick();
+      expect(listReviews).toHaveBeenCalledTimes(1);
+      expect(get(task)).toMatchObject({ state: 'submitted', targetPlatform: 'copilot' });
+    });
+  });
+
+  it('does not ask GitHub about a review nobody has claimed yet', async () => {
+    review();
+    pass(claimWindowMs + 1);
+    await ticker().tick();
+    expect(listReviews).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    'waits one more deadline when GitHub cannot be asked (client: %s)',
+    async (client) => {
+      const task = review();
+      claim(task, session('antigravity'));
+      listReviews.mockRejectedValue(new Error('GitHub answered 503'));
+      const router = ticker(client ? {} : { github: undefined });
+      pass(reviewDeadlineMs + 1);
+      await router.tick();
+      expect(get(task).state).toBe('working');
+      pass(reviewDeadlineMs);
+      await router.tick();
+      expect(get(task)).toMatchObject({ state: 'submitted', targetPlatform: 'codex' });
+    },
+  );
+
+  it('writes one fallback for concurrent ticks, of one router or two', async () => {
+    const unclaimed = review();
+    const claimed = review();
+    claim(claimed, session('antigravity'));
+    pass(reviewDeadlineMs + 1);
+    const before = store.pendingDigestItems().length;
+    const [one, two] = [ticker(), ticker()];
+    await Promise.all([one.tick(), one.tick(), two.tick()]);
+    expect(outcomes(unclaimed)).toEqual([['antigravity', 'claim_timeout']]);
+    expect(outcomes(claimed)).toEqual([['antigravity', 'review_timeout']]);
+    expect(events('task.review_fallback')).toBe(2);
+    expect(store.pendingDigestItems()).toHaveLength(before + 2);
+  });
+
+  it('leaves a review its holder finished, or a later claim, while GitHub was asked', async () => {
+    const holder = session('antigravity');
+    const [finished, reclaimed] = [review(), review()];
+    claim(finished, holder);
+    claim(reclaimed, holder);
+    pass(reviewDeadlineMs + 1);
+    listReviews.mockImplementation(() => {
+      if (get(finished).state === 'working') {
+        const move = { from: 'working', by: holder.id, expectedHolder: holder.id } as const;
+        records.moveTask(finished.id, { ...move, to: 'completed' });
+        records.moveTask(reclaimed.id, { ...move, to: 'submitted' });
+        claim(reclaimed, holder);
+      }
+      return Promise.resolve([]);
+    });
+    await ticker().tick();
+    expect(get(finished)).toMatchObject({ state: 'completed', review: { attempts: [] } });
+    expect(get(reclaimed)).toMatchObject({
+      state: 'working',
+      holder: holder.id,
+      review: { attempts: [] },
+    });
+  });
+
+  it('undoes the release when the fallback cannot be recorded, and carries on with the rest', async () => {
+    const holder = session('antigravity');
+    const [broken, fine] = [review(), review()];
+    claim(broken, holder);
+    claim(fine, holder);
+    pass(reviewDeadlineMs + 1);
+    const real = slack.reviewFallback.bind(slack);
+    vi.spyOn(slack, 'reviewFallback').mockImplementation((task, ...rest) => {
+      if (task.id === broken.id) throw new Error('fallback write failed');
+      real(task, ...rest);
+    });
+    await ticker().tick();
+    expect(get(broken)).toMatchObject({ state: 'working', holder: holder.id });
+    expect(outcomes(broken)).toEqual([]);
+    expect(get(fine).targetPlatform).toBe('codex');
+  });
+
+  describe('onClaimTimeout', () => {
+    it('keeps the review where it is when the hook deals with it', async () => {
+      const task = review();
+      const onClaimTimeout = vi.fn(() => Promise.resolve(true));
+      const router = ticker({ onClaimTimeout });
+      await router.tick();
+      expect(onClaimTimeout).not.toHaveBeenCalled();
+      pass(claimWindowMs + 1);
+      await Promise.all([router.tick(), router.tick()]);
+      expect(onClaimTimeout).toHaveBeenCalledExactlyOnceWith(task);
+      expect(get(task)).toEqual(task);
+    });
+
+    it.each([
+      ['declines', () => false],
+      [
+        'throws',
+        () => {
+          throw new Error('no worker');
+        },
+      ],
+      ['rejects', () => Promise.reject(new Error('no worker'))],
+    ])('passes the review on when the hook %s', async (_what, onClaimTimeout) => {
+      const task = review();
+      pass(claimWindowMs + 1);
+      await ticker({ onClaimTimeout }).tick();
+      expect(get(task).targetPlatform).toBe('codex');
+    });
+
+    it('holds up only its own review when it never answers', async () => {
+      const [hung, other] = [review(), review()];
+      pass(claimWindowMs + 1);
+      const onClaimTimeout = vi.fn((task: TaskRecord) =>
+        task.id === hung.id ? new Promise<boolean>(() => undefined) : false,
+      );
+      const router = ticker({ onClaimTimeout });
+      void router.tick();
+      await vi.waitFor(() => expect(get(other).targetPlatform).toBe('codex'));
+      pass(claimWindowMs + 1);
+      await router.tick();
+      expect(get(other).targetPlatform).toBe('copilot');
+      expect(get(hung)).toEqual(hung);
+      expect(onClaimTimeout.mock.calls.filter(([task]) => task.id === hung.id)).toHaveLength(1);
+    });
+
+    it('leaves a review that was claimed while the hook ran', async () => {
+      const agy = session('antigravity');
+      const task = review();
+      pass(claimWindowMs + 1);
+      await ticker({
+        onClaimTimeout: () => {
+          claim(task, agy);
+          return Promise.resolve(false);
+        },
+      }).tick();
+      expect(get(task)).toMatchObject({ state: 'working', holder: agy.id });
+      expect(outcomes(task)).toEqual([]);
+    });
+  });
+
+  it('changes nothing once stopped, even in a tick waiting on GitHub', async () => {
+    const task = review();
+    claim(task, session('antigravity'));
+    pass(reviewDeadlineMs + 1);
+    let answer: (reviews: PullRequestReviewSummary[]) => void = () => undefined;
+    listReviews.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const router = ticker();
+    const ticking = router.tick();
+    router.stop();
+    answer([posted()]);
+    await ticking;
+    await router.tick();
+    expect(get(task).state).toBe('working');
+  });
+
+  it('leaves tasks Nick approves himself alone', async () => {
+    const pending = records.insertTask({
+      createdBy: author.id,
+      title: 'Review',
+      brief: 'Review',
+      targetSession: null,
+      targetPlatform: 'antigravity',
+      targetProject: 'agent-bus',
+      approvalExpiresAt: now,
+      kind: 'review',
+      review: {
+        repo: 'octo/agent-bus',
+        prNumber: 42,
+        headSha: HEAD,
+        authorPlatform: 'claude',
+        attempts: [],
+      },
+    });
+    records.decideApproval(pending.id, 'approved', ACTOR.nick);
+    const before = get(pending);
+    pass(reviewDeadlineMs * 4);
+    await ticker().tick();
+    expect(get(pending)).toEqual(before);
+    slack.tick();
+    expect(dms()).toBe(0);
+    pass(TASK_SLACK.waitingAfterMs);
+    slack.tick();
+    expect(dms()).toBe(1);
+  });
+
+  describe('TaskStore.advanceReviewTarget', () => {
+    const attempt: ReviewAttempt = {
+      platform: 'antigravity',
+      route: 'session',
+      startedAt: '2026-12-21T20:00:00.000Z',
+      outcome: 'claim_timeout',
+    };
+
+    it('changes nothing for a stale attempt count or a claimed review', () => {
+      const task = review();
+      expect(records.advanceReviewTarget(task.id, 1, 'codex', attempt)).toBeUndefined();
+      expect(get(task)).toEqual(task);
+      expect(records.advanceReviewTarget(task.id, 0, 'codex', attempt)?.targetPlatform).toBe(
+        'codex',
+      );
+      expect(records.advanceReviewTarget(task.id, 0, 'copilot', attempt)).toBeUndefined();
+      const claimed = claim(task, session('codex'));
+      expect(records.advanceReviewTarget(task.id, 1, 'copilot', attempt)).toBeUndefined();
+      expect(get(task)).toEqual(claimed);
+    });
+
+    it("refuses the author's platform", () => {
+      const task = review();
+      expect(() => records.advanceReviewTarget(task.id, 0, 'claude', attempt)).toThrow('author');
+      expect(get(task)).toEqual(task);
+    });
   });
 });

@@ -34,10 +34,12 @@ import {
 import { Notifier, Questions } from './questions.ts';
 import { PostQueue } from './slack/queue.ts';
 import { makeShutdown } from './shutdown.ts';
+import { ReviewRouter } from './review-router.ts';
 import { SlackWatchdog } from './slack/watchdog.ts';
 import { Store } from './store.ts';
 import { TaskInbox } from './task-inbox.ts';
 import { TASK_SLACK, TaskSlack } from './task-slack.ts';
+import { TaskStore } from './task-store.ts';
 import { TaskService } from './tasks.ts';
 import { MCP_BRIDGE_ENTRY } from './workers/acp-adapter.ts';
 import { checkWorkerPolicy, createWorkerAdapter, type AdapterFactory } from './workers/factory.ts';
@@ -399,6 +401,20 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
   queue.kick();
   questions.start(deps.tickMs);
   taskSlack.start(deps.tickMs);
+  // Auto-approved reviews nobody claims or finishes in time go to the next reviewer (#200).
+  const reviewRouter = new ReviewRouter({
+    tasks: new TaskStore(store, service.clock),
+    budget,
+    now: service.clock,
+    followUp: {
+      store,
+      events: taskSlack,
+      github,
+      wake: (sessionId) => notifier.notify(sessionId),
+      log,
+    },
+  });
+  reviewRouter.start(deps.tickMs);
   // Approval DMs whose grace period ran out (including while the broker was off).
   const flushHeldPings = () => {
     try {
@@ -459,6 +475,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
       // Before the store closes: each live run fails as "broker stopped".
       clearInterval(workerTimer);
       taskSlack.stop();
+      reviewRouter.stop();
       await workers.stopAll();
       approvals.stop();
       questions.stop();

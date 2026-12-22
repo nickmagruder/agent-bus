@@ -176,6 +176,24 @@ describe('auto-approved reviews', () => {
     expect(posts((post) => post.target === DM_TARGET)).toEqual([]);
   });
 
+  it('never flags one to Nick, unclaimed or held, however long the router was down', async () => {
+    const from = agent('claude');
+    const unclaimed = await reviewTask(from);
+    const held = await reviewTask(from);
+    const holder = agent('codex');
+    records.moveTask(held.id, {
+      from: 'submitted',
+      to: 'working',
+      by: holder.id,
+      holder: holder.id,
+    });
+    now = new Date(now.getTime() + TASK_SLACK.waitingAfterMs + TASK_SLACK.stuckAfterMs + 1);
+    slackTasks.tick();
+    expect(fresh(unclaimed)).toMatchObject({ waitingAt: null, flagPostId: null });
+    expect(fresh(held)).toMatchObject({ stuckAt: null, flagPostId: null });
+    expect(posts((post) => post.target === DM_TARGET)).toEqual([]);
+  });
+
   it('rolls back the approved task and its audit and Slack posts if the FYI write fails', async () => {
     const creator = agent('claude');
     const before = posts();

@@ -5,6 +5,7 @@ import { Budget } from '../../src/broker/budget.ts';
 import type { PullRequestHead } from '../../src/broker/github.ts';
 import { silentLogger } from '../../src/broker/log.ts';
 import { startBroker, type Broker } from '../../src/broker/main.ts';
+import { REVIEW_THRESHOLDS } from '../../src/broker/review-router.ts';
 import { BusError, BusService } from '../../src/broker/service.ts';
 import { DM_TARGET, Store } from '../../src/broker/store.ts';
 import { TaskSlack } from '../../src/broker/task-slack.ts';
@@ -533,6 +534,49 @@ describe('initial-target fallback (#313)', () => {
 
 describe('MCP & broker wiring for typed reviews', () => {
   let broker: Broker | undefined;
+
+  it('runs the review router: an unclaimed review moves on without a DM', async () => {
+    broker = await startBroker(
+      {
+        port: 0,
+        dataDir: '',
+        tokens: TOKENS,
+        slack: { botToken: 'xoxb-test', appToken: 'xapp-test', userId: USER_ID },
+      },
+      {
+        dbFile: ':memory:',
+        log: silentLogger,
+        slackApi: new FakeSlack(),
+        connection: null,
+        digest: null,
+        now: () => now,
+        tickMs: 10,
+      },
+    );
+    const { session } = broker.service.register({
+      platform: 'claude',
+      purpose: 'Author',
+      project: 'agent-bus',
+    });
+    const running = new TaskStore(broker.store, () => now);
+    const task = running.insertAutoApprovedTask({
+      createdBy: session.id,
+      title: 'Review',
+      brief: 'Review',
+      targetSession: null,
+      targetPlatform: 'antigravity',
+      targetProject: 'agent-bus',
+      approvalExpiresAt: now,
+      kind: 'review',
+      review: { ...REVIEW, authorPlatform: 'claude', attempts: [] },
+    });
+    now = new Date(now.getTime() + REVIEW_THRESHOLDS.claimWindowMs + 1);
+    await vi.waitFor(() => expect(running.getTask(task.id)?.targetPlatform).toBe('codex'));
+    expect(
+      broker.store.db.prepare('SELECT id FROM outbox WHERE target = ?').all(DM_TARGET),
+    ).toEqual([]);
+  });
+
   afterEach(async () => {
     await broker?.stop();
     broker = undefined;
