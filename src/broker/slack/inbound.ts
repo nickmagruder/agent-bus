@@ -1,6 +1,7 @@
 import type { App } from '@slack/bolt';
 import { escapeSlackText } from '../../shared/slack-text.ts';
 import { APPROVAL_ACTION, APPROVAL_REPLIES, type Approvals } from '../approvals.ts';
+import { IDLE_ACTION, IDLE_REPLIES, type IdleAlerts, type IdleChoice } from '../idle-alerts.ts';
 import type { InboundMessage, Inbox } from '../inbox.ts';
 import { BREAK_REPLIES, LEASE_ACTION, type Leases } from '../leases.ts';
 import { errorMessage, type Logger } from '../log.ts';
@@ -348,6 +349,46 @@ export function registerLeaseActions(app: App, leases: Leases, log: Logger): voi
         response_type: 'ephemeral',
         replace_original: false,
         text: 'Something went wrong; the lease is unchanged. Try again, or see the broker log.',
+      }).catch(() => undefined);
+    }
+  });
+}
+
+export interface IdleClick {
+  alertId: string;
+  choice: IdleChoice;
+  userId: string;
+}
+
+/** Reads an idle alert's Snooze or Stop click from a `block_actions` payload (#341). */
+export function toIdleClick(body: unknown, action: unknown): IdleClick | undefined {
+  if (typeof action !== 'object' || action === null) return undefined;
+  const a = action as Record<string, unknown>;
+  const match = IDLE_ACTION.exec(str(a.action_id) ?? '');
+  const alertId = str(a.block_id);
+  const user = (body as { user?: { id?: unknown } } | null)?.user?.id;
+  if (a.type !== 'button' || !match || !alertId || typeof user !== 'string') return undefined;
+  return { alertId, choice: match[1] === 'stop' ? 'stop' : 'snooze', userId: user };
+}
+
+/** Handles the buttons on idle alerts (#341); only Nick's clicks count (T5). */
+export function registerIdleActions(app: App, alerts: IdleAlerts, log: Logger): void {
+  app.action(IDLE_ACTION, async ({ ack, body, action, respond }) => {
+    await ack();
+    const click = toIdleClick(body, action);
+    if (!click) return;
+    try {
+      const outcome = alerts.decide(click.alertId, click.choice, click.userId);
+      const reply = IDLE_REPLIES[outcome];
+      if (reply)
+        await respond({ response_type: 'ephemeral', replace_original: false, text: reply });
+      else log('info', `idle alert ${outcome} by button`, { alert: click.alertId });
+    } catch (error) {
+      log('error', 'Slack idle alert button handling failed', { error: errorMessage(error) });
+      await respond({
+        response_type: 'ephemeral',
+        replace_original: false,
+        text: 'Something went wrong; the reminders are unchanged. Try again, or see the broker log.',
       }).catch(() => undefined);
     }
   });

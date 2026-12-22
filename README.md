@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.32.2 · [MIT license](LICENSE)
+**Version:** 0.33.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -169,7 +169,7 @@ never register as separate sessions or steal parent replies.
 | `PreInvocation`     | Antigravity's equivalent of `UserPromptSubmit`: runs the same missed/slow `SessionStart` recovery and one-shot broken-lease notice only on the first model call of a turn (`invocationNum === 0`). Mid-turn tool-loop calls (`invocationNum > 0`) and unnumbered calls are skipped locally so active keys are never rotated mid-turn and tool loops pay no extra round-trip.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `PermissionRequest` | Claude Code and Codex only (Antigravity has no `PermissionRequest` hook): urgent DM with the tool and command, held for 60 s first: if a matching tool completion, a later turn or session event, or a keyed agent-bus call resolves the hold in that time, no DM is sent. With remote approvals on for the platform (`AGENT_BUS_REMOTE_APPROVALS`, Claude Code and Codex), the DM has a Deny button, plus Approve for lower-risk prompts only, and the hook waits up to 690 s for my click: Approve prints allow, Deny prints deny, anything else prints nothing (see [Remote approvals](#remote-approvals)). These DMs aren't throttled, since a session has at most one waiting approval. Otherwise the DM goes out at most once per session per 2 minutes, and the hook prints nothing: the app's own prompt decides. Prompts for agent-bus's own tools (`mcp__agent-bus__*`, Codex `mcp__agent_bus__*`) are held the same way, even read-only ones, since the session can't reach me until they're answered; approving one makes the agent-bus call, which cancels the DM. A denied prompt, or a call the broker refuses (a stale key), can leave the hold pending until a later turn or session event, so a DM can still follow. No DM for other tools that only read: Claude Code's `Read`, `Glob`, `Grep`, `LS`, `WebFetch`, `WebSearch` and similar; MCP tools whose name starts with `get`, `list`, `read`, `search`, `find`, `fetch`, `describe` or `view` and has no write word in it (so `find_and_replace` still DMs); the browser tab listing; and browser screenshots and zooms, judged by the call's own `action` argument. Shell commands always DM. |
 | `Notification`      | Claude `permission_prompt` only: same DM, sharing the 2-minute throttle with `PermissionRequest`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `Stop`              | When I've replied in Slack: blocks the stop (`decision: "block"` on Claude Code / Codex, `decision: "continue"` on Antigravity) and hands the agent my replies (up to 5, at most 6 blocks per session per hour). Otherwise "Turn finished; waiting for you" with a snippet in the session's thread; at most one per 10 minutes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `Stop`              | When I've replied in Slack: blocks the stop (`decision: "block"` on Claude Code / Codex, `decision: "continue"` on Antigravity) and hands the agent my replies (up to 5, at most 6 blocks per session per hour). Otherwise "Turn finished; waiting for you" with a snippet in the session's thread; at most one per 10 minutes. If the final message ends on a question to me and nothing happens for 5 minutes, I get a DM (see [Idle alerts](#idle-alerts)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `SessionEnd`        | Releases the session's repo leases at once instead of letting them lapse after 2 hours idle, and drops any held approval DM. Nothing is posted or printed; an app session the broker never saw is ignored. Claude Code sends it on exit, `/clear`, `/resume` and logout, and when a desktop-app session is archived (checked live, [#112](https://github.com/nickmagruder/agent-bus/issues/112)). Codex documents it for a conversation that closes, is archived or sits idle 30 minutes, but the Codex desktop app sent none on `/exit`, archive or quit; Antigravity has no `SessionEnd` hook, so there leases lapse after 2 hours idle or on `release_lease`. Optional: without it, leases lapse as before.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
 A session's thread root is posted on its first thread post, so short sessions
@@ -182,6 +182,42 @@ revokes the old key. The first `UserPromptSubmit` provides the replacement.
 short-lived suggestion/fork helpers do not claim leases ahead of an interactive
 thread or emit spurious contention DMs; real forked threads can still call
 `claim_lease` explicitly.
+
+### Idle alerts
+
+A session that asks me something only in the app and then sits idle gets me a
+DM ([#341](https://github.com/nickmagruder/agent-bus/issues/341)), even when
+the agent forgot `ask_human`:
+
+- **What counts:** the final message's last paragraph has a line ending in `?`.
+  A list of options or a recommendation after the question is skipped, and so
+  are code blocks and headings. A turn that ends any other way (finished, or
+  waiting on its own workers) stays quiet, so a request without a question
+  mark is missed, and so is a question in a heading, with other text below it,
+  or more than 1,600 characters before the end of a message over 2,000. A
+  summary that opens with its own question in bold (`**What changed?**`)
+  alerts by mistake, because agents write real questions that way too.
+- **When:** 5 minutes after the turn ended, then every 30 minutes. Nothing goes
+  out from 22:00 to 07:00 (the broker computer's time zone); a waiting alert is
+  sent at 07:00. Alerts survive a broker restart, but hooks sent while the
+  broker is down are lost: a session that moved on meanwhile can still get
+  DMs every 30 minutes, until its next hook or until I press **Stop
+  reminding**.
+- **What ends it:** any later hook or keyed agent-bus call from the session,
+  `SessionEnd`, my reply in its thread or DM, or my answer to an `ask_human`
+  from that turn. An idle notification and a background subagent's own hooks
+  don't count.
+- **Buttons:** **Snooze 2 h**, and **Stop reminding** for this question. Neither
+  answers the agent, and neither does time.
+- **Never twice for one thing:** when I already got a DM about an open
+  `ask_human`, a task awaiting approval or an urgent `notify_human` from that
+  turn, the first alert waits until 30 minutes after it. The DMs count towards
+  the session's hourly caps.
+- **Limits:** Claude Code and Codex only, since Antigravity's `Stop` has no
+  final message and Copilot's desktop app has no hooks. Codex's forked and
+  ephemeral Desktop sessions never alert, including a thread I fork myself.
+  Where Codex sends `SessionEnd` after 30 idle minutes, the alert ends there. A
+  subagent that calls agent-bus with its parent's key ends the parent's alert.
 
 ## Security model
 
@@ -712,6 +748,12 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.33.0 (2026-12-22)
+
+- **A session left idle on a question to me sends a DM** ([#341](https://github.com/nickmagruder/agent-bus/issues/341)): when a turn ends on a question and nothing happens for 5 minutes, the broker DMs me what the session waits for, even if the agent never messaged me. It repeats every 30 minutes outside quiet hours (22:00 to 07:00) until I answer, snooze or stop it, or the session moves on. See [Idle alerts](#idle-alerts).
+- The `Stop` hook now keeps the end of a long final message as well as its start, and hooks fired inside a subagent say so (`subagent`). **Restart the broker after updating:** an older one refuses hooks with that field, so subagents' hooks do nothing until then.
+- Migration v19 adds `idle_alerts`.
 
 ### 0.32.2 (2026-12-22)
 

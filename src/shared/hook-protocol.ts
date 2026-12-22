@@ -54,6 +54,8 @@ export const hookRequestSchema = z.strictObject({
   surface: z.enum(HOOK_SURFACES).optional(),
   /** Codex `SessionStart` with `transcript_path` `null` or `""` (no rollout file): ephemeral helper (#259). */
   ephemeral: z.boolean().optional(),
+  /** Fired inside a subagent (Claude Code, Codex `agent_id`): not the session's own activity (#341). */
+  subagent: z.boolean().optional(),
 });
 
 export type HookRequest = z.infer<typeof hookRequestSchema>;

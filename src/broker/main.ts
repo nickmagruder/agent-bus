@@ -15,6 +15,7 @@ import { Digest } from './digest.ts';
 import { createGitHubApi, type GitHubApi } from './github.ts';
 import { Approvals } from './approvals.ts';
 import { HeldCalls } from './held-calls.ts';
+import { IdleAlerts } from './idle-alerts.ts';
 import { Inbox } from './inbox.ts';
 import { Leases } from './leases.ts';
 import { createFileWriter, createLogger, errorMessage, type Logger } from './log.ts';
@@ -27,6 +28,7 @@ import {
   registerApprovalActions,
   registerFlagActions,
   registerInbound,
+  registerIdleActions,
   registerLeaseActions,
   registerTaskActions,
   registerWorkerActions,
@@ -290,6 +292,18 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     now: service.clock,
   });
   service.useLeases(leases);
+  // A session left idle on a question to me gets me a DM (#341).
+  const idleAlerts = new IdleAlerts({
+    store,
+    queue,
+    allowed: (session) => service.urgentDmAllowed(session, 'idle_alert'),
+    humanUserId: config.slack.userId,
+    editor,
+    log,
+    now: service.clock,
+    timeZone: deps.digest?.timeZone,
+  });
+  service.useIdleAlerts(idleAlerts);
   const inbox = new Inbox({
     store,
     queue,
@@ -320,6 +334,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     registerTaskActions(connection.app, taskSlack, log);
     registerFlagActions(connection.app, taskSlack, log);
     registerLeaseActions(connection.app, leases, log);
+    registerIdleActions(connection.app, idleAlerts, log);
     registerApprovalActions(connection.app, approvals, log);
   }
 
@@ -445,6 +460,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
   const heldPingTimer = setInterval(flushHeldPings, deps.heldPingTickMs ?? APPROVAL.tickMs);
   heldPingTimer.unref();
   approvals.start(deps.tickMs);
+  idleAlerts.start(deps.tickMs);
   // A digest slot missed while the broker was off is caught up now.
   const digest =
     deps.digest === null
@@ -496,6 +512,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
       reviewRouter.stop();
       await workers.stopAll();
       approvals.stop();
+      idleAlerts.stop();
       questions.stop();
       clearInterval(heldPingTimer);
       digest?.stop();

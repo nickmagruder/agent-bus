@@ -95,10 +95,30 @@ describe('extractHookRequest', () => {
     const request = extractHookRequest({
       hook_event_name: 'Stop',
       session_id: 's',
-      last_assistant_message: 'y'.repeat(5000),
+      last_assistant_message: `${'x'.repeat(5000)} Merge it?`,
     });
     expect(request?.lastMessage).toHaveLength(2000);
-    expect(request?.lastMessage?.endsWith('…')).toBe(true);
+    // The end stays: it says whether the session waits on me (#341).
+    expect(request?.lastMessage).toMatch(/^x+…x+ Merge it\?$/);
+  });
+
+  it('blanks a session key before shortening a final message', () => {
+    const key = `abk_${'k'.repeat(43)}`;
+    // One key across each cut: after the first 399 characters, and before the last 1,600.
+    const last_assistant_message = `${'x'.repeat(390)} ${key} ${'y'.repeat(900)} ${key} ${'z'.repeat(1_580)}`;
+    const request = extractHookRequest({
+      hook_event_name: 'Stop',
+      session_id: 's',
+      last_assistant_message,
+    });
+    expect(request?.lastMessage?.length).toBeLessThanOrEqual(2_000);
+    expect(request?.lastMessage).not.toContain('kkk');
+  });
+
+  it('flags only events from inside a subagent', () => {
+    const payload = { hook_event_name: 'PostToolUse', session_id: 's', agent_type: 'Explore' };
+    expect(extractHookRequest({ ...payload, agent_id: 'agent-1' })?.subagent).toBe(true);
+    expect(extractHookRequest(payload)).not.toHaveProperty('subagent');
   });
 
   it('extracts Antigravity SessionStart, PreInvocation, Stop, and toolCall payloads', () => {
