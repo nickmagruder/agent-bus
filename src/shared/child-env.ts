@@ -122,7 +122,7 @@ function forbiddenEnvName(name: string): boolean {
   return (
     /^slack_/i.test(name) ||
     /^agent_bus_token_/i.test(name) ||
-    /(TOKEN|SECRET|PASSWORD|API_KEY)/i.test(name) ||
+    /(TOKEN|SECRET|PASSWORD|API_KEY|PRIVATE_KEY)/i.test(name) ||
     // claude-agent-acp writes every logged argument, ACP params included, to a file (D-F).
     /^claude_agent_logs$/i.test(name)
   );

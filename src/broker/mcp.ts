@@ -14,6 +14,7 @@ import type { Inbox } from './inbox.ts';
 import { claimText, type Leases } from './leases.ts';
 import { outcomeText, QUESTION_LIMITS, type Notifier, type Questions } from './questions.ts';
 import { REVIEW_THRESHOLDS } from './review-router.ts';
+import { REVIEW_MAX } from './review-tasks.ts';
 import { AGENT_CARDS, BusError, URGENCIES, type AgentCard, type BusService } from './service.ts';
 import type { InboxRecord, QuestionRecord } from './store.ts';
 import {
@@ -33,7 +34,7 @@ import {
 import { TASK_LIMITS, type TaskService, type TaskTarget } from './tasks.ts';
 import { WORKER_HIBERNATE_TEXT } from './workers/supervisor.ts';
 
-export const SERVER_INFO = { name: 'agent-bus', version: '0.30.23' } as const;
+export const SERVER_INFO = { name: 'agent-bus', version: '0.31.0' } as const;
 
 export interface McpDeps {
   service: BusService;
@@ -648,7 +649,8 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
         result_text: z
           .string()
           .min(1)
-          .max(TASK_LIMITS.textMax)
+          // Only a worker's review may pass TASK_LIMITS.textMax (#326): tasks.ts checks each.
+          .max(REVIEW_MAX)
           .optional()
           .describe('With state completed: what was done.'),
         links: z

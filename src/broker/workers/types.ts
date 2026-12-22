@@ -57,6 +57,8 @@ export interface WorkerBrief {
   fromSession: string;
   title: string;
   brief: string;
+  /** The PR's text for a review worker, which can't fetch it (#326); up to `MATERIAL_MAX`. */
+  material?: string;
 }
 
 /**
@@ -141,7 +143,8 @@ export interface ResumeOptions {
 /** One headless worker CLI (D-A). */
 export interface CliWorkerAdapter {
   readonly platform: WorkerPlatform;
-  start(o: WorkerStartOptions): Promise<{ sessionId: string }>;
+  /** `model`: the one the CLI says the session uses, if it says. */
+  start(o: WorkerStartOptions): Promise<{ sessionId: string; model?: string }>;
   prompt(b: WorkerBrief, onUpdate?: (u: WorkerUpdate) => void): Promise<WorkerTurnResult>;
   /** One more turn on the open session, with the inputs framed per D-K (#177, Task 7a). */
   resume(

@@ -21,8 +21,8 @@ export const REVIEW_THRESHOLDS = {
   claimWindowMs: 2 * 60_000,
   /** How long a claimed review may take, from the claim. */
   reviewDeadlineMs: 15 * 60_000,
-  /** How long `onClaimTimeout` may take: over the worker policy check's own 30 s. */
-  hookMs: 60_000,
+  /** How long `onClaimTimeout` may take: over the policy check's 30 s plus 40 s of GitHub reads. */
+  hookMs: 90_000,
   tickMs: 30_000,
 } as const;
 
@@ -103,8 +103,8 @@ interface InitialSelection<Target extends ReviewTarget> {
   attempts: ReviewAttempt[];
 }
 
-/** A reviewer who posts through Nick's `gh` login marks the review with this. */
-const REVIEW_MARKER = '<!-- ai-review -->';
+/** Marks a review an AI wrote: a reviewer posting through Nick's `gh` login adds it, or agent-bus does. */
+export const REVIEW_MARKER = '<!-- ai-review -->';
 
 /** Attempts that used up a platform's turn; one only skipped may have room by now. */
 const SPENT: ReadonlySet<ReviewAttempt['outcome']> = new Set([

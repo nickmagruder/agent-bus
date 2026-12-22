@@ -10,7 +10,7 @@ import {
 } from '../../src/shared/child-env.ts';
 import { brokerSecrets, loadBrokerConfig } from '../../src/shared/config.ts';
 import { WORKER_PLATFORMS } from '../../src/shared/platform.ts';
-import { TOKENS, USER_ID } from '../broker/fakes.ts';
+import { APP_KEY, TOKENS, USER_ID } from '../broker/fakes.ts';
 
 /** What a Windows program needs; every key `childEnv` keeps by default. */
 const BASE = {
@@ -46,6 +46,8 @@ const SECRETS_ENV = {
   AGENT_BUS_GITHUB_TOKEN: 'github-digest-secret',
   AGENT_BUS_COPILOT_BILLING_TOKEN: 'copilot-billing-secret',
   GH_TOKEN: 'gh-cli-secret',
+  AGENT_BUS_GITHUB_APP_ID: 'Iv1.test',
+  AGENT_BUS_GITHUB_APP_PRIVATE_KEY: APP_KEY,
   ANTHROPIC_API_KEY: 'anthropic-secret',
 };
 
@@ -57,6 +59,7 @@ const ALL_SECRETS = [
   'xoxb-bot-secret',
   'xapp-app-secret',
   'github-digest-secret',
+  APP_KEY,
   'copilot-billing-secret',
 ];
 
@@ -271,6 +274,7 @@ describe('assertWorkerEnvClean', () => {
     'agent_bus_token_copilot',
     'AGENT_BUS_TOKEN_ANTIGRAVITY',
     'AGENT_BUS_GITHUB_TOKEN',
+    'AGENT_BUS_GITHUB_APP_PRIVATE_KEY',
     'AGENT_BUS_COPILOT_BILLING_TOKEN',
     'GH_TOKEN',
     'GITHUB_TOKEN',
@@ -366,6 +370,8 @@ describe('brokerSecrets', () => {
       AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity,
       AGENT_BUS_GITHUB_TOKEN: 'github-digest-secret',
       AGENT_BUS_COPILOT_BILLING_TOKEN: 'copilot-billing-secret',
+      AGENT_BUS_GITHUB_APP_ID: 'Iv1.test',
+      AGENT_BUS_GITHUB_APP_PRIVATE_KEY: APP_KEY,
     });
     expect(brokerSecrets(config).toSorted()).toEqual(ALL_SECRETS.toSorted());
   });

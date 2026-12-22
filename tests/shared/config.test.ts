@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { loadBrokerConfig } from '../../src/shared/config.ts';
-import { TOKENS, USER_ID } from '../broker/fakes.ts';
+import { APP_KEY, TOKENS, USER_ID } from '../broker/fakes.ts';
 
 const validEnv = {
   SLACK_BOT_TOKEN: 'xoxb-test',
@@ -72,5 +72,28 @@ describe('loadBrokerConfig: AGENT_BUS_REVIEW_REPOS', () => {
     expect(() => loadBrokerConfig({ ...validEnv, AGENT_BUS_REVIEW_REPOS: 'octo/..' })).toThrow(
       'AGENT_BUS_REVIEW_REPOS must be comma-separated owner/name repos',
     );
+  });
+});
+
+describe('loadBrokerConfig: the GitHub App (#326)', () => {
+  const app = (id?: string, key?: string) =>
+    loadBrokerConfig({
+      ...validEnv,
+      AGENT_BUS_GITHUB_APP_ID: id,
+      AGENT_BUS_GITHUB_APP_PRIVATE_KEY: key,
+    }).githubApp;
+
+  it('is off by default, and needs both the ID and the key', () => {
+    expect(app()).toBeUndefined();
+    expect(app('Iv1.abc', APP_KEY)).toEqual({ appId: 'Iv1.abc', privateKey: APP_KEY });
+    expect(app('1234567', APP_KEY)?.appId).toBe('1234567');
+    expect(() => app('Iv1.abc')).toThrow('Set both AGENT_BUS_GITHUB_APP_ID');
+    expect(() => app(undefined, APP_KEY)).toThrow('Set both AGENT_BUS_GITHUB_APP_ID');
+  });
+
+  it('refuses a key that is not a base64 .pem, without repeating it', () => {
+    const load = () => app('Iv1.abc', 'not-the-key');
+    expect(load).toThrow('AGENT_BUS_GITHUB_APP_PRIVATE_KEY must be');
+    expect(load).not.toThrow('not-the-key');
   });
 });

@@ -19,7 +19,7 @@ import {
 export type Step<T> = T | Error | Promise<T> | 'hang';
 
 export interface FakeScript {
-  start?: Step<{ sessionId: string }>;
+  start?: Step<{ sessionId: string; model?: string }>;
   prompt?: Step<WorkerTurnResult>;
   /** Runs when the prompt arrives, before its step: what the worker does in its turn. */
   onPrompt?: (brief: WorkerBrief, update: (u: WorkerUpdate) => void) => void;
@@ -60,7 +60,7 @@ export class FakeAdapter implements CliWorkerAdapter {
     this.script = script;
   }
 
-  async start(options: WorkerStartOptions): Promise<{ sessionId: string }> {
+  async start(options: WorkerStartOptions): Promise<{ sessionId: string; model?: string }> {
     this.calls.push('start');
     this.startOptions = options;
     return this.step('start', this.script.start ?? { sessionId: 'cli-session-1' });

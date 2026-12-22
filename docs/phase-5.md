@@ -57,11 +57,23 @@ From the [#175 plan](plans/2026-12-10-phase-5-wave-2-worker-adapter.md) "Decisio
 The one exception to P5-7's click: a typed review that the broker approved itself (#200) and nobody claimed for 2 minutes gets a read-only worker without one.
 
 - **Same gates:** `WorkerSupervisor.takeUnclaimedReview` applies the verified-platform check, `AGENT_BUS_WORKER_REPOS`, the managed-policy check and the D-M caps. The review must be auto-approved, its PR from another platform, and each platform's worker gets one try per review.
-- **A refusal never waits:** the router records `skipped_unavailable` or `worker_failed` and passes the review on in the same tick. The whole step has 60 s; a later answer starts nothing.
-- **Completion is checked:** `update_task(completed)` and the turn's end both ask GitHub for the marked review at the task's commit (`findPostedReview`). The worker can't set such a task to `failed` or `submitted`.
+- **A refusal never waits:** the router records `skipped_unavailable` or `worker_failed` and passes the review on in the same tick. The whole step has 90 s; a later answer starts nothing.
+- **Completion is checked:** `update_task(completed)` posts the review first (below); the turn's end only asks GitHub for the marked review at the task's commit (`findPostedReview`). The worker can't set such a task to `failed` or `submitted`.
 - **A run that ends any other way** (no review, a crash, a refused start, a broker restart) leaves the task held. The router's next tick completes it if the review is on GitHub, else passes it on as `worker_failed`. If GitHub can't be asked, it asks again for up to two review deadlines.
 - **A review taken back ends its worker's run** at the supervisor's next tick, key revoked.
-- **Open question: can a worker post its review?** `AcpWorkerAdapter` rejects every permission request except the worker's own agent-bus tools (#325), and posting through `gh api` is a write that Claude Code asks about. So a live worker is expected to end without a review, which passes it on. Not checked live; it needs a decision before auto-approval relies on workers.
+
+### agent-bus posts a review worker's review (#326, 2026-12-21)
+
+A worker can't post: `AcpWorkerAdapter` rejects every permission request except its own agent-bus tools (#325). So the broker posts for it, through a GitHub App Nick owns ([setup](../README.md#optional-a-github-app-that-posts-worker-reviews)). With no app configured, no review worker starts (`skipped_unavailable`).
+
+- **What the worker gets:** the PR's title, description, diff and linked issues of the same repo, fetched by the broker and framed as untrusted `material`. The head is checked again after the diff is read. A PR that is over 200,000 characters, holds something like a secret or can't be read starts no worker, and passes on as `worker_failed`.
+- **What it returns:** its review as `result_text` (up to 20,000 characters for this one result; no links). The stored result is only the review's link. A turn that ends without that call posts nothing.
+- **What is posted:** one `COMMENT` review with the `<!-- ai-review -->` marker and a line naming the platform, the model the CLI reported and the commit. The repo, PR and commit come only from the stored task, whatever the text says.
+- **Checked first, in order:** no secret and within the limit; not already posted; PR open and head unchanged; the worker still holds the task.
+- **Never twice:** a retry or a restarted broker finds the posted review on GitHub. After an unclear answer (a 5xx, or none) that worker's review is looked for but never sent again.
+- **A failed post** is logged as `worker.review_not_posted` with its reason (a status, never GitHub's text). The task stays with the worker until its turn ends, then passes on as `worker_failed`.
+- **The credential:** the app's key stays in the broker. Each post makes a new installation token for that one repo with `pull_requests: write`, kept in memory for the call.
+- **Not checked live:** the first real review under the app's name.
 
 ### Questions of an ended worker (#306, 2026-12-21)
 

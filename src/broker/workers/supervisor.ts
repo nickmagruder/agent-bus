@@ -2,7 +2,7 @@ import { realpathSync } from 'node:fs';
 import { brokerSecrets, type BrokerConfig } from '../../shared/config.ts';
 import type { WorkerPlatform } from '../../shared/platform.ts';
 import type { Inbox, InboxTake } from '../inbox.ts';
-import type { Logger } from '../log.ts';
+import { errorMessage, type Logger } from '../log.ts';
 import type { Notifier, Questions } from '../questions.ts';
 import type { BusService } from '../service.ts';
 import type { QuestionRecord, SessionRecord, Store } from '../store.ts';
@@ -13,8 +13,10 @@ import {
   type WorkerExpiryAction,
   type WorkerExpiryOutcome,
 } from '../task-slack.ts';
+import type { ReviewPoster } from '../review-poster.ts';
+import { buildWorkerReviewBrief } from '../review-tasks.ts';
 import { TaskStore, type TaskRecord, type TaskResult } from '../task-store.ts';
-import { holdsSecret, TASK_LIMITS, type TaskService } from '../tasks.ts';
+import { holdsSecret, TASK_LIMITS, type ReviewPosting, type TaskService } from '../tasks.ts';
 import { agentBusMcpServer } from './acp-adapter.ts';
 import { isVerifiedWorker, type AdapterFactory } from './factory.ts';
 import { ManagedPolicyError } from './managed-policy.ts';
@@ -91,12 +93,8 @@ export interface SupervisorDeps {
   notifier: Notifier;
   /** Closes a worker's open questions with its run (#306). */
   questions: Questions;
-  /**
-   * Whether an auto-approved review is on GitHub (#315), asked before its
-   * worker may complete it, by `update_task` or by ending its turn. Rejects
-   * when GitHub can't be asked. Unset, no worker completes one.
-   */
-  beforeComplete?: (task: TaskRecord) => Promise<boolean>;
+  /** Supplies the PR to a review worker and posts its review (#326). Unset, none is started. */
+  reviews?: Pick<ReviewPoster, 'isPosted' | 'material' | 'post'> | undefined;
   /** Resolves a repo root before each start (default: `realpathSync.native`); tests inject one. */
   realpath?: (p: string) => string;
 }
@@ -123,6 +121,8 @@ interface LiveRun {
   usage: { used: number; size: number } | undefined;
   milestoneAt: number | undefined;
   result: TaskResult | undefined;
+  /** The model its CLI reports, named on the review it writes (#326). */
+  model: string | undefined;
   secrets: string[];
   adapter: CliWorkerAdapter | undefined;
   /**
@@ -165,7 +165,7 @@ export class WorkerSupervisor {
     deps.service.setWorkerTextGuard((sessionId, text) =>
       sensitive(text, this.privateValues(sessionId)),
     );
-    if (deps.beforeComplete) deps.tasks.setBeforeComplete(deps.beforeComplete);
+    deps.tasks.setPostReview((task, text, held) => this.postReview(task, text, held));
     deps.service.setWorkerHibernate((sessionId, trigger) => this.hibernate(sessionId, trigger));
     deps.runs.setOnEnd((run) => deps.questions.closeForEndedWorker(run.sessionId));
     deps.inbox.setEndedWorkerTask((sessionId) => this.endedTask(sessionId));
@@ -216,7 +216,8 @@ export class WorkerSupervisor {
    * claim window is over.
    */
   canSpawnApproved(task: TaskRecord): SpawnRefusal | undefined {
-    if (this.stopping) return 'unavailable';
+    // With no GitHub App, nothing could post its review (#326).
+    if (this.stopping || !this.deps.reviews) return 'unavailable';
     if (!task.autoApproved || !task.review) return 'not_review';
     if (task.review.authorPlatform === task.targetPlatform) return 'own_platform';
     if (this.deps.runs.forTask(task.id).some((run) => run.platform === task.targetPlatform)) {
@@ -231,7 +232,7 @@ export class WorkerSupervisor {
    * if it's refused or the review was claimed, closed or passed on since
    * `task` was read.
    */
-  spawnApprovedReadOnly(task: TaskRecord): { runId: string } {
+  spawnApprovedReadOnly(task: TaskRecord, material: string): { runId: string } {
     // Before the store, which may already be closed.
     if (this.stopping) throw new SpawnRefusedError('unavailable');
     return this.deps.store.transaction(() => {
@@ -241,7 +242,7 @@ export class WorkerSupervisor {
       }
       const refusal = this.canSpawnApproved(current);
       if (refusal) throw new SpawnRefusedError(refusal);
-      return this.spawn(this.records.openReviewToPool(current.id) ?? current);
+      return this.spawn(this.records.openReviewToPool(current.id) ?? current, material);
     });
   }
 
@@ -257,7 +258,9 @@ export class WorkerSupervisor {
       const refusal = this.canSpawnApproved(task);
       if (refusal) throw new SpawnRefusedError(refusal);
       if (await this.preflight(task)) return 'worker_failed';
-      this.spawnApprovedReadOnly(task);
+      const material = await this.reviewMaterial(task);
+      if (material === undefined) return 'worker_failed';
+      this.spawnApprovedReadOnly(task, material);
       return true;
     } catch (error) {
       if (!(error instanceof SpawnRefusedError)) throw error;
@@ -265,6 +268,36 @@ export class WorkerSupervisor {
       this.deps.log('info', 'no worker for an unclaimed review', { taskId: task.id, refusal });
       return 'skipped_unavailable';
     }
+  }
+
+  /** The PR as text for its reviewer, or undefined, with why recorded, if it can't be supplied. */
+  private async reviewMaterial(task: TaskRecord): Promise<string | undefined> {
+    try {
+      return await this.deps.reviews?.material(task);
+    } catch (error) {
+      if (!this.stopping) this.reviewProblem('worker.review_refused', task, errorMessage(error));
+      return undefined;
+    }
+  }
+
+  /** `TaskService`'s `PostReview` (#326): a failure is recorded, then shown to the worker. */
+  private async postReview(
+    task: TaskRecord,
+    text: string,
+    held: () => boolean,
+  ): Promise<ReviewPosting> {
+    const live = [...this.live.values()].find((run) => run.sessionId === task.holder);
+    if (!live || !this.deps.reviews) return { posted: false, reason: 'the run is over' };
+    const writer = { platform: live.platform, model: live.model };
+    const outcome = await this.deps.reviews.post(task, text, writer, held);
+    if (!outcome.posted) this.reviewProblem('worker.review_not_posted', task, outcome.reason);
+    return outcome;
+  }
+
+  private reviewProblem(kind: string, task: TaskRecord, reason: string): void {
+    const data = { taskId: task.id, reason };
+    this.deps.store.appendEvent({ kind, data });
+    this.deps.log('warn', kind, data);
   }
 
   /** Whether `sessionId` is a worker whose run is over: it does nothing more with its task. */
@@ -305,7 +338,7 @@ export class WorkerSupervisor {
    * click transaction that rolls back after this returns starts nothing.
    * Throws SpawnRefusedError, changing nothing, if the task or caps refuse.
    */
-  spawn(task: TaskRecord): { runId: string } {
+  spawn(task: TaskRecord, material?: string): { runId: string } {
     if (this.stopping) throw new SpawnRefusedError('unavailable');
     const current = this.records.getTask(task.id) ?? task;
     const refusal = this.refusal(current, 'approved');
@@ -333,7 +366,7 @@ export class WorkerSupervisor {
       return { run, key };
     });
     const live = this.newLive(made.run.id, current.id, made.run.sessionId, platform, made.key);
-    this.run(live, current, repo.root, made.key, { kind: 'spawn' });
+    this.run(live, current, repo.root, made.key, { kind: 'spawn', material });
     return { runId: made.run.id };
   }
 
@@ -354,6 +387,7 @@ export class WorkerSupervisor {
       usage: undefined,
       milestoneAt: undefined,
       result: undefined,
+      model: undefined,
       secrets: [...brokerSecrets(this.deps.config), key],
       adapter: undefined,
       finishing: undefined,
@@ -888,7 +922,7 @@ export class WorkerSupervisor {
       adapter = await this.deps.factory(platform);
       live.adapter = adapter;
       if (this.stopped(live)) return await this.close(live);
-      const { sessionId } = await adapter.start({
+      const { sessionId, model } = await adapter.start({
         cwd,
         mode: 'read_only',
         mcpServers: [
@@ -906,6 +940,7 @@ export class WorkerSupervisor {
       if (this.stopped(live)) return;
       if (opening.kind === 'spawn') this.deps.runs.setCliSessionId(live.runId, sessionId);
       live.secrets.push(sessionId);
+      live.model = model;
       // A resume answers what the worker asked: its task is `working` again (D-O).
       if (opening.kind === 'resume') this.deps.tasks.resumeForWorker(task.id, live.sessionId);
       const patch = opening.kind === 'resume' ? { resumeTrigger: null, reason: 'resumed' } : {};
@@ -934,7 +969,14 @@ export class WorkerSupervisor {
             opening.resend ? { resend: true } : undefined,
           )
         : adapter.prompt(
-            { taskId: task.id, fromSession: task.createdBy, title: task.title, brief: task.brief },
+            {
+              taskId: task.id,
+              fromSession: task.createdBy,
+              title: task.title,
+              ...(opening.material === undefined || !task.review
+                ? { brief: task.brief }
+                : { brief: buildWorkerReviewBrief(task.review), material: opening.material }),
+            },
             onUpdate,
           );
     try {
@@ -990,7 +1032,7 @@ export class WorkerSupervisor {
   /** Why a worker that ended its turn didn't finish its review (#315), or undefined if it did. */
   private async unpostedReview(task: TaskRecord): Promise<string | undefined> {
     try {
-      const posted = (await this.deps.beforeComplete?.(task)) ?? false;
+      const posted = (await this.deps.reviews?.isPosted(task)) ?? false;
       return posted ? undefined : 'worker posted no review';
     } catch (error) {
       this.deps.log('warn', 'could not check a review', { taskId: task.id, error: nameOf(error) });
@@ -1391,7 +1433,8 @@ interface EndOptions {
 
 /** How a stretch opens: a fresh spawn, or a resume of the stored CLI session (Task 7a). */
 type Opening =
-  { kind: 'spawn' } | { kind: 'resume'; cliSessionId: string | undefined; resend: boolean };
+  | { kind: 'spawn'; material: string | undefined }
+  | { kind: 'resume'; cliSessionId: string | undefined; resend: boolean };
 
 type FinalState = Extract<WorkerRunState, 'completed' | 'failed' | 'canceled'>;
 

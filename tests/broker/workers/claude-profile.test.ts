@@ -528,6 +528,7 @@ describe('AcpWorkerAdapter with claudeProfile', () => {
     const h = claudeWorker('start-auto');
     await expect(h.start({ model: 'sonnet', effort: 'high' })).resolves.toEqual({
       sessionId: 'sess-1',
+      model: 'sonnet',
     });
     const [, created, forced] = h.lines();
     expect(created?.method).toBe('session/new');
@@ -550,6 +551,7 @@ describe('AcpWorkerAdapter with claudeProfile', () => {
     // The load replays an old `auto` update first: ignored, the forced set decides.
     await expect(h.start({ resumeSessionId: 'sess-old' })).resolves.toEqual({
       sessionId: 'sess-old',
+      model: 'opus',
     });
     const [, loaded, forced] = h.lines();
     expect(loaded?.method).toBe('session/load');
@@ -645,6 +647,7 @@ describe('AcpWorkerAdapter with claudeProfile', () => {
     const h = claudeWorker('load-replays-auto');
     await expect(h.start({ resumeSessionId: 'sess-old', model: 'sonnet' })).resolves.toEqual({
       sessionId: 'sess-old',
+      model: 'sonnet',
     });
     await expect(h.adapter.prompt(BRIEF)).resolves.toMatchObject({ stopReason: 'end_turn' });
     await h.adapter.close();

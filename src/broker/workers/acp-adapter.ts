@@ -9,6 +9,7 @@ import { parseSessionId } from '../../shared/session-id.ts';
 import { SESSION_KEY_PATTERN } from '../../shared/session-key.ts';
 import type { WorkerCommand } from '../exe-resolve.ts';
 import { errorMessage } from '../log.ts';
+import { MATERIAL_MAX } from '../review-tasks.ts';
 import { TASK_LIMITS, holdsSecret } from '../tasks.ts';
 import { RpcConnection, RpcError, RpcFatalError } from './jsonrpc.ts';
 import { ManagedPolicyError } from './managed-policy.ts';
@@ -239,6 +240,7 @@ export function frameBrief(b: WorkerBrief): string {
     `from: ${jsonLine(b.fromSession)}`,
     `title: ${jsonLine(b.title)}`,
     `brief: ${jsonLine(b.brief)}`,
+    ...(b.material === undefined ? [] : [`material: ${jsonLine(b.material)}`]),
   ].join('\n');
 }
 
@@ -603,11 +605,16 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
 
   /** Throws `refused` unless every field is a string within the task limits and holds no secret. */
   private checkBrief(b: WorkerBrief): void {
-    const fields = [b.taskId, b.fromSession, b.title, b.brief];
+    const { material = '' } = b;
+    const fields = [b.taskId, b.fromSession, b.title, b.brief, material];
     if (!fields.every((f) => typeof f === 'string')) {
       throw new WorkerFailure('refused', 'worker brief is malformed');
     }
-    if (b.title.length > TASK_LIMITS.titleMax || b.brief.length > TASK_LIMITS.textMax) {
+    if (
+      b.title.length > TASK_LIMITS.titleMax ||
+      b.brief.length > TASK_LIMITS.textMax ||
+      material.length > MATERIAL_MAX
+    ) {
       throw new WorkerFailure('refused', 'worker brief is over the task limits');
     }
     const secrets = this.secrets.filter((secret) => secret.length > 0);
@@ -862,7 +869,8 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
     }
     if (this.failure) throw this.failure;
     this.ready = true;
-    return { sessionId };
+    const model = latest?.find((x) => x.id === 'model')?.currentValue;
+    return { sessionId, ...(typeof model === 'string' ? { model } : {}) };
   }
 
   /**

@@ -10,6 +10,7 @@ import {
   evaluateReviewAutoApproval,
   HEAD_SHA_PATTERN,
   type ReviewRef,
+  REVIEW_MAX,
 } from './review-tasks.ts';
 import { BusError, WORKER_NOT_RUNNING, type BusErrorCode, type BusService } from './service.ts';
 import type { SessionRecord, Store } from './store.ts';
@@ -72,13 +73,16 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   // A session key, even glued to a word (no \b).
   /abk_[A-Za-z0-9_-]{20,}/,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+  // The same, in base64: how the GitHub App's key is stored (#326).
+  /LS0tLS1CRUdJTi[A-Za-z0-9+/=]{20,}/,
   /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/,
   /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/,
   /\bsk-(?:ant-)?[A-Za-z0-9_-]{20,}/,
   /\bxoxe[.-][A-Za-z0-9.-]{10,}/,
   /\bxox[abposr]-[A-Za-z0-9-]{10,}/,
   /\bxapp-[A-Za-z0-9-]{10,}/,
-  /\bgh[pousr]_[A-Za-z0-9]{30,}/,
+  // GitHub's newer installation tokens are a JWT after the prefix: dots, hyphens, underscores.
+  /\bgh[pousr]_[A-Za-z0-9_.-]{30,}/,
   /\bgithub_pat_[A-Za-z0-9_]{30,}/,
 ];
 
@@ -91,6 +95,12 @@ export function holdsSecret(text: string): boolean {
  * `session/set_config_option`, so only short lower-case names pass.
  */
 export const MODEL_NAME = /^[a-z0-9][a-z0-9.-]{0,39}$/;
+
+/** What became of a worker's review: on GitHub, or why not (`reason` is safe to log and show). */
+export type ReviewPosting = { posted: true; url: string } | { posted: false; reason: string };
+
+/** `held`: whether the worker still has the task, asked again right before posting. */
+type PostReview = (task: TaskRecord, text: string, held: () => boolean) => Promise<ReviewPosting>;
 
 /** Where a task goes: a named session, or any session of a platform in a project. */
 export type TaskTarget = { session: string } | { platform: Platform; project: string };
@@ -212,7 +222,7 @@ export class TaskService {
   private readonly github: Pick<GitHubApi, 'getPullRequest'> | undefined;
   private readonly reviewRepos: readonly string[];
   private readonly reviewRouter: ReviewRouter;
-  private beforeComplete?: (task: TaskRecord) => Promise<boolean>;
+  private postReview?: PostReview;
 
   constructor(
     store: Store,
@@ -237,9 +247,9 @@ export class TaskService {
     });
   }
 
-  /** Whether an auto-approved review is on GitHub: a worker completes it only then (#315). */
-  setBeforeComplete(check: (task: TaskRecord) => Promise<boolean>): void {
-    this.beforeComplete = check;
+  /** Posts a worker's auto-approved review: it's completed only once that's on GitHub (#326). */
+  setPostReview(post: PostReview): void {
+    this.postReview = post;
   }
 
   /**
@@ -756,19 +766,49 @@ export class TaskService {
 
   /**
    * `updateTask`, for callers that can wait: a worker completing an
-   * auto-approved review is checked against GitHub first (#315). The move
-   * then re-checks everything else, as the task may have changed meanwhile.
+   * auto-approved review gives its text, which is checked, then posted
+   * (#326). The task keeps only the review's link. The move re-checks
+   * everything else, as the task may have changed meanwhile.
    */
   async updateTaskChecked(input: UpdateTaskInput): Promise<TaskRecord> {
-    let posted = false;
-    if (input.state === 'completed') {
-      const { caller, task } = this.visibleTask(input, 'update_task');
-      if (caller.surface === 'worker' && task.autoApproved && task.holder === caller.id) {
-        // A failed check counts as not posted: the worker may try again.
-        posted = (await this.beforeComplete?.(task).catch(() => false)) ?? false;
-      }
+    const { caller, task } = this.visibleTask(input, 'update_task');
+    const { result, note } = input;
+    if (
+      input.state !== 'completed' ||
+      !result ||
+      caller.surface !== 'worker' ||
+      !task.autoApproved ||
+      task.holder !== caller.id ||
+      task.state !== 'working'
+    ) {
+      return this.applyUpdate(input, false);
     }
-    return this.applyUpdate(input, posted);
+    const refuse = this.refuser(caller, 'update_task');
+    if (note !== undefined) this.checkText(note, refuse);
+    this.checkText(result.text, refuse, REVIEW_MAX);
+    if (result.links.length > 0) {
+      return refuse('bad_result', "Put the review's links in its text, not in links.");
+    }
+    this.service.checkWorkerText(caller, 'update_task', [note, result.text]);
+    const held = () => {
+      const now = this.tasks.getTask(task.id);
+      return now?.state === 'working' && now.holder === caller.id;
+    };
+    const failed = { posted: false, reason: 'the post failed' } as const;
+    const outcome =
+      (await this.postReview?.(task, result.text, held).catch(() => failed)) ?? failed;
+    if (!outcome.posted) {
+      return refuse(
+        'bad_state',
+        `agent-bus did not post the review: ${outcome.reason}. If you can't fix that, end your ` +
+          'turn: agent-bus gives it to the next reviewer.',
+      );
+    }
+    const { url } = outcome;
+    return this.applyUpdate(
+      { ...input, result: { text: `Review posted: ${url}`, links: [url] } },
+      true,
+    );
   }
 
   /** Moves or annotates a task, by the rules on UpdateTaskInput. */
@@ -776,7 +816,7 @@ export class TaskService {
     return this.applyUpdate(input, false);
   }
 
-  /** `reviewPosted`: this worker's auto-approved review was just found on GitHub. */
+  /** `reviewPosted`: this worker's auto-approved review is on GitHub. */
   private applyUpdate(input: UpdateTaskInput, reviewPosted: boolean): TaskRecord {
     const { caller, task } = this.visibleTask(input, 'update_task');
     const refuse = this.refuser(caller, 'update_task');
@@ -843,8 +883,7 @@ export class TaskService {
         if (to === 'completed' && !reviewPosted) {
           return refuse(
             'bad_state',
-            'agent-bus found no marked review of that commit on GitHub, or could not check. ' +
-              'Post it first; if you cannot, end your turn.',
+            'Give the review as result_text while the task is working: agent-bus posts it to GitHub.',
           );
         }
       }
@@ -1038,9 +1077,13 @@ export class TaskService {
     return held[0];
   }
 
-  private checkText(text: string, refuse: (code: BusErrorCode, message: string) => never): void {
-    if (text.length > TASK_LIMITS.textMax) {
-      refuse('too_long', `Keep notes and results under ${TASK_LIMITS.textMax} characters.`);
+  private checkText(
+    text: string,
+    refuse: (code: BusErrorCode, message: string) => never,
+    max: number = TASK_LIMITS.textMax,
+  ): void {
+    if (text.length > max) {
+      refuse('too_long', `Keep this text to ${max} characters: it has ${text.length}.`);
     }
     if (holdsSecret(text)) {
       refuse(

@@ -34,7 +34,9 @@ import {
 import { Notifier, Questions } from './questions.ts';
 import { PostQueue } from './slack/queue.ts';
 import { makeShutdown } from './shutdown.ts';
-import { findPostedReview, ReviewRouter } from './review-router.ts';
+import { createReviewApp, type ReviewApp } from './github-app.ts';
+import { ReviewPoster } from './review-poster.ts';
+import { ReviewRouter } from './review-router.ts';
 import { SlackWatchdog } from './slack/watchdog.ts';
 import { Store } from './store.ts';
 import { TaskInbox } from './task-inbox.ts';
@@ -128,6 +130,8 @@ export interface BrokerDeps {
   agyLimits?: BudgetReader;
   /** Read-only GitHub client override (tests); shared by typed reviews and the daily digest. */
   github?: GitHubApi;
+  /** The GitHub App that posts workers' reviews (tests); unset, built from `config.githubApp`. */
+  reviewApp?: ReviewApp;
   /** Daily digest settings (tests); `null` turns the scheduler off. */
   digest?: {
     timeZone?: string;
@@ -262,6 +266,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     (hasDigestRepos || hasReviewRepos
       ? createGitHubApi({ token: config.github?.token, fetch: deps.digest?.fetch })
       : undefined);
+  const reviewApp = deps.reviewApp ?? (config.githubApp && createReviewApp(config.githubApp));
   const tasks = new TaskService(
     store,
     service,
@@ -363,7 +368,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
       taskInbox,
       notifier,
       questions,
-      beforeComplete: async (task) => (await findPostedReview(task, github)) !== undefined,
+      reviews: github && reviewApp && new ReviewPoster(github, reviewApp),
     });
     taskSlack.useWorkers(workerSupervisor);
     // Like the approvals above, only once the port is ours, and before any
