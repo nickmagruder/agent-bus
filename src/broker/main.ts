@@ -34,7 +34,7 @@ import {
 import { Notifier, Questions } from './questions.ts';
 import { PostQueue } from './slack/queue.ts';
 import { makeShutdown } from './shutdown.ts';
-import { ReviewRouter } from './review-router.ts';
+import { findPostedReview, ReviewRouter } from './review-router.ts';
 import { SlackWatchdog } from './slack/watchdog.ts';
 import { Store } from './store.ts';
 import { TaskInbox } from './task-inbox.ts';
@@ -362,6 +362,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
       inbox,
       taskInbox,
       notifier,
+      beforeComplete: async (task) => (await findPostedReview(task, github)) !== undefined,
     });
     taskSlack.useWorkers(workerSupervisor);
     // Like the approvals above, only once the port is ours, and before any
@@ -401,7 +402,8 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
   queue.kick();
   questions.start(deps.tickMs);
   taskSlack.start(deps.tickMs);
-  // Auto-approved reviews nobody claims or finishes in time go to the next reviewer (#200).
+  // Auto-approved reviews nobody claims or finishes in time go to a read-only
+  // worker, then to the next reviewer (#200).
   const reviewRouter = new ReviewRouter({
     tasks: new TaskStore(store, service.clock),
     budget,
@@ -412,6 +414,8 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
       github,
       wake: (sessionId) => notifier.notify(sessionId),
       log,
+      onClaimTimeout: (task) => workers.takeUnclaimedReview(task),
+      workerEnded: (sessionId) => workers.hasEnded(sessionId),
     },
   });
   reviewRouter.start(deps.tickMs);

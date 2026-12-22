@@ -213,6 +213,7 @@ export class TaskService {
   private readonly reviewRepos: readonly string[];
   private readonly reviewRouter: ReviewRouter;
   private workerTextGuard?: (sessionId: string, text: string) => boolean;
+  private beforeComplete?: (task: TaskRecord) => Promise<boolean>;
 
   constructor(
     store: Store,
@@ -240,6 +241,11 @@ export class TaskService {
   /** The supervisor checks private per-run values for worker-authored updates (D-S). */
   setWorkerTextGuard(guard: (sessionId: string, text: string) => boolean): void {
     this.workerTextGuard = guard;
+  }
+
+  /** Whether an auto-approved review is on GitHub: a worker completes it only then (#315). */
+  setBeforeComplete(check: (task: TaskRecord) => Promise<boolean>): void {
+    this.beforeComplete = check;
   }
 
   /**
@@ -684,9 +690,12 @@ export class TaskService {
   /**
    * Fails a task its worker still holds when the worker's run ends (#177,
    * D-O), by the broker, with a broker reason: never the worker's text.
-   * Undefined when the worker no longer holds it (it closed the task itself).
+   * Undefined when the worker no longer holds it (it closed the task itself),
+   * and for an auto-approved review, which stays held: `ReviewRouter` sees
+   * its worker has ended, then completes it or passes it on (#315).
    */
   failForWorker(taskId: string, sessionId: string, reason: string): TaskRecord | undefined {
+    if (this.tasks.getTask(taskId)?.autoApproved) return undefined;
     return this.closeForWorker(taskId, sessionId, 'failed', reason);
   }
 
@@ -751,8 +760,30 @@ export class TaskService {
     return moved;
   }
 
+  /**
+   * `updateTask`, for callers that can wait: a worker completing an
+   * auto-approved review is checked against GitHub first (#315). The move
+   * then re-checks everything else, as the task may have changed meanwhile.
+   */
+  async updateTaskChecked(input: UpdateTaskInput): Promise<TaskRecord> {
+    let posted = false;
+    if (input.state === 'completed') {
+      const { caller, task } = this.visibleTask(input, 'update_task');
+      if (caller.surface === 'worker' && task.autoApproved && task.holder === caller.id) {
+        // A failed check counts as not posted: the worker may try again.
+        posted = (await this.beforeComplete?.(task).catch(() => false)) ?? false;
+      }
+    }
+    return this.applyUpdate(input, posted);
+  }
+
   /** Moves or annotates a task, by the rules on UpdateTaskInput. */
   updateTask(input: UpdateTaskInput): TaskRecord {
+    return this.applyUpdate(input, false);
+  }
+
+  /** `reviewPosted`: this worker's auto-approved review was just found on GitHub. */
+  private applyUpdate(input: UpdateTaskInput, reviewPosted: boolean): TaskRecord {
     const { caller, task } = this.visibleTask(input, 'update_task');
     const refuse = this.refuser(caller, 'update_task');
     const note = input.note;
@@ -806,6 +837,22 @@ export class TaskService {
       }
       if (to === 'completed' && !result) {
         return refuse('bad_result', 'Give a result when you complete a task.');
+      }
+      if (caller.surface === 'worker' && task.autoApproved) {
+        // The broker decides what happens to a review its worker can't finish (#315).
+        if (to === 'failed' || to === 'submitted') {
+          return refuse(
+            'bad_state',
+            `A worker can't set a review to ${to}. End your turn: agent-bus gives it to the next reviewer.`,
+          );
+        }
+        if (to === 'completed' && !reviewPosted) {
+          return refuse(
+            'bad_state',
+            'agent-bus found no marked review of that commit on GitHub, or could not check. ' +
+              'Post it first; if you cannot, end your turn.',
+          );
+        }
       }
     }
     if (task.state !== from || !canMoveTask(from, to)) {

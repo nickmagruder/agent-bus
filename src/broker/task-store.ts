@@ -472,6 +472,22 @@ export class TaskStore {
   }
 
   /**
+   * Opens an unclaimed auto-approved review sent to a named session to its
+   * platform's pool, so a worker can take it (#315). Undefined when it was
+   * claimed, closed or already a pool task.
+   */
+  openReviewToPool(id: string): TaskRecord | undefined {
+    const changed = this.store.db
+      .prepare(
+        `UPDATE tasks SET target_session = NULL, updated_at = ?
+         WHERE id = ? AND state = 'submitted' AND auto_approved = 1
+           AND target_session IS NOT NULL`,
+      )
+      .run(this.timestamp(), id).changes;
+    return changed === 0 ? undefined : found(this.getTask(id), id);
+  }
+
+  /**
    * Completes an unclaimed auto-approved review whose review turned up after
    * its reviewer ran out of time (#200). Broker-only, and apart from
    * `moveTask`: every other task completes from working. Compare and swap;

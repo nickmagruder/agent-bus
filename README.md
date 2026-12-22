@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.30.16 · [MIT license](LICENSE)
+**Version:** 0.30.18 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -658,6 +658,10 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.30.18 (2026-12-21)
+
+- **Workers for unclaimed reviews** (Part of [#200](https://github.com/nickmagruder/agent-bus/issues/200), Task 5, [#315](https://github.com/nickmagruder/agent-bus/issues/315)): when nobody claims an auto-approved review of another platform's PR within 2 minutes, the broker starts a read-only Claude worker for it, without a click, in the project's `AGENT_BUS_WORKER_REPOS` folder and within the usual worker caps. If it can't (no worker repo, a cap, a managed policy, or a check over 60 s), the review goes to the next reviewer at once. A worker's review completes only when its marked review is on GitHub at the requested commit; a worker that ends without one hands the review on. A PR Claude wrote never gets a Claude worker. A worker's run now also ends when its task is taken back, not only when it's canceled. Known limit: workers are refused every tool permission they ask for, so one probably can't post its review yet, and the review then goes to the next reviewer.
 
 ### 0.30.16 (2026-12-21)
 

@@ -52,6 +52,17 @@ From the [#175 plan](plans/2026-12-10-phase-5-wave-2-worker-adapter.md) "Decisio
 - **D-E Protocol violations fail closed.** A non-JSON or over-long stdout line, output over the cap, a response to an unknown id, a wrong `sessionId` or an ACP version other than 1 ends the run: pending requests reject and the tree is killed.
 - **D-F The worker's own bus token is never in the worker's environment.** It reaches only the agent-bus MCP server, as the `env` entry of its `mcpServers` item. Verified live by Task 7b (below).
 
+### Workers for auto-approved reviews (#315, 2026-12-21)
+
+The one exception to P5-7's click: a typed review that the broker approved itself (#200) and nobody claimed for 2 minutes gets a read-only worker without one.
+
+- **Same gates:** `WorkerSupervisor.takeUnclaimedReview` applies the verified-platform check, `AGENT_BUS_WORKER_REPOS`, the managed-policy check and the D-M caps. The review must be auto-approved, its PR from another platform, and each platform's worker gets one try per review.
+- **A refusal never waits:** the router records `skipped_unavailable` or `worker_failed` and passes the review on in the same tick. The whole step has 60 s; a later answer starts nothing.
+- **Completion is checked:** `update_task(completed)` and the turn's end both ask GitHub for the marked review at the task's commit (`findPostedReview`). The worker can't set such a task to `failed` or `submitted`.
+- **A run that ends any other way** (no review, a crash, a refused start, a broker restart) leaves the task held. The router's next tick completes it if the review is on GitHub, else passes it on as `worker_failed`. If GitHub can't be asked, it asks again for up to two review deadlines.
+- **A review taken back ends its worker's run** at the supervisor's next tick, key revoked.
+- **Open question: can a worker post its review?** `AcpWorkerAdapter` rejects every permission request, and posting through `gh api` is a write that Claude Code asks about. So a live worker is expected to end without a review, which passes it on. Not checked live; it needs a decision before auto-approval relies on workers.
+
 ### Codex integration (#240, 2026-12-12)
 
 P5-2 admits Codex as a peer for human-approved, attended implementation
