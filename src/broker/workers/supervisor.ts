@@ -19,7 +19,12 @@ import { agentBusMcpServer } from './acp-adapter.ts';
 import { isVerifiedWorker, type AdapterFactory } from './factory.ts';
 import { ManagedPolicyError } from './managed-policy.ts';
 import type { WorkerRepo, WorkerRepos } from './repos.ts';
-import type { WorkerRunRecord, WorkerRunState, WorkerRunStore } from './run-store.ts';
+import type {
+  WorkerRunPatch,
+  WorkerRunRecord,
+  WorkerRunState,
+  WorkerRunStore,
+} from './run-store.ts';
 import {
   WORKER_CAPS,
   WORKER_LIMITS,
@@ -150,6 +155,8 @@ export class WorkerSupervisor {
   private readonly unsubscribe: () => void;
   /** Runs a dead broker left that `reconcile` couldn't fail yet, and whether their key is revoked. */
   private readonly orphans = new Map<string, { revoked: boolean }>();
+  /** Ended runs whose final move the store refused: the tick makes it (#306). */
+  private readonly unended = new Map<string, { to: FinalState; patch: WorkerRunPatch }>();
   private stopping = false;
 
   constructor(deps: SupervisorDeps) {
@@ -498,6 +505,20 @@ export class WorkerSupervisor {
     return failed;
   }
 
+  /** Makes the final moves the store refused when their runs ended; one that throws is kept. */
+  private endUnended(): void {
+    for (const [runId, { to, patch }] of this.unended) {
+      try {
+        const run = this.deps.runs.get(runId);
+        if (run && LIVE_STATES.has(run.state)) this.deps.runs.move(runId, run.state, to, patch);
+        this.unended.delete(runId);
+        this.showExpiry(runId);
+      } catch (error) {
+        this.deps.log('error', 'worker move failed', { runId, error: nameOf(error) });
+      }
+    }
+  }
+
   /** The lost worker's key must not outlive it, even while its run can't be failed. */
   private revokeOrphanKey(runId: string): boolean {
     try {
@@ -737,7 +758,7 @@ export class WorkerSupervisor {
   }
 
   /**
-   * Fails what `reconcile` couldn't, cancels a live run whose task was
+   * Fails what `reconcile` couldn't, ends what `end` couldn't, cancels a live run whose task was
    * canceled (by Nick or its creator) or taken back meanwhile (a review past
    * its deadline, #315), DMs Nick once about each `hibernated` run past its expiry
    * (Task 8), and wakes every `hibernated` run: a resume a cap blocked, or
@@ -745,6 +766,7 @@ export class WorkerSupervisor {
    */
   tick(): void {
     this.failOrphans();
+    this.endUnended();
     for (const live of [...this.live.values()]) {
       if (live.finishing) continue;
       const lost = lostTask(this.records.getTask(live.taskId), live.sessionId);
@@ -1190,7 +1212,7 @@ export class WorkerSupervisor {
    */
   private finish(
     live: LiveRun,
-    to: Extract<WorkerRunState, 'completed' | 'failed' | 'canceled'>,
+    to: FinalState,
     reason: string,
     cancelTurn = false,
     opts: EndOptions = {},
@@ -1209,7 +1231,7 @@ export class WorkerSupervisor {
    */
   private async end(
     live: LiveRun,
-    to: Extract<WorkerRunState, 'completed' | 'failed' | 'canceled'>,
+    to: FinalState,
     reason: string,
     cancelTurn: boolean,
     opts: EndOptions = {},
@@ -1236,7 +1258,9 @@ export class WorkerSupervisor {
       try {
         owned = this.deps.runs.move(live.runId, from, to, patch) !== undefined;
       } catch (error) {
-        // The run's state is unknown now: still revoke and close below.
+        // The run's state is unknown now: still revoke and close below, and
+        // let the tick end it, or it holds a cap slot and its questions open.
+        this.unended.set(live.runId, { to, patch });
         this.deps.log('error', 'worker move failed', { runId: live.runId, error: nameOf(error) });
       }
     } else if (readFailed) {
@@ -1255,6 +1279,7 @@ export class WorkerSupervisor {
             break;
           }
         } catch (error) {
+          this.unended.set(live.runId, { to, patch: { ...patch, resumeTrigger: null } });
           this.deps.log('error', 'worker move failed', { runId: live.runId, error: nameOf(error) });
           break;
         }
@@ -1343,6 +1368,8 @@ interface EndOptions {
 /** How a stretch opens: a fresh spawn, or a resume of the stored CLI session (Task 7a). */
 type Opening =
   { kind: 'spawn' } | { kind: 'resume'; cliSessionId: string | undefined; resend: boolean };
+
+type FinalState = Extract<WorkerRunState, 'completed' | 'failed' | 'canceled'>;
 
 /** Run states with a process (or one being made) in this broker. */
 const LIVE_STATES: ReadonlySet<WorkerRunState> = new Set([

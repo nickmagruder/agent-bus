@@ -364,6 +364,28 @@ describe("a worker's open questions close with its run", () => {
     expect(reload(question.id).state).toBe('expired');
   });
 
+  it.each([
+    ['the close', () => vi.spyOn(store, 'closeQuestion')],
+    ['the run read, then the close', () => vi.spyOn(runs, 'get')],
+  ])('a live run whose end fails at %s is ended by the next tick', async (_name, spy) => {
+    const { task, run, question } = await asked('hibernating', { prompt: 'hang' });
+    const fail = () => {
+      throw new Error('database is locked');
+    };
+    spy().mockImplementationOnce(fail);
+    vi.spyOn(store, 'closeQuestion').mockImplementationOnce(fail);
+    await supervisor.cancelForTask(task.id, 'canceled by Nick');
+    expect(runs.active()).toHaveLength(1);
+    supervisor.tick(); // Fails again if a refusal is left, and is kept.
+    supervisor.tick();
+    expect(runs.active()).toEqual([]);
+    expect(runs.get(run.id)).toMatchObject({ state: 'canceled', resumeTrigger: null });
+    expect(reload(question.id).closeReason).toBe('worker_ended');
+    expect(shown(question)).not.toContain('"actions"');
+    const ends = store.countEvents({ kind: 'worker.canceled', since: new Date(0) });
+    expect(ends).toBe(1);
+  });
+
   it("a DM that can't be redrawn doesn't keep the run or the question open", async () => {
     const { task, run, question } = await asked();
     update.mockImplementationOnce(() => {
