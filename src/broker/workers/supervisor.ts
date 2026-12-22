@@ -564,14 +564,19 @@ export class WorkerSupervisor {
     }
   }
 
-  /** A lost worker's key must not outlive it, even while its run can't be ended. Revoked once. */
+  /** A lost worker's key must not outlive it, even while its run can't be ended. */
   private revokeLostKey(runId: string, sessionId: string): void {
     try {
-      if (this.deps.store.sessionKeyHash(sessionId) === undefined) return;
-      this.deps.service.revokeKey(sessionId);
+      this.revokeOnce(sessionId);
     } catch (error) {
       this.deps.log('error', 'worker key revoke failed', { runId, error: nameOf(error) });
     }
+  }
+
+  /** Revokes a session's key unless it has none left, so each key's revoke is audited once. */
+  private revokeOnce(sessionId: string): void {
+    if (this.deps.store.sessionKeyHash(sessionId) === undefined) return;
+    this.deps.service.revokeKey(sessionId);
   }
 
   private failOrphan(run: WorkerRunRecord): boolean {
@@ -600,10 +605,10 @@ export class WorkerSupervisor {
     patch: WorkerRunPatch,
     closeTask: () => void,
   ): boolean {
-    const { store, runs, service, inbox, taskInbox } = this.deps;
+    const { store, runs, inbox, taskInbox } = this.deps;
     return store.transaction(() => {
       if (!runs.move(run.id, run.state, to, patch)) return false;
-      service.revokeKey(run.sessionId);
+      this.revokeOnce(run.sessionId);
       const session = store.getSession(run.sessionId);
       if (session) {
         const { messageIds, questionIds } = store.deliveredVia(session.id, 'worker_resume');
@@ -1318,9 +1323,8 @@ export class WorkerSupervisor {
       const notice = to === 'failed' ? this.withUnfinished(live.sessionId, reason) : reason;
       const failed = this.deps.tasks.failForWorker(live.taskId, live.sessionId, notice);
       if (!opts.resumeFailed || !failed) return;
-      this.guard(live, 'resume failure notice', () =>
-        this.deps.taskSlack.resumeFailed(failed, notice),
-      );
+      // Not guarded: a notice saved in part must undo the end, so the tick sends it whole.
+      this.deps.taskSlack.resumeFailed(failed, notice);
     };
     const { from, owned } = this.tryEnd(live, {
       to,

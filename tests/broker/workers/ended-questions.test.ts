@@ -553,8 +553,38 @@ describe("when one step of a run's end fails once", () => {
       restart();
       expect(finals().reduce((a, b) => a + b)).toBe(1);
       expect(count('worker.usage')).toBe(1);
+      expect(count('session.key_revoked')).toBe(1);
     },
   );
+
+  it('a failed resume notice is saved whole or not at all, then sent by the tick', async () => {
+    const refused = new WorkerFailure('refused', 'policy', 'policy_present');
+    const { task, run, question } = await asked('hibernated', {}, { start: refused });
+    const notices = () =>
+      store.db.prepare("SELECT id FROM outbox WHERE text LIKE '%couldn''t resume%'").all().length;
+    const enqueue = store.enqueue.bind(store);
+    let failed = false;
+    // Only the DM, which follows the thread line, and only once.
+    vi.spyOn(store, 'enqueue').mockImplementation((post) => {
+      if (!failed && post.target === DM_TARGET && post.text.includes("couldn't resume")) {
+        failed = true;
+        return refuse();
+      }
+      return enqueue(post);
+    });
+    questions.closeWithAnswer(question, ANSWER, 'reply');
+    questions.afterClose(question.id);
+    await vi.waitFor(() => expect(adapters[1]?.closed).toBe(true));
+    expect(failed).toBe(true);
+    expect(keyWorks(asWorker())).toBe(false);
+    expect(notices()).toBe(0);
+    expect(records.getTask(task.id)?.state).toBe('working');
+    supervisor.tick();
+    expect(runs.get(run.id)?.state).toBe('failed');
+    expect(records.getTask(task.id)?.state).toBe('failed');
+    supervisor.tick();
+    expect(notices()).toBe(2);
+  });
 
   it.each(next)(
     'a completed run still records its result: the task close, then %s',
@@ -599,6 +629,7 @@ describe("when one step of a run's end fails once", () => {
       });
       supervisor.tick();
       expect(finals()).toEqual([0, 1, 0]);
+      expect(count('session.key_revoked')).toBe(1);
     },
   );
 
