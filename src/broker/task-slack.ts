@@ -1416,6 +1416,6 @@ export const FLAG_CLICK_REPLIES: Partial<Record<FlagClickOutcome, string>> = {
 
 /** Feedback for an expiry DM click that changed nothing, shown only to the clicker. */
 export const WORKER_CLICK_REPLIES: Partial<Record<WorkerExpiryOutcome, string>> = {
-  closed: "This worker isn't waiting any more: see its task's thread.",
+  closed: "The worker isn't waiting on this message any more: see its task's thread.",
   not_human: 'Only Nick can resume, release or cancel a worker.',
 };
