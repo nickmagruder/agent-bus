@@ -1,4 +1,4 @@
-import { request, type IncomingMessage, type ServerResponse } from 'node:http';
+import { request, ServerResponse, type IncomingMessage } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Approvals } from '../../src/broker/approvals.ts';
 import {
@@ -25,7 +25,7 @@ let http: RunningHttpServer;
 let serverOptions: HttpOptions;
 let reactions: { channel: string; ts: string; name: string }[];
 let lastResponse: ServerResponse | undefined;
-let refreshBudget: ReturnType<typeof vi.fn<NonNullable<HttpOptions['refreshBudget']>>>;
+let turnEnded: ReturnType<typeof vi.fn<NonNullable<HttpOptions['turnEnded']>>>;
 let logs: { level: string; message: string; data?: Record<string, unknown> }[];
 
 beforeEach(async () => {
@@ -51,7 +51,7 @@ beforeEach(async () => {
     reactions: { add: (channel, ts, name) => reactions.push({ channel, ts, name }) },
   });
   service = new BusService(store, queue);
-  refreshBudget = vi.fn(() => Promise.resolve(true));
+  turnEnded = vi.fn();
   serverOptions = {
     port: 0,
     tokens: TOKENS,
@@ -60,7 +60,7 @@ beforeEach(async () => {
     inbox,
     questions,
     notifier,
-    refreshBudget,
+    turnEnded,
     log: (level, message, data) => logs.push({ level, message, ...(data ? { data } : {}) }),
   };
   http = await startHttpServer(serverOptions);
@@ -271,21 +271,31 @@ describe('/hook Stop quota refresh (#271)', () => {
     sessionWithReply();
     expect(JSON.parse((await postStop()) ?? '{}')).toMatchObject({ action: 'blocked' });
     await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(refreshBudget).not.toHaveBeenCalled();
+    expect(turnEnded).not.toHaveBeenCalled();
     await postHook('Stop', 'app-1', { stopHookActive: true });
-    await expect.poll(() => refreshBudget.mock.calls).toEqual([['claude', 60_000]]);
+    await expect.poll(() => turnEnded.mock.calls).toEqual([['claude']]);
   });
 
-  it('logs a refresh that rejects, and still answers', async () => {
-    refreshBudget.mockRejectedValueOnce(new Error('boom'));
-    expect(JSON.parse((await postStop()) ?? '{}')).toHaveProperty('action');
-    await expect
-      .poll(() => logs)
-      .toContainEqual({
-        level: 'error',
-        message: 'hook quota refresh failed',
-        data: { error: 'boom' },
-      });
+  it('starts only once the response is written, and a throw there is just logged', async () => {
+    const end = vi.spyOn(ServerResponse.prototype, 'end');
+    let written: boolean | undefined;
+    turnEnded.mockImplementation(() => {
+      written = (end.mock.contexts.at(-1) as ServerResponse | undefined)?.writableFinished;
+      throw new Error('boom');
+    });
+    try {
+      expect(JSON.parse((await postStop()) ?? '{}')).toHaveProperty('action');
+      await expect
+        .poll(() => logs)
+        .toContainEqual({
+          level: 'error',
+          message: 'hook quota refresh failed',
+          data: { error: 'boom' },
+        });
+      expect(written).toBe(true);
+    } finally {
+      end.mockRestore();
+    }
   });
 });
 

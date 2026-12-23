@@ -13,7 +13,7 @@ export const BUDGET_POLL = {
   intervalMs: 30 * 60_000,
   /** An on-demand read (a task-approval DM) is skipped within this long of the last. */
   minGapMs: 5 * 60_000,
-  /** The same for a read at a turn's end (`Stop`, #271): turns end often, and each one used quota. */
+  /** The shortest time between a read and one for a turn that ended after it began (#271). */
   turnEndGapMs: 60_000,
 } as const;
 
@@ -35,6 +35,8 @@ export class BudgetPoller {
   private readonly log: Logger;
   private readonly now: () => Date;
   private timer: NodeJS.Timeout | undefined;
+  /** The read owed to a turn that ended too soon after the last one (`turnEnded`). */
+  private turnTimer: NodeJS.Timeout | undefined;
   private inFlight: Promise<boolean> | undefined;
   private lastAttempt = 0;
   private failing = false;
@@ -65,29 +67,60 @@ export class BudgetPoller {
     this.timer.unref();
   }
 
-  /** Stops the timer and ends a read in flight; no read starts after this. */
+  /** Stops the timers and ends a read in flight; no read starts after this. */
   stop(): void {
     clearInterval(this.timer);
     this.timer = undefined;
+    clearTimeout(this.turnTimer);
+    this.turnTimer = undefined;
     this.stopping.abort();
   }
 
   /**
-   * A read unless one started within `minGapMs` (or is running: it's shared).
+   * A read unless one ran in the last 5 minutes (or is running: it's shared).
    * Resolves true when a new reading was recorded; never rejects.
    */
-  refresh(minGapMs: number = BUDGET_POLL.minGapMs): Promise<boolean> {
+  refresh(): Promise<boolean> {
     if (this.inFlight) return this.inFlight;
-    if (this.now().getTime() - this.lastAttempt < minGapMs) {
+    if (this.now().getTime() - this.lastAttempt < BUDGET_POLL.minGapMs) {
       return Promise.resolve(false);
     }
     return this.read();
+  }
+
+  /**
+   * A session's turn ended, so it used quota (#271): reads now, or once
+   * `turnEndGapMs` has passed since the last read began. A read in flight may
+   * have missed this turn, so it isn't shared. Turns that end while a read is
+   * owed get that one read; a read for any other reason settles it early.
+   */
+  turnEnded(): void {
+    if (this.stopping.signal.aborted) return;
+    const { turnEndGapMs } = BUDGET_POLL;
+    const waitMs = this.lastAttempt + turnEndGapMs - this.now().getTime();
+    if (waitMs <= 0 && !this.inFlight) {
+      void this.read();
+      return;
+    }
+    if (this.turnTimer) return;
+    this.turnTimer = setTimeout(
+      () => {
+        this.turnTimer = undefined;
+        // A read can outlast the gap: follow it rather than share it.
+        void (this.inFlight ?? Promise.resolve()).then(() => this.read());
+      },
+      // Capped, in case the clock was set back.
+      Math.min(Math.max(waitMs, 0), turnEndGapMs),
+    );
+    this.turnTimer.unref();
   }
 
   /** Never rejects. */
   private read(): Promise<boolean> {
     if (this.inFlight) return this.inFlight;
     if (this.stopping.signal.aborted) return Promise.resolve(false);
+    clearTimeout(this.turnTimer);
+    this.turnTimer = undefined;
     this.lastAttempt = this.now().getTime();
     this.inFlight = this.reader
       .read(this.stopping.signal)

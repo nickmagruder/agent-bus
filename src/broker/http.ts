@@ -10,7 +10,6 @@ import {
 } from '../shared/hook-protocol.ts';
 import type { Platform } from '../shared/platform.ts';
 import type { Approvals } from './approvals.ts';
-import { BUDGET_POLL } from './budget-poller.ts';
 import { errorMessage, type Logger } from './log.ts';
 import { createBusMcpServer, type McpDeps } from './mcp.ts';
 import { StopDelivery } from './stop-hook.ts';
@@ -33,6 +32,8 @@ export interface HttpOptions extends Omit<McpDeps, 'tasks' | 'taskInbox'> {
   log: Logger;
   /** Phase 4 approvals for `/approval`; without them every round answers `unknown`. */
   approvals?: Approvals | undefined;
+  /** A session's turn ended: refresh its platform's quota reading (#271). */
+  turnEnded?: ((platform: Platform) => void) | undefined;
   /** Extra fields for GET /health (e.g. the Slack connection state). */
   health?: () => Record<string, unknown>;
 }
@@ -185,13 +186,7 @@ async function handle(
     if (parsed.data.event === 'Stop' && result.action !== 'blocked') {
       res.once(
         'close',
-        afterResponse('quota refresh', () => {
-          options
-            .refreshBudget?.(verdict.platform, BUDGET_POLL.turnEndGapMs)
-            .catch((error: unknown) => {
-              options.log('error', 'hook quota refresh failed', { error: errorMessage(error) });
-            });
-        }),
+        afterResponse('quota refresh', () => options.turnEnded?.(verdict.platform)),
       );
     }
     // The bus ID: UserPromptSubmit / PreInvocation re-sends it until the broker can tell the

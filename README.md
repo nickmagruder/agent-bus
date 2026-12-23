@@ -295,7 +295,7 @@ broker enforces its rules itself rather than trusting agent instructions:
   (read-only; anonymous unless `AGENT_BUS_GITHUB_TOKEN` is set). Links in
   the digest only ever point at those repos' own PRs. With
   `AGENT_BUS_COPILOT_BILLING_TOKEN` set, the broker reads this month's
-  Copilot AI-credit usage every 30 minutes and when a Copilot turn ends
+  Copilot AI-credit usage every 30 minutes and when a Copilot CLI turn ends
   (that token needs only the Plan permission, read) and keeps only the total.
   With the GitHub App set
   ([below](#optional-a-github-app-that-posts-worker-reviews)), it posts a review worker's text as
@@ -914,7 +914,7 @@ are made.
 
 ### 0.34.5 (2026-12-22)
 
-- **Quota readings are refreshed when a turn ends** (part of [#271](https://github.com/nickmagruder/agent-bus/issues/271)): when a Codex, Copilot or Antigravity session's `Stop` arrives, the broker reads that platform's quota again, at most once a minute per platform. The read starts after the hook has its answer, so a slow or failed one never holds up the agent. An answer with no quota windows now counts as a failed read, so it no longer deletes the last good reading. Claude Code still reports its own: `report_usage` now also asks for a report at the end of a turn. **Restart the broker after updating.**
+- **Quota readings are refreshed when a turn ends** (part of [#271](https://github.com/nickmagruder/agent-bus/issues/271)): when a Codex, Copilot or Antigravity session's `Stop` arrives, the broker reads that platform's quota again, at most once a minute per platform. A turn that ends inside that minute, or during a read, gets one read when the minute is up. The desktop Copilot app and broker-run workers send no `Stop`, so they still wait for the 30-minute read. The read starts after the hook has its answer, so a slow or failed one never holds up the agent. An answer with no quota windows now counts as a failed read, so it no longer deletes the last good reading. Claude Code still reports its own: `report_usage` now also asks for a report at the end of a turn if the last one is over 5 minutes old. **Restart the broker after updating.**
 
 ### 0.34.3 (2026-12-22)
 

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUDGET, Budget, headroomLine, type BudgetWindow } from '../../src/broker/budget.ts';
 import { BUDGET_POLL, BudgetPoller } from '../../src/broker/budget-poller.ts';
 import {
@@ -513,6 +513,80 @@ describe('BudgetPoller (Codex)', () => {
     ]);
     expect(budget.headroom('codex')).toMatchObject({ percentLeft: 70 });
     expect(readings()).toHaveLength(2);
+  });
+
+  describe('turnEnded (#271)', () => {
+    const GAP = BUDGET_POLL.turnEndGapMs;
+
+    beforeEach(() => {
+      vi.useFakeTimers({ now, toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const poller = (source: CodexLimitsReader): BudgetPoller =>
+      codexPoller({ budget, reader: source, log: silentLogger });
+
+    it('reads at once, then once more when the gap ends for all turns inside it', async () => {
+      const source = reader([[windowOf('30-day', 24)], [windowOf('30-day', 30)]]);
+      const polls = poller(source);
+      polls.turnEnded();
+      expect(source.calls).toBe(1);
+      await vi.advanceTimersByTimeAsync(30_000);
+      polls.turnEnded();
+      polls.turnEnded();
+      await vi.advanceTimersByTimeAsync(GAP - 30_000 - 1);
+      expect(source.calls).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(source.calls).toBe(2);
+      expect(budget.headroom('codex')).toMatchObject({ percentLeft: 70 });
+      await vi.advanceTimersByTimeAsync(10 * GAP);
+      expect(source.calls).toBe(2);
+    });
+
+    it('follows a read in flight with one of its own, even one that outlasts the gap', async () => {
+      let finish: (windows: BudgetWindow[]) => void = () => undefined;
+      let calls = 0;
+      const polls = poller({
+        read: () => {
+          calls += 1;
+          return new Promise((resolve) => (finish = resolve));
+        },
+      });
+      polls.turnEnded();
+      polls.turnEnded();
+      await vi.advanceTimersByTimeAsync(2 * GAP);
+      expect(calls).toBe(1);
+      finish([windowOf('30-day', 24)]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toBe(2);
+    });
+
+    it('drops the owed read when another read runs first', async () => {
+      const source = reader([[windowOf('30-day', 24)]]);
+      const polls = poller(source);
+      polls.turnEnded();
+      await vi.advanceTimersByTimeAsync(1);
+      polls.turnEnded();
+      vi.setSystemTime(Date.now() + BUDGET_POLL.minGapMs);
+      await expect(polls.refresh()).resolves.toBe(true);
+      await vi.advanceTimersByTimeAsync(10 * GAP);
+      expect(source.calls).toBe(2);
+    });
+
+    it('reads nothing once stopped, owed or new', async () => {
+      const source = reader([[windowOf('30-day', 24)]]);
+      const polls = poller(source);
+      polls.turnEnded();
+      await vi.advanceTimersByTimeAsync(1);
+      polls.turnEnded();
+      polls.stop();
+      polls.turnEnded();
+      await vi.advanceTimersByTimeAsync(10 * GAP);
+      expect(source.calls).toBe(1);
+    });
   });
 
   it('reads at start and on its timer until stopped', async () => {

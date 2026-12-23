@@ -100,7 +100,7 @@ describe('quota refresh at turn end (#271)', () => {
     },
   );
 
-  it('reads at most once per gap, however many turns end', async () => {
+  it('reads at once when the gap has passed, and holds back a turn inside it', async () => {
     await hook('codex');
     await settle();
     expect(readers.codex.calls).toBe(1);
@@ -124,7 +124,7 @@ describe('quota refresh at turn end (#271)', () => {
     readers.codex.next = () => new Promise((resolve) => (finish = resolve));
     expect(await hook('codex')).toBe(200);
     await expect.poll(() => readers.codex.calls).toBe(2);
-    // Later turns don't wait for it, or start a second one.
+    // Later turns don't wait for it, or read alongside it.
     pass(BUDGET_POLL.turnEndGapMs);
     expect(await hook('codex')).toBe(200);
     await settle();
@@ -132,6 +132,10 @@ describe('quota refresh at turn end (#271)', () => {
     expect(stored('codex')).toBe(10);
     finish([used(70)]);
     await expect.poll(() => stored('codex')).toBe(70);
+    // The read may have missed the later turn, so another follows it.
+    await expect.poll(() => readers.codex.calls).toBe(3);
+    finish([used(75)]);
+    await expect.poll(() => stored('codex')).toBe(75);
   });
 
   it.each([
