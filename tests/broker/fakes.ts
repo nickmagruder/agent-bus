@@ -1,5 +1,6 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { SlackSendError, type PostMessageArgs, type SlackApi } from '../../src/broker/slack/api.ts';
+import type { Store } from '../../src/broker/store.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 
 export const TOKENS: Record<Platform, string> = {
@@ -59,3 +60,11 @@ export const APP_KEYS = generateKeyPairSync('rsa', { modulusLength: 2048 });
 export const APP_KEY = Buffer.from(
   APP_KEYS.privateKey.export({ type: 'pkcs1', format: 'pem' }),
 ).toString('base64');
+
+/** Undelivered task-inbox pointers for a session. */
+export function countWaiting(store: Store, sessionId: string): number {
+  const row = store.db
+    .prepare('SELECT COUNT(*) AS n FROM task_inbox WHERE session_id = ? AND delivered_at IS NULL')
+    .get(sessionId) as { n: number };
+  return row.n;
+}

@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.34.2 · [MIT license](LICENSE)
+**Version:** 0.34.3 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -913,6 +913,11 @@ are made.
 ### 0.34.4 (2026-12-22)
 
 - **A closed question or approval loses its buttons even if it closed while the DM was being posted** ([#155](https://github.com/nickmagruder/agent-bus/issues/155)): the fix already shipped with [#262](https://github.com/nickmagruder/agent-bus/issues/262), which queues an edit when a post was rewritten in flight. This adds tests for a change to the buttons alone and for no change. No behavior change and no restart needed.
+
+### 0.34.3 (2026-12-22)
+
+- Tests only: the task delivery and reply tests share one query for a
+  session's waiting task-inbox rows (#130).
 
 ### 0.34.2 (2026-12-22)
 
