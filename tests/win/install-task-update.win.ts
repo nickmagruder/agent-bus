@@ -100,10 +100,10 @@ const STOPPED = [`stop ${LAUNCHER}`, `stop ${BROKER}`, 'unregister'];
  * the script's $ErrorActionPreference doesn't reach. It must stay a function in
  * this scope: anything less lets the real command through.
  */
-const moduleFailure = (command: string) => `function ${command} {
+const moduleFailure = (command: string, category = 'NotSpecified') => `function ${command} {
   [CmdletBinding()] param($TaskName, $InputObject, $LiteralPath, $Algorithm, [switch]$Force, [switch]$Confirm)
   if (-not $PSBoundParameters.ContainsKey('ErrorAction')) { $ErrorActionPreference = 'Continue' }
-  Write-Error 'access denied'
+  Write-Error 'access denied' -Category ${category}
 }`;
 
 function update(options: Options = {}): Run {
@@ -244,9 +244,7 @@ describe('install-task.ps1 -Update', () => {
   it('stops, backs up, updates, installs and starts, in that order', () => {
     const before = databaseFiles();
     const run = update();
-    expect(run.error).toBe('');
-    expect(run.calls).toEqual([...STOPPED, 'register', 'start']);
-    expect(run.npm).toEqual(['ci']);
+    expect(run).toMatchObject({ error: '', calls: [...STOPPED, 'register', 'start'], npm: ['ci'] });
     expect(head()).toBe(newCommit);
     expect(git(app, ['status', '--porcelain'])).toBe('');
     expect(databaseFiles()).toEqual(before);
@@ -266,13 +264,11 @@ describe('install-task.ps1 -Update', () => {
   });
 
   it('reinstalls and checks the worker packages when they are installed', () => {
-    mkdirSync(path.join(app, 'workers', 'claude-acp', 'node_modules'));
+    const worker = path.join(app, 'workers', 'claude-acp');
+    mkdirSync(path.join(worker, 'node_modules'));
     const run = update();
-    expect(run.error).toBe('');
-    expect(run.npm).toEqual(['ci', 'run workers:install']);
-    expect(run.output).toContain(
-      `packages match the lockfile: ${path.join(app, 'workers', 'claude-acp')}`,
-    );
+    expect(run).toMatchObject({ error: '', npm: ['ci', 'run workers:install'] });
+    expect(run.output).toContain(`packages match the lockfile: ${worker}`);
   });
 
   it('names the commit the broker started from, not one pulled since', () => {
@@ -287,9 +283,14 @@ describe('install-task.ps1 -Update', () => {
       utimesSync(path.join(data, name), new Date(STARTED), new Date(STARTED));
     }
     const run = update({ broker: null });
-    expect(run.error).toBe('');
-    expect(run.calls).toEqual(['unregister', 'register', 'start']);
+    expect(run).toMatchObject({ error: '', calls: ['unregister', 'register', 'start'] });
     expect(readBackup(madeBackups()[0] ?? '', 'commit.txt')).toBe(oldCommit);
+  });
+
+  it('goes ahead when no task is registered, as after a failed update', () => {
+    const extra = moduleFailure('Get-ScheduledTask', 'ObjectNotFound');
+    const run = update({ broker: null, extra });
+    expect(run).toMatchObject({ error: '', calls: ['register', 'start'] });
   });
 
   it('changes nothing with -WhatIf', () => {

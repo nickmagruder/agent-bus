@@ -660,9 +660,9 @@ are marked failed, so pick a quiet moment. `-Update` does these in order:
 
 1. Checks that the checkout is clean, on the default branch and has no commits
    origin lacks, that no broker started by hand is running, that there is a
-   database, and that this window and your user environment agree on the data
-   folder. Then it downloads the new commit. If any of this fails, the broker
-   is left as it was, and the message says whether it's running.
+   database, and that this window and your Windows environment settings agree
+   on the data folder. Then it downloads the new commit. If any of this fails,
+   the broker is left as it was, and the message says whether it's running.
 2. Stops the broker, removes its task and checks that nothing else has the
    database open.
 3. Backs up the database to `backups\update-<yyyy-MM-dd-HHmmss>` in the data
