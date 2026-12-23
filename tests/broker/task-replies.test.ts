@@ -13,7 +13,7 @@ import { TaskInbox } from '../../src/broker/task-inbox.ts';
 import { ACTOR, TaskStore, type TaskRecord } from '../../src/broker/task-store.ts';
 import { TaskService, type TaskTarget } from '../../src/broker/tasks.ts';
 import type { Platform } from '../../src/shared/platform.ts';
-import { TOKENS, USER_ID } from './fakes.ts';
+import { countWaiting, TOKENS, USER_ID } from './fakes.ts';
 
 /** #61 part 2: my replies in a task's Slack thread reach both sides, labelled as mine. */
 
@@ -70,10 +70,7 @@ afterEach(() => store.close());
 
 /** Undelivered task-inbox pointers for a session. */
 function waitingFor(sessionId: string): number {
-  const row = store.db
-    .prepare('SELECT COUNT(*) AS n FROM task_inbox WHERE session_id = ? AND delivered_at IS NULL')
-    .get(sessionId) as { n: number };
-  return row.n;
+  return countWaiting(store, sessionId);
 }
 
 interface Agent {

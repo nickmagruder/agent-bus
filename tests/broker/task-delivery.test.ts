@@ -13,7 +13,7 @@ import { ACTOR, TaskStore, type TaskRecord } from '../../src/broker/task-store.t
 import { TaskSlack } from '../../src/broker/task-slack.ts';
 import { TASK_LIMITS, TaskService, type TaskTarget } from '../../src/broker/tasks.ts';
 import type { Platform } from '../../src/shared/platform.ts';
-import { TOKENS, USER_ID } from './fakes.ts';
+import { countWaiting, TOKENS, USER_ID } from './fakes.ts';
 
 let store: Store;
 let service: BusService;
@@ -57,10 +57,7 @@ afterEach(() => store.close());
 
 /** Undelivered task-inbox pointers for a session. */
 function waitingFor(sessionId: string): number {
-  const row = store.db
-    .prepare('SELECT COUNT(*) AS n FROM task_inbox WHERE session_id = ? AND delivered_at IS NULL')
-    .get(sessionId) as { n: number };
-  return row.n;
+  return countWaiting(store, sessionId);
 }
 
 interface Agent {
