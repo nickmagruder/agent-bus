@@ -190,6 +190,97 @@ describe('create_task', () => {
     expectBusError(() => create(claude, { platform: 'codex', project: '???' }), 'invalid_target');
   });
 
+  describe('type, tier, issue and estimate (#273)', () => {
+    function createWork(from: Agent, work: CreateTaskInput['work']) {
+      return tasks.createTask({
+        platform: from.platform,
+        session: from.id,
+        key: from.key,
+        title: 'Read the code',
+        brief: 'Summarize src/broker on main.',
+        to: { platform: 'claude', project: 'clankers' },
+        work,
+      });
+    }
+
+    it('stores type, tier, issue and estimate', () => {
+      const task = createWork(agent('codex'), {
+        workType: 'bug-fix',
+        workTier: 'hard',
+        issueRef: 'Octo/Repo#12',
+        estimate: { window: '5-hour', percent: 15 },
+      });
+      const work = {
+        workType: 'bug-fix',
+        workTier: 'hard',
+        issueRef: 'octo/repo#12',
+        estimate: { window: '5-hour', percent: 15 },
+      };
+      expect(task.work).toEqual(work);
+      expect(records.getTask(task.id)?.work).toEqual(work);
+    });
+
+    it('leaves them null when not given', () => {
+      const none = { workType: null, workTier: null, issueRef: null, estimate: null };
+      const codex = agent('codex');
+      expect(createWork(codex, undefined).work).toEqual(none);
+      expect(createWork(codex, { workTier: 'trivial' }).work).toEqual({
+        ...none,
+        workTier: 'trivial',
+      });
+    });
+
+    it.each(['see my notes', 'octo/repo', 'octo/repo#0', '#98', 'octo/repo#12 now', ''])(
+      'refuses a bad issue ref without echoing it: %j',
+      (issueRef) => {
+        const codex = agent('codex');
+        const error = expectBusError(() => createWork(codex, { issueRef }), 'bad_option');
+        expect(error.message).not.toContain(issueRef || '\u0000');
+        expect(taskCount()).toBe(0);
+        expect(denials()).toEqual([{ action: 'create_task', reason: 'bad_option' }]);
+      },
+    );
+
+    it.each([
+      { window: '5-hour', percent: 101 },
+      { window: '5-hour', percent: -1 },
+      { window: '5-hour', percent: Number.NaN },
+      { window: '5-hour <!channel>', percent: 10 },
+      { window: '', percent: 10 },
+      { window: 'w'.repeat(41), percent: 10 },
+    ])('refuses a bad estimate: %j', (estimate) => {
+      const codex = agent('codex');
+      const error = expectBusError(() => createWork(codex, { estimate }), 'bad_option');
+      expect(error.message).not.toContain(estimate.window || '\u0000');
+      expect(taskCount()).toBe(0);
+    });
+
+    it('refuses a type or tier outside the lists', () => {
+      const codex = agent('codex');
+      for (const work of [{ workType: 'yolo' }, { workTier: 'yolo' }]) {
+        const error = expectBusError(
+          () => createWork(codex, work as unknown as CreateTaskInput['work']),
+          'bad_option',
+        );
+        expect(error.message).not.toContain('yolo');
+      }
+      expect(taskCount()).toBe(0);
+    });
+
+    it('refuses a value that looks like a secret', () => {
+      const codex = agent('codex');
+      const secret = `sk-${'a'.repeat(24)}`;
+      for (const work of [
+        { issueRef: `octo/${secret}#1` },
+        { estimate: { window: secret, percent: 1 } },
+      ]) {
+        const error = expectBusError(() => createWork(codex, work), 'secret_in_text');
+        expect(error.message).not.toContain(secret);
+      }
+      expect(taskCount()).toBe(0);
+    });
+  });
+
   describe('mode, model and effort (#177)', () => {
     function createWith(
       from: Agent,
@@ -823,6 +914,57 @@ describe('over MCP', () => {
     });
     expect(badMode.isError).toBe(true);
     expect(taskCount()).toBe(3);
+    await client.close();
+  });
+
+  it('create_task and create_tasks take a type, tier, issue and estimate (#273)', async () => {
+    const client = await connect('codex');
+    const reg = await client.callTool({
+      name: 'register',
+      arguments: { purpose: 'Planning', project: 'clankers' },
+    });
+    const { session, key } = reg.structuredContent as { session: string; key: string };
+    const base = { title: 't', brief: 'b', to_platform: 'claude', to_project: 'clankers' };
+    const given = {
+      work_type: 'tests',
+      tier: 'standard',
+      issue: 'Octo/Repo#12',
+      estimate: { window: '5-hour', percent: 15 },
+    };
+    const work = {
+      workType: 'tests',
+      workTier: 'standard',
+      issueRef: 'octo/repo#12',
+      estimate: { window: '5-hour', percent: 15 },
+    };
+    const one = await client.callTool({
+      name: 'create_task',
+      arguments: { session, key, ...base, ...given },
+    });
+    const { task } = one.structuredContent as { task: string };
+    expect(records.getTask(task)?.work).toEqual(work);
+    const many = await client.callTool({
+      name: 'create_tasks',
+      arguments: { session, key, tasks: [{ ...base, ...given }, base] },
+    });
+    const ids = (many.structuredContent as { tasks: { task: string }[] }).tasks.map((t) => t.task);
+    expect(ids.map((id) => records.getTask(id)?.work)).toEqual([
+      work,
+      { workType: null, workTier: null, issueRef: null, estimate: null },
+    ]);
+
+    const listed = await client.callTool({ name: 'list_tasks', arguments: { session, key, task } });
+    expect((listed.structuredContent as { tasks: unknown[] }).tasks).toEqual([
+      expect.objectContaining({ work }),
+    ]);
+    expect(textOf(listed)).toContain('octo/repo#12');
+
+    const bad = await client.callTool({
+      name: 'create_task',
+      arguments: { session, key, ...base, issue: 'see my notes' },
+    });
+    expect(bad.isError).toBe(true);
+    expect(textOf(bad)).not.toContain('see my notes');
     await client.close();
   });
 

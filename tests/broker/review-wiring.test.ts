@@ -119,6 +119,28 @@ const dmCount = () =>
   ).n;
 
 describe('TaskService.createReviewTask', () => {
+  it('a typed review task is pr-review with its PR as the issue', async () => {
+    const task = await makeTasks(() => Promise.resolve(OPEN_PR)).createReviewTask(
+      reviewReq(agent('claude'), {
+        review: { ...REVIEW, repo: 'Octo/Agent-Bus' },
+        work: {
+          workType: 'research',
+          workTier: 'hard',
+          issueRef: 'octo/other#1',
+          estimate: { window: '5-hour', percent: 5 },
+        },
+      }),
+    );
+    expect(task.work).toEqual({
+      workType: 'pr-review',
+      workTier: 'hard',
+      issueRef: 'octo/agent-bus#42',
+      estimate: { window: '5-hour', percent: 5 },
+    });
+    // What it says about the work changes nothing about approval.
+    expect(task).toMatchObject({ autoApproved: true, approval: 'approved' });
+  });
+
   it('auto-approves a matching review without DMing Nick and wakes a named target', async () => {
     const claude = agent('claude');
     const agy = agent('antigravity');

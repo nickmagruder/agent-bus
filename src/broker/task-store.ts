@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type { Platform } from '../shared/platform.ts';
 import { canMoveTask, TERMINAL_TASK_STATES, type TaskState } from '../shared/task-states.ts';
+import type { TaskWork, TaskWorkInput, UsageEstimate } from '../shared/task-usage.ts';
 import type { Store } from './store.ts';
 import { TaskAttempts, type AttemptOutcome, type AttemptSettings } from './task-attempts.ts';
 
@@ -132,6 +133,8 @@ export interface TaskRecord {
   /** The model and effort a spawned worker should set (#177), each matching `MODEL_NAME`. */
   model?: string;
   effort?: string;
+  /** What its creator said about the work (#273); each part null when not given. */
+  work: TaskWork;
 }
 
 /** Stuck: its holder silent too long (Q8). Waiting: approved and unclaimed too long (Q23). */
@@ -153,6 +156,8 @@ export interface NewTask {
   mode?: TaskMode;
   model?: string;
   effort?: string;
+  /** Checked by create_task (#273). */
+  work?: TaskWorkInput;
 }
 
 /** Who made a change: a session ID, me, or the broker (expiry, stuck flags). */
@@ -280,8 +285,9 @@ export class TaskStore {
           `INSERT INTO tasks
              (id, context_id, parent_id, hops, created_by, title, brief, target_session,
               target_platform, target_project, approval, auto_approved, approved_at, open_since,
-              approval_expires_at, created_at, updated_at, mode, model, effort, kind, review_json)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              approval_expires_at, created_at, updated_at, mode, model, effort, kind, review_json,
+              work_type, work_tier, issue_ref, estimate_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -306,6 +312,10 @@ export class TaskStore {
           task.effort ?? null,
           kind,
           review === null ? null : JSON.stringify(review),
+          task.work?.workType ?? null,
+          task.work?.workTier ?? null,
+          task.work?.issueRef ?? null,
+          task.work?.estimate ? JSON.stringify(task.work.estimate) : null,
         );
       this.store.appendEvent({
         kind: 'task.created',
@@ -1085,6 +1095,7 @@ function toTask(row: Row): TaskRecord {
   const review = text(row.review_json);
   const model = text(row.model);
   const effort = text(row.effort);
+  const estimate = text(row.estimate_json);
   return {
     id: String(row.id),
     contextId: String(row.context_id),
@@ -1129,6 +1140,12 @@ function toTask(row: Row): TaskRecord {
     mode: row.mode as TaskMode,
     ...(model !== null && { model }),
     ...(effort !== null && { effort }),
+    work: {
+      workType: text(row.work_type) as TaskWork['workType'],
+      workTier: text(row.work_tier) as TaskWork['workTier'],
+      issueRef: text(row.issue_ref),
+      estimate: estimate === null ? null : (JSON.parse(estimate) as UsageEstimate),
+    },
   };
 }
 
