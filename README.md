@@ -910,6 +910,10 @@ are made.
 
 ## Changelog
 
+### 0.34.4 (2026-12-22)
+
+- **A closed question or approval loses its buttons even if it closed while the DM was being posted** ([#155](https://github.com/nickmagruder/agent-bus/issues/155)): the fix already shipped with [#262](https://github.com/nickmagruder/agent-bus/issues/262), which queues an edit when a post was rewritten in flight. This adds tests for a change to the buttons alone and for no change. No behavior change and no restart needed.
+
 ### 0.34.1 (2026-12-22)
 
 - **Clearer health check after an update**: `install-task.ps1 -Update` prints the
