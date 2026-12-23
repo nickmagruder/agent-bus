@@ -518,7 +518,7 @@ export class TaskStore {
    * records why (#200, Task 4b): `attempts` holds the one that ended and any
    * platform skipped on the way. The same compare and swap as
    * `recordReviewAttempts`. The claim clock starts over, and the named
-   * session, model and effort go: they were for the platform it leaves.
+   * session, model, effort and estimate go: they were for the platform it leaves.
    * TaskEvents.reviewFallback audits the change.
    */
   advanceReviewTarget(
@@ -538,7 +538,7 @@ export class TaskStore {
       this.store.db
         .prepare(
           `UPDATE tasks SET target_platform = ?, target_session = NULL, model = NULL,
-             effort = NULL, open_since = ?, updated_at = ? WHERE id = ?`,
+             effort = NULL, estimate_json = NULL, open_since = ?, updated_at = ? WHERE id = ?`,
         )
         .run(nextPlatform, at, at, id);
       return found(this.getTask(id), id);

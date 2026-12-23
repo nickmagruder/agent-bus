@@ -581,20 +581,27 @@ describe('initial-target fallback (#313)', () => {
     expect(tasks.listTasks({ platform: 'antigravity', session: agy.id, key: agy.key })).toEqual([]);
   });
 
-  it('keeps model and effort for the platform they were meant for, and drops them on a reroute', async () => {
+  it('keeps model, effort and estimate for the platform they were meant for, and drops them on a reroute', async () => {
     const claude = agent('claude');
     const tasks = makeTasks(() => Promise.resolve(OPEN_PR));
-    const request = reviewReq(claude, { model: 'gemini-pro', effort: 'high' });
+    const estimate = { window: '5-hour', percent: 15 };
+    const request = reviewReq(claude, {
+      model: 'gemini-pro',
+      effort: 'high',
+      work: { workTier: 'hard', estimate },
+    });
     expect(await tasks.createReviewTask(request)).toMatchObject({
       targetPlatform: 'antigravity',
       model: 'gemini-pro',
       effort: 'high',
+      work: { estimate },
     });
     quota('antigravity', 95);
     const moved = await tasks.createReviewTask(request);
     expect(moved.targetPlatform).toBe('codex');
     expect(moved.model).toBeUndefined();
     expect(moved.effort).toBeUndefined();
+    expect(moved.work).toMatchObject({ workType: 'pr-review', workTier: 'hard', estimate: null });
   });
 
   it('never reroutes a review that waits for Nick', async () => {

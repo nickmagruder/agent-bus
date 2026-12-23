@@ -458,9 +458,9 @@ export class TaskService {
           brief,
           work,
           to: choice.target ?? target,
-          // Another platform doesn't have the model and effort asked of this one.
+          // The model, effort and estimate were for the platform it leaves.
           ...(choice.target && choice.target.platform !== target.platform
-            ? { model: undefined, effort: undefined }
+            ? { model: undefined, effort: undefined, work: { ...work, estimate: null } }
             : {}),
         },
         refuse,

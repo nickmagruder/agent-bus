@@ -22,6 +22,7 @@ import {
 } from '../../src/broker/task-store.ts';
 import { TASK_LIMITS } from '../../src/broker/tasks.ts';
 import { PLATFORMS, type Platform } from '../../src/shared/platform.ts';
+import type { TaskWork } from '../../src/shared/task-usage.ts';
 import { USER_ID } from './fakes.ts';
 
 let store: Store;
@@ -351,7 +352,13 @@ describe('ReviewRouter.tick', () => {
   it('sends an unclaimed review to the next pool, which is offered it with a fresh window', async () => {
     const agy = session('antigravity');
     const codex = session('codex');
-    const task = review({ targetSession: agy.id, model: 'gemini-pro', effort: 'high' });
+    const work: TaskWork = {
+      workType: 'pr-review',
+      workTier: null,
+      issueRef: 'octo/agent-bus#42',
+      estimate: { window: '5-hour', percent: 15 },
+    };
+    const task = review({ targetSession: agy.id, model: 'gemini-pro', effort: 'high', work });
     expect(offers(codex)).toEqual([]);
     pass(claimWindowMs + 1);
     await ticker().tick();
@@ -374,6 +381,7 @@ describe('ReviewRouter.tick', () => {
     // They were meant for the platform it left.
     expect(moved.model).toBeUndefined();
     expect(moved.effort).toBeUndefined();
+    expect(moved.work).toEqual({ ...work, estimate: null });
     expect(offers(codex)).toEqual([task.id]);
     expect(store.latestEventOfKind('task.review_fallback')?.data).toEqual({
       task: task.id,
