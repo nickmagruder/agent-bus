@@ -1422,6 +1422,12 @@ describe('UserPromptSubmit', () => {
   });
 });
 
+it("audits whether a subagent sent the hook, so its Stop isn't the parent's (#273)", () => {
+  const { session } = hook({ event: 'Stop', subagent: true });
+  const stored = { kind: 'hook', sessionId: session, dataField: { name: 'event', value: 'Stop' } };
+  expect(store.latestEvent(stored)).toMatchObject({ subagent: true });
+});
+
 describe('Stop offers: confirmed or put back by the next turn event (#41)', () => {
   function fakeOffers() {
     const calls: string[] = [];

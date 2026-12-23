@@ -96,6 +96,15 @@ export interface UsageSample {
   observedAt: string;
 }
 
+/** One reading as the audit log keeps it (#273). */
+export interface BudgetReading {
+  at: string;
+  /** When a polled read began, up to 20 s before `at`: use since then may be missing. */
+  beganAt?: string;
+  source: BudgetSource;
+  windows: { window: string; usedPercent: number; resetsAt: string | null }[];
+}
+
 /** What the quota report is worked out from, all read at `now`. */
 export interface QuotaSnapshot {
   now: Date;
@@ -125,12 +134,14 @@ export class Budget {
   /**
    * Replaces the platform's reading with these windows, and audits it.
    * `sessionId`: the session that reported it, for a self-reported reading.
+   * `beganAt`: when the read began, for a polled one.
    */
   record(
     platform: Platform,
     source: BudgetSource,
     windows: readonly BudgetWindow[],
     sessionId?: string,
+    beganAt?: string,
   ): void {
     // Repeated names refer to the same window. Keep the more used reading.
     const byName = new Map<string, BudgetWindow>();
@@ -169,6 +180,7 @@ export class Budget {
         sessionId: sessionId ?? null,
         data: {
           source,
+          ...(beganAt ? { beganAt } : {}),
           windows: kept.map((w) => ({
             window: w.window,
             usedPercent: clampPercent(w.usedPercent),
@@ -235,6 +247,28 @@ export class Budget {
          FROM platform_budget_history WHERE platform = ? ORDER BY observed_at`,
       )
       .all(platform) as unknown as UsageSample[];
+  }
+
+  /**
+   * A platform's readings from `from` to `to`, both included, oldest first.
+   * Skips one with an unknown source or a bad `beganAt`, and a window whose
+   * numbers can't be read: a gap is better than a wrong number (#273).
+   */
+  readingsBetween(platform: Platform, from: Date, to: Date): BudgetReading[] {
+    const rows = this.store.db
+      .prepare(
+        `SELECT at, data FROM events
+         WHERE platform = ? AND kind = 'budget.reading' AND at >= ? AND at <= ?
+         ORDER BY at, id`,
+      )
+      .all(platform, from.toISOString(), to.toISOString()) as { at: string; data: string }[];
+    return rows.flatMap(({ at, data }) => {
+      const { source, windows, beganAt } = JSON.parse(data) as Record<string, unknown>;
+      if (typeof source !== 'string' || !isSource(source) || !Array.isArray(windows)) return [];
+      if (beganAt === undefined) return [{ at, source, windows: windows.filter(isReadingWindow) }];
+      if (typeof beganAt !== 'string' || Number.isNaN(Date.parse(beganAt))) return [];
+      return [{ at, beganAt, source, windows: windows.filter(isReadingWindow) }];
+    });
   }
 
   /** Whether a session has made `limit` readings in the last hour (the `report_usage` cap). */
@@ -387,6 +421,18 @@ function msBetween(from: string, to: string): number {
 
 function isSource(value: string): value is BudgetSource {
   return Object.hasOwn(BUDGET.staleMs, value);
+}
+
+function isReadingWindow(value: unknown): value is BudgetReading['windows'][number] {
+  if (typeof value !== 'object' || value === null) return false;
+  const { window, usedPercent, resetsAt } = value as Record<string, unknown>;
+  return (
+    typeof window === 'string' &&
+    typeof usedPercent === 'number' &&
+    usedPercent >= 0 &&
+    usedPercent <= 100 &&
+    (resetsAt === null || typeof resetsAt === 'string')
+  );
 }
 
 function isAgeStale(observedAt: string, source: BudgetSource, nowMs: number): boolean {
