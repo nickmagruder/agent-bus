@@ -873,3 +873,29 @@ describe('Budget.quota and allQuota', () => {
     expect(budget.quota('copilot').windows.every((w) => w.incomplete)).toBe(true);
   });
 });
+
+describe('stored readings between two times (#273)', () => {
+  it("returns one platform's readings, oldest first, both ends included", () => {
+    const start = now;
+    const add = (minutes: number, platform: 'codex' | 'claude', data: Record<string, unknown>) => {
+      now = new Date(start.getTime() + minutes * 60_000);
+      store.appendEvent({ kind: 'budget.reading', platform, sessionId: null, data });
+    };
+    const windows = (usedPercent: number) => [{ window: 'weekly', usedPercent, resetsAt: null }];
+    add(-1, 'codex', { source: 'codex-app-server', windows: windows(1) });
+    add(0, 'codex', { source: 'codex-app-server', windows: windows(2) });
+    add(1, 'claude', { source: 'self-reported', windows: windows(3) });
+    add(2, 'codex', { source: 'a-later-source', windows: windows(4) });
+    add(3, 'codex', {
+      source: 'codex-app-server',
+      windows: [...windows(5), { window: '5-hour', usedPercent: 'lots', resetsAt: null }],
+    });
+    add(4, 'codex', { source: 'codex-app-server', windows: windows(6) });
+
+    const until = new Date(start.getTime() + 3 * 60_000);
+    expect(budget.readingsBetween('codex', start, until)).toEqual([
+      { at: start.toISOString(), source: 'codex-app-server', windows: windows(2) },
+      { at: until.toISOString(), source: 'codex-app-server', windows: windows(5) },
+    ]);
+  });
+});

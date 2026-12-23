@@ -96,6 +96,13 @@ export interface UsageSample {
   observedAt: string;
 }
 
+/** One reading as the audit log keeps it (#273). */
+export interface BudgetReading {
+  at: string;
+  source: BudgetSource;
+  windows: { window: string; usedPercent: number; resetsAt: string | null }[];
+}
+
 /** What the quota report is worked out from, all read at `now`. */
 export interface QuotaSnapshot {
   now: Date;
@@ -235,6 +242,26 @@ export class Budget {
          FROM platform_budget_history WHERE platform = ? ORDER BY observed_at`,
       )
       .all(platform) as unknown as UsageSample[];
+  }
+
+  /**
+   * A platform's readings from `from` to `to`, both included, oldest first.
+   * Skips one from a source this broker doesn't know, and a window whose
+   * numbers can't be read: a gap is better than a wrong number (#273).
+   */
+  readingsBetween(platform: Platform, from: Date, to: Date): BudgetReading[] {
+    const rows = this.store.db
+      .prepare(
+        `SELECT at, data FROM events
+         WHERE platform = ? AND kind = 'budget.reading' AND at >= ? AND at <= ?
+         ORDER BY at, id`,
+      )
+      .all(platform, from.toISOString(), to.toISOString()) as { at: string; data: string }[];
+    return rows.flatMap(({ at, data }) => {
+      const { source, windows } = JSON.parse(data) as Record<string, unknown>;
+      if (typeof source !== 'string' || !isSource(source) || !Array.isArray(windows)) return [];
+      return [{ at, source, windows: windows.filter(isReadingWindow) }];
+    });
   }
 
   /** Whether a session has made `limit` readings in the last hour (the `report_usage` cap). */
@@ -387,6 +414,16 @@ function msBetween(from: string, to: string): number {
 
 function isSource(value: string): value is BudgetSource {
   return Object.hasOwn(BUDGET.staleMs, value);
+}
+
+function isReadingWindow(value: unknown): value is BudgetReading['windows'][number] {
+  if (typeof value !== 'object' || value === null) return false;
+  const { window, usedPercent, resetsAt } = value as Record<string, unknown>;
+  return (
+    typeof window === 'string' &&
+    typeof usedPercent === 'number' &&
+    (resetsAt === null || typeof resetsAt === 'string')
+  );
 }
 
 function isAgeStale(observedAt: string, source: BudgetSource, nowMs: number): boolean {
