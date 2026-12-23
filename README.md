@@ -916,6 +916,10 @@ are made.
 
 - **Quota readings are refreshed when a turn ends** (part of [#271](https://github.com/nickmagruder/agent-bus/issues/271)): when a Codex, Copilot or Antigravity session's `Stop` arrives, the broker reads that platform's quota again, at most once a minute per platform. A turn that ends inside that minute, or during a read, gets one read when the minute is up. The desktop Copilot app and broker-run workers send no `Stop`, so they still wait for the 30-minute read. The read starts after the hook has its answer, so a slow or failed one never holds up the agent. An answer with no quota windows now counts as a failed read, so it no longer deletes the last good reading. Claude Code still reports its own: `report_usage` now also asks for a report at the end of a turn if the last one is over 5 minutes old. **Restart the broker after updating.**
 
+### 0.34.4 (2026-12-22)
+
+- **A closed question or approval loses its buttons even if it closed while the DM was being posted** ([#155](https://github.com/nickmagruder/agent-bus/issues/155)): the fix already shipped with [#262](https://github.com/nickmagruder/agent-bus/issues/262), which queues an edit when a post was rewritten in flight. This adds tests for a change to the buttons alone and for no change. No behavior change and no restart needed.
+
 ### 0.34.3 (2026-12-22)
 
 - Tests only: the task delivery and reply tests share one query for a

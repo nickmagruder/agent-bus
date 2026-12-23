@@ -169,8 +169,8 @@ differs from the plan:
   expires the approval at once rather than waiting for the 10 s tick; only
   a decision is logged (reviews of #150 and #157).
 - **DM posts and edits** go out only after the transaction that records
-  them commits, and a DM rewritten while its first post was in flight is
-  tracked in #155.
+  them commits, and a DM rewritten while its first post was in flight gets a
+  follow-up edit (#155, fixed with #262).
 - **The CLI waits only on Claude Code and Codex**, the apps that can take a
   decision from the hook; Copilot and Antigravity are refused in
   `AGENT_BUS_REMOTE_APPROVALS` at startup.
