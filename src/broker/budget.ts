@@ -251,7 +251,7 @@ export class Budget {
 
   /**
    * A platform's readings from `from` to `to`, both included, oldest first.
-   * Skips one from a source this broker doesn't know, and a window whose
+   * Skips one with an unknown source or a bad `beganAt`, and a window whose
    * numbers can't be read: a gap is better than a wrong number (#273).
    */
   readingsBetween(platform: Platform, from: Date, to: Date): BudgetReading[] {
@@ -265,8 +265,9 @@ export class Budget {
     return rows.flatMap(({ at, data }) => {
       const { source, windows, beganAt } = JSON.parse(data) as Record<string, unknown>;
       if (typeof source !== 'string' || !isSource(source) || !Array.isArray(windows)) return [];
-      const began = typeof beganAt === 'string' ? { beganAt } : {};
-      return [{ at, ...began, source, windows: windows.filter(isReadingWindow) }];
+      if (beganAt === undefined) return [{ at, source, windows: windows.filter(isReadingWindow) }];
+      if (typeof beganAt !== 'string' || Number.isNaN(Date.parse(beganAt))) return [];
+      return [{ at, beganAt, source, windows: windows.filter(isReadingWindow) }];
     });
   }
 

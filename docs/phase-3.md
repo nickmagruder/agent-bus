@@ -833,7 +833,8 @@ Built (`src/broker/budget.ts`, `src/broker/codex-limits.ts`):
 
 - `platform_budget` (migration 12) keeps each platform's latest reading,
   one row per window. A new reading replaces the platform's rows and goes in
-  the audit log as `budget.reading`, with the window fields only.
+  the audit log as `budget.reading`, with the window fields, its source and,
+  if polled, when the read began.
 - **What's shown:** headroom is the tightest window (the one most used)
   that hasn't reset since it was read: percent left, the window's name and
   when it resets. It's unknown with no reading, or once every window has

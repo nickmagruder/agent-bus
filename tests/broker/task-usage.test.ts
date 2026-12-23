@@ -261,18 +261,14 @@ describe("a task attempt's quota use (#273)", () => {
     const id = newTask();
     const answers: ((windows: BudgetWindow[]) => void)[] = [];
     const reader = { read: () => new Promise<BudgetWindow[]>((done) => answers.push(done)) };
-    const what = 'Codex rate limits';
-    const source = 'codex-app-server';
-    const log = silentLogger;
-    const clock = () => now;
     const poller = new BudgetPoller({
       platform: 'codex',
-      source,
-      what,
+      source: 'codex-app-server',
+      what: 'Codex rate limits',
       budget,
       reader,
-      log,
-      now: clock,
+      log: silentLogger,
+      now: () => now,
     });
     let done: Promise<boolean> | undefined;
     timeline(['19:55', read(10)], ['20:00', claim(id, CODEX)]);

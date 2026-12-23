@@ -83,10 +83,7 @@ function beforeReading(
   );
 }
 
-/**
- * Always later than `before`: one reading never serves as both. A read that
- * began before the end may have missed the last use, whenever it was recorded.
- */
+/** Later than `before`, never the same one. A read that began before the end may miss some use. */
 function afterReading(
   span: AttemptSpan,
   readings: readonly BudgetReading[],
