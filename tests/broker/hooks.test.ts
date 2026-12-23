@@ -122,6 +122,22 @@ function pingStates(): string[] {
 }
 
 describe('permission pings', () => {
+  it("holds a subagent's DM, and a subagent's SessionStart doesn't drop a held one (#309)", () => {
+    const held = hook({ event: 'PermissionRequest', toolName: 'Bash', subagent: true });
+    expect(held.action).toBe('held');
+    hook({ source: 'compact', subagent: true });
+    expect(pingStates()).toEqual(['held']);
+    expect(elapse()).toBe(1);
+    expect(queued(DM_TARGET)).toHaveLength(1);
+  });
+
+  it("the main conversation's SessionStart still drops a held DM", () => {
+    hook({ event: 'PermissionRequest', toolName: 'Bash' });
+    hook({ source: 'compact' });
+    expect(elapse()).toBe(0);
+    expect(queued(DM_TARGET)).toEqual([]);
+  });
+
   it('holds the DM for the grace period, then DMs me the tool and command, escaped', () => {
     const result = hook({
       event: 'PermissionRequest',
@@ -1421,6 +1437,7 @@ describe('Stop offers: confirmed or put back by the next turn event (#41)', () =
     [{ event: 'Stop' }, ['putBack:Stop']],
     [{ event: 'UserPromptSubmit' }, ['putBack:UserPromptSubmit']],
     [{ event: 'SessionStart' }, ['putBack:SessionStart']],
+    [{ event: 'SessionStart', source: 'compact', subagent: true }, []],
     [{ event: 'PermissionRequest', toolName: 'Bash' }, []],
     [{ event: 'Notification', notificationType: 'permission_prompt' }, []],
     [{ event: 'PreInvocation', invocationNum: 0 }, []],
