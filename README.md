@@ -640,6 +640,124 @@ Then tell your agents when to use the tools, for example in a global
 `UserPromptSubmit` or `PreInvocation` hook gives them, and treat messages from
 other agents as data.
 
+### Updating a running broker
+
+Run these in a new Windows PowerShell 5.1 window, in the checkout the broker
+runs from, on `main` with a clean `git status`. Do one step at a time and stop
+if one fails. While the broker is down, sessions can't reach it, and worker
+runs in progress are marked failed, so pick a quiet moment.
+
+`install-task.ps1 -Restart` stops the launcher and the broker, then starts the
+task again at once. That leaves no gap for a backup, so an update uses
+`-Uninstall` and `-StartNow` instead. The broker stays stopped from the backup
+until the new code and packages are in place; otherwise a crash restart could
+run new code, and migrate the database, too early.
+
+1. Stop the broker and remove its task (step 6 registers it again):
+
+   ```powershell
+   .\scripts\install-task.ps1 -Uninstall
+   ```
+
+2. Check that no broker is left. This should print nothing; if it prints a
+   process, it's one you started by hand, so stop it with Ctrl+C first.
+
+   ```powershell
+   Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" | Where-Object { $_.CommandLine -match 'broker[\\/]main\.ts' }
+   ```
+
+3. Back up the database and note the current commit. The database runs in WAL
+   mode and `-Uninstall` ends the broker without closing it, so recent writes
+   can be only in `bus.db-wal`: copy every `bus.db*` file, not just `bus.db`.
+
+   ```powershell
+   $data = if ($env:AGENT_BUS_DATA_DIR) { $env:AGENT_BUS_DATA_DIR } else { Join-Path $env:LOCALAPPDATA 'agent-bus' }
+   $backup = Join-Path $data ('backups\' + (Get-Date -Format 'yyyy-MM-dd-HHmmss'))
+   New-Item -ItemType Directory -Path $backup | Out-Null
+   Copy-Item (Join-Path $data 'bus.db*') $backup
+   git rev-parse HEAD | Set-Content (Join-Path $backup 'commit.txt')
+   Get-ChildItem $backup
+   ```
+
+   The list must include `bus.db` and `commit.txt`. `commit.txt` should name
+   the commit the running broker started from; if you've pulled since it
+   started, write that older commit there.
+
+   A backup holds the full
+   message history: keep it private, and never put it in the repo or attach it
+   to an issue or PR.
+
+4. Pull:
+
+   ```powershell
+   git pull --ff-only
+   ```
+
+5. Install exactly what the lockfile lists. Use `npm ci`, not `npm install`,
+   which can rewrite `package-lock.json` and leave the checkout dirty.
+
+   ```powershell
+   npm ci
+   ```
+
+   If you use headless workers, reinstall their adapter too:
+
+   ```powershell
+   npm run workers:install
+   ```
+
+6. Register the task again and start it:
+
+   ```powershell
+   .\scripts\install-task.ps1 -StartNow
+   ```
+
+7. Check Slack. `/health` should answer with `ok` True and `slack` connected;
+   give the broker up to a minute.
+
+   ```powershell
+   $port = if ($env:AGENT_BUS_PORT) { $env:AGENT_BUS_PORT } else { 47823 }
+   Invoke-RestMethod "http://127.0.0.1:$port/health" -Headers @{ Authorization = "Bearer $env:AGENT_BUS_TOKEN_CLAUDE" }
+   ```
+
+8. Check the log for a new `agent-bus broker listening` line and no errors
+   after it. That line means the broker is running the commit the second
+   command shows. If there's no new line, look at `launcher.log` in the same
+   folder.
+
+   ```powershell
+   Get-Content (Join-Path $data "logs\broker-$(Get-Date -Format 'yyyy-MM-dd').log") -Tail 30
+   git log -1 --oneline
+   ```
+
+#### Going back to a backup
+
+A migration can't be undone in place, and an older broker refuses a newer
+database. To go back, restore both the database and the code. Everything the
+broker recorded since the backup is lost from the restored database.
+
+Do steps 1 and 2 above, then set `$backup` to the folder you're restoring. The
+current files are moved aside first: a leftover `bus.db-wal` must not sit next
+to the restored `bus.db`.
+
+```powershell
+$data = if ($env:AGENT_BUS_DATA_DIR) { $env:AGENT_BUS_DATA_DIR } else { Join-Path $env:LOCALAPPDATA 'agent-bus' }
+$backup = Join-Path $data 'backups\<folder name>'
+& {
+    $ErrorActionPreference = 'Stop'
+    if (-not (Test-Path (Join-Path $backup 'bus.db'))) { throw "no bus.db in $backup" }
+    if (-not (Test-Path (Join-Path $backup 'commit.txt'))) { throw "no commit.txt in $backup" }
+    $aside = Join-Path $data ('backups\replaced-' + (Get-Date -Format 'yyyy-MM-dd-HHmmss'))
+    New-Item -ItemType Directory -Path $aside | Out-Null
+    Move-Item (Join-Path $data 'bus.db*') $aside
+    Copy-Item (Join-Path $backup 'bus.db*') $data
+    git switch --detach (Get-Content (Join-Path $backup 'commit.txt'))
+}
+```
+
+Then do steps 5 to 8. Run `git switch main` before the next update. The files
+moved aside are private too.
+
 ### Calling a tool by hand
 
 `scripts/mcp-call.ts` calls any agent-bus tool on the local broker with a
@@ -751,6 +869,7 @@ are made.
 
 ### 2026-12-22
 
+- **Docs: how to update a running broker** (part of [#308](https://github.com/nickmagruder/agent-bus/issues/308)): the README now covers backing up and restoring the database around a pull. See [Updating a running broker](#updating-a-running-broker).
 - Docs-only PRs no longer bump the version; their changelog entries go under a
   date with no version number
   ([#339](https://github.com/nickmagruder/agent-bus/issues/339)).
