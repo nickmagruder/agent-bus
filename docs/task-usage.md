@@ -1,8 +1,10 @@
 # Per-task usage stats
 
 Status (2026-12-23): **design approved by Nick, with the suggested answers below**. PR 1
-(attempts, [#357](https://github.com/nickmagruder/agent-bus/issues/357)) and PR 2
-(attribution, [#358](https://github.com/nickmagruder/agent-bus/issues/358)) are built; the rest isn't. Issue: [#273](https://github.com/nickmagruder/agent-bus/issues/273).
+(attempts, [#357](https://github.com/nickmagruder/agent-bus/issues/357)), PR 2
+(attribution, [#358](https://github.com/nickmagruder/agent-bus/issues/358)) and PR 3
+(summary, [#359](https://github.com/nickmagruder/agent-bus/issues/359)) are built; tokens
+([#360](https://github.com/nickmagruder/agent-bus/issues/360)) aren't. Issue: [#273](https://github.com/nickmagruder/agent-bus/issues/273).
 Related: quota readings ([#271](https://github.com/nickmagruder/agent-bus/issues/271)),
 turn-end refresh ([#352](https://github.com/nickmagruder/agent-bus/pull/352)),
 dashboard ([#272](https://github.com/nickmagruder/agent-bus/issues/272)), the

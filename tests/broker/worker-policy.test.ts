@@ -409,6 +409,7 @@ describe('worker tool policy over MCP', () => {
     register: { purpose: 'A second identity' },
     list_agents: {},
     list_quota: {},
+    list_task_usage: {},
     report_usage: { windows: [{ label: '5-hour limit', percent_used: 10 }] },
     create_task: {
       title: 'Write code',
