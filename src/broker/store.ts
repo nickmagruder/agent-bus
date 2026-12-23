@@ -400,6 +400,19 @@ export const MIGRATIONS: readonly string[] = [
   );
   CREATE UNIQUE INDEX idle_alerts_open ON idle_alerts (session_id) WHERE state = 'open';
   `,
+
+  // v20 (#271): recent readings of each quota window's current period, for
+  // the exhaustion estimate. Thinned and pruned on every reading (`BUDGET.history`).
+  `
+  CREATE TABLE platform_budget_history (
+    platform TEXT NOT NULL,
+    window TEXT NOT NULL,
+    used_percent REAL NOT NULL CHECK (used_percent BETWEEN 0 AND 100),
+    resets_at TEXT NOT NULL,
+    observed_at TEXT NOT NULL,
+    PRIMARY KEY (platform, window, observed_at)
+  );
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

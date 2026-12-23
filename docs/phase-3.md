@@ -965,6 +965,31 @@ platform again (`/hook` in `src/broker/http.ts`, `BudgetPoller.turnEnded`):
   reads nothing. Its sessions are asked to call `report_usage` at the end of a
   turn if the last report is over 5 minutes old.
 
+**Finished quota report ([#271](https://github.com/nickmagruder/agent-bus/issues/271) part 2, 0.35.0, 2026-12-23).**
+`quotaReport` (`src/broker/quota-report.ts`) works out every row that
+`list_quota` returns. Anything else that shows quota should call it too, so
+the numbers can't disagree. The rules are clankers
+`standards/agent-comms.md` "Quota left". What it adds to them:
+
+- **Quota and time are compared at the reading's own time.** A stale reading
+  shows only its reset and time left, counted from now. One that came with a
+  reset already past counts as stale.
+- **Window length** comes from the source, else from the window's name
+  ("5-hour", "30-day", "weekly"). A "monthly" window has a length only when it
+  resets at the start of a UTC month, as GitHub billing does. Otherwise time
+  left and balance are unknown.
+- **Readings are kept in `platform_budget_history`** (migration v20): at most
+  one per window every 15 minutes, for a day, and 600 per platform. A window's
+  readings are dropped when its reset time moves by more than 5 minutes or its
+  use falls by more than half a point, so an estimate never spans a reset.
+- **Estimated exhaustion** uses the average rate from the oldest kept reading
+  to the latest. The two must be 30 minutes apart (6 hours for windows of a day
+  or longer) and at least 2 points apart. It is unknown when the workload
+  changed: the rate since the newest reading at least 30 minutes (or 6 hours)
+  old, or a faster burst since, gives another outcome, or is more than twice
+  or under half the average.
+- **Self-reported window names** are quoted, since they are an agent's words.
+
 ## Live check ([#63](https://github.com/nickmagruder/agent-bus/issues/63), 2026-11-25 to 2026-11-27)
 
 Run on the live broker (0.22.0) with Claude Code, Codex and the Copilot
