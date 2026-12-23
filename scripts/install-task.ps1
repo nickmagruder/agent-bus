@@ -45,6 +45,8 @@
 [CmdletBinding(SupportsShouldProcess)]
 param([switch]$StartNow, [switch]$Restart, [switch]$Uninstall, [switch]$Update)
 
+# Commands that are module functions (the ScheduledTasks ones, Get-FileHash)
+# don't see this, so they also get -ErrorAction Stop where a failure matters.
 $ErrorActionPreference = 'Stop'
 
 $TaskName = 'agent-bus broker'
@@ -112,7 +114,7 @@ function Get-DatabaseFile([string]$Folder) {
 # One line per database file with its hash, to compare two folders.
 function Get-DatabaseHash([string]$Folder) {
     (Get-DatabaseFile $Folder | ForEach-Object {
-        "$($_.Name) $((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)"
+        "$($_.Name) $((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256 -ErrorAction Stop).Hash)"
     }) -join "`n"
 }
 
@@ -135,20 +137,23 @@ function Get-UpdateBackup([string]$Folder) {
         Sort-Object Name -Descending
 }
 
+# After an update that failed, the last backup still matches the database.
+function Get-MatchingBackup([string]$Data, [string]$Backups) {
+    if (@(Get-TaskBroker).Count -gt 0) { return }
+    $last = @(Get-UpdateBackup $Backups)[0]
+    if ($last -and (Get-DatabaseHash $last.FullName) -eq (Get-DatabaseHash $Data)) { $last.FullName }
+}
+
 # The commit the last broker ran, which is older than HEAD if someone pulled
 # since. The reflog says what HEAD was when the broker started or, if none is
 # running, when the database was last written.
-function Get-BrokerCommit([string]$Data, [string]$Backups) {
+function Get-BrokerCommit([string]$Data, [string]$Matching) {
     $running = @(Get-TaskBroker | Sort-Object CreationDate)
     if ($running.Count -gt 0) {
         $when = $running[0].CreationDate
     } else {
-        # After an update that failed, the last backup still matches the
-        # database and already names the right commit.
-        $last = @(Get-UpdateBackup $Backups)[0]
-        if ($last -and (Get-DatabaseHash $last.FullName) -eq (Get-DatabaseHash $Data)) {
-            return (Get-Content -LiteralPath (Join-Path $last.FullName 'commit.txt') -TotalCount 1)
-        }
+        # A backup that matches the database already names the right commit.
+        if ($Matching) { return (Get-Content -LiteralPath (Join-Path $Matching 'commit.txt') -TotalCount 1) }
         $when = (Get-DatabaseFile $Data | Sort-Object LastWriteTime -Descending)[0].LastWriteTime
     }
     $stamp = $when.ToString('yyyy-MM-ddTHH:mm:sszzz', [cultureinfo]::InvariantCulture)
@@ -165,6 +170,11 @@ function Update-Broker {
     $step  = 'check the checkout'
     $state = 'The broker was not touched, and neither were the code, packages and database.'
     try {
+        $state += if (@(Get-TaskBroker).Count -gt 0) {
+            " The task's broker is running."
+        } else {
+            " The task's broker is not running. If an earlier -Update failed, what it said still applies."
+        }
         $remoteHead = @(Invoke-Git ls-remote --symref origin HEAD)[0]
         if ($remoteHead -notmatch '^ref: refs/heads/(\S+)\s+HEAD$') { throw "can't tell the default branch of origin" }
         $default = $Matches[1]
@@ -179,7 +189,15 @@ function Update-Broker {
             throw "a broker the task didn't start is running (node pid $(@($byHand | ForEach-Object { $_.ProcessId }) -join ', ')); stop it with Ctrl+C first"
         }
         if (-not (Test-Path -LiteralPath (Join-Path $data 'bus.db'))) { throw "no bus.db in $data" }
-        $oldCommit = Get-BrokerCommit $data $backups
+        # The task's broker gets the variable from the user environment, which
+        # may have changed since this window opened.
+        $userData = (Get-ItemProperty -LiteralPath 'HKCU:\Environment' -Name AGENT_BUS_DATA_DIR -ErrorAction SilentlyContinue).AGENT_BUS_DATA_DIR
+        if (-not $userData) { $userData = Join-Path $env:LOCALAPPDATA 'agent-bus' }
+        if ($userData.TrimEnd('\', '/') -ne $data.TrimEnd('\', '/')) {
+            throw "this window uses the data folder $data, but your user environment says $userData; fix AGENT_BUS_DATA_DIR or open a new window"
+        }
+        $matching  = Get-MatchingBackup $data $backups
+        $oldCommit = Get-BrokerCommit $data $matching
         if ($oldCommit -notmatch '^[0-9a-f]{40,64}$') { throw "can't tell which commit the broker ran" }
 
         $step = 'download the new commit'
@@ -199,6 +217,8 @@ function Update-Broker {
         # would migrate the database.
         $again = if ($head -eq $oldCommit) {
             'To run the old version again: .\scripts\install-task.ps1 -StartNow'
+        } elseif ($matching) {
+            "Don't start it yet: the checkout is already newer than the commit the broker ran. The backup $matching matches the database."
         } else {
             "Don't start it yet: the checkout is already newer than the commit the broker ran, and there's no backup."
         }
@@ -206,11 +226,14 @@ function Update-Broker {
         $step  = 'stop the broker'
         $state = "The broker may be stopped and its task removed. Code, packages and database are unchanged. $again"
         Stop-TaskBroker
-        if ($existing) { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false }
+        if ($existing) { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction Stop }
         $left = @(Get-AnyBroker) + @(Get-TaskLauncher)
         if ($left.Count -gt 0) {
             throw "a broker or its launcher is still running (pid $(@($left | ForEach-Object { $_.ProcessId }) -join ', '))"
         }
+        # Windows hides the command line of an elevated process, so also check
+        # that nothing has the database open: this fails if anything does.
+        foreach ($file in Get-DatabaseFile $data) { [IO.File]::Open($file.FullName, 'Open', 'Read', 'None').Dispose() }
         Write-Host "stopped  $TaskName"
 
         $step  = 'back up the database'
@@ -299,12 +322,12 @@ if ($Uninstall -or $Restart) {
     if ($Uninstall) {
         if ($PSCmdlet.ShouldProcess($TaskName, 'Stop broker and remove scheduled task')) {
             Stop-TaskBroker
-            Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+            Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction Stop
             Write-Host "removed  $TaskName"
         }
     } elseif ($PSCmdlet.ShouldProcess($TaskName, 'Stop broker and start the task again')) {
         Stop-TaskBroker
-        Start-ScheduledTask -TaskName $TaskName
+        Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop
         Write-Host "started  $TaskName (check the log: $env:LOCALAPPDATA\agent-bus\logs)"
     }
     return
@@ -322,7 +345,7 @@ $task      = New-ScheduledTask -Action $action -Trigger $trigger -Settings $sett
 $verb = if ($existing) { 'Update' } else { 'Register' }
 $done = if ($existing) { 'updated' } else { 'registered' }
 if ($PSCmdlet.ShouldProcess($TaskName, "$verb scheduled task")) {
-    Register-ScheduledTask -TaskName $TaskName -InputObject $task -Force | Out-Null
+    Register-ScheduledTask -TaskName $TaskName -InputObject $task -Force -ErrorAction Stop | Out-Null
     Write-Host "$done $TaskName"
 } else {
     Write-Host "would $($verb.ToLower()) '$TaskName' for $User"
@@ -331,6 +354,6 @@ if ($PSCmdlet.ShouldProcess($TaskName, "$verb scheduled task")) {
 }
 
 if ($StartNow -and $PSCmdlet.ShouldProcess($TaskName, 'Start scheduled task')) {
-    Start-ScheduledTask -TaskName $TaskName
+    Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop
     Write-Host "started  $TaskName (check the log: $env:LOCALAPPDATA\agent-bus\logs)"
 }

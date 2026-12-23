@@ -654,10 +654,12 @@ While the broker is down, sessions can't reach it, and worker runs in progress
 are marked failed, so pick a quiet moment. `-Update` does these in order:
 
 1. Checks that the checkout is clean, on the default branch and has no commits
-   origin lacks, that no broker started by hand is running, and that there is
-   a database. Then it downloads the new commit. If any of this fails, the
-   broker keeps running.
-2. Stops the broker and removes its task.
+   origin lacks, that no broker started by hand is running, that there is a
+   database, and that this window and your user environment agree on the data
+   folder. Then it downloads the new commit. If any of this fails, the broker
+   is left as it was, and the message says whether it's running.
+2. Stops the broker, removes its task and checks that nothing else has the
+   database open.
 3. Backs up the database to `backups\update-<yyyy-MM-dd-HHmmss>` in the data
    folder and compares the copy with the original. `commit.txt` there names the
    commit the broker ran, even if you've pulled since it started.
@@ -672,7 +674,8 @@ The first step that fails ends the update. The message names the step, says
 what state the broker is in and what to do next.
 
 **Backups:** once the broker has been started, `-Update` deletes all but the
-last three backups it made. It never deletes a backup you made by hand, a
+last three backups it made. A failed update deletes nothing, but its backup
+counts as one of the three after the next success. It never deletes a backup you made by hand, a
 `replaced-*` folder, an unfinished `update-*.partial` copy, or a backup folder
 you've added files to; delete those yourself. A backup holds the full message
 history: keep it private, and never put it in the repo or attach it to an issue

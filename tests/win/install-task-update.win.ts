@@ -13,6 +13,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 /**
@@ -85,10 +86,25 @@ interface Options {
 interface Run {
   output: string;
   error: string;
-  /** What was called, in order: stop, unregister, register, start. */
+  /** What was called, in order: stop <pid>, unregister, register, start. */
   calls: string[];
   npm: string[];
 }
+
+const LAUNCHER = 888888;
+const BROKER = 999999;
+const STOPPED = [`stop ${LAUNCHER}`, `stop ${BROKER}`, 'unregister'];
+
+/**
+ * Replaces a command with one that fails like the real module functions, which
+ * the script's $ErrorActionPreference doesn't reach. It must stay a function in
+ * this scope: anything less lets the real command through.
+ */
+const moduleFailure = (command: string) => `function ${command} {
+  [CmdletBinding()] param($TaskName, $InputObject, $LiteralPath, $Algorithm, [switch]$Force, [switch]$Confirm)
+  if (-not $PSBoundParameters.ContainsKey('ErrorAction')) { $ErrorActionPreference = 'Continue' }
+  Write-Error 'access denied'
+}`;
 
 function update(options: Options = {}): Run {
   const { args = '-Update', npm = '', stuck = false, extra = '' } = options;
@@ -101,17 +117,38 @@ function update(options: Options = {}): Run {
   const quote = (text: string) => `'${text.replaceAll("'", "''")}'`;
   const command = `
     $ErrorActionPreference = 'Stop'
+    # No other module can load, so the real scheduled-task commands don't exist
+    # here: a missing stand-in is an error, never a change to this computer.
+    Import-Module Microsoft.PowerShell.Management, Microsoft.PowerShell.Utility
+    $global:PSModuleAutoLoadingPreference = 'None'
+    $env:PSModulePath = ''
+    if (Get-Command Register-ScheduledTask -ErrorAction SilentlyContinue) { throw 'the real scheduled-task commands are reachable' }
     $global:Broker = ${broker === null ? '$null' : quote(broker)}
     function Write-Call($Text) { Add-Content -LiteralPath ${quote(calls)} -Value $Text }
+    $global:Launcher = ${options.broker === undefined ? quote(`powershell -File ${app}\\scripts\\run-broker.ps1`) : '$null'}
     function Get-CimInstance {
-      if ($Filter + "$args" -match 'node\\.exe' -and $global:Broker) {
-        [pscustomobject]@{ ProcessId = 999999; CommandLine = $global:Broker; CreationDate = [datetime]${quote(STARTED)} }
+      if ("$args" -match 'powershell\\.exe' -and $global:Launcher) {
+        [pscustomobject]@{ ProcessId = ${LAUNCHER}; CommandLine = $global:Launcher }
+      }
+      if ("$args" -match 'node\\.exe' -and $global:Broker) {
+        [pscustomobject]@{ ProcessId = ${BROKER}; CommandLine = $global:Broker; CreationDate = [datetime]${quote(STARTED)} }
       }
     }
     function Get-ScheduledTask { [pscustomobject]@{ TaskName = 'stand-in' } }
     function Stop-ScheduledTask { }
-    function Stop-Process { Write-Call 'stop'; ${stuck ? '' : '$global:Broker = $null'} }
+    function Get-ItemProperty { [pscustomobject]@{ AGENT_BUS_DATA_DIR = ${quote(data)} } }
+    # A launcher that is still there starts the broker again.
+    function Stop-Process($Id, [switch]$Force) {
+      Write-Call "stop $Id"
+      if (${stuck ? '$true' : '$false'}) { return }
+      if ($Id -eq ${LAUNCHER}) { $global:Launcher = $null } elseif (-not $global:Launcher) { $global:Broker = $null }
+    }
     function Wait-Process { }
+    function New-ScheduledTaskAction { 'stand-in' }
+    function New-ScheduledTaskTrigger { 'stand-in' }
+    function New-ScheduledTaskSettingsSet { 'stand-in' }
+    function New-ScheduledTaskPrincipal { 'stand-in' }
+    function New-ScheduledTask { 'stand-in' }
     function Unregister-ScheduledTask { Write-Call 'unregister' }
     function Register-ScheduledTask { Write-Call 'register' }
     function Start-ScheduledTask { Write-Call 'start' }
@@ -208,7 +245,7 @@ describe('install-task.ps1 -Update', () => {
     const before = databaseFiles();
     const run = update();
     expect(run.error).toBe('');
-    expect(run.calls).toEqual(['stop', 'unregister', 'register', 'start']);
+    expect(run.calls).toEqual([...STOPPED, 'register', 'start']);
     expect(run.npm).toEqual(['ci']);
     expect(head()).toBe(newCommit);
     expect(git(app, ['status', '--porcelain'])).toBe('');
@@ -251,7 +288,7 @@ describe('install-task.ps1 -Update', () => {
     }
     const run = update({ broker: null });
     expect(run.error).toBe('');
-    expect(run.calls).not.toContain('stop');
+    expect(run.calls).toEqual(['unregister', 'register', 'start']);
     expect(readBackup(madeBackups()[0] ?? '', 'commit.txt')).toBe(oldCommit);
   });
 
@@ -263,6 +300,19 @@ describe('install-task.ps1 -Update', () => {
     expect(run.npm).toEqual([]);
     expect(head()).toBe(oldCommit);
     expect(existsSync(backups)).toBe(false);
+  });
+
+  it('backs up rows that are only in the WAL of a killed broker', () => {
+    for (const [name = ''] of databaseFiles()) rmSync(path.join(data, name));
+    const script = `const db = new (require('node:sqlite').DatabaseSync)(process.argv[1]);
+      db.exec("PRAGMA journal_mode = WAL; CREATE TABLE t (x TEXT); INSERT INTO t VALUES ('kept')");
+      process.kill(process.pid, 'SIGKILL');`;
+    spawnSync('node', ['-e', script, path.join(data, 'bus.db')]);
+    expect(readFileSync(path.join(data, 'bus.db-wal')).length).toBeGreaterThan(0);
+    expect(update().error).toBe('');
+    const db = new DatabaseSync(path.join(backups, madeBackups()[0] ?? '', 'bus.db'));
+    expect(db.prepare('SELECT x FROM t').get()).toEqual({ x: 'kept' });
+    db.close();
   });
 
   it('works when the caller redirects all output', () => {
@@ -298,6 +348,13 @@ describe('install-task.ps1 -Update refusals', () => {
       () => void rmSync(path.join(root, 'origin.git'), { recursive: true }),
       'exited with code',
     ],
+    [
+      'a data folder the task does not use',
+      () => ({
+        extra: `function Get-ItemProperty { [pscustomobject]@{ AGENT_BUS_DATA_DIR = 'C:\\other' } }`,
+      }),
+      'your user environment says C:\\other',
+    ],
     ['another action', () => ({ args: '-Update -Restart' }), "can't be combined"],
   ];
 
@@ -324,6 +381,37 @@ describe('install-task.ps1 -Update failures', () => {
     expect(run.calls).not.toContain('start');
   });
 
+  it('stops before the backup when something else has the database open', () => {
+    const file = path.join(data, 'bus.db').replaceAll("'", "''");
+    const run = update({
+      extra: `$global:Held = [IO.File]::Open('${file}', 'Open', 'ReadWrite', 'ReadWrite')`,
+    });
+    expect(run.error).toContain('Update stopped at: stop the broker');
+    expect(madeBackups()).toEqual([]);
+    expect(run.calls).toEqual(STOPPED);
+  });
+
+  it('does not take two failed hashes for a verified backup', () => {
+    const run = update({ extra: moduleFailure('Get-FileHash') });
+    expect(run.error).toContain('Update stopped at: back up the database');
+    expect(run.error).toContain('access denied');
+    expect(head()).toBe(oldCommit);
+  });
+
+  it.each([
+    ['Unregister', 'stop the broker', 'may be stopped'],
+    ['Register', 'start the broker', 'may not be running'],
+    ['Start', 'start the broker', 'may not be running'],
+  ])('stops when %s-ScheduledTask reports an error', (verb, step, state) => {
+    for (const day of ['01', '02', '03']) addBackup(`update-2025-01-${day}-000000`);
+    const run = update({ extra: moduleFailure(`${verb}-ScheduledTask`) });
+    expect(run.error).toContain(`Update stopped at: ${step}`);
+    expect(run.error).toContain('access denied');
+    expect(run.error).toContain(state);
+    expect(run.calls).not.toContain('start');
+    expect(madeBackups()).toHaveLength(verb === 'Unregister' ? 3 : 4);
+  });
+
   it('stops before the pull when a copy differs from the database', () => {
     const run = update({
       extra: `function Copy-Item($LiteralPath, $Destination) {
@@ -336,7 +424,7 @@ describe('install-task.ps1 -Update failures', () => {
     expect(madeBackups().every((name) => name.endsWith('.partial'))).toBe(true);
     expect(head()).toBe(oldCommit);
     expect(run.npm).toEqual([]);
-    expect(run.calls).toEqual(['stop', 'unregister']);
+    expect(run.calls).toEqual(STOPPED);
   });
 
   it("doesn't suggest starting newer code when there is no backup", () => {
@@ -352,8 +440,10 @@ describe('install-task.ps1 -Update failures', () => {
     writeFileSync(path.join(app, '.git', 'index.lock'), '');
     const run = update();
     expect(run.error).toContain('Update stopped at: update the code');
+    expect(run.error).toContain('The broker is stopped');
+    expect(run.error).toContain(path.join(backups, madeBackups()[0] ?? 'none'));
     expect(run.npm).toEqual([]);
-    expect(run.calls).toEqual(['stop', 'unregister']);
+    expect(run.calls).toEqual(STOPPED);
   });
 
   it.each([
@@ -374,7 +464,7 @@ describe('install-task.ps1 -Update failures', () => {
     expect(run.error).toContain(`Update stopped at: ${step}`);
     expect(run.error).toContain('The broker is stopped');
     expect(run.error).toContain('verified backup in');
-    expect(run.calls).toEqual(['stop', 'unregister']);
+    expect(run.calls).toEqual(STOPPED);
     // Nothing is deleted until an update has gone through.
     expect(madeBackups()).toHaveLength(4);
   });
@@ -391,11 +481,15 @@ describe('install-task.ps1 -Update failures', () => {
     ]);
   });
 
-  it('says the broker may be down when the task cannot start', () => {
-    const run = update({ extra: `function Start-ScheduledTask { throw 'task refused' }` });
-    expect(run.error).toContain('Update stopped at: start the broker');
-    expect(run.error).toContain('task refused');
-    expect(run.error).toContain('may not be running');
+  it('says what an earlier failed update left behind', () => {
+    git(app, ['pull', '-q', '--ff-only'], PULLED_AGAIN);
+    update({ npm: 'fail' });
+    const [first = 'none'] = madeBackups();
+    const copy = update({ broker: null, extra: `function Copy-Item { throw 'disk full' }` });
+    expect(copy.error).toContain(`${path.join(backups, first)} matches the database`);
+    rmSync(path.join(root, 'origin.git'), { recursive: true });
+    expect(update({ broker: null }).error).toContain("The task's broker is not running");
+    expect(update().error).toContain("The task's broker is running");
   });
 
   it('says the broker was started when an old backup cannot be deleted', () => {
