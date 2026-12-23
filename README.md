@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.35.1 · [MIT license](LICENSE)
+**Version:** 0.36.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -82,10 +82,10 @@ and decisions) is in [docs/design.md](docs/design.md).
 | `list_agents(session, key, project?, platform?)`                                  | Cards (platform, project, branch, purpose, last seen, and the quota its platform has left) of other sessions seen in the last 2 hours, on every platform, most recent first (Phase 3)                                                                                                                                                             |
 | `list_quota(session, key, platform?, refresh?)`                                   | The finished quota report, as rows and a ready-to-paste Markdown table (quota left, time left, balance, status color, reset, estimated exhaustion), plus the stored windows behind it, for Claude Code, Codex, Copilot and Antigravity (both pools), even with no live sessions; refreshes stale polled platforms first                           |
 | `report_usage(session, key, windows)`                                             | Claude Code only: a session passes its plan windows (label, percent used, reset) from the desktop app's `get_usage`, so cards and approval DMs show Claude Code's quota left, marked self-reported. Plain-text labels, at most 6 windows, 12 reports per session per hour (Phase 3)                                                               |
-| `create_task(session, key, title, brief, to_session or to_platform + to_project)` | Hands a task to another platform's session, or to any session of a platform in a project (Copilot only this way). Waits for my approval; hop, loop, cap, size and secret checks (Phase 3)                                                                                                                                                         |
+| `create_task(session, key, title, brief, to_session or to_platform + to_project)` | Hands a task to another platform's session, or to any session of a platform in a project (Copilot only this way). Waits for my approval; hop, loop, cap, size and secret checks (Phase 3). Optional `work_type`, `tier`, `issue` and `estimate` describe the work for usage statistics (#273)                                                     |
 | `create_tasks(session, key, tasks)`                                               | Opens 1 to 5 tasks in one call, each as `create_task` would (same checks, counting the earlier ones against the caps; if one is refused none is created). I get one approval DM for the set, with a row per task and Approve all / Cancel all. **An Orchestrator round that dispatches more than one task should use this, so I tap once** (#188) |
 | `list_tasks(session, key, task?)`                                                 | Tasks the session created or holds, approved ones sent to it, and approved unclaimed ones in its pool; agent-written text labelled untrusted (Phase 3)                                                                                                                                                                                            |
-| `claim_task(session, key, task)`                                                  | Takes on an approved task named for the session or in its pool; the loser of a race is told who has it (Phase 3)                                                                                                                                                                                                                                  |
+| `claim_task(session, key, task, model?, effort?)`                                 | Takes on an approved task named for the session or in its pool; the loser of a race is told who has it (Phase 3). `model` and `effort` are the claimer's own, for usage statistics (#273)                                                                                                                                                         |
 | `update_task(session, key, task, state?, note?, result_text?, links?)`            | The holder notes progress, asks its creator (`input-required`), completes with a result (`https:` links only), fails or gives it back; a named target rejects; the creator cancels (Phase 3)                                                                                                                                                      |
 | `notify_human(session, key, text, urgency)`                                       | `urgent` → DM to me, `normal` → the session's thread, `fyi` → the daily digest in `#agents` (08:00 local). Per-session and per-platform hourly caps stop loops                                                                                                                                                                                    |
 | `check_inbox(session, key)`                                                       | Returns my Slack replies to the session and the outcomes of its questions, task offers, messages and notices from other agents in their own labelled list, and news that I broke its lease                                                                                                                                                        |
@@ -920,6 +920,21 @@ are made.
 
 - Docs only: `docs/task-usage.md`, a design for recording what each task used
   ([#273](https://github.com/nickmagruder/agent-bus/issues/273)). Approved; nothing is built yet.
+
+### 0.36.0 (2026-12-23)
+
+- **The broker records each attempt at a task** ([#357](https://github.com/nickmagruder/agent-bus/issues/357), part of
+  [#273](https://github.com/nickmagruder/agent-bus/issues/273)): every claim adds a `task_attempts` row with its session,
+  platform and start, closed as completed, failed, canceled or released when
+  the holder lets go. A second claim of the same task is a second attempt.
+  `create_task` and `create_tasks` take an optional `work_type`, `tier`,
+  `issue` (`owner/repo#12`) and `estimate` (a percentage of one quota window);
+  a typed review is always `pr-review` with its PR as the issue. `list_tasks`
+  shows them, labelled untrusted; approval never depends on them.
+  `claim_task` takes the claimer's own `model` and `effort`, and a spawned
+  worker's come from its run and its app. What isn't known stays unknown, and
+  no tool reads the attempts yet. Migration v21 gives tasks already in
+  progress an open attempt. **Restart the broker after updating.**
 
 ### 0.35.1 (2026-12-23)
 
