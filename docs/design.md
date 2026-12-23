@@ -1,6 +1,6 @@
 # agent-bus design
 
-Status (2026-12-06): Phases 0 to 3 complete (Phase 2 checked live on Claude
+Status (2026-12-23): Phases 0 to 3 complete (Phase 2 checked live on Claude
 Code, Codex and Copilot, #25; Phase 3's tasks, Slack approval and repo leases
 checked live across all three, #63). Google Antigravity support is complete
 and checked live ([spec](antigravity.md), #138, #146). Phase 4 is built, off
