@@ -26,6 +26,18 @@ export const BUDGET = {
   },
   /** At most this many windows per reading. */
   maxWindows: 6,
+  /** Samples kept of each window's current period, for the exhaustion estimate (#271). */
+  history: {
+    maxAgeMs: 24 * 60 * 60_000,
+    /** The least time between two samples of a window. */
+    everyMs: 15 * 60_000,
+    /** Most samples per platform: a day of every window. Names can vary, so age alone is no cap. */
+    maxPerPlatform: 600,
+    /** Two readings whose reset times differ by more are from different periods. */
+    resetSlackMs: 5 * 60_000,
+    /** A fall in percent used beyond this is a reset, not rounding. */
+    dropPoints: 0.5,
+  },
 } as const;
 
 export type BudgetSource = keyof typeof BUDGET.staleMs;
@@ -75,6 +87,23 @@ export interface PlatformQuota {
   windows: QuotaWindow[];
 }
 
+/** An earlier reading of a window, from its current period. */
+export interface UsageSample {
+  platform: Platform;
+  window: string;
+  usedPercent: number;
+  resetsAt: string;
+  observedAt: string;
+}
+
+/** What the quota report is worked out from, all read at `now`. */
+export interface QuotaSnapshot {
+  now: Date;
+  platforms: PlatformQuota[];
+  /** Oldest first. */
+  history: UsageSample[];
+}
+
 interface Row {
   window: string;
   used_percent: number;
@@ -116,6 +145,7 @@ export class Budget {
     const kept = unique.slice(0, BUDGET.maxWindows);
     const observedAt = this.now().toISOString();
     this.store.transaction(() => {
+      this.recordHistory(platform, kept, observedAt);
       this.store.db.prepare('DELETE FROM platform_budget WHERE platform = ?').run(platform);
       const insert = this.store.db.prepare(
         `INSERT INTO platform_budget
@@ -147,6 +177,64 @@ export class Budget {
         },
       });
     });
+  }
+
+  /**
+   * Keeps a sample of each window, at most one per `everyMs`. A window that
+   * has reset since its last reading starts over, so its samples never span
+   * a reset. Runs before the last reading is replaced, to compare with it.
+   */
+  private recordHistory(
+    platform: Platform,
+    windows: readonly BudgetWindow[],
+    observedAt: string,
+  ): void {
+    const { db } = this.store;
+    const { maxAgeMs, everyMs, maxPerPlatform, resetSlackMs, dropPoints } = BUDGET.history;
+    const nowMs = new Date(observedAt).getTime();
+    // Samples from the future: the clock was set back.
+    db.prepare(
+      'DELETE FROM platform_budget_history WHERE platform = ? AND (observed_at < ? OR observed_at > ?)',
+    ).run(platform, new Date(nowMs - maxAgeMs).toISOString(), observedAt);
+    const last = new Map(this.rowsFor(platform).map((row) => [row.window, row.used_percent]));
+    const history = this.history(platform);
+    for (const w of windows) {
+      const samples = history.filter((s) => s.window === w.window);
+      const newest = samples.at(-1);
+      const used = clampPercent(w.usedPercent);
+      const before = Math.max(last.get(w.window) ?? 0, newest?.usedPercent ?? 0);
+      const reset =
+        !w.resetsAt ||
+        used < before - dropPoints ||
+        samples.some((s) => Math.abs(msBetween(s.resetsAt, w.resetsAt ?? '')) > resetSlackMs);
+      if (reset) {
+        db.prepare('DELETE FROM platform_budget_history WHERE platform = ? AND window = ?').run(
+          platform,
+          w.window,
+        );
+      }
+      if (!w.resetsAt) continue;
+      if (!reset && newest && msBetween(newest.observedAt, observedAt) < everyMs) continue;
+      db.prepare(
+        `INSERT INTO platform_budget_history (platform, window, used_percent, resets_at, observed_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      ).run(platform, w.window, used, w.resetsAt, observedAt);
+    }
+    db.prepare(
+      `DELETE FROM platform_budget_history WHERE platform = ? AND rowid NOT IN (
+         SELECT rowid FROM platform_budget_history WHERE platform = ?
+         ORDER BY observed_at DESC LIMIT ?)`,
+    ).run(platform, platform, maxPerPlatform);
+  }
+
+  private history(platform: Platform): UsageSample[] {
+    return this.store.db
+      .prepare(
+        `SELECT platform, window, used_percent AS usedPercent, resets_at AS resetsAt,
+           observed_at AS observedAt
+         FROM platform_budget_history WHERE platform = ? ORDER BY observed_at`,
+      )
+      .all(platform) as unknown as UsageSample[];
   }
 
   /** Whether a session has made `limit` readings in the last hour (the `report_usage` cap). */
@@ -184,6 +272,15 @@ export class Budget {
     return platforms.map((platform) =>
       this.quotaFromRows(platform, byPlatform.get(platform) ?? [], nowMs),
     );
+  }
+
+  /** The platforms' windows and samples, for `quotaReport`. */
+  snapshot(platforms: readonly Platform[] = PLATFORMS): QuotaSnapshot {
+    return {
+      now: this.now(),
+      platforms: this.allQuota(platforms),
+      history: platforms.flatMap((platform) => this.history(platform)),
+    };
   }
 
   /** Whether `platform` has no valid reading, or any window stale or reset since read. */
@@ -282,6 +379,10 @@ export function shortTime(iso: string): string {
 
 function clampPercent(value: number): number {
   return Math.min(100, Math.max(0, value));
+}
+
+function msBetween(from: string, to: string): number {
+  return new Date(to).getTime() - new Date(from).getTime();
 }
 
 function isSource(value: string): value is BudgetSource {

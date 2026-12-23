@@ -44,7 +44,9 @@ const outputSchema = z.object({
 const NO_WINDOWS = 'agy usage listed no windows';
 const WINDOW_MINUTES: Record<string, number> = { weekly: 7 * 24 * 60, '5h': 5 * 60 };
 const WINDOW_NAMES: Record<string, string> = { weekly: 'weekly', '5h': '5-hour' };
-const GROUP_NAMES: Record<string, string> = {
+/** Antigravity's two quota pools; each window's name starts with its pool's. */
+export const AGY_POOLS = ['Claude and GPT', 'Gemini'] as const;
+const GROUP_NAMES: Record<string, (typeof AGY_POOLS)[number]> = {
   'Gemini Models': 'Gemini',
   'Claude and GPT models': 'Claude and GPT',
 };

@@ -1141,8 +1141,9 @@ export class BusService {
    * of lapsing after 2 h idle (#100), and any held approval DM is dropped.
    * Advisory in both apps, so nothing comes back. An app session the broker
    * never saw creates nothing. Apps without the event (Copilot) are unchanged.
-   * A session that comes back (Codex after idling) re-claims at its next
-   * prompt (`Leases.atPrompt`).
+   * A session that comes back (Codex after idling) re-claims its own project
+   * at its next prompt, and is told once to claim any other repo again
+   * (`Leases.atPrompt`, #279).
    */
   private sessionEnd(platform: Platform, input: HookInput): HookResult {
     const session = this.store.findByAppSession(platform, input.appSessionId);

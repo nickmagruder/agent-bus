@@ -169,8 +169,8 @@ differs from the plan:
   expires the approval at once rather than waiting for the 10 s tick; only
   a decision is logged (reviews of #150 and #157).
 - **DM posts and edits** go out only after the transaction that records
-  them commits, and a DM rewritten while its first post was in flight is
-  tracked in #155.
+  them commits, and a DM rewritten while its first post was in flight gets a
+  follow-up edit (#155, fixed with #262).
 - **The CLI waits only on Claude Code and Codex**, the apps that can take a
   decision from the hook; Copilot and Antigravity are refused in
   `AGENT_BUS_REMOTE_APPROVALS` at startup.
@@ -218,7 +218,7 @@ Findings:
    quick Slack Approve is recorded and shown as "Approved". The app ignores
    that late answer, so nothing runs; only the DM and audit are wrong. This
    is A11's limit (a cancel comes only from the session's next event).
-   Fixed in 0.34.8 ([#181](https://github.com/nickmagruder/agent-bus/issues/181)):
+   Fixed in 0.35.1 ([#181](https://github.com/nickmagruder/agent-bus/issues/181)):
    the DM says the answer was sent to the app, where one already given wins,
    and the audit records `approval.answer_sent` instead of
    `approval.approved` or `approval.denied`.
