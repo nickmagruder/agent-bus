@@ -916,6 +916,11 @@ are made.
 
 - **Quota readings are refreshed when a turn ends** (part of [#271](https://github.com/nickmagruder/agent-bus/issues/271)): when a Codex, Copilot or Antigravity session's `Stop` arrives, the broker reads that platform's quota again, at most once a minute per platform. The read starts after the hook has its answer, so a slow or failed one never holds up the agent. An answer with no quota windows now counts as a failed read, so it no longer deletes the last good reading. Claude Code still reports its own: `report_usage` now also asks for a report at the end of a turn. **Restart the broker after updating.**
 
+### 0.34.3 (2026-12-22)
+
+- Tests only: the task delivery and reply tests share one query for a
+  session's waiting task-inbox rows (#130).
+
 ### 0.34.2 (2026-12-22)
 
 - **Fewer test timeouts on a busy PC** ([#348](https://github.com/nickmagruder/agent-bus/issues/348)): the tests in `claude-profile` and `review-wiring` that start several processes or a whole broker now have longer limits: 30 s in `claude-profile` and 20 s in `review-wiring`, where the default is 5 s. No product code changed.
