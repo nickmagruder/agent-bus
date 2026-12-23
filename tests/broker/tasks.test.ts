@@ -17,6 +17,7 @@ import {
   type CreateTaskInput,
   type TaskTarget,
 } from '../../src/broker/tasks.ts';
+import { TaskAttempts } from '../../src/broker/task-attempts.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { mintSessionKey } from '../../src/shared/session-key.ts';
 import { APP_KEY, TOKENS, USER_ID } from './fakes.ts';
@@ -99,6 +100,61 @@ function denials(): { reason: string; action: string }[] {
 function taskCount(): number {
   return Number((store.db.prepare('SELECT COUNT(*) AS n FROM tasks').get() as { n: number }).n);
 }
+
+describe('model and effort at claim (#273)', () => {
+  function claimWith(settings: { model?: string; effort?: string }) {
+    const task = tasks.createTask({
+      platform: 'claude',
+      ...sessionOf(agent('claude')),
+      title: 'Read the code',
+      brief: 'Summarize src/broker on main.',
+      to: { platform: 'codex', project: 'agent-bus' },
+      model: 'opus',
+      effort: 'high',
+    });
+    approve(task);
+    const codex = agent('codex', 'agent-bus');
+    const claimIt = () =>
+      tasks.claimTask({ platform: 'codex', ...sessionOf(codex), task: task.id, ...settings });
+    return { task, claimIt };
+  }
+  const sessionOf = (who: Agent) => ({ session: who.id, key: who.key });
+  const attempts = () => new TaskAttempts(store).since(new Date(0), 10);
+
+  it('a claim records the model and effort the agent gives', () => {
+    const { task, claimIt } = claimWith({ model: 'gpt-5.5', effort: 'medium' });
+    // The request stays as it was: the attempt holds what really ran.
+    expect(claimIt()).toMatchObject({ model: 'opus', effort: 'high' });
+    expect(attempts()).toEqual([
+      expect.objectContaining({
+        taskId: task.id,
+        model: 'gpt-5.5',
+        effort: 'medium',
+        settingsSource: 'self',
+      }),
+    ]);
+  });
+
+  it('a claim without them records null, not the requested values', () => {
+    claimWith({}).claimIt();
+    expect(attempts()).toEqual([
+      expect.objectContaining({ model: null, effort: null, settingsSource: null }),
+    ]);
+  });
+
+  it.each([
+    [{ model: 'Opus; rm' }, 'bad_option'],
+    [{ effort: 'HIGH' }, 'bad_option'],
+    [{ model: `sk-${'a'.repeat(24)}` }, 'secret_in_text'],
+  ] as const)("refuses a model that isn't a model name: %j", (settings, code) => {
+    const { task, claimIt } = claimWith(settings);
+    const error = expectBusError(claimIt, code);
+    for (const value of Object.values(settings)) expect(error.message).not.toContain(value);
+    expect(records.getTask(task.id)).toMatchObject({ state: 'submitted', holder: null });
+    expect(attempts()).toEqual([]);
+    expect(denials()).toEqual([{ action: 'claim_task', reason: code }]);
+  });
+});
 
 describe('create_task', () => {
   it('opens a task for a named session on another platform, waiting 8 h for my approval', () => {
@@ -188,6 +244,97 @@ describe('create_task', () => {
     const claude = agent('claude');
     expectBusError(() => create(claude, { session: 'codex/none/0000' }), 'unknown_target');
     expectBusError(() => create(claude, { platform: 'codex', project: '???' }), 'invalid_target');
+  });
+
+  describe('type, tier, issue and estimate (#273)', () => {
+    function createWork(from: Agent, work: CreateTaskInput['work']) {
+      return tasks.createTask({
+        platform: from.platform,
+        session: from.id,
+        key: from.key,
+        title: 'Read the code',
+        brief: 'Summarize src/broker on main.',
+        to: { platform: 'claude', project: 'clankers' },
+        work,
+      });
+    }
+
+    it('stores type, tier, issue and estimate', () => {
+      const task = createWork(agent('codex'), {
+        workType: 'bug-fix',
+        workTier: 'hard',
+        issueRef: 'Octo/Repo#12',
+        estimate: { window: '5-hour', percent: 15 },
+      });
+      const work = {
+        workType: 'bug-fix',
+        workTier: 'hard',
+        issueRef: 'octo/repo#12',
+        estimate: { window: '5-hour', percent: 15 },
+      };
+      expect(task.work).toEqual(work);
+      expect(records.getTask(task.id)?.work).toEqual(work);
+    });
+
+    it('leaves them null when not given', () => {
+      const none = { workType: null, workTier: null, issueRef: null, estimate: null };
+      const codex = agent('codex');
+      expect(createWork(codex, undefined).work).toEqual(none);
+      expect(createWork(codex, { workTier: 'trivial' }).work).toEqual({
+        ...none,
+        workTier: 'trivial',
+      });
+    });
+
+    it.each(['see my notes', 'octo/repo', 'octo/repo#0', '#98', 'octo/repo#12 now', ''])(
+      'refuses a bad issue ref without echoing it: %j',
+      (issueRef) => {
+        const codex = agent('codex');
+        const error = expectBusError(() => createWork(codex, { issueRef }), 'bad_option');
+        expect(error.message).not.toContain(issueRef || '\u0000');
+        expect(taskCount()).toBe(0);
+        expect(denials()).toEqual([{ action: 'create_task', reason: 'bad_option' }]);
+      },
+    );
+
+    it.each([
+      { window: '5-hour', percent: 101 },
+      { window: '5-hour', percent: -1 },
+      { window: '5-hour', percent: Number.NaN },
+      { window: '5-hour <!channel>', percent: 10 },
+      { window: '', percent: 10 },
+      { window: 'w'.repeat(41), percent: 10 },
+    ])('refuses a bad estimate: %j', (estimate) => {
+      const codex = agent('codex');
+      const error = expectBusError(() => createWork(codex, { estimate }), 'bad_option');
+      expect(error.message).not.toContain(estimate.window || '\u0000');
+      expect(taskCount()).toBe(0);
+    });
+
+    it('refuses a type or tier outside the lists', () => {
+      const codex = agent('codex');
+      for (const work of [{ workType: 'yolo' }, { workTier: 'yolo' }]) {
+        const error = expectBusError(
+          () => createWork(codex, work as unknown as CreateTaskInput['work']),
+          'bad_option',
+        );
+        expect(error.message).not.toContain('yolo');
+      }
+      expect(taskCount()).toBe(0);
+    });
+
+    it('refuses a value that looks like a secret', () => {
+      const codex = agent('codex');
+      const secret = `sk-${'a'.repeat(24)}`;
+      for (const work of [
+        { issueRef: `octo/${secret}#1` },
+        { estimate: { window: secret, percent: 1 } },
+      ]) {
+        const error = expectBusError(() => createWork(codex, work), 'secret_in_text');
+        expect(error.message).not.toContain(secret);
+      }
+      expect(taskCount()).toBe(0);
+    });
   });
 
   describe('mode, model and effort (#177)', () => {
@@ -823,6 +970,80 @@ describe('over MCP', () => {
     });
     expect(badMode.isError).toBe(true);
     expect(taskCount()).toBe(3);
+    await client.close();
+  });
+
+  it('claim_task takes a model and effort (#273)', async () => {
+    const task = create(agent('claude'), { platform: 'codex', project: 'agent-bus' });
+    approve(task);
+    const client = await connect('codex');
+    try {
+      const reg = await client.callTool({
+        name: 'register',
+        arguments: { purpose: 'Working', project: 'agent-bus' },
+      });
+      const { session, key } = reg.structuredContent as { session: string; key: string };
+      const claimed = await client.callTool({
+        name: 'claim_task',
+        arguments: { session, key, task: task.id, model: 'gpt-5.5', effort: 'low' },
+      });
+      expect(claimed.isError).toBeFalsy();
+      expect(new TaskAttempts(store).since(new Date(0), 10)).toEqual([
+        expect.objectContaining({ model: 'gpt-5.5', effort: 'low' }),
+      ]);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('create_task and create_tasks take a type, tier, issue and estimate (#273)', async () => {
+    const client = await connect('codex');
+    const reg = await client.callTool({
+      name: 'register',
+      arguments: { purpose: 'Planning', project: 'clankers' },
+    });
+    const { session, key } = reg.structuredContent as { session: string; key: string };
+    const base = { title: 't', brief: 'b', to_platform: 'claude', to_project: 'clankers' };
+    const given = {
+      work_type: 'tests',
+      tier: 'standard',
+      issue: 'Octo/Repo#12',
+      estimate: { window: '5-hour', percent: 15 },
+    };
+    const work = {
+      workType: 'tests',
+      workTier: 'standard',
+      issueRef: 'octo/repo#12',
+      estimate: { window: '5-hour', percent: 15 },
+    };
+    const one = await client.callTool({
+      name: 'create_task',
+      arguments: { session, key, ...base, ...given },
+    });
+    const { task } = one.structuredContent as { task: string };
+    expect(records.getTask(task)?.work).toEqual(work);
+    const many = await client.callTool({
+      name: 'create_tasks',
+      arguments: { session, key, tasks: [{ ...base, ...given }, base] },
+    });
+    const ids = (many.structuredContent as { tasks: { task: string }[] }).tasks.map((t) => t.task);
+    expect(ids.map((id) => records.getTask(id)?.work)).toEqual([
+      work,
+      { workType: null, workTier: null, issueRef: null, estimate: null },
+    ]);
+
+    const listed = await client.callTool({ name: 'list_tasks', arguments: { session, key, task } });
+    expect((listed.structuredContent as { tasks: unknown[] }).tasks).toEqual([
+      expect.objectContaining({ work }),
+    ]);
+    expect(textOf(listed)).toContain('octo/repo#12');
+
+    const bad = await client.callTool({
+      name: 'create_task',
+      arguments: { session, key, ...base, issue: 'see my notes' },
+    });
+    expect(bad.isError).toBe(true);
+    expect(textOf(bad)).not.toContain('see my notes');
     await client.close();
   });
 

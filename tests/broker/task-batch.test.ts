@@ -140,6 +140,27 @@ function batchBlockId(task: TaskRecord): string {
   return `batch-${fresh(task).approvalPostId ?? -1}`;
 }
 
+it("create_tasks stores each draft's own values (#273)", () => {
+  const claude = agent('claude');
+  const created = tasks.createTasks({
+    platform: claude.platform,
+    session: claude.id,
+    key: claude.key,
+    tasks: [
+      draft('alpha', { work: { workType: 'tests', issueRef: 'octo/alpha#1' } }),
+      draft('beta', { work: { workTier: 'hard', estimate: { window: 'Weekly', percent: 2 } } }),
+      draft('gamma'),
+    ],
+  });
+  const none = { workType: null, workTier: null, issueRef: null, estimate: null };
+  expect(created.map((task) => task.work)).toEqual([
+    { ...none, workType: 'tests', issueRef: 'octo/alpha#1' },
+    { ...none, workTier: 'hard', estimate: { window: 'Weekly', percent: 2 } },
+    none,
+  ]);
+  expect(created.map((task) => task.approval)).toEqual(['pending', 'pending', 'pending']);
+});
+
 describe('create_tasks', () => {
   it('puts the tasks in one DM, written once, a row each with its own buttons', () => {
     const claude = agent('claude');

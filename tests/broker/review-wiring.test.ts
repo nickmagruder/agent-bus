@@ -119,6 +119,28 @@ const dmCount = () =>
   ).n;
 
 describe('TaskService.createReviewTask', () => {
+  it('a typed review task is pr-review with its PR as the issue', async () => {
+    const task = await makeTasks(() => Promise.resolve(OPEN_PR)).createReviewTask(
+      reviewReq(agent('claude'), {
+        review: { ...REVIEW, repo: 'Octo/Agent-Bus' },
+        work: {
+          workType: 'research',
+          workTier: 'hard',
+          issueRef: 'octo/other#1',
+          estimate: { window: '5-hour', percent: 5 },
+        },
+      }),
+    );
+    expect(task.work).toEqual({
+      workType: 'pr-review',
+      workTier: 'hard',
+      issueRef: 'octo/agent-bus#42',
+      estimate: { window: '5-hour', percent: 5 },
+    });
+    // What it says about the work changes nothing about approval.
+    expect(task).toMatchObject({ autoApproved: true, approval: 'approved' });
+  });
+
   it('auto-approves a matching review without DMing Nick and wakes a named target', async () => {
     const claude = agent('claude');
     const agy = agent('antigravity');
@@ -559,20 +581,27 @@ describe('initial-target fallback (#313)', () => {
     expect(tasks.listTasks({ platform: 'antigravity', session: agy.id, key: agy.key })).toEqual([]);
   });
 
-  it('keeps model and effort for the platform they were meant for, and drops them on a reroute', async () => {
+  it('keeps model, effort and estimate for the platform they were meant for, and drops them on a reroute', async () => {
     const claude = agent('claude');
     const tasks = makeTasks(() => Promise.resolve(OPEN_PR));
-    const request = reviewReq(claude, { model: 'gemini-pro', effort: 'high' });
+    const estimate = { window: '5-hour', percent: 15 };
+    const request = reviewReq(claude, {
+      model: 'gemini-pro',
+      effort: 'high',
+      work: { workTier: 'hard', estimate },
+    });
     expect(await tasks.createReviewTask(request)).toMatchObject({
       targetPlatform: 'antigravity',
       model: 'gemini-pro',
       effort: 'high',
+      work: { estimate },
     });
     quota('antigravity', 95);
     const moved = await tasks.createReviewTask(request);
     expect(moved.targetPlatform).toBe('codex');
     expect(moved.model).toBeUndefined();
     expect(moved.effort).toBeUndefined();
+    expect(moved.work).toMatchObject({ workType: 'pr-review', workTier: 'hard', estimate: null });
   });
 
   it('never reroutes a review that waits for Nick', async () => {

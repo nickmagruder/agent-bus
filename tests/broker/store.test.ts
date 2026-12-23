@@ -4,7 +4,9 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { MIGRATIONS, SCHEMA_VERSION, Store } from '../../src/broker/store.ts';
+import { TaskAttempts } from '../../src/broker/task-attempts.ts';
 import { TaskStore } from '../../src/broker/task-store.ts';
+import type { TaskState } from '../../src/shared/task-states.ts';
 
 const open: Store[] = [];
 function memoryStore(now?: () => Date): Store {
@@ -36,6 +38,23 @@ function oldDatabase(file: string, version: number, seed: string): void {
     // so a failing statement surfaces instead of a locked-file error.
     db.close();
   }
+}
+
+/** SQL for one session and its approved v20 tasks, held by it unless submitted. */
+function seedTasks(tasks: [id: string, state: TaskState][]): string {
+  const at = '2026-12-22T09:00:00.000Z';
+  return [
+    `INSERT INTO sessions (id, platform, project, channel, created_at, last_seen_at)
+     VALUES ('codex/x/0001', 'codex', 'x', 'proj-x', '${at}', '${at}');`,
+    ...tasks.map(
+      ([id, state]) =>
+        `INSERT INTO tasks (id, context_id, created_by, title, brief, target_platform,
+           target_project, holder, state, approval, approval_expires_at, created_at, updated_at)
+         VALUES ('${id}', '${id}', 'codex/x/0001', 'Old', 'Brief', 'codex', 'x',
+           ${state === 'submitted' ? 'NULL' : "'codex/x/0001'"}, '${state}', 'approved',
+           '${at}', '${at}', '${at}');`,
+    ),
+  ].join('\n');
 }
 
 /** A session, a task and one `starting` worker run, written straight to the v15 tables. */
@@ -211,7 +230,7 @@ describe('Store migrations', () => {
       const store = new Store(file);
       try {
         expect(store.schemaVersion).toBe(SCHEMA_VERSION);
-        expect(SCHEMA_VERSION).toBe(20);
+        expect(SCHEMA_VERSION).toBe(21);
         const [legacy] = store.heldPings('codex/x/0001');
         expect(legacy).toMatchObject({
           toolName: null,
@@ -221,6 +240,103 @@ describe('Store migrations', () => {
           postId: null,
         });
         expect(() => store.setHeldPingPost(legacy?.id ?? -1, 999_999)).toThrow();
+      } finally {
+        store.close();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('v21 keeps old tasks, with no type, tier, issue or estimate', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'agent-bus-store-'));
+    try {
+      const file = path.join(dir, 'bus.db');
+      oldDatabase(file, 20, seedTasks([['t-000001', 'completed']]));
+      const store = new Store(file);
+      try {
+        expect(store.schemaVersion).toBe(SCHEMA_VERSION);
+        expect(
+          store.db
+            .prepare('SELECT id, title, work_type, work_tier, issue_ref, estimate_json FROM tasks')
+            .all(),
+        ).toEqual([
+          {
+            id: 't-000001',
+            title: 'Old',
+            work_type: null,
+            work_tier: null,
+            issue_ref: null,
+            estimate_json: null,
+          },
+        ]);
+        expect(new TaskAttempts(store).since(new Date(0), 10)).toEqual([]);
+      } finally {
+        store.close();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('v21 opens an attempt for each task held when it runs', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'agent-bus-store-'));
+    try {
+      const file = path.join(dir, 'bus.db');
+      const event = (at: string, from: string, to: string) =>
+        `INSERT INTO events (at, kind, session_id, data) VALUES ('${at}', 'task.state',
+           'codex/x/0001', '{"task":"t-000001","from":"${from}","to":"${to}"}');`;
+      oldDatabase(
+        file,
+        20,
+        seedTasks([
+          ['t-000001', 'working'],
+          ['t-000002', 'submitted'],
+          ['t-000003', 'input-required'],
+        ]) +
+          event('2026-12-22T10:00:00.000Z', 'submitted', 'working') +
+          event('2026-12-22T11:00:00.000Z', 'working', 'submitted') +
+          event('2026-12-22T12:00:00.000Z', 'submitted', 'working'),
+      );
+      const store = new Store(file);
+      try {
+        const open = { sessionId: 'codex/x/0001', platform: 'codex', endedAt: null, outcome: null };
+        const rows = new TaskAttempts(store).since(new Date(0), 10);
+        expect(rows).toHaveLength(2);
+        expect(rows).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              ...open,
+              taskId: 't-000001',
+              attempt: 2,
+              startedAt: '2026-12-22T12:00:00.000Z',
+            }),
+            // No claim event survives: it counts as attempt 1 from the last update.
+            expect.objectContaining({
+              ...open,
+              taskId: 't-000003',
+              attempt: 1,
+              startedAt: '2026-12-22T09:00:00.000Z',
+            }),
+          ]),
+        );
+        // The held task closes its backfilled attempt, and a new claim follows on from it.
+        const tasks = new TaskStore(store);
+        const holder = 'codex/x/0001';
+        tasks.moveTask('t-000001', {
+          from: 'working',
+          to: 'submitted',
+          by: holder,
+          expectedHolder: holder,
+        });
+        tasks.moveTask('t-000001', { from: 'submitted', to: 'working', by: holder, holder });
+        const after = new TaskAttempts(store)
+          .since(new Date(0), 10)
+          .filter((row) => row.taskId === 't-000001');
+        expect(after.map((row) => [row.attempt, row.outcome])).toEqual([
+          [3, null],
+          [2, 'released'],
+        ]);
       } finally {
         store.close();
       }
