@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import type { Platform } from '../shared/platform.ts';
 import { canMoveTask, TERMINAL_TASK_STATES, type TaskState } from '../shared/task-states.ts';
 import type { Store } from './store.ts';
+import { TaskAttempts, type AttemptOutcome, type AttemptSettings } from './task-attempts.ts';
 
 /**
  * Phase 3 records (#57): tasks and task messages, on the broker's SQLite
@@ -172,6 +173,8 @@ export interface TaskMove {
   expectedHolder?: string;
   statusMessage?: string | null;
   result?: TaskResult | null;
+  /** The model and effort the claimer runs with, for submitted → working (#273). */
+  settings?: AttemptSettings | undefined;
 }
 
 /** States that have a holder: moves out of them check it (TaskMove.expectedHolder). */
@@ -184,6 +187,14 @@ const HELD_STATES: ReadonlySet<TaskState> = new Set(['working', 'input-required'
 function holderAfter(move: TaskMove): string | null | undefined {
   if (move.to === 'submitted') return null;
   if (move.from === 'submitted' && move.to === 'working') return move.holder ?? null;
+  return undefined;
+}
+
+/** How a move ends the holder's attempt (#273); undefined when it doesn't. */
+function attemptOutcome(move: TaskMove): AttemptOutcome | undefined {
+  if (!HELD_STATES.has(move.from)) return undefined;
+  if (move.to === 'submitted') return 'released';
+  if (move.to === 'completed' || move.to === 'failed' || move.to === 'canceled') return move.to;
   return undefined;
 }
 
@@ -232,8 +243,10 @@ type Row = Record<string, unknown>;
 export class TaskStore {
   private readonly store: Store;
   private readonly now: () => Date;
+  private readonly attempts: TaskAttempts;
 
   constructor(store: Store, now: () => Date = () => new Date()) {
+    this.attempts = new TaskAttempts(store);
     this.store = store;
     this.now = now;
   }
@@ -393,7 +406,15 @@ export class TaskStore {
         sessionId: isSession(move.by) ? move.by : null,
         data: { task: id, from: move.from, to: move.to, by: move.by },
       });
-      return found(this.getTask(id), id);
+      const task = found(this.getTask(id), id);
+      if (claim && move.holder) {
+        this.attempts.start({ id, platform: task.targetPlatform }, move.holder, at, move.settings);
+      }
+      const outcome = attemptOutcome(move);
+      if (outcome && move.expectedHolder) {
+        this.attempts.end(id, move.expectedHolder, at, outcome);
+      }
+      return task;
     });
   }
 

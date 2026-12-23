@@ -413,6 +413,43 @@ export const MIGRATIONS: readonly string[] = [
     PRIMARY KEY (platform, window, observed_at)
   );
   `,
+
+  // v21 (#273): one row per claim of a task, closed when the holder lets go,
+  // plus what kind of work a task is. Tasks held right now get an open
+  // attempt from their audit events; earlier attempts aren't recorded.
+  `
+  CREATE TABLE task_attempts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL REFERENCES tasks (id),
+    attempt INTEGER NOT NULL CHECK (attempt >= 1),
+    session_id TEXT NOT NULL REFERENCES sessions (id),
+    platform TEXT NOT NULL,
+    model TEXT,
+    effort TEXT,
+    settings_source TEXT CHECK (settings_source IN ('self', 'worker')),
+    started_at TEXT NOT NULL,
+    ended_at TEXT,
+    outcome TEXT CHECK (outcome IN ('completed', 'failed', 'canceled', 'released')),
+    CHECK ((ended_at IS NULL) = (outcome IS NULL)),
+    UNIQUE (task_id, attempt)
+  );
+  CREATE INDEX task_attempts_by_platform ON task_attempts (platform, started_at);
+  ALTER TABLE tasks ADD COLUMN work_type TEXT;
+  ALTER TABLE tasks ADD COLUMN work_tier TEXT
+    CHECK (work_tier IN ('trivial', 'standard', 'hard'));
+  ALTER TABLE tasks ADD COLUMN issue_ref TEXT;
+  ALTER TABLE tasks ADD COLUMN estimate_json TEXT
+    CHECK (estimate_json IS NULL OR json_valid(estimate_json));
+  INSERT INTO task_attempts (task_id, attempt, session_id, platform, started_at)
+    SELECT t.id, MAX(1, COUNT(e.id)), t.holder, t.target_platform,
+      COALESCE(MAX(e.at), t.updated_at)
+    FROM tasks t
+    LEFT JOIN events e ON e.kind = 'task.state' AND json_extract(e.data, '$.task') = t.id
+      AND json_extract(e.data, '$.from') = 'submitted'
+      AND json_extract(e.data, '$.to') = 'working'
+    WHERE t.state IN ('working', 'input-required') AND t.holder IS NOT NULL
+    GROUP BY t.id;
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
