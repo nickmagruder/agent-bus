@@ -20,6 +20,7 @@ Newest first; status lives in each plan's issue.
 
 ### Active plans (in GitHub issues)
 
+- [#273](https://github.com/nickmagruder/agent-bus/issues/273): per-task usage stats (design in [task-usage.md](../task-usage.md), approved)
 - [#341](https://github.com/nickmagruder/agent-bus/issues/341): DM when a session sits idle on a question to Nick
 - [#200](https://github.com/nickmagruder/agent-bus/issues/200): typed review tasks auto-approved and auto-run without Nick
 - [#238](https://github.com/nickmagruder/agent-bus/issues/238): Codex integration (attended routing, quota-aware selection and gates for native workers)

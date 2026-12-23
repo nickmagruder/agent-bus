@@ -916,6 +916,11 @@ are made.
 
 ## Changelog
 
+### 2026-12-23
+
+- Docs only: `docs/task-usage.md`, a design for recording what each task used
+  ([#273](https://github.com/nickmagruder/agent-bus/issues/273)). Approved; nothing is built yet.
+
 ### 0.35.1 (2026-12-23)
 
 - **Approval DMs no longer claim more than the broker knows** ([#181](https://github.com/nickmagruder/agent-bus/issues/181)): after Approve or Deny, the DM now says "Approve sent to the app; if you already answered there, that answer wins" (or "Deny sent…") instead of "Approved from Slack" or "Denied from Slack". The audit log records `approval.answer_sent` with the answer, where it recorded `approval.approved` or `approval.denied`; older entries keep their names. What the buttons do and what the app is told are unchanged.

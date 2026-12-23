@@ -216,3 +216,4 @@ into tracked files.
 - `docs/phase-4.md`: Phase 4 spec (remote approvals from Slack): decisions, the approvable allowlist, build notes, live check
 - `docs/phase-5.md`: Phase 5 spec (CLI parity, D2-gated ACP workers, turn-boundary hibernation & auto-resume): decisions (P5-1–P5-14), Wave 1–3 design, security bar, checklists (#170)
 - `docs/antigravity.md`: Google Antigravity integration spec, decisions (AG1–AG8), spike and live-check checklists (#138)
+- `docs/task-usage.md`: design for per-task usage stats: fields and sources, attribution, privacy, storage, summary, build order, questions for Nick (#273)
