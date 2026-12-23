@@ -958,8 +958,9 @@ the numbers can't disagree. The rules are clankers
 - **Estimated exhaustion** uses the average rate from the oldest kept reading
   to the latest. The two must be 30 minutes apart (6 hours for windows of a day
   or longer) and at least 2 points apart. It is unknown when the workload
-  changed: the rate over the last 30 minutes (or 6 hours) gives another
-  outcome, or is more than twice or under half the average.
+  changed: the rate since the newest reading at least 30 minutes (or 6 hours)
+  old, or a faster burst since, gives another outcome, or is more than twice
+  or under half the average.
 - **Self-reported window names** are quoted, since they are an agent's words.
 
 ## Live check ([#63](https://github.com/nickmagruder/agent-bus/issues/63), 2026-11-25 to 2026-11-27)

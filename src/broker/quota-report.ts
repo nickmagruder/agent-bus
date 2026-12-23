@@ -195,18 +195,21 @@ function exhaustion(
   if (!first || lengthMs === null || remainingMs === null) return { state: 'unknown' };
   const { minSpanMs, minRisePoints, maxRateChange } = QUOTA_REPORT;
   const minSpan = lengthMs < DAY_MS ? minSpanMs.short : minSpanMs.long;
-  const recent = samples.findLast((s) => msBetween(s.observedAt, w.observedAt) >= minSpan);
-  if (!recent || withoutFloatNoise(w.usedPercent - first.usedPercent) < minRisePoints) {
+  const recent = samples.findLastIndex((s) => msBetween(s.observedAt, w.observedAt) >= minSpan);
+  if (recent < 0 || withoutFloatNoise(w.usedPercent - first.usedPercent) < minRisePoints) {
     return { state: 'unknown' };
   }
-  /** How long the rest lasts at the average rate since `sample`. */
+  /**
+   * How long the rest lasts at the average rate since `sample`. A newer
+   * sample's rise is spread over the least span, so its rate is a lower bound.
+   */
   const lastsMs = (sample: UsageSample) => {
     const rise = withoutFloatNoise(w.usedPercent - sample.usedPercent);
-    const spanMs = msBetween(sample.observedAt, w.observedAt);
+    const spanMs = Math.max(msBetween(sample.observedAt, w.observedAt), minSpan);
     return rise > 0 ? ((100 - w.usedPercent) * spanMs) / rise : Infinity;
   };
   const average = lastsMs(first);
-  const latest = lastsMs(recent);
+  const latest = Math.min(...samples.slice(recent).map(lastsMs));
   if (average >= remainingMs && latest >= remainingMs) return { state: 'reset_first' };
   const change = Math.max(average / latest, latest / average);
   if (average >= remainingMs || latest >= remainingMs || change > maxRateChange) {

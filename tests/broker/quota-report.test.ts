@@ -344,6 +344,15 @@ describe('quota report: estimated exhaustion', () => {
     expect(state()).toBe(expected);
   });
 
+  it('sees a burst shorter than the least span after a gap in readings', () => {
+    five(10);
+    pass(230 * MINUTE);
+    five(10);
+    pass(25 * MINUTE);
+    five(75);
+    expect(state()).toBe('unknown');
+  });
+
   it('needs a longer span for a weekly window', () => {
     const weekly = (used: number) => read('codex', win('weekly', used, 5 * DAY, 10_080));
     weekly(10);
