@@ -515,7 +515,7 @@ describe('Approvals', () => {
     const events = store.db
       .prepare("SELECT kind FROM events WHERE kind LIKE 'approval.%' AND kind <> 'approval.opened'")
       .all() as { kind: string }[];
-    expect(events.map((event) => event.kind)).toEqual(['approval.approved']);
+    expect(events.map((event) => event.kind)).toEqual(['approval.answer_sent']);
   });
 
   it('opens nothing for a platform that is not enabled', () => {

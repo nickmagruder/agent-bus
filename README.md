@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.34.3 · [MIT license](LICENSE)
+**Version:** 0.34.8 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -135,6 +135,8 @@ in the app within 60 s reaches me as a DM with buttons:
   and edit tools describe a call. The app runs the tool as if I'd allowed it
   once.
 - **Deny** shows on every prompt; the agent is told "Denied from Slack."
+- After either, the DM says the answer was sent to the app, and that one I
+  already gave there wins. The broker can't see which one the app used.
 - If I answer in the app instead, or the session moves on, the DM is edited
   to say so and its buttons go. After 10 minutes, or if the broker restarts,
   it expires and the app's prompt stays.
@@ -145,8 +147,8 @@ for ones my settings already allow, so few allowlisted shell commands ever
 reach Slack. A prompt from a background subagent always falls back to the
 app: the parent agent ends its turn at once, which cancels the wait. If I
 deny in the app and then tap Approve before the session does anything else,
-the DM says "Approved" but the tool doesn't run: the app ignores a hook
-answer that comes after its own.
+the tool doesn't run: the app ignores a hook answer that comes after its
+own. The DM and the audit log show that Approve as sent, not as approved.
 
 Off by default. Checked live on Claude Code ([#134](https://github.com/nickmagruder/agent-bus/issues/134)); Codex isn't checked
 yet ([#167](https://github.com/nickmagruder/agent-bus/issues/167)), so set only `claude` for now.
@@ -909,6 +911,10 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.34.8 (2026-12-23)
+
+- **Approval DMs no longer claim more than the broker knows** ([#181](https://github.com/nickmagruder/agent-bus/issues/181)): after Approve or Deny, the DM now says "Approve sent to the app; if you already answered there, that answer wins" (or "Deny sent…") instead of "Approved from Slack" or "Denied from Slack". The audit log records `approval.answer_sent` with the answer, where it recorded `approval.approved` or `approval.denied`; older entries keep their names. What the buttons do and what the app is told are unchanged.
 
 ### 0.34.3 (2026-12-22)
 

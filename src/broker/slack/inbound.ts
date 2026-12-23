@@ -430,7 +430,7 @@ export function registerApprovalActions(app: App, approvals: Approvals, log: Log
       // Only a decision is logged: a stranger's click (not_you) is audited, never
       // logged, since its block ID is the clicker's own text.
       else if (outcome === 'approved' || outcome === 'denied')
-        log('info', `approval ${outcome} by button`, { approval: click.approvalId });
+        log('info', `${click.choice} sent to the app by button`, { approval: click.approvalId });
     } catch (error) {
       log('error', 'Slack approval button handling failed', { error: errorMessage(error) });
       await respond({

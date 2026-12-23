@@ -233,16 +233,21 @@ export class Approvals {
     return ended !== undefined && this.clock().getTime() - ended < APPROVAL_WAIT.liveMs;
   }
 
-  /** Closes an approval once, audited; false if it was already closed. Wakes its waiters after. */
+  /**
+   * Closes an approval once, audited; false if it was already closed. Wakes
+   * its waiters after. My Approve or Deny is audited as an answer sent, not as
+   * what happened: the app ignores it if I had already answered there (#181).
+   */
   close(id: string, state: Exclude<ApprovalState, 'waiting'>, reason: string): boolean {
+    const answer = sentAnswer(state);
     const closed = this.store.transaction(() => {
       if (!this.store.closeApproval(id, state, reason)) return undefined;
       const approval = this.store.getApproval(id);
       this.store.appendEvent({
-        kind: `approval.${state}`,
+        kind: answer ? 'approval.answer_sent' : `approval.${state}`,
         platform: approval?.platform ?? null,
         sessionId: approval?.sessionId ?? null,
-        data: { approvalId: id, reason },
+        data: { approvalId: id, reason, ...(answer ? { answer } : {}) },
       });
       return approval;
     });
@@ -408,13 +413,22 @@ const WAITING_LINE = {
   deny_only: 'Approve in the app; you can deny here.',
 } as const;
 
-/** What a closed approval's DM says happened. */
+/** The button behind a state that I decided in Slack; undefined for any other close. */
+function sentAnswer(state: ApprovalState): 'approve' | 'deny' | undefined {
+  if (state === 'approved') return 'approve';
+  return state === 'denied' ? 'deny' : undefined;
+}
+
+/**
+ * What a closed approval's DM says happened. The broker can't see whether the
+ * app used my answer, so a decision says only that it was sent (#181).
+ */
 function outcomeLine(approval: ApprovalRecord): string {
   switch (approval.state) {
     case 'approved':
-      return ':white_check_mark: Approved from Slack';
+      return ':outbox_tray: Approve sent to the app; if you already answered there, that answer wins';
     case 'denied':
-      return ':no_entry: Denied from Slack';
+      return ':outbox_tray: Deny sent to the app; if you already answered there, that answer wins';
     case 'expired':
       return approval.reason === 'no_hook'
         ? ':hourglass: The app stopped waiting: answer in the app'
