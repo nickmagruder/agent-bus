@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.34.7 · [MIT license](LICENSE)
+**Version:** 0.35.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -92,7 +92,7 @@ and decisions) is in [docs/design.md](docs/design.md).
 | `ask_human(session, key, question, options?, default_action, timeout_minutes?)`   | DMs me the question with buttons for up to five options (a reply in its thread works too) and waits up to 150 s (default), then returns `pending` with a question ID. A pointer goes in the session thread                                                                                                                                        |
 | `wait_for_reply(session, key, question_id?, task?)`                               | Waits again, for one question, for anything new (task items too), or for items about one task                                                                                                                                                                                                                                                     |
 | `send_message(session, key, task, body)`                                          | A message on a task between its creator and the session working on it, to the other's inbox and the task's thread (Phase 3)                                                                                                                                                                                                                       |
-| `claim_lease(session, key, repo?)`, `release_lease(session, key, repo?)`          | Claims (or keeps) the lease on a leased repo, default the session's project, or lets it go; a second claimant is told who holds it, and a holder whose lease I broke is told that instead (Phase 3)                                                                                                                                               |
+| `claim_lease(session, key, repo?)`, `release_lease(session, key, repo?)`          | Claims (or keeps) the lease on a leased repo, or lets it go. `repo` is any project in `AGENT_BUS_LEASE_REPOS`, default the session's own; naming another grants its lease and nothing else; a second claimant is told who holds it, and a holder whose lease I broke is told that instead (Phase 3)                                               |
 
 Questions get one reminder at 15 minutes. At the timeout (default 60) the
 question expires and the agent takes its own `default_action`. The first
@@ -912,13 +912,30 @@ are made.
 
 ## Changelog
 
-### 0.34.7 (2026-12-23)
+### 0.35.0 (2026-12-23)
 
 - **`list_quota` returns the finished quota report** (part of [#271](https://github.com/nickmagruder/agent-bus/issues/271)): one row per window, with quota left, time left, the balance between them and its color, a flag under 20% left, the time to the reset, and when the quota runs out at the current rate. It comes as `rows` and as `table`, Markdown an agent can paste as it is. Weekly and monthly windows come first, and every platform and both Antigravity pools are always listed. What the readings don't support shows as unknown. The existing fields are unchanged; the text answer now starts with the table. Migration v20 adds `platform_budget_history`, which holds up to a day of each window's readings since its last reset, for the estimate. **Restart the broker after updating.**
+
+### 0.34.6 (2026-12-23)
+
+- **A session can lease the repo it works in, not only the one it opened in**
+  (part of [#279](https://github.com/nickmagruder/agent-bus/issues/279)):
+  `claim_lease` now takes any project listed in `AGENT_BUS_LEASE_REPOS` as
+  `repo`, where it refused all but the session's own. The session key is
+  still required, a lease another session holds stays theirs, and only I
+  break leases. Naming a project gives its lease and nothing else: tasks,
+  the Slack thread and approvals still go by the session's own project. When
+  a session that ended comes back, its next prompt re-claims its own project
+  as before, and tells it once to claim any other repo again. **Restart the
+  broker after updating.**
 
 ### 0.34.5 (2026-12-22)
 
 - **Quota readings are refreshed when a turn ends** (part of [#271](https://github.com/nickmagruder/agent-bus/issues/271)): when a Codex, Copilot or Antigravity session's `Stop` arrives, the broker reads that platform's quota again, at most once a minute per platform. A turn that ends inside that minute, or during a read, gets one read when the minute is up. The desktop Copilot app and broker-run workers send no `Stop`, so they still wait for the 30-minute read. The read starts after the hook has its answer, so a slow or failed one never holds up the agent. An answer with no quota windows now counts as a failed read, so it no longer deletes the last good reading. Claude Code still reports its own: `report_usage` now also asks for a report at the end of a turn if the last one is over 5 minutes old. **Restart the broker after updating.**
+
+### 0.34.4 (2026-12-22)
+
+- **A closed question or approval loses its buttons even if it closed while the DM was being posted** ([#155](https://github.com/nickmagruder/agent-bus/issues/155)): the fix already shipped with [#262](https://github.com/nickmagruder/agent-bus/issues/262), which queues an edit when a post was rewritten in flight. This adds tests for a change to the buttons alone and for no change. No behavior change and no restart needed.
 
 ### 0.34.3 (2026-12-22)
 
