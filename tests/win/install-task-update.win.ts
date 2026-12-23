@@ -295,10 +295,8 @@ describe('install-task.ps1 -Update', () => {
 
   it('changes nothing with -WhatIf', () => {
     const run = update({ args: '-Update -WhatIf' });
-    expect(run.error).toBe('');
+    expect(run).toMatchObject({ error: '', calls: [], npm: [] });
     expect(run.output).toContain('What if');
-    expect(run.calls).toEqual([]);
-    expect(run.npm).toEqual([]);
     expect(head()).toBe(oldCommit);
     expect(existsSync(backups)).toBe(false);
   });
