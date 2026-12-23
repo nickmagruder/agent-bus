@@ -307,6 +307,8 @@ export interface TaskUsageResult {
   groups: UsageGroup[];
   /** Newest first, only on tasks the caller can see. */
   attempts: AttemptUsage[];
+  /** The caller can see more of the attempts than `attempts` holds. */
+  capped: boolean;
   /** Older attempts in the range were left out of both. */
   truncated: boolean;
 }
@@ -759,6 +761,7 @@ export class TaskService {
     return {
       groups: summarizeTaskUsage(items),
       attempts: visible.slice(0, TASK_LIMITS.usageAttempts),
+      capped: visible.length > TASK_LIMITS.usageAttempts,
       truncated,
     };
   }

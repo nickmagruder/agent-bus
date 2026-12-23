@@ -931,7 +931,8 @@ are made.
   and never show a title, brief or result. Groups cover the newest 200 attempts.
 - Finding which sessions were mid-turn when a task began now looks up each
   session's last activity instead of reading 6 hours of events, so the summary
-  answers in well under a second on a busy log. The rules are unchanged.
+  no longer takes seconds on a busy log. It still slows down as registered
+  sessions add up. The rules are unchanged.
   **Restart the broker after updating.**
 
 ### 0.37.0 (2026-12-23)

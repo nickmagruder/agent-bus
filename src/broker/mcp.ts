@@ -342,7 +342,7 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
       run(() => {
         const usage = deps.tasks.usage({ platform, session, key, onPlatform, days });
         return {
-          content: [{ type: 'text', text: taskUsageText(usage, days) }],
+          content: [{ type: 'text', text: taskUsageText(usage, days, onPlatform) }],
           structuredContent: {
             groups: usage.groups,
             attempts: usage.attempts.map(attemptView),
@@ -1625,7 +1625,7 @@ function attemptView({ attempt, work, windows }: AttemptUsage) {
 }
 
 /** Readings are accurate to about a point, so 0 means "too little to see". */
-const pointsText = (points: number) => (points < 1 ? 'under 1 point' : `${points} points`);
+const pointsText = (points: number) => (points < 1 ? 'under 1 point' : countText(points, 'point'));
 
 const countText = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`;
 
@@ -1664,9 +1664,14 @@ function usageGroupText(group: UsageGroup): string {
   ].join('\n');
 }
 
-function taskUsageText({ groups, attempts, truncated }: TaskUsageResult, days: number): string {
+function taskUsageText(
+  { groups, attempts, capped, truncated }: TaskUsageResult,
+  days: number,
+  platform?: Platform,
+): string {
+  const where = platform ? ` on ${platform}` : '';
   if (groups.length === 0)
-    return `No task attempts in the last ${days} days.\n\n${TASK_USAGE_NOTE}`;
+    return `No task attempts${where} in the last ${days} days.\n\n${TASK_USAGE_NOTE}`;
   const lines = attempts.map((item) => {
     const view = attemptView(item);
     return [
@@ -1677,13 +1682,17 @@ function taskUsageText({ groups, attempts, truncated }: TaskUsageResult, days: n
     ].join('\n');
   });
   return [
-    `Task usage over the last ${days} days` +
+    `Task usage${where} over the last ${days} days` +
       `${truncated ? `, newest ${MAX_ATTEMPTS} attempts only (older ones left out)` : ''}:`,
     ...groups.map(usageGroupText),
     '',
     lines.length === 0
-      ? 'No attempts on tasks you can see.'
-      : 'Newest attempts on tasks you can see:',
+      ? truncated
+        ? `None of the newest ${MAX_ATTEMPTS} attempts are on tasks you can see.`
+        : 'No attempts on tasks you can see.'
+      : capped
+        ? `Newest ${attempts.length} attempts on tasks you can see (older ones left out):`
+        : 'Newest attempts on tasks you can see:',
     ...lines,
     '',
     TASK_USAGE_NOTE,

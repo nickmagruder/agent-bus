@@ -300,6 +300,17 @@ describe('TaskUsage.recent (#273)', () => {
     expect(windowsOf(runAfterCutoff())).toMatchObject([{ status: 'shared', otherSessions: 1 }]);
   });
 
+  it('a turn begun after the clock stepped back still marks others shared', () => {
+    const hook = (time: string, event: string) => {
+      at(time);
+      const data = { event, action: 'none' };
+      store.appendEvent({ kind: 'hook', platform: 'codex', sessionId: OTHER, data });
+    };
+    hook('2026-11-22T20:00:00Z', 'Stop');
+    hook('2026-11-22T19:59:52Z', 'UserPromptSubmit');
+    expect(windowsOf(runAfterCutoff())).toMatchObject([{ status: 'shared', otherSessions: 1 }]);
+  });
+
   it('recent stops at 200 attempts and says so', () => {
     for (let i = 0; i < MAX_ATTEMPTS; i += 1) claim(newTask(), CODEX);
     expect(usage.recent({ days: 1 })).toMatchObject({ truncated: false });

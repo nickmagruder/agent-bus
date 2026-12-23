@@ -1353,10 +1353,20 @@ describe('list_task_usage over MCP (#359)', () => {
 
   it('returns the newest 20 attempts at most', async () => {
     const ids = Array.from({ length: 22 }, (_, i) => attempt(i * 2, i * 2 + 1));
-    const { attempts, groups, truncated } = await usage();
+    const { attempts, groups, truncated, text } = await usage();
     expect(attempts.map((entry) => entry.task)).toEqual(ids.slice(2).reverse());
     expect(groups.map((group) => group.attempts)).toEqual([22]);
     expect(truncated).toBe(false);
+    expect(text).toContain('Newest 20 attempts on tasks you can see (older ones left out):');
+  });
+
+  it('says when a caller sees none of the newest 200 attempts', async () => {
+    // Hundreds of writes: waiting for the disk each time takes seconds.
+    usageBroker.store.db.exec('PRAGMA synchronous = OFF');
+    for (let i = 0; i <= 200; i += 1) attempt(i * 2, i * 2 + 1);
+    const { text, truncated } = await usage(await join(claude));
+    expect(truncated).toBe(true);
+    expect(text).toContain('None of the newest 200 attempts are on tasks you can see.');
   });
 
   it('days defaults to 30 and refuses 0 and 91', async () => {
@@ -1373,10 +1383,9 @@ describe('list_task_usage over MCP (#359)', () => {
   it('lists one platform when asked', async () => {
     attempt(0, 30);
     expect((await usage(creator, { platform: 'codex' })).attempts).toHaveLength(1);
-    expect(await usage(creator, { platform: 'copilot' })).toMatchObject({
-      groups: [],
-      attempts: [],
-    });
+    const none = await usage(creator, { platform: 'copilot' });
+    expect(none).toMatchObject({ groups: [], attempts: [] });
+    expect(none.text).toContain('No task attempts on copilot in the last 30 days.');
   });
 
   it('the text says shared and unknown in words', async () => {
@@ -1397,6 +1406,14 @@ describe('list_task_usage over MCP (#359)', () => {
     expect(text).toContain('1 other session');
     expect(text).toContain('unknown (no_before)');
     expect(text).not.toMatch(/\b0(?:%| points)/);
+  });
+
+  it('writes a use of 1 as 1 point', async () => {
+    reading(-5, 10);
+    attempt(0, 30);
+    reading(35, 11);
+    at(60);
+    expect((await usage()).text).toMatch(/observed, 1 point\b/);
   });
 
   it("shows a use of 0 as under 1 point, and quotes agents' own names", async () => {

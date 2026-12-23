@@ -86,6 +86,9 @@ describe('Store.activeSessions (#359)', () => {
     ['a compaction tied after a Stop', [[FROM - 1, 'hook', stop], [FROM - 1, 'hook.subagent_start', {}]], true], // prettier-ignore
     ['a Stop tied after a compaction', [[FROM - 1, 'hook.subagent_start', {}], [FROM - 1, 'hook', stop]], false], // prettier-ignore
     ['a session that ended', [[FROM - 2, 'hook', prompt], [FROM - 1, 'hook', { event: 'SessionEnd' }]], false], // prettier-ignore
+    ['a prompt after a Stop, the clock stepping back between', [[FROM - 1, 'hook', stop], [FROM - 8_001, 'hook', prompt]], true], // prettier-ignore
+    ['a Stop after a prompt, the clock stepping back between', [[FROM - 1, 'hook', prompt], [FROM - 8_001, 'hook', stop]], false], // prettier-ignore
+    ['a compaction after a Stop, the clock stepping back between', [[FROM - 1, 'hook', stop], [FROM - 8_001, 'hook.subagent_start', {}]], true], // prettier-ignore
     ['a Stop exactly at the start', [[FROM, 'hook', stop]], true],
     ['a Stop exactly at the end', [[TO, 'hook', stop]], true],
     ['a turn begun just after the end', [[TO + 1, 'hook', prompt]], false],
@@ -105,10 +108,11 @@ describe('Store.activeSessions (#359)', () => {
         i % 4 === 0 ? 'claude' : 'codex',
       ),
     );
-    // 24 hours of events, many sharing a millisecond, with sessions falling quiet in turn.
+    // 24 hours of events, many sharing a millisecond, with sessions falling quiet in turn
+    // and the clock running 2 minutes behind for a fifth of them.
     const start = FROM - 12 * 60 * MINUTE;
     for (let i = 0; i < 6_000; i += 1) {
-      const at = start + Math.floor(i / 3) * 43_200;
+      const at = start + Math.floor(i / 3) * 43_200 - (i % 50 < 10 ? 2 * MINUTE : 0);
       const id = ids[(Math.floor(i / 600) * 4 + pick(12)) % ids.length];
       const [kind, data] = KINDS[pick(KINDS.length)] ?? [];
       if (id && kind && data) add(at, id, kind, data);

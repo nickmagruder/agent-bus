@@ -1623,14 +1623,13 @@ export class Store {
    * The mid-turn half looks up each session's last hook event by index:
    * reading every hook event of those 6 hours took seconds in a summary (#359).
    * Left to choose, SQLite takes the platform index and reads them all again.
+   * Last means the highest ID: `at` can step back with the system clock.
    */
   activeSessions(platform: Platform, from: string, to: string, openTurnMs: number): string[] {
     const turnsSince = new Date(new Date(from).getTime() - openTurnMs).toISOString();
     const lastBefore = (kind: 'hook' | 'hook.subagent_start') =>
-      `COALESCE((SELECT id FROM events INDEXED BY events_by_session
-         WHERE session_id = sessions.id AND kind = '${kind}' AND platform = ?1
-           AND at >= ?4 AND at < ?2
-         ORDER BY at DESC, id DESC LIMIT 1), 0)`;
+      `COALESCE((SELECT MAX(id) FROM events INDEXED BY events_by_session
+         WHERE session_id = sessions.id AND kind = '${kind}' AND at >= ?4 AND at < ?2), 0)`;
     const rows = this.db
       .prepare(
         `SELECT session_id FROM events
