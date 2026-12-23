@@ -131,9 +131,8 @@ in the app within 60 s reaches me as a DM with buttons:
   short allowlist of shell commands (`git status`, `git diff`, `npm test`,
   `npm run check`, `gh pr view` and the like; no chaining or redirection),
   and agent-bus's own tools that only read, report or ask me. On Codex only
-  those agent-bus tools for now, until the live check confirms how its shell
-  and edit tools describe a call. The app runs the tool as if I'd allowed it
-  once.
+  those agent-bus tools: its shell and edit tools aren't on the allowlist.
+  The app runs the tool as if I'd allowed it once.
 - **Deny** shows on every prompt; the agent is told "Denied from Slack."
 - After either, the DM says the answer was sent to the app, and that one I
   already gave there wins. The broker can't see which one the app used.
@@ -152,8 +151,10 @@ deny in the app and then tap Approve before the session does anything else,
 the tool doesn't run: the app ignores a hook answer that comes after its
 own. The DM and the audit log show that Approve as sent, not as approved.
 
-Off by default. Checked live on Claude Code ([#134](https://github.com/nickmagruder/agent-bus/issues/134)); Codex isn't checked
-yet ([#167](https://github.com/nickmagruder/agent-bus/issues/167)), so set only `claude` for now.
+Off by default. Checked live on Claude Code ([#134](https://github.com/nickmagruder/agent-bus/issues/134)) and Codex
+([#167](https://github.com/nickmagruder/agent-bus/issues/167)). Set only `claude`: Codex
+shows no prompt of its own while the hook waits, so with `codex` on I could
+answer only from Slack until the wait ends (about 11 minutes).
 
 ### Hooks (Claude Code, Codex, Antigravity)
 
@@ -932,6 +933,10 @@ are made.
 
 ### 2026-12-23
 
+- Docs only: results of the Codex live check of remote approvals ([#167](https://github.com/nickmagruder/agent-bus/issues/167))
+  in `docs/phase-4.md`. The Slack answers work, but Codex shows no in-app
+  prompt while the hook waits, so `codex` stays out of
+  `AGENT_BUS_REMOTE_APPROVALS`.
 - Docs only: `docs/task-usage.md`, a design for recording what each task used
   ([#273](https://github.com/nickmagruder/agent-bus/issues/273)). Approved; nothing is built yet.
 

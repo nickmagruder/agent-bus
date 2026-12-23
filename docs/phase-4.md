@@ -1,8 +1,9 @@
 # Phase 4: Approve lower-risk prompts from Slack
 
-Status (2026-12-06): built, off by default, and checked live on Claude
-Code (results below). The Codex half of the live check is deferred to
-[#167](https://github.com/nickmagruder/agent-bus/issues/167), so set `AGENT_BUS_REMOTE_APPROVALS=claude` for now. Plan:
+Status (2026-12-23): built, off by default, and checked live on Claude
+Code and Codex (results below). Codex shows no in-app prompt while the hook
+waits, so it stays out of the flag ([#167](https://github.com/nickmagruder/agent-bus/issues/167)): set
+`AGENT_BUS_REMOTE_APPROVALS=claude`. Plan:
 [`plans/2026-12-02-phase-4-remote-approvals.md`](plans/2026-12-02-phase-4-remote-approvals.md).
 The plan was reviewed by a separate Claude session on 2026-12-02 (3
 blockers, 12 should-fix, 3 nits); all its findings are folded in below.
@@ -25,8 +26,9 @@ the app; I can still deny them from Slack.
   On Claude Code the in-app prompt shows in parallel and an in-app answer
   wins; a later hook answer is ignored. Both apps honoured
   `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":…}}}`.
-  `allow` was never tried live, and whether Codex shows its in-app prompt
-  while the hook waits is unknown.
+  `allow` wasn't tried live then, and whether Codex shows its in-app prompt
+  while the hook waits wasn't known. The live check settled both: `allow`
+  works on both apps, and Codex shows no prompt.
 - Held approval DMs (`held_pings`, `APPROVAL` in `src/broker/service.ts`):
   60 s grace, cancelled session-wide by turn/session events or agent-bus
   calls, and tool-scoped by `PostToolUse`/`PreToolUse` when tool identity is
@@ -52,8 +54,8 @@ the app; I can still deny them from Slack.
 
 ### Approvable (A1)
 
-- **File edits** (Claude Code `Edit`, `MultiEdit`, `Write`; Codex's edit
-  tool once the live check shows its summary is the one file it writes):
+- **File edits** (Claude Code `Edit`, `MultiEdit`, `Write`; not Codex's
+  `apply_patch`, whose summary is a whole patch, not the one file it writes):
   - the hook sends the repo root (`findRepo`); no repo, or a root at a
     filesystem root or at or above the home folder, means `deny_only`;
   - the path is absolute, resolves inside the repo root with no `..`
@@ -84,8 +86,8 @@ the app; I can still deny them from Slack.
     `*.bash`, `*.cmd`, `*.bat`);
   - self-protection (case-insensitive): not `src/broker/approval-tier.ts`,
     `src/broker/approvals.ts`, `src/shared/guard.ts`, or `src/cli/hook*`.
-- **Shell** (Claude Code `Bash`, `PowerShell`; Codex's shell tool once the
-  live check shows its summary is the whole command): the command (with only
+- **Shell** (Claude Code `Bash`, `PowerShell`; not Codex's shell
+  tool: its summary is the whole command, but it hasn't been added): the command (with only
   leading/trailing spaces and tabs trimmed) is unclipped, at most 300 chars,
   only printable ASCII and tabs, contains none of
   ``; | & $ ( ) < > ` { } ' " \ * ? [ ] @ ! #``, its words start with one
@@ -233,9 +235,61 @@ Findings:
    session not in auto mode gets approval DMs (Deny only for risky prompts),
    not just the one under test.
 
-Codex (Steps 2 and 4 of the plan's Task 7) is deferred to [#167](https://github.com/nickmagruder/agent-bus/issues/167): Codex
-will rarely use this, so `codex` stays out of the flag and its shell and
-edit tools stay out of the allowlist until then.
+### Results: Codex (2026-12-23)
+
+Run in the Codex desktop app (Codex CLI 0.180.0-alpha.5) on broker 0.35.1
+([#167](https://github.com/nickmagruder/agent-bus/issues/167)), in a
+scratch repo in "Ask for approval" mode (`on-request` approvals,
+`workspace-write` sandbox, network off), with the 720 s timeout and
+`AGENT_BUS_REMOTE_APPROVALS=claude,codex` for the test only. Each step was
+checked in the `approvals` and `events` tables and Codex's own session log.
+
+| Case                                          | Result                                                                                                                                                 |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| In-app prompt while the hook waits            | **None.** Codex shows only "thinking" until the hook returns                                                                                           |
+| Deny from Slack (a file write)                | Pass: DM after about 63 s with Deny only; Codex got "Denied from Slack." and wrote nothing                                                             |
+| Approve an agent-bus tool (`list_quota`)      | Pass: Approve and Deny shown; the call went ahead within a second of the click (it then failed on an argument the test prompt left out)                |
+| Risky command (`Remove-Item -Recurse -Force`) | Pass: `deny_only`; the DM had only Deny                                                                                                                |
+| Answer in the app during the wait             | Not possible: there is no prompt to answer                                                                                                             |
+| Deny in the app, then Approve in Slack (#181) | Not possible as written. Closest case, Stop in Codex and then Approve 4 s later: the tool didn't run. Finding 3 below                                  |
+| Timeout                                       | Pass: expired at the 10-minute deadline and the DM changed to Expired; the hook ended after 669 s and Codex then showed its own prompt, where Deny won |
+| Late click                                    | Pass: an Approve after Stop did nothing; an expired DM has no buttons left to press                                                                    |
+| Duplicate clicks                              | Pass: the buttons go after the first click, and one answer was recorded                                                                                |
+| 720 s hook timeout                            | Accepted by Codex                                                                                                                                      |
+
+Not run on Codex: an Approve after minute 5, two prompts at once, and a
+broker restart mid-wait (all passed on Claude Code), and a true disconnect,
+such as quitting Codex mid-wait. The closest runs to a disconnect are the
+Stop case above and the hook that gave up on a slow broker (finding 1).
+
+**Decision: `codex` stays out of `AGENT_BUS_REMOTE_APPROVALS`.** With it on,
+someone at the keyboard can't answer a prompt in the app for up to about 11
+minutes; they can only use Slack or stop the turn. The flag was set back to
+`claude` after the test.
+
+Codex's tools, as its hook reports them. Both summaries come from
+`tool_input.command`: that is the field [OpenAI's hook docs](https://developers.openai.com/codex/hooks)
+name for both tools, and the recorded summaries match it. The raw payload
+itself wasn't captured.
+
+| Tool  | Name          | Summary                               | Allowlist                                                                                         |
+| ----- | ------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Shell | `Bash`        | The whole command, as one string      | Meets the rule for `SHELL_TOOLS.codex`; not added, since it does nothing while the flag is off    |
+| Edit  | `apply_patch` | The whole patch text, not a file path | Doesn't meet the rule for `EDIT_TOOLS.codex` (the one file the call writes), so it stays app-only |
+
+Findings:
+
+1. **A slow broker loses the remote approval, safely.** On an overloaded PC
+   the hook gave up after about 9 s, and Codex showed its own prompt.
+2. **Codex can end its turn while an approval waits.** It polls the held call
+   and may give up: once after about 9 minutes, with "The approval request
+   is still pending". That Stop cancels the approval, the command doesn't
+   run, and the DM says "Answered in the app" though nobody answered.
+3. **Stopping the turn in Codex doesn't reach the broker.** The approval
+   stays open with its buttons, and a click then says the answer was sent to
+   the app. Nothing runs; only the DM is misleading. OpenAI's hook docs list
+   an `Interrupt` event that agent-bus doesn't use; it might let a stop
+   cancel the approval (untested). Worth trying if `codex` is reconsidered.
 
 ## Phase 5 headless worker relationship
 
