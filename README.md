@@ -137,6 +137,8 @@ in the app within 60 s reaches me as a DM with buttons:
 - **Deny** shows on every prompt; the agent is told "Denied from Slack."
 - After either, the DM says the answer was sent to the app, and that one I
   already gave there wins. The broker can't see which one the app used.
+  If the app dropped its hook just before my click, the answer never
+  arrives and the app's prompt still waits, so check there if nothing runs.
 - If I answer in the app instead, or the session moves on, the DM is edited
   to say so and its buttons go. After 10 minutes, or if the broker restarts,
   it expires and the app's prompt stays.
