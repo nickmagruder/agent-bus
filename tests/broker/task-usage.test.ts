@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { Budget } from '../../src/broker/budget.ts';
+import { Budget, type BudgetWindow } from '../../src/broker/budget.ts';
+import { BudgetPoller } from '../../src/broker/budget-poller.ts';
+import { silentLogger } from '../../src/broker/log.ts';
 import { Store } from '../../src/broker/store.ts';
 import { TaskAttempts } from '../../src/broker/task-attempts.ts';
 import { ACTOR, TaskStore } from '../../src/broker/task-store.ts';
 import { TaskUsage, type WindowUsage } from '../../src/broker/task-usage.ts';
 
 let store: Store;
+let budget: Budget;
 let tasks: TaskStore;
 let attempts: TaskAttempts;
 let usage: TaskUsage;
@@ -20,7 +23,7 @@ beforeEach(() => {
   store = new Store(':memory:', { now: () => now });
   tasks = new TaskStore(store, () => now);
   attempts = new TaskAttempts(store);
-  const budget = new Budget(store, () => now);
+  budget = new Budget(store, () => now);
   usage = new TaskUsage({ store, budget, attempts, now: () => now });
   for (const id of [CODEX, OTHER, CLAUDE]) {
     store.insertSession({
@@ -190,6 +193,7 @@ describe("a task attempt's quota use (#273)", () => {
     ['a hook event', hook('PostToolUse')],
     ['a tool call', event('session.used', OTHER)],
     ['a quota report', read(15, OTHER)],
+    ["a subagent's compaction", event('hook.subagent_start', OTHER)],
   ])('is shared with a session seen between the readings by %s', (_what, step) => {
     expect(usedWith(['20:10', step])).toEqual(shared(0, 1));
   });
@@ -198,6 +202,8 @@ describe("a task attempt's quota use (#273)", () => {
     ['an unfinished turn', hook('UserPromptSubmit'), true],
     ['a blocked Stop', hook('Stop', OTHER, { action: 'blocked' }), true],
     ['a compaction', hook('SessionStart', OTHER, { source: 'compact' }), true],
+    ["a subagent's Stop", hook('Stop', OTHER, { subagent: true }), true],
+    ["a subagent's compaction", event('hook.subagent_start', OTHER), true],
     ['a Stop', hook('Stop'), false],
     ['a SessionEnd', hook('SessionEnd'), false],
     ['a SessionStart', hook('SessionStart', OTHER, { source: 'startup' }), false],
@@ -246,6 +252,38 @@ describe("a task attempt's quota use (#273)", () => {
     expect(attempts.since(new Date(0), 1).flatMap((a) => usage.windowsFor(a))).toEqual([
       { window: null, status: 'unknown', reason: 'no_before' },
     ]);
+  });
+
+  it.each([
+    ['a read still running at the end', '20:30', 'no_after'],
+    ['a read that began at the end', '20:29', 'number'],
+  ])('dates a polled reading from when it began: %s', async (_what, end, expected) => {
+    const id = newTask();
+    const answers: ((windows: BudgetWindow[]) => void)[] = [];
+    const reader = { read: () => new Promise<BudgetWindow[]>((done) => answers.push(done)) };
+    const what = 'Codex rate limits';
+    const source = 'codex-app-server';
+    const log = silentLogger;
+    const clock = () => now;
+    const poller = new BudgetPoller({
+      platform: 'codex',
+      source,
+      what,
+      budget,
+      reader,
+      log,
+      now: clock,
+    });
+    let done: Promise<boolean> | undefined;
+    timeline(['19:55', read(10)], ['20:00', claim(id, CODEX)]);
+    timeline(['20:29', () => (done = poller.refresh())], [end, finish(id, CODEX)]);
+    now = new Date('2026-11-22T20:31:00Z');
+    const resetsAt = '2026-11-22T23:00:00.000Z';
+    answers[0]?.([{ window: '5-hour', usedPercent: 10, windowMinutes: 300, resetsAt }]);
+    expect(await done).toBe(true);
+    now = new Date('2026-11-22T22:00:00Z');
+    const [used] = attempts.since(new Date(0), 1).flatMap((a) => usage.windowsFor(a));
+    expect(used && 'reason' in used ? used.reason : 'number').toBe(expected);
   });
 
   it("passes on a window's reason", () => {

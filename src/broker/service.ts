@@ -1035,6 +1035,7 @@ export class BusService {
         event: input.event,
         action,
         source: input.source ?? null,
+        ...(input.subagent ? { subagent: true } : {}),
         ...(input.event === 'SessionStart' && isCodexDesktopHelperStart(platform, session, input)
           ? { helper: true }
           : {}),

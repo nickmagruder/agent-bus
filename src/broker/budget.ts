@@ -99,6 +99,8 @@ export interface UsageSample {
 /** One reading as the audit log keeps it (#273). */
 export interface BudgetReading {
   at: string;
+  /** When a polled read began, up to 20 s before `at`: use since then may be missing. */
+  beganAt?: string;
   source: BudgetSource;
   windows: { window: string; usedPercent: number; resetsAt: string | null }[];
 }
@@ -132,12 +134,14 @@ export class Budget {
   /**
    * Replaces the platform's reading with these windows, and audits it.
    * `sessionId`: the session that reported it, for a self-reported reading.
+   * `beganAt`: when the read began, for a polled one.
    */
   record(
     platform: Platform,
     source: BudgetSource,
     windows: readonly BudgetWindow[],
     sessionId?: string,
+    beganAt?: string,
   ): void {
     // Repeated names refer to the same window. Keep the more used reading.
     const byName = new Map<string, BudgetWindow>();
@@ -176,6 +180,7 @@ export class Budget {
         sessionId: sessionId ?? null,
         data: {
           source,
+          ...(beganAt ? { beganAt } : {}),
           windows: kept.map((w) => ({
             window: w.window,
             usedPercent: clampPercent(w.usedPercent),
@@ -258,9 +263,10 @@ export class Budget {
       )
       .all(platform, from.toISOString(), to.toISOString()) as { at: string; data: string }[];
     return rows.flatMap(({ at, data }) => {
-      const { source, windows } = JSON.parse(data) as Record<string, unknown>;
+      const { source, windows, beganAt } = JSON.parse(data) as Record<string, unknown>;
       if (typeof source !== 'string' || !isSource(source) || !Array.isArray(windows)) return [];
-      return [{ at, source, windows: windows.filter(isReadingWindow) }];
+      const began = typeof beganAt === 'string' ? { beganAt } : {};
+      return [{ at, ...began, source, windows: windows.filter(isReadingWindow) }];
     });
   }
 
@@ -422,6 +428,8 @@ function isReadingWindow(value: unknown): value is BudgetReading['windows'][numb
   return (
     typeof window === 'string' &&
     typeof usedPercent === 'number' &&
+    usedPercent >= 0 &&
+    usedPercent <= 100 &&
     (resetsAt === null || typeof resetsAt === 'string')
   );
 }

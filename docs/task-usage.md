@@ -87,7 +87,9 @@ readings and the platform's other activity.
 - _before_: the last reading in the 10 minutes up to the start; failing that,
   the first one soon after it;
 - _after_: the first reading in the 10 minutes from the end; once those 10
-  minutes have passed without one, the last reading shortly before the end.
+  minutes have passed without one, the last reading shortly before the end. A
+  polled read that began before the end may miss the last use, so it isn't one
+  from the end.
 
 "Soon after" and "shortly before" mean within a tenth of the attempt's length,
 and never over 2 minutes, so little of the task's use can fall outside. _Before_
@@ -117,11 +119,12 @@ just after closing a task.
 
 - another attempt on the same platform, by any session, overlapping the time
   between the two readings;
-- another session of the platform with a `hook`, `session.used` or
-  `budget.reading` event in that time;
+- another session of the platform with a `hook`, `hook.subagent_start`,
+  `session.used` or `budget.reading` event in that time;
 - another session that was probably mid-turn when it began: its last `hook`
-  event in the 6 hours before wasn't an idle one. Idle means `SessionEnd`, a
-  `Stop` the broker didn't block, or a `SessionStart` not caused by compaction.
+  or `hook.subagent_start` event in the 6 hours before wasn't an idle one. Idle
+  means `SessionEnd`, a `Stop` the broker didn't block and no subagent sent, or a
+  `SessionStart` not caused by compaction.
   A blocked `Stop` and a compaction both happen inside a turn that goes on;
 - another worker run on the platform that hadn't ended before that time.
   Claude workers run with hooks off, so the run itself is the evidence. A

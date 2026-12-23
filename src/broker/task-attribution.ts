@@ -33,7 +33,7 @@ export type ReadingPair =
   | { window: string; reason: UnknownReason }
   | {
       window: string;
-      /** When the two readings were taken. */
+      /** When the first reading began and the second was recorded: other use between them counts. */
       before: string;
       after: string;
       percentPoints: number;
@@ -83,7 +83,10 @@ function beforeReading(
   );
 }
 
-/** Always later than `before`: one reading never serves as both. */
+/**
+ * Always later than `before`: one reading never serves as both. A read that
+ * began before the end may have missed the last use, whenever it was recorded.
+ */
 function afterReading(
   span: AttemptSpan,
   readings: readonly BudgetReading[],
@@ -93,7 +96,9 @@ function afterReading(
   if (span.endedAt === null) return undefined;
   const end = ms(span.endedAt);
   const later = before ? readings.filter((r) => ms(r.at) > ms(before.at)) : readings;
-  const first = later.find((r) => ms(r.at) >= end && ms(r.at) <= end + ATTRIBUTION.afterMs);
+  const first = later.find(
+    (r) => ms(r.beganAt ?? r.at) >= end && ms(r.at) <= end + ATTRIBUTION.afterMs,
+  );
   if (first || awaitsAfterReading(span, now)) return first;
   const edge = edgeOf(ms(span.startedAt), end);
   return later.findLast((r) => ms(r.at) < end && ms(r.at) >= end - edge);
@@ -127,7 +132,7 @@ function pairWindow(
   if (last.usedPercent >= 100) return { window, reason: 'limit_reached' };
   return {
     window,
-    before: before.at,
+    before: before.beganAt ?? before.at,
     after: after.at,
     percentPoints: Math.round((last.usedPercent - first.usedPercent) * 10) / 10,
     selfReported: before.source === 'self-reported',

@@ -100,6 +100,11 @@ describe('pairing the readings around an attempt (#273)', () => {
     expect(points(pair([reading('19:55', 10), reading('20:40:01', 22)]))).toEqual(['no_after']);
   });
 
+  it("counts others' use from when the before reading began", () => {
+    const before = { ...reading('19:55', 10), beganAt: time('19:54:50') };
+    expect(pair([before, reading('20:31', 22)])).toMatchObject([{ before: time('19:54:50') }]);
+  });
+
   it('never uses one reading as both', () => {
     expect(points(pair([reading('20:01', 10)], { end: '20:00:30' }))).toEqual(['no_before']);
     // Too far inside a 3-minute attempt to be either, so there is no window to name.

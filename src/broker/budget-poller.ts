@@ -121,13 +121,14 @@ export class BudgetPoller {
     if (this.stopping.signal.aborted) return Promise.resolve(false);
     clearTimeout(this.turnTimer);
     this.turnTimer = undefined;
-    this.lastAttempt = this.now().getTime();
+    const began = this.now();
+    this.lastAttempt = began.getTime();
     this.inFlight = this.reader
       .read(this.stopping.signal)
       .then((windows) => {
         // Recording nothing would delete the last good reading.
         if (windows.length === 0) throw new Error('the answer had no quota windows');
-        this.budget.record(this.platform, this.source, windows);
+        this.budget.record(this.platform, this.source, windows, undefined, began.toISOString());
         if (this.failing) this.log('info', `reading ${this.what} works again`);
         this.failing = false;
         return true;

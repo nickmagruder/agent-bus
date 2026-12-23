@@ -1625,18 +1625,19 @@ export class Store {
     const rows = this.db
       .prepare(
         `SELECT session_id FROM events
-         WHERE platform = ? AND kind IN ('hook', 'session.used', 'budget.reading')
+         WHERE platform = ? AND kind IN ('hook', 'hook.subagent_start', 'session.used', 'budget.reading')
            AND at >= ? AND at <= ? AND session_id IS NOT NULL
          UNION
          SELECT session_id FROM events
          WHERE id IN (
              SELECT MAX(id) FROM events
-             WHERE platform = ? AND kind = 'hook' AND at >= ? AND at < ?
+             WHERE platform = ? AND kind IN ('hook', 'hook.subagent_start') AND at >= ? AND at < ?
                AND session_id IS NOT NULL
              GROUP BY session_id)
            AND NOT CASE json_extract(data, '$.event')
              WHEN 'SessionEnd' THEN 1
              WHEN 'Stop' THEN COALESCE(json_extract(data, '$.action'), '') <> 'blocked'
+               AND json_extract(data, '$.subagent') IS NULL
              WHEN 'SessionStart' THEN COALESCE(json_extract(data, '$.source'), '') <> 'compact'
              ELSE 0 END
          UNION

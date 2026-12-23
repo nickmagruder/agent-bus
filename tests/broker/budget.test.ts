@@ -888,7 +888,14 @@ describe('stored readings between two times (#273)', () => {
     add(2, 'codex', { source: 'a-later-source', windows: windows(4) });
     add(3, 'codex', {
       source: 'codex-app-server',
-      windows: [...windows(5), { window: '5-hour', usedPercent: 'lots', resetsAt: null }],
+      windows: [
+        ...windows(5),
+        ...[-1, 101, 'lots'].map((usedPercent) => ({
+          window: '5-hour',
+          usedPercent,
+          resetsAt: null,
+        })),
+      ],
     });
     add(4, 'codex', { source: 'codex-app-server', windows: windows(6) });
 
