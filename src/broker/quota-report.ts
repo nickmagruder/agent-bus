@@ -14,8 +14,10 @@ export const QUOTA_REPORT = {
   lowPercent: 20,
   /** The least time the readings must span for an exhaustion estimate. */
   minSpanMs: { short: 30 * 60_000, long: 6 * 60 * 60_000 },
-  /** The least rise, in points: sources round, so less may be rounding. */
-  minRisePoints: 1,
+  /** The least rise, in points: between whole percents, less may be only rounding. */
+  minRisePoints: 2,
+  /** The workload changed when the recent rate is this many times the average, or the reverse. */
+  maxRateChange: 2,
 } as const;
 
 const HOUR_MS = 60 * 60_000;
@@ -76,8 +78,11 @@ export function quotaReport(snapshot: QuotaSnapshot): QuotaReport {
   }
   // Weekly and monthly windows, by platform; then shorter ones, by length;
   // then windows of unknown length. A platform or pool with no reading goes first.
-  const group = ({ row, lengthMs }: (typeof entries)[number]) =>
-    row.source === null ? 0 : lengthMs === null ? 2 : lengthMs >= DAY_MS ? 0 : 1;
+  const group = ({ row, lengthMs }: (typeof entries)[number]) => {
+    if (row.source === null || /^monthly\b/i.test(row.window ?? '')) return 0;
+    if (lengthMs === null) return 2;
+    return lengthMs >= DAY_MS ? 0 : 1;
+  };
   entries.sort((a, b) => {
     const byLength = (a.lengthMs ?? 0) - (b.lengthMs ?? 0);
     const byPlatform = PLATFORMS.indexOf(a.row.platform) - PLATFORMS.indexOf(b.row.platform);
@@ -98,14 +103,16 @@ function windowRow(
   samples: readonly UsageSample[],
   now: Date,
 ): QuotaReportRow {
+  // A reading that came with a reset already past is as old as a stale one.
+  const stale = w.stale || (w.resetsAt !== null && msBetween(w.observedAt, w.resetsAt) <= 0);
   // Quota and time are compared at the instant of the reading. A stale
   // reading has no quota to compare, so its time left runs from now.
-  const atMs = w.stale ? now.getTime() : new Date(w.observedAt).getTime();
-  const unstarted = !w.stale && w.usedPercent === 0 && w.resetsAt === null;
+  const atMs = stale ? now.getTime() : new Date(w.observedAt).getTime();
+  const unstarted = !stale && w.usedPercent === 0 && w.resetsAt === null;
   const untilReset = w.resetsAt === null ? null : new Date(w.resetsAt).getTime() - atMs;
   const remainingMs = untilReset !== null && untilReset > 0 ? untilReset : null;
 
-  const quotaLeft = w.stale ? null : withoutFloatNoise(100 - w.usedPercent);
+  const quotaLeft = stale ? null : withoutFloatNoise(100 - w.usedPercent);
   let timeLeft: number | null = unstarted ? 100 : null;
   if (remainingMs !== null && lengthMs !== null && remainingMs <= lengthMs + LENGTH_SLACK_MS) {
     timeLeft = Math.min(100, (100 * remainingMs) / lengthMs);
@@ -122,10 +129,10 @@ function windowRow(
     balancePoints: balance,
     resetsAt: w.resetsAt,
     resetsIn: unstarted ? 'not started' : remainingMs === null ? 'unknown' : countdown(remainingMs),
-    exhaustion: w.stale ? { state: 'unknown' } : exhaustion(w, lengthMs, remainingMs, samples),
+    exhaustion: stale ? { state: 'unknown' } : exhaustion(w, lengthMs, remainingMs, samples),
     source: w.source,
     observedAt: w.observedAt,
-    stale: w.stale,
+    stale,
     incomplete: w.incomplete,
   };
 }
@@ -172,9 +179,10 @@ function windowLength(w: QuotaWindow): number | null {
 }
 
 /**
- * When the quota runs out at the average rate since the oldest sample. The
- * samples are all from the window's current period (`Budget.record` drops
- * them when the window resets).
+ * When the quota runs out at the average rate since the oldest sample, or
+ * unknown if the recent rate tells a different story: the workload changed.
+ * The samples are all from the window's current period (`Budget.record`
+ * drops them when the window resets).
  */
 function exhaustion(
   w: QuotaWindow,
@@ -185,17 +193,27 @@ function exhaustion(
   if (w.usedPercent >= 100) return { state: 'used_up' };
   const first = samples[0];
   if (!first || lengthMs === null || remainingMs === null) return { state: 'unknown' };
-  const latestMs = new Date(w.observedAt).getTime();
-  const spanMs = latestMs - new Date(first.observedAt).getTime();
-  const rise = withoutFloatNoise(w.usedPercent - first.usedPercent);
-  const { short, long } = QUOTA_REPORT.minSpanMs;
-  if (spanMs < (lengthMs < DAY_MS ? short : long) || rise < QUOTA_REPORT.minRisePoints) {
+  const { minSpanMs, minRisePoints, maxRateChange } = QUOTA_REPORT;
+  const minSpan = lengthMs < DAY_MS ? minSpanMs.short : minSpanMs.long;
+  const recent = samples.findLast((s) => msBetween(s.observedAt, w.observedAt) >= minSpan);
+  if (!recent || withoutFloatNoise(w.usedPercent - first.usedPercent) < minRisePoints) {
     return { state: 'unknown' };
   }
-  const lastsMs = ((100 - w.usedPercent) * spanMs) / rise;
-  return lastsMs >= remainingMs
-    ? { state: 'reset_first' }
-    : { state: 'estimated', at: new Date(latestMs + lastsMs).toISOString() };
+  /** How long the rest lasts at the average rate since `sample`. */
+  const lastsMs = (sample: UsageSample) => {
+    const rise = withoutFloatNoise(w.usedPercent - sample.usedPercent);
+    const spanMs = msBetween(sample.observedAt, w.observedAt);
+    return rise > 0 ? ((100 - w.usedPercent) * spanMs) / rise : Infinity;
+  };
+  const average = lastsMs(first);
+  const latest = lastsMs(recent);
+  if (average >= remainingMs && latest >= remainingMs) return { state: 'reset_first' };
+  const change = Math.max(average / latest, latest / average);
+  if (average >= remainingMs || latest >= remainingMs || change > maxRateChange) {
+    return { state: 'unknown' };
+  }
+  const at = new Date(new Date(w.observedAt).getTime() + average).toISOString();
+  return { state: 'estimated', at };
 }
 
 function statusOf(balance: number): QuotaStatus {
@@ -214,6 +232,10 @@ function countdown(ms: number): string {
   if (ms < DAY_MS) return `${Math.floor(ms / HOUR_MS)} h`;
   const days = Math.floor(ms / DAY_MS);
   return days === 1 ? '1 day' : `${days} days`;
+}
+
+function msBetween(from: string, to: string): number {
+  return new Date(to).getTime() - new Date(from).getTime();
 }
 
 /** Drops binary rounding noise, so 100 − 35 − 90 is exactly −25. */

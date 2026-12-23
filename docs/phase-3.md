@@ -945,7 +945,8 @@ the numbers can't disagree. The rules are clankers
 `standards/agent-comms.md` "Quota left". What it adds to them:
 
 - **Quota and time are compared at the reading's own time.** A stale reading
-  shows only its reset and time left, counted from now.
+  shows only its reset and time left, counted from now. One that came with a
+  reset already past counts as stale.
 - **Window length** comes from the source, else from the window's name
   ("5-hour", "30-day", "weekly"). A "monthly" window has a length only when it
   resets at the start of a UTC month, as GitHub billing does. Otherwise time
@@ -956,8 +957,9 @@ the numbers can't disagree. The rules are clankers
   use falls by more than half a point, so an estimate never spans a reset.
 - **Estimated exhaustion** uses the average rate from the oldest kept reading
   to the latest. The two must be 30 minutes apart (6 hours for windows of a day
-  or longer) and at least 1 point apart. The broker can't tell when the
-  workload changed, so a burst or a quiet spell skews the estimate.
+  or longer) and at least 2 points apart. It is unknown when the workload
+  changed: the rate over the last 30 minutes (or 6 hours) gives another
+  outcome, or is more than twice or under half the average.
 - **Self-reported window names** are quoted, since they are an agent's words.
 
 ## Live check ([#63](https://github.com/nickmagruder/agent-bus/issues/63), 2026-11-25 to 2026-11-27)

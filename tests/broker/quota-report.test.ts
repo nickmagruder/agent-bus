@@ -216,6 +216,16 @@ describe('quota report: stale and missing readings', () => {
     expect(report('codex').table).not.toContain('(stale)');
   });
 
+  it('shows a reading that came with a past reset as unknown', () => {
+    read('claude', win('5-hour', 100, -1000));
+    expect(only('claude')).toMatchObject({
+      quotaLeftPercent: null,
+      low: false,
+      stale: true,
+      exhaustion: { state: 'unknown' },
+    });
+  });
+
   it('lists every platform and both Antigravity pools with no reading at all', () => {
     const { rows, table } = report();
     expect(rows.map((r) => [r.platform, r.window, r.status])).toEqual([
@@ -246,6 +256,7 @@ describe('quota report: order and table', () => {
     read('copilot', win('monthly', 10, null), win('Extra', 10, HOUR));
     expect(report().rows.map((r) => `${r.platform} ${r.window}`)).toEqual([
       'claude Weekly · all models',
+      'copilot monthly',
       'antigravity Claude and GPT',
       'antigravity Gemini weekly',
       'codex 90-minute',
@@ -253,7 +264,6 @@ describe('quota report: order and table', () => {
       'codex 5-hour',
       'antigravity Gemini 5-hour',
       'copilot Extra',
-      'copilot monthly',
     ]);
   });
 
@@ -315,8 +325,23 @@ describe('quota report: estimated exhaustion', () => {
     expect(state()).toBe('estimated');
     five(10.9);
     pass(1 * HOUR);
-    five(11.8);
+    five(12.8);
     expect(state()).toBe('unknown');
+  });
+
+  it.each([
+    ['steady use', 1, 40, 60, 'estimated'],
+    ['idle then burst, average outlasting the reset', 3.75, 10, 75, 'unknown'],
+    ['idle then burst, both running out', 1, 3, 50, 'unknown'],
+    ['burst then idle', 1, 60, 60, 'unknown'],
+    ['reset first at either rate', 3.75, 10, 12, 'reset_first'],
+  ])('compares the recent rate with the average: %s', (_, hours, middle, last, expected) => {
+    five(1);
+    pass(hours * HOUR);
+    five(middle);
+    pass(30 * MINUTE);
+    five(last);
+    expect(state()).toBe(expected);
   });
 
   it('needs a longer span for a weekly window', () => {
