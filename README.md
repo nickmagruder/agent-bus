@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.37.0 · [MIT license](LICENSE)
+**Version:** 0.38.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -81,6 +81,7 @@ and decisions) is in [docs/design.md](docs/design.md).
 | `register(purpose, project?, branch?, session?, key?)`                            | Announces a session in `#proj-<project>` (or `#agents`) and returns its ID (`platform/project/xxxx`) and a new secret session key. With `session` it needs that session's current `key`, and swaps it for a new one. Warns on a project no session has used before                                                                                |
 | `list_agents(session, key, project?, platform?)`                                  | Cards (platform, project, branch, purpose, last seen, and the quota its platform has left) of other sessions seen in the last 2 hours, on every platform, most recent first (Phase 3)                                                                                                                                                             |
 | `list_quota(session, key, platform?, refresh?)`                                   | The finished quota report, as rows and a ready-to-paste Markdown table (quota left, time left, balance, status color, reset, estimated exhaustion), plus the stored windows behind it, for Claude Code, Codex, Copilot and Antigravity (both pools), even with no live sessions; refreshes stale polled platforms first                           |
+| `list_task_usage(session, key, platform?, days?)`                                 | What recent tasks used of each quota window, to help estimate the next one: groups by platform, model, effort, type and tier, plus the newest 20 attempts on tasks the session can already see. Each window is observed, shared (everyone's total, never split) or unknown with a reason. Looks back 30 days, 90 at most (#273)                   |
 | `report_usage(session, key, windows)`                                             | Claude Code only: a session passes its plan windows (label, percent used, reset) from the desktop app's `get_usage`, so cards and approval DMs show Claude Code's quota left, marked self-reported. Plain-text labels, at most 6 windows, 12 reports per session per hour (Phase 3)                                                               |
 | `create_task(session, key, title, brief, to_session or to_platform + to_project)` | Hands a task to another platform's session, or to any session of a platform in a project (Copilot only this way). Waits for my approval; hop, loop, cap, size and secret checks (Phase 3). Optional `work_type`, `tier`, `issue` and `estimate` describe the work for usage statistics (#273)                                                     |
 | `create_tasks(session, key, tasks)`                                               | Opens 1 to 5 tasks in one call, each as `create_task` would (same checks, counting the earlier ones against the caps; if one is refused none is created). I get one approval DM for the set, with a row per task and Approve all / Cancel all. **An Orchestrator round that dispatches more than one task should use this, so I tap once** (#188) |
@@ -601,6 +602,7 @@ Claude-only `report_usage`):
         "wait_for_reply": { "eager": true },
         "list_agents": { "eager": true },
         "list_quota": { "eager": true },
+        "list_task_usage": { "eager": true },
         "create_task": { "eager": true },
         "list_tasks": { "eager": true },
         "claim_task": { "eager": true },
@@ -916,6 +918,22 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.38.0 (2026-12-23)
+
+- **New tool `list_task_usage`: what recent tasks used**
+  ([#359](https://github.com/nickmagruder/agent-bus/issues/359), part of
+  [#273](https://github.com/nickmagruder/agent-bus/issues/273)). Any session
+  sees totals grouped by platform, model, effort, work type and tier: outcomes,
+  retries, median minutes and, per quota window, how many attempts were
+  observed, shared or unknown. A median needs 3 observed attempts. Single
+  attempts, the newest 20, appear only on tasks the session can already see,
+  and never show a title, brief or result. Groups cover the newest 200 attempts.
+- Finding which sessions were mid-turn when a task began now looks up each
+  session's last activity instead of reading 6 hours of events, so the summary
+  no longer takes seconds on a busy log. It still slows down as registered
+  sessions add up. The rules are unchanged.
+  **Restart the broker after updating.**
 
 ### 0.37.0 (2026-12-23)
 

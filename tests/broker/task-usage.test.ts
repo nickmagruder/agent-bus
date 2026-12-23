@@ -24,7 +24,7 @@ beforeEach(() => {
   tasks = new TaskStore(store, () => now);
   attempts = new TaskAttempts(store);
   budget = new Budget(store, () => now);
-  usage = new TaskUsage({ store, budget, attempts, now: () => now });
+  usage = new TaskUsage({ store, budget, attempts, tasks, now: () => now });
   for (const id of [CODEX, OTHER, CLAUDE]) {
     store.insertSession({
       id,

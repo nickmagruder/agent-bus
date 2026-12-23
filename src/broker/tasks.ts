@@ -28,6 +28,7 @@ import {
   type TaskRecord,
   type TaskResult,
 } from './task-store.ts';
+import { summarizeTaskUsage, TaskUsage, type AttemptUsage, type UsageGroup } from './task-usage.ts';
 import { canMoveTask, type TaskState } from '../shared/task-states.ts';
 import {
   ISSUE_REF,
@@ -61,6 +62,8 @@ export const TASK_LIMITS = {
   approvalTtlMs: 8 * 60 * 60_000,
   /** Tasks in one list_tasks result. */
   listMax: 50,
+  /** Attempts in one list_task_usage result (#359). */
+  usageAttempts: 20,
   /** Links in one result, each at most `linkMax` characters, `https:` only (T12). */
   resultLinks: 10,
   linkMax: 500,
@@ -291,11 +294,31 @@ export interface ListTasksInput {
   task?: string | undefined;
 }
 
+export interface TaskUsageInput {
+  platform: Platform;
+  session: string;
+  key: string | undefined;
+  /** Only attempts that ran on this platform. */
+  onPlatform?: Platform | undefined;
+  days: number;
+}
+
+export interface TaskUsageResult {
+  groups: UsageGroup[];
+  /** Newest first, only on tasks the caller can see. */
+  attempts: AttemptUsage[];
+  /** The caller can see more of the attempts than `attempts` holds. */
+  capped: boolean;
+  /** Older attempts in the range were left out of both. */
+  truncated: boolean;
+}
+
 export class TaskService {
   private readonly store: Store;
   private readonly service: BusService;
   private readonly tasks: TaskStore;
   private readonly attempts: TaskAttempts;
+  private readonly taskUsage: TaskUsage;
   private readonly now: () => Date;
   /** Wakes a session's held wait_for_reply when something arrives for it (#60). */
   private readonly wake: ((sessionId: string) => void) | undefined;
@@ -323,9 +346,13 @@ export class TaskService {
     this.events = events;
     this.github = review?.github;
     this.reviewRepos = review?.reviewRepos ?? [];
-    this.reviewRouter = new ReviewRouter({
+    const budget = new Budget(store, now);
+    this.reviewRouter = new ReviewRouter({ tasks: this.tasks, budget, now });
+    this.taskUsage = new TaskUsage({
+      store,
+      budget,
+      attempts: this.attempts,
       tasks: this.tasks,
-      budget: new Budget(store, now),
       now,
     });
   }
@@ -713,6 +740,30 @@ export class TaskService {
       throw new BusError('unknown_task', `Unknown task "${input.task.slice(0, 20)}".`);
     }
     return [task];
+  }
+
+  /**
+   * What recent task attempts used (#359). Any session gets the groups, which
+   * name no task; single attempts only where it can already see the task (Q3
+   * in docs/task-usage.md).
+   */
+  usage(input: TaskUsageInput): TaskUsageResult {
+    const { platform, session, key, onPlatform, days } = input;
+    const caller = this.service.requireKeyedSession(platform, session, key, 'list_task_usage');
+    const { items, truncated } = this.taskUsage.recent({
+      days,
+      ...(onPlatform ? { platform: onPlatform } : {}),
+    });
+    const visible = items.filter(({ attempt }) => {
+      const task = this.tasks.getTask(attempt.taskId);
+      return task !== undefined && canSee(task, caller);
+    });
+    return {
+      groups: summarizeTaskUsage(items),
+      attempts: visible.slice(0, TASK_LIMITS.usageAttempts),
+      capped: visible.length > TASK_LIMITS.usageAttempts,
+      truncated,
+    };
   }
 
   /**

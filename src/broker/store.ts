@@ -1619,21 +1619,27 @@ export class Store {
    * time, those probably mid-turn when it began (the last hook event in the
    * `openTurnMs` before it isn't an idle one), and those of worker runs that
    * hadn't ended, as Claude workers run with hooks off.
+   *
+   * The mid-turn half looks up each session's last hook event by index:
+   * reading every hook event of those 6 hours took seconds in a summary (#359).
+   * Left to choose, SQLite takes the platform index and reads them all again.
+   * Last means the highest ID: `at` can step back with the system clock.
    */
   activeSessions(platform: Platform, from: string, to: string, openTurnMs: number): string[] {
     const turnsSince = new Date(new Date(from).getTime() - openTurnMs).toISOString();
+    const lastBefore = (kind: 'hook' | 'hook.subagent_start') =>
+      `COALESCE((SELECT MAX(id) FROM events INDEXED BY events_by_session
+         WHERE session_id = sessions.id AND kind = '${kind}' AND at >= ?4 AND at < ?2), 0)`;
     const rows = this.db
       .prepare(
         `SELECT session_id FROM events
-         WHERE platform = ? AND kind IN ('hook', 'hook.subagent_start', 'session.used', 'budget.reading')
-           AND at >= ? AND at <= ? AND session_id IS NOT NULL
+         WHERE platform = ?1 AND kind IN ('hook', 'hook.subagent_start', 'session.used', 'budget.reading')
+           AND at >= ?2 AND at <= ?3 AND session_id IS NOT NULL
          UNION
          SELECT session_id FROM events
          WHERE id IN (
-             SELECT MAX(id) FROM events
-             WHERE platform = ? AND kind IN ('hook', 'hook.subagent_start') AND at >= ? AND at < ?
-               AND session_id IS NOT NULL
-             GROUP BY session_id)
+             SELECT MAX(${lastBefore('hook')}, ${lastBefore('hook.subagent_start')})
+             FROM sessions WHERE platform = ?1)
            AND NOT CASE json_extract(data, '$.event')
              WHEN 'SessionEnd' THEN 1
              WHEN 'Stop' THEN COALESCE(json_extract(data, '$.action'), '') <> 'blocked'
@@ -1642,10 +1648,10 @@ export class Store {
              ELSE 0 END
          UNION
          SELECT session_id FROM worker_runs
-         WHERE platform = ? AND started_at <= ? AND (ended_at IS NULL OR ended_at >= ?)
+         WHERE platform = ?1 AND started_at <= ?3 AND (ended_at IS NULL OR ended_at >= ?2)
          ORDER BY session_id`,
       )
-      .all(platform, from, to, platform, turnsSince, from, platform, to, from) as Row[];
+      .all(platform, from, to, turnsSince) as Row[];
     return rows.map((row) => String(row.session_id));
   }
 
