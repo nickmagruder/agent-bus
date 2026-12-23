@@ -186,6 +186,71 @@ describe('issuing keys', () => {
   });
 });
 
+/**
+ * A subagent's compaction fires SessionStart with the parent's app session ID
+ * and an `agent_id`. Its context goes to the subagent, so a key issued there
+ * would lock the parent out.
+ */
+describe("a subagent's SessionStart (#309)", () => {
+  const appSessionId = 'app-parent';
+  const subagentStart = (platform: Platform = 'claude', source = 'compact') =>
+    service.hook(platform, { event: 'SessionStart', appSessionId, source, subagent: true });
+
+  it.each([
+    ['claude', 'compact'],
+    ['codex', 'compact'],
+    ['codex', 'resume'],
+  ] as const)("%s %s: hands over no key and leaves the parent's working", (platform, source) => {
+    const parent = service.hook(platform, { event: 'SessionStart', appSessionId });
+    const key = keyFrom(parent.context);
+
+    expect(subagentStart(platform, source)).toEqual({ session: parent.session, action: 'ignored' });
+
+    service.requireKeyedSession(platform, parent.session, key, 'test');
+    expect(store.countEvents({ kind: 'session.key_issued', since: new Date(0) })).toBe(1);
+    expect(store.countEvents({ kind: 'hook.subagent_start', since: new Date(0) })).toBe(1);
+  });
+
+  it("doesn't make the parent's next prompt replace a key it already has", () => {
+    const parent = service.hook('claude', { event: 'SessionStart', appSessionId });
+    const key = keyFrom(parent.context);
+    service.markContextDelivered('claude', parent.session, 'SessionStart', 20);
+    subagentStart();
+    const prompt = service.hook('claude', { event: 'UserPromptSubmit', appSessionId });
+    expect(prompt.context).toBeUndefined();
+    service.requireKeyedSession('claude', parent.session, key, 'test');
+  });
+
+  it("doesn't count as delivering a key the parent may lack", () => {
+    const parent = service.hook('claude', { event: 'SessionStart', appSessionId });
+    subagentStart();
+    const prompt = service.hook('claude', { event: 'UserPromptSubmit', appSessionId });
+    service.requireKeyedSession('claude', parent.session, keyFrom(prompt.context), 'test');
+  });
+
+  it('keeps a key revoked by a Codex Desktop resume revoked until the prompt', () => {
+    const parent = service.hook('codex', { event: 'SessionStart', appSessionId });
+    const stale = keyFrom(parent.context);
+    service.hook('codex', { event: 'SessionStart', appSessionId, source: 'resume' });
+    subagentStart('codex');
+    expectBusError(
+      () => service.requireKeyedSession('codex', parent.session, stale, 'test'),
+      'bad_key',
+    );
+    const prompt = service.hook('codex', { event: 'UserPromptSubmit', appSessionId });
+    service.requireKeyedSession('codex', parent.session, keyFrom(prompt.context), 'test');
+  });
+
+  it('for a session the broker never saw, leaves the key to the first prompt', () => {
+    const { session, context } = subagentStart();
+    expect(context).toBeUndefined();
+    expect(store.sessionKeyHash(session)).toBeFalsy();
+    const prompt = service.hook('claude', { event: 'UserPromptSubmit', appSessionId });
+    expect(prompt.session).toBe(session);
+    service.requireKeyedSession('claude', session, keyFrom(prompt.context), 'test');
+  });
+});
+
 describe('requireKeyedSession', () => {
   it('accepts the current key', () => {
     const { id, key } = registered();
@@ -648,6 +713,39 @@ describe('over HTTP', () => {
       }
     },
   );
+
+  it("a subagent's compaction prints nothing and keeps the parent's key (#309)", async () => {
+    const compact = async (agentId?: string): Promise<string> => {
+      const result = await runHook({
+        argv: ['claude'],
+        stdin: JSON.stringify({
+          hook_event_name: 'SessionStart',
+          session_id: 'app-compact',
+          source: 'compact',
+          ...(agentId ? { agent_id: agentId, agent_type: 'general-purpose' } : {}),
+        }),
+        cwd: process.cwd(),
+        env: { AGENT_BUS_PORT: String(http.port), AGENT_BUS_TOKEN_CLAUDE: TOKENS.claude },
+      });
+      return result.stdout;
+    };
+    const parent = JSON.parse(await postHook('app-compact')) as {
+      session: string;
+      context?: string;
+    };
+    const key = keyFrom(parent.context);
+
+    expect(await compact('agent-1')).toBe('');
+    service.requireKeyedSession('claude', parent.session, key, 'x');
+
+    // The main conversation's own compaction still swaps the key.
+    const next = keyFrom(await compact());
+    expectBusError(
+      () => service.requireKeyedSession('claude', parent.session, key, 'x'),
+      'bad_key',
+    );
+    service.requireKeyedSession('claude', parent.session, next, 'x');
+  });
 
   it('known scope: /hook trusts the platform token, so a caller with the token and the app session ID gets a new key', async () => {
     // Documented in README "Per-session keys" and docs/phase-3.md (T14): the

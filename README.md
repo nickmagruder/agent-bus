@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.33.0 · [MIT license](LICENSE)
+**Version:** 0.33.1 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -175,6 +175,11 @@ never register as separate sessions or steal parent replies.
 A session's thread root is posted on its first thread post, so short sessions
 that never post stay out of Slack. Copilot's desktop app has no hooks, so it
 uses the MCP tools only.
+
+A subagent's own `SessionStart` (Claude Code fires one when a subagent's context
+is compacted) carries its parent's session ID plus an `agent_id`. It gets no key
+and claims no lease, so the parent's key keeps working
+([#309](https://github.com/nickmagruder/agent-bus/issues/309)).
 
 For a Codex session classified as Desktop, `SessionStart` with `source=resume`
 revokes the old key. The first `UserPromptSubmit` provides the replacement.
@@ -913,6 +918,10 @@ are made.
 - Docs-only PRs no longer bump the version; their changelog entries go under a
   date with no version number
   ([#339](https://github.com/nickmagruder/agent-bus/issues/339)).
+
+### 0.33.1 (2026-12-22)
+
+- **A subagent's compaction no longer replaces its parent's key** ([#309](https://github.com/nickmagruder/agent-bus/issues/309)): Claude Code fires `SessionStart` for it with the parent's session ID, so the broker gave the new key to the subagent and refused the parent's. The broker now gives such a start no key and no lease claim, and leaves the parent's held approval DMs and offered replies alone. Compacting the main conversation still issues a new key. **Restart the broker after updating.**
 
 ### 0.33.0 (2026-12-22)
 

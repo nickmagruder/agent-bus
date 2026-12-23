@@ -867,6 +867,9 @@ export class BusService {
   ): HookResult {
     if (input.event === 'SessionEnd') return this.sessionEnd(platform, input);
     const session = this.hookSession(platform, input);
+    if (input.event === 'SessionStart' && input.subagent) {
+      return this.subagentStart(platform, session, input);
+    }
     // Settle the last Stop block's offer first: a Stop that puts it back can
     // then offer the same replies again.
     if (offers && STOP_BLOCK_PLATFORMS.has(platform)) {
@@ -977,6 +980,23 @@ export class BusService {
       ...(reason ? { reason } : {}),
       ...(approvalId ? { approvalId } : {}),
     };
+  }
+
+  /**
+   * A subagent's compaction fires SessionStart with its parent's app session
+   * ID (#309). The context would reach the subagent, not the parent, so this
+   * hands over no key and claims no lease, and leaves the parent's key, held
+   * DMs, offered replies and leases alone. It has its own audit kind: a `hook`
+   * SessionStart event would restart the parent's key delivery (contextDelivered).
+   */
+  private subagentStart(platform: Platform, session: SessionRecord, input: HookInput): HookResult {
+    this.store.appendEvent({
+      kind: 'hook.subagent_start',
+      platform,
+      sessionId: session.id,
+      data: { source: input.source ?? null },
+    });
+    return { session: session.id, action: 'ignored' };
   }
 
   /**
