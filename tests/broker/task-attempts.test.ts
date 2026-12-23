@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { Logger } from '../../src/broker/log.ts';
 import { Store } from '../../src/broker/store.ts';
 import { TaskAttempts, type AttemptSettings } from '../../src/broker/task-attempts.ts';
 import { ACTOR, TaskStore, type TaskRecord } from '../../src/broker/task-store.ts';
@@ -230,5 +231,60 @@ describe('task attempts (#273)', () => {
     expect(ids('21:00', '21:10')).toEqual([open.id]);
     expect(ids('19:00', '22:00')).toEqual([closed.id, open.id]);
     expect(ids('19:00', '22:00', 'claude')).toEqual([]);
+  });
+});
+
+describe('telling a listener about attempts (#273)', () => {
+  let told: string[];
+  const quiet: Logger = () => undefined;
+
+  beforeEach(() => {
+    told = [];
+    tasks.onAttempt((platform) => told.push(platform), quiet);
+  });
+
+  it.each(['submitted', 'completed'] as const)(
+    'tells it once at the claim and once at the move to %s',
+    (to) => {
+      const { id } = approvedTask();
+      expect(told).toEqual([]);
+      claim(id);
+      expect(told).toEqual(['codex']);
+      leave(id, to);
+      expect(told).toEqual(['codex', 'codex']);
+    },
+  );
+
+  it('hears of moves made through another TaskStore on the same database', () => {
+    const { id } = approvedTask();
+    const elsewhere = new TaskStore(store, () => now);
+    elsewhere.moveTask(id, { from: 'submitted', to: 'working', by: CODEX, holder: CODEX });
+    expect(told).toEqual(['codex']);
+  });
+
+  it('says nothing for a question to me, or a lost move', () => {
+    const { id } = approvedTask();
+    claim(id);
+    told = [];
+    leave(id, 'input-required');
+    leave(id, 'working', 'input-required');
+    expect(claim(id, CODEX_2)).toBeUndefined();
+    expect(told).toEqual([]);
+  });
+
+  it('keeps the move when a listener throws, and logs no task text', () => {
+    const lines: unknown[][] = [];
+    tasks.onAttempt(
+      () => {
+        throw new Error('boom');
+      },
+      (...line) => lines.push(line),
+    );
+    const task = approvedTask();
+    expect(claim(task.id)?.state).toBe('working');
+    expect(tasks.getTask(task.id)?.state).toBe('working');
+    expect(lines).toEqual([
+      ['warn', 'could not follow up a task attempt', { platform: 'codex', error: 'boom' }],
+    ]);
   });
 });

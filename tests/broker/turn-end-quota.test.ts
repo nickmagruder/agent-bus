@@ -6,6 +6,7 @@ import type { BudgetWindow } from '../../src/broker/budget.ts';
 import { BUDGET_POLL, type BudgetReader } from '../../src/broker/budget-poller.ts';
 import { silentLogger } from '../../src/broker/log.ts';
 import { startBroker, type Broker } from '../../src/broker/main.ts';
+import { ACTOR, TaskStore } from '../../src/broker/task-store.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { FakeSlack, TOKENS, USER_ID } from './fakes.ts';
 
@@ -163,5 +164,47 @@ describe('quota refresh at turn end (#271)', () => {
     await settle();
     for (const platform of POLLED) expect(readers[platform].calls).toBe(1);
     expect(stored('claude')).toBeUndefined();
+  });
+});
+
+describe('quota refresh at task attempts (#273)', () => {
+  function claimTask(platform: Platform): void {
+    const tasks = new TaskStore(broker.store, () => now);
+    const id = `${platform}/demo/aaaa`;
+    broker.store.insertSession({
+      id,
+      platform,
+      project: 'demo',
+      branch: 'main',
+      purpose: null,
+      channel: 'proj-demo',
+    });
+    const task = tasks.insertTask({
+      createdBy: id,
+      title: 'Try it',
+      brief: 'Try it.',
+      targetSession: null,
+      targetPlatform: platform,
+      targetProject: 'demo',
+      approvalExpiresAt: new Date(now.getTime() + 3_600_000),
+    });
+    tasks.decideApproval(task.id, 'approved', ACTOR.nick);
+    const move = { from: 'submitted', to: 'working', by: id, holder: id } as const;
+    expect(tasks.moveTask(task.id, move)).toBeDefined();
+  }
+
+  it("reads the platform's quota once when a task is claimed", async () => {
+    pass(BUDGET_POLL.turnEndGapMs);
+    claimTask('codex');
+    await expect.poll(() => readers.codex.calls).toBe(2);
+    await settle();
+    for (const other of POLLED) expect(readers[other].calls).toBe(other === 'codex' ? 2 : 1);
+  });
+
+  it('reads nothing for Claude Code, which reports its own', async () => {
+    pass(BUDGET_POLL.turnEndGapMs);
+    claimTask('claude');
+    await settle();
+    for (const platform of POLLED) expect(readers[platform].calls).toBe(1);
   });
 });
