@@ -28,17 +28,17 @@ says "unknown" wherever the data can't support a number.
 
 ## What to record, and where it comes from
 
-| Field                                            | Source                                                                                         | Trust                                                                  |
-| ------------------------------------------------ | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| Task, attempt number, session, platform, project | `tasks` and the claim                                                                          | Broker fact                                                            |
-| Start, end, elapsed time                         | The claim and close moves. Includes waiting for answers, so it isn't working time              | Broker fact                                                            |
-| Outcome                                          | `completed`, `failed`, `canceled` or `released`, from the closing state                        | Broker fact, but "completed" is the agent's claim, not a passed review |
-| Retry                                            | Attempt number above 1. A new task made to redo a failed one isn't linked, so it isn't counted | Broker fact                                                            |
-| Requested model and effort                       | `tasks.model`, `tasks.effort` (exist today)                                                    | Creator's request                                                      |
-| Actual model and effort                          | New optional `claim_task` arguments; for a spawned worker, its run's settings                  | Self-reported, or what the broker asked the worker to use              |
-| Type, tier, issue ref, estimate                  | New optional `create_task` / `create_tasks` arguments                                          | Creator's words, limited to fixed forms                                |
-| Quota used per window                            | Difference between two `budget.reading` events                                                 | Derived; see "Attribution"                                             |
-| Tokens per model and effort                      | Hook reads counters from the local transcript (PR 4)                                           | The app's own count                                                    |
+| Field                                            | Source                                                                                                           | Trust                                                                  |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| Task, attempt number, session, platform, project | `tasks` and the claim                                                                                            | Broker fact                                                            |
+| Start, end, elapsed time                         | The claim and close moves. Includes waiting for answers, so it isn't working time                                | Broker fact                                                            |
+| Outcome                                          | `completed`, `failed`, `canceled` or `released`, from the closing state                                          | Broker fact, but "completed" is the agent's claim, not a passed review |
+| Retry                                            | Attempt number above 1. A new task made to redo a failed one isn't linked, so it isn't counted                   | Broker fact                                                            |
+| Requested model and effort                       | `tasks.model`, `tasks.effort` (exist today)                                                                      | Creator's request                                                      |
+| Actual model and effort                          | New optional `claim_task` arguments; for a spawned worker, the model its app reports in use and the run's effort | Self-reported, or what the broker asked the worker to use              |
+| Type, tier, issue ref, estimate                  | New optional `create_task` / `create_tasks` arguments                                                            | Creator's words, limited to fixed forms                                |
+| Quota used per window                            | Difference between two `budget.reading` events                                                                   | Derived; see "Attribution"                                             |
+| Tokens per model and effort                      | Hook reads counters from the local transcript (PR 4)                                                             | The app's own count                                                    |
 
 - **Type** is one of: `scheduled`, `pr-review`, `self-check`,
   `review-response`, `commit-pr-text`, `repo-chores`, `security`,
@@ -48,7 +48,9 @@ says "unknown" wherever the data can't support a number.
   review task gets `pr-review` without asking.
 - **Tier** is `trivial`, `standard` or `hard`.
 - **Issue ref** is `owner/repo#number`. A typed review task uses its PR.
-- **Estimate** is one window name and a percentage of that window.
+- **Estimate** is one window name and a percentage of that window. Many tasks will be
+  shared, so few such estimates can be checked. PR 4 therefore adds an optional
+  token estimate: input, output and cache writes, without cache reads.
 
 ### Sources by platform
 
@@ -65,9 +67,12 @@ plus the code. "Unconfirmed" means nobody has shown it works.
 Also unconfirmed:
 
 - whether a transcript is fully written when `Stop` fires;
-- whether spawned workers run these hooks. Until shown, worker tokens are
-  unknown. The `worker.usage` event's `used` and `size` are **context size**,
-  not tokens consumed, and must never be shown as usage;
+- whether Codex subagents write their own rollout files. If they do and can't
+  be matched to the parent, that session's tokens are unknown;
+- whether Codex workers run these hooks. Claude workers don't: the broker
+  starts them with hooks off, so their tokens are unknown. The `worker.usage`
+  event's `used` and `size` are **context size**, not tokens consumed, and must
+  never be shown as usage;
 - whether a worker's prompt result carries token totals. The adapter parses
   only `stopReason`.
 
@@ -79,9 +84,14 @@ readings and the platform's other activity.
 **Pick the two readings**, per window:
 
 - _before_: the last reading in the 10 minutes up to the start; failing that,
-  the first in the 2 minutes after it;
-- _after_: the first reading in the 10 minutes from the end; failing that, the
-  last in the 2 minutes before it.
+  the first one soon after it;
+- _after_: the first reading in the 10 minutes from the end; once those 10
+  minutes have passed without one, the last reading shortly before the end.
+
+"Soon after" and "shortly before" mean within a tenth of the attempt's length,
+and never over 2 minutes, so little of the task's use can fall outside. _Before_
+must be earlier than _after_: one reading never serves as both. Short tasks will
+therefore often be unknown.
 
 A 30-minute poll alone would usually miss those limits, so an attempt's start
 and end each ask the poller for a reading, through #352's `turnEnded()`.
@@ -92,12 +102,13 @@ just after closing a task.
 
 | Status                            | When                                                                                                                                   | Number shown                        |
 | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
-| `unknown: open`                   | The attempt hasn't ended, or ended under 10 minutes ago with no _after_ reading                                                        | None                                |
+| `unknown: open`                   | The attempt hasn't ended, or ended under 10 minutes ago with no reading since                                                          | None                                |
 | `unknown: source_unconfirmed`     | The reading came from GitHub billing                                                                                                   | None                                |
 | `unknown: no_before` / `no_after` | No reading in range, or the window isn't in it                                                                                         | None                                |
 | `unknown: source_changed`         | The two readings have different sources                                                                                                | None                                |
 | `unknown: no_reset_time`          | Either reading has no reset time, so a reset can't be ruled out                                                                        | None                                |
 | `unknown: reset`                  | The reset times differ by over 5 minutes, the reset passed before the _after_ reading, or use fell between any two readings in between | None                                |
+| `unknown: limit_reached`          | The _after_ reading is 100%. A full window can't rise further, so the difference is only a minimum                                     | None                                |
 | `shared`                          | Something else used the platform between the two readings                                                                              | The total for everyone, labelled so |
 | `observed`                        | None of the above                                                                                                                      | The difference                      |
 
@@ -105,9 +116,15 @@ just after closing a task.
 
 - another attempt on the same platform, by any session, overlapping the time
   between the two readings;
-- another session of the platform with a `hook` event in that time;
-- another session whose last `hook` event in the 6 hours before it wasn't
-  `SessionStart`, `Stop` or `SessionEnd`: it was probably mid-turn.
+- another session of the platform with a `hook`, `session.used` or
+  `budget.reading` event in that time;
+- another session that was probably mid-turn when it began: its last `hook`
+  event in the 6 hours before wasn't an idle one. Idle means `SessionEnd`, a
+  `Stop` the broker didn't block, or a `SessionStart` not caused by compaction.
+  A blocked `Stop` and a compaction both happen inside a turn that goes on;
+- another worker run on the platform that hadn't ended before that time.
+  Claude workers run with hooks off, so the run itself is the evidence. A
+  hibernated run counts too, which marks some results shared needlessly.
 
 The first task in an unused window is often unknown: at 0% a window may have no
 reset time (seen on Antigravity), or one that moves until use starts. That is
@@ -118,20 +135,28 @@ depends on a model name the broker can't verify.
 
 **What `observed` can't promise.** It means "nothing else was seen". The
 readings cover the whole account, so use on another machine, in an
-unregistered app or on the web is invisible, and so is anything else the same
-session did. Percentages may be whole numbers: treat a difference as accurate
+unregistered app or on the web is invisible. So is a registered session without
+hooks that makes no bus call, and anything else the same session did. Percentages may be whole numbers: treat a difference as accurate
 to about 1 point, and 0 as "under 1".
 
 **Never** split a shared total by time, tokens or task count, and never turn
-an unknown into 0. **Tokens** follow the same shape: the session's running
-totals after the end minus those before the start. They are unknown when either
-is missing or a total fell, and shared when the same session held another task
-in between. Other sessions don't matter.
+an unknown into 0.
+
+**Tokens** follow the same shape: the session's running totals after the end
+minus those before the start. They are unknown when either is missing or a
+total fell. They are shared when the same session held another task at any time
+between the two counts, including one done just before or after in the same
+turn. Other sessions don't matter. A zero baseline is trusted only when a
+session has just started or been cleared; a transcript that can't be found any
+other time is unknown.
 
 ## Privacy
 
-- **Stored:** the fields above and nothing else. Every new text field is a
-  fixed list or a strict pattern, so none can carry a sentence.
+- **Stored:** the fields above and nothing else. Type and tier are fixed lists
+  and the issue ref is a strict pattern. Model, effort and window names are
+  short strings (40 characters, limited character set) in an agent's own words,
+  so a pattern can't prove they're harmless. They are also refused if they look
+  like a secret, and are always labelled self-reported.
 - **Never stored:** prompts, replies, file names, transcript paths, keys, plan
   names, credits, prices or balances. Codex and Copilot keep plan and
   credit fields beside their counters; the reader names the fields it wants
@@ -150,6 +175,8 @@ Migration v20 (or the next free number when it's built):
 - `task_attempts`: `id`, `task_id`, `attempt`, `session_id`, `platform`,
   `model`, `effort`, `settings_source` (`self` or `worker`), `started_at`,
   `ended_at`, `outcome`; unique on (`task_id`, `attempt`).
+- Tasks already held when the migration runs get an open attempt, with its
+  number and start taken from their `task.state` events.
 - `tasks` gains `work_type`, `work_tier`, `issue_ref` and `estimate_json`.
 
 PR 4 needs no table: each token reading is a `session.tokens` audit event.
@@ -164,8 +191,9 @@ They are small, one per claim. The summary looks back 30 days by default and
 90 at most, which bounds its cost. If the audit log is ever pruned, 90 days of
 `budget.reading` and `hook` events must survive.
 
-**No backfill.** Attempts before the migration aren't recorded: they have no
-type, tier or actual model, so they couldn't be compared with anything.
+**No other backfill.** Attempts that ended before the migration aren't recorded:
+they have no type, tier or actual model, so they couldn't be compared with
+anything. A task released before it and claimed after it starts at attempt 1.
 
 ## The summary
 
@@ -177,9 +205,12 @@ type, tier or actual model, so they couldn't be compared with anything.
   observed, shared and unknown, with the median and largest observed
   difference. A median needs at least 3 observed attempts; below that it's
   null. Where estimates exist, it shows the median estimate beside the median
-  actual for the attempts that have both.
+  actual, for the attempts that have both and under the same minimum of 3.
 - **Attempts:** the newest 20 the caller may already see, with the reason for
   each unknown.
+- **Cap:** groups cover the newest 200 attempts in the range, and the result
+  says when older ones were left out. Each attempt is worked out the same way
+  alone or in the summary, so the range's edge can't hide other activity.
 - Missing model, type or tier shows as `unknown`, never as the requested value.
 
 **For #272:** the tool and a later `GET /api/task-usage` call the same
@@ -188,15 +219,15 @@ issue builds no route or page.
 
 ## Build order
 
-Each PR has its tests and docs, targets about 500 changed lines and must stay
+Each PR has its tests and docs, targets 450 to 650 changed lines and must stay
 under 1,000. #352 merges first.
 
 | PR                            | Contents                                                                  | Estimate |
 | ----------------------------- | ------------------------------------------------------------------------- | -------- |
-| 1. Record attempts            | Migration, attempt rows, the new `create_task` and `claim_task` arguments | 480      |
-| 2. Work out quota use         | Reading range, attribution, readings at start and end                     | 520      |
+| 1. Record attempts            | Migration, attempt rows, the new `create_task` and `claim_task` arguments | 540      |
+| 2. Work out quota use         | Reading range, attribution, readings at start and end                     | 600      |
 | 3. Summary                    | `summarizeTaskUsage` and `list_task_usage`                                | 450      |
-| 4. Tokens (only if Q2 is yes) | Hook reader, `session.tokens`, tokens in the summary                      | 560      |
+| 4. Tokens (only if Q2 is yes) | Hook reader, `session.tokens`, tokens in the summary                      | 640      |
 
 PRs 1 to 3 are useful alone. An older broker refuses hook fields it doesn't
 know, so PR 4's notes must say to restart the broker as soon as it's updated.
@@ -213,4 +244,6 @@ know, so PR 4's notes must say to restart the broker as soon as it's updated.
 
 ## Review
 
-Plan and design review: pending.
+2026-12-23, independent Claude review of the design and the draft plan at
+`fd3d37f`: 6 blocking and 6 non-blocking findings, all accepted
+([review](https://github.com/nickmagruder/agent-bus/pull/356#pullrequestreview-6475830999)).
