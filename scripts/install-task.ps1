@@ -55,7 +55,7 @@ $Runner   = Join-Path $Repo 'scripts\run-broker.ps1'
 # Windows PowerShell even when this script runs in pwsh: it's always installed.
 $Shell    = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $User     = "$env:USERDOMAIN\$env:USERNAME"
-$existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+$existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue -ErrorVariable lookup
 
 # The broker the task started: run-broker.ps1 passes the absolute path of
 # main.ts, unlike npm run broker (relative), so hand-started brokers don't match.
@@ -184,17 +184,21 @@ function Update-Broker {
         if ($dirty.Count -gt 0) { throw "the checkout has uncommitted changes:`n$($dirty -join "`n")" }
 
         $step = 'check the broker and its database'
+        $lookup = @($lookup | Where-Object { $_ -and $_.CategoryInfo.Category -ne 'ObjectNotFound' })
+        if ($lookup.Count -gt 0) { throw "can't look up the scheduled task: $($lookup[0])" }
         $byHand = @(Get-AnyBroker | Where-Object { @(Get-TaskBroker | ForEach-Object { $_.ProcessId }) -notcontains $_.ProcessId })
         if ($byHand.Count -gt 0) {
             throw "a broker the task didn't start is running (node pid $(@($byHand | ForEach-Object { $_.ProcessId }) -join ', ')); stop it with Ctrl+C first"
         }
         if (-not (Test-Path -LiteralPath (Join-Path $data 'bus.db'))) { throw "no bus.db in $data" }
-        # The task's broker gets the variable from the user environment, which
-        # may have changed since this window opened.
-        $userData = (Get-ItemProperty -LiteralPath 'HKCU:\Environment' -Name AGENT_BUS_DATA_DIR -ErrorAction SilentlyContinue).AGENT_BUS_DATA_DIR
+        # The task's broker gets the variable from the user environment, or else
+        # the machine's, and either may have changed since this window opened.
+        $userData = 'HKCU:\Environment', 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' |
+            ForEach-Object { (Get-ItemProperty -LiteralPath $_ -Name AGENT_BUS_DATA_DIR -ErrorAction SilentlyContinue).AGENT_BUS_DATA_DIR } |
+            Where-Object { $_ } | Select-Object -First 1
         if (-not $userData) { $userData = Join-Path $env:LOCALAPPDATA 'agent-bus' }
         if ($userData.TrimEnd('\', '/') -ne $data.TrimEnd('\', '/')) {
-            throw "this window uses the data folder $data, but your user environment says $userData; fix AGENT_BUS_DATA_DIR or open a new window"
+            throw "this window uses the data folder $data, but your Windows environment settings say $userData; fix AGENT_BUS_DATA_DIR or open a new window"
         }
         $matching  = Get-MatchingBackup $data $backups
         $oldCommit = Get-BrokerCommit $data $matching

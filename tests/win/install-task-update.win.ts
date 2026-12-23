@@ -353,7 +353,19 @@ describe('install-task.ps1 -Update refusals', () => {
       () => ({
         extra: `function Get-ItemProperty { [pscustomobject]@{ AGENT_BUS_DATA_DIR = 'C:\\other' } }`,
       }),
-      'your user environment says C:\\other',
+      'environment settings say C:\\other',
+    ],
+    [
+      'a machine-wide data folder this window does not use',
+      () => ({
+        extra: `function Get-ItemProperty($LiteralPath) { if ($LiteralPath -like 'HKLM:*') { [pscustomobject]@{ AGENT_BUS_DATA_DIR = 'C:\\machine' } } }`,
+      }),
+      'environment settings say C:\\machine',
+    ],
+    [
+      'a failed task lookup',
+      () => ({ extra: moduleFailure('Get-ScheduledTask') }),
+      "can't look up the scheduled task: access denied",
     ],
     ['another action', () => ({ args: '-Update -Restart' }), "can't be combined"],
   ];
