@@ -23,7 +23,8 @@ import type { Platform } from '../../src/shared/platform.ts';
 import { FakeSlack, TOKENS, USER_ID } from './fakes.ts';
 
 // These start a real broker (one restarts it on disk twice, one drives two MCP clients through
-// about 25 HTTP calls): 0.3 to 1.5 s here, and one passed the 5 s default on a busy PC (#348).
+// about 25 HTTP calls): 0.3 to 1.7 s here. A test in this file exceeded the 5 s default on a busy
+// PC (#348).
 const BROKER_TIMEOUT_MS = 20_000;
 // vi.waitFor gives up after 1 s by default, too short for a restarted broker's router on a busy PC.
 const ROUTER_WAIT = { timeout: 10_000 };

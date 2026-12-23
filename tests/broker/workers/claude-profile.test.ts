@@ -509,7 +509,7 @@ describe('worker permission requests (#325)', () => {
     await h.adapter.close();
   });
 
-  it('refuses everything else', { timeout: SPAWN_TIMEOUT_MS }, async () => {
+  it('refuses everything else', { timeout: 20_000 }, async () => {
     const results = await answersTo(REFUSED.map(([, toolCall]) => toolCall));
     // Paired with its name, so a failure says which case was let through.
     expect(results.map((result, i) => [REFUSED[i]?.[0], result])).toEqual(
