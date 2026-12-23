@@ -506,6 +506,19 @@ describe('SessionEnd (#100)', () => {
     expect(prompt('codex', 'app-1').context ?? '').not.toContain('lease');
   });
 
+  it('re-claims its own project and reports the named one when both ended (#279)', () => {
+    const session = sessionOf(start('codex', 'app-1').id);
+    leases.claim(session, 'vault', 'tool');
+    end('codex', 'app-1');
+    expect(leases.held()).toEqual([]);
+    const back = prompt('codex', 'app-1');
+    expect(back.context).toContain('released its lease on code-notes');
+    expect(back.context).toContain('you hold the lease on code-notes');
+    expect(back.context).toContain('released its lease on vault');
+    expect(leases.held().map((lease) => lease.repo)).toEqual(['code-notes']);
+    expect(prompt('codex', 'app-1').context ?? '').not.toContain('lease');
+  });
+
   it("doesn't re-claim its own project when only a named lease ended with the session (#279)", () => {
     const session = sessionOf(start('codex', 'app-1').id);
     leases.release(session, 'code-notes');

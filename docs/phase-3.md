@@ -781,7 +781,10 @@ Leasing the repo a session works in
   `AGENT_BUS_LEASE_REPOS` exactly; anything else is `not_leased`.
 - **What still limits a stray agent:** the session key, that list, one holder
   per repo, a `lease.claimed` event per claim, my Break button and the 2 h
-  idle lapse. Read-only workers still can't call the lease tools. Leases only
+  idle lapse. That lapse counts the session's idle time, not the repo's: a
+  session that carries on elsewhere keeps the lease until it calls
+  `release_lease` with the name, so it should do that when it finishes there.
+  Read-only workers still can't call the lease tools. Leases only
   warn, so a wrong claim delays others but blocks nothing.
 - **It grants the lease only.** The session's `project` doesn't change, and
   tasks, pool offers, the Slack thread and approvals go by that.
