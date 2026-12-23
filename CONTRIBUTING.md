@@ -87,9 +87,11 @@ below, and [`AGENTS.md`](AGENTS.md) holds the agent-facing version.
 - Two local suites sit outside `npm run check` and CI, which runs on
   ubuntu; run them on Windows before opening a PR that touches what they
   cover:
-  - `npm run test:win` (`tests/win/`): the Job Object helper and tree
-    teardown. Run it for changes to `src/broker/workers/spawn.ts`,
-    `job-spawn.ps1`, `src/broker/exe-resolve.ts` or `src/shared/child-env.ts`.
+  - `npm run test:win` (`tests/win/`): the Job Object helper, tree
+    teardown and `install-task.ps1 -Update`. Run it for changes to
+    `src/broker/workers/spawn.ts`, `job-spawn.ps1`, `src/broker/exe-resolve.ts`,
+    `src/shared/child-env.ts`, `scripts/install-task.ps1` or
+    `scripts/check-packages.ts`.
   - `npm run test:live` (`tests/live/`): the real Claude worker, with
     `npm run workers:install` done, Claude signed in and
     `AGENT_BUS_CLAUDE_EXE` set to the native `claude.exe`. Run it for

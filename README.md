@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.33.1 · [MIT license](LICENSE)
+**Version:** 0.34.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -647,10 +647,48 @@ other agents as data.
 
 ### Updating a running broker
 
-Run these in a new Windows PowerShell 5.1 window, in the checkout the broker
-runs from, on `main` with a clean `git status`. Do one step at a time and stop
-if one fails. While the broker is down, sessions can't reach it, and worker
-runs in progress are marked failed, so pick a quiet moment.
+In a new Windows PowerShell 5.1 window, in the checkout the broker runs from,
+on `main` with a clean `git status`:
+
+```powershell
+.\scripts\install-task.ps1 -Update -WhatIf   # check only; changes nothing but fetches from origin
+.\scripts\install-task.ps1 -Update
+```
+
+While the broker is down, sessions can't reach it, and worker runs in progress
+are marked failed, so pick a quiet moment. `-Update` does these in order:
+
+1. Checks that the checkout is clean, on the default branch and has no commits
+   origin lacks, that no broker started by hand is running, that there is a
+   database, and that this window and your Windows environment settings agree
+   on the data folder. Then it downloads the new commit. If any of this fails,
+   the broker is left as it was, and the message says whether it's running.
+2. Stops the broker, removes its task and checks that nothing else has the
+   database open.
+3. Backs up the database to `backups\update-<yyyy-MM-dd-HHmmss>` in the data
+   folder and compares the copy with the original. `commit.txt` there names the
+   commit the broker ran, even if you've pulled since it started.
+4. Moves the checkout to the new commit and runs `npm ci`, and
+   `npm run workers:install` if the worker packages are installed.
+5. Checks that the installed packages are the versions the lockfile lists
+   (`scripts/check-packages.ts`) and that the install changed no tracked file.
+6. Registers the task again and starts it, then prints what to check in Slack
+   and the log. It doesn't check the broker's health itself.
+
+The first step that fails ends the update. The message names the step, says
+what state the broker is in and what to do next.
+
+**Backups:** once the broker has been started, `-Update` deletes all but the
+last three backups it made. A failed update deletes nothing, but its backup
+counts as one of the three after the next success. It never deletes a backup you made by hand, a
+`replaced-*` folder, an unfinished `update-*.partial` copy, or a backup folder
+you've added files to; delete those yourself. A backup holds the full message
+history: keep it private, and never put it in the repo or attach it to an issue
+or PR.
+
+#### Updating by hand
+
+The same update, one step at a time. Stop if a step fails.
 
 `install-task.ps1 -Restart` stops the launcher and the broker, then starts the
 task again at once. That leaves no gap for a backup, so an update uses
@@ -688,9 +726,7 @@ run new code, and migrate the database, too early.
    the commit the running broker started from; if you've pulled since it
    started, write that older commit there.
 
-   A backup holds the full
-   message history: keep it private, and never put it in the repo or attach it
-   to an issue or PR.
+   Keep this backup private too. `-Update` never deletes it.
 
 4. Pull:
 
@@ -741,7 +777,7 @@ A migration can't be undone in place, and an older broker refuses a newer
 database. To go back, restore both the database and the code. Everything the
 broker recorded since the backup is lost from the restored database.
 
-Do steps 1 and 2 above, then set `$backup` to the folder you're restoring. The
+Do steps 1 and 2 of [Updating by hand](#updating-by-hand), then set `$backup` to the folder you're restoring. The
 current files are moved aside first: a leftover `bus.db-wal` must not sit next
 to the restored `bus.db`.
 
@@ -871,6 +907,10 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.34.0 (2026-12-22)
+
+- **One command updates a running broker** ([#308](https://github.com/nickmagruder/agent-bus/issues/308)): `install-task.ps1 -Update` stops the broker, backs up the database, moves to the newest commit, installs the lockfile's packages, checks them and starts the broker again. The first failure stops it and says what state the broker is in. It keeps the last three backups it made. A checkout older than this version doesn't have the switch yet, so make that one update by hand. See [Updating a running broker](#updating-a-running-broker).
 
 ### 2026-12-22
 
