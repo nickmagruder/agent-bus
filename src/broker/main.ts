@@ -210,10 +210,10 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
       })
     : undefined;
   const pollers = { codex: codexPoller, copilot: copilotPoller, antigravity: agyPoller } as const;
-  const refreshBudget = (target: Platform): Promise<boolean> =>
+  const refreshBudget = (target: Platform, minGapMs?: number): Promise<boolean> =>
     target === 'claude'
       ? Promise.resolve(false)
-      : (pollers[target]?.refresh() ?? Promise.resolve(false));
+      : (pollers[target]?.refresh(minGapMs) ?? Promise.resolve(false));
   /**
    * Edits a message the bot sent (a question, task, flag or lease DM's
    * outcome) through the outbox, so it's retried and survives a restart

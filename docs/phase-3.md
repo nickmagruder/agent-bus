@@ -918,6 +918,22 @@ Antigravity, and Copilot:
   with explicit `observedAt` timestamps on every reading and `stale` / empty
   windows in `list_quota` when no Claude session has reported or a reset passed.
 
+**Refresh at turn end ([#271](https://github.com/nickmagruder/agent-bus/issues/271) part 1, 0.34.4, 2026-12-22).**
+A `Stop` hook means the session just used quota, so the broker reads that
+platform again (`/hook` in `src/broker/http.ts`, `BudgetPoller.refresh`):
+
+- **Codex, Copilot and Antigravity**, at most once a minute per platform,
+  counted from the last read of any kind. The other on-demand reads keep
+  their 5-minute gap. A turn that ends inside the minute is not read later:
+  the next turn end or the 30-minute read catches it.
+- **The hook never waits.** The read starts once the response is closed, and
+  a failed read is only logged. A `Stop` that is blocked to hand over my
+  replies is skipped, since that turn goes on to another `Stop`.
+- **A failed read keeps the last reading.** So does an answer with no
+  windows, which used to delete it.
+- **Claude Code** has no source the broker can read (above), so its `Stop`
+  reads nothing. Its sessions call `report_usage` at the end of a turn.
+
 ## Live check ([#63](https://github.com/nickmagruder/agent-bus/issues/63), 2026-11-25 to 2026-11-27)
 
 Run on the live broker (0.22.0) with Claude Code, Codex and the Copilot

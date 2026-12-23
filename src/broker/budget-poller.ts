@@ -13,14 +13,17 @@ export const BUDGET_POLL = {
   intervalMs: 30 * 60_000,
   /** An on-demand read (a task-approval DM) is skipped within this long of the last. */
   minGapMs: 5 * 60_000,
+  /** The same for a read at a turn's end (`Stop`, #271): turns end often, and each one used quota. */
+  turnEndGapMs: 60_000,
 } as const;
 
 /**
  * Reads one platform's quota every 30 minutes and on demand (a task for
- * that platform waits for approval, or `list_quota` asks), and records it. A failed read is
- * logged once until a read works again, and leaves the last reading to go
- * stale. Codex (`codex-limits.ts`), Copilot (`copilot-billing.ts`), and
- * Antigravity (`agy-limits.ts`) each get one.
+ * that platform waits for approval, `list_quota` asks, or a session's turn
+ * ends), and records it. A failed read, or one with no windows, is logged once
+ * until a read works again, and leaves the last reading to go stale. Codex
+ * (`codex-limits.ts`), Copilot (`copilot-billing.ts`), and Antigravity
+ * (`agy-limits.ts`) each get one.
  */
 export class BudgetPoller {
   private readonly platform: Platform;
@@ -70,12 +73,12 @@ export class BudgetPoller {
   }
 
   /**
-   * A read unless one ran in the last 5 minutes (or is running: it's shared).
-   * Resolves true when a new reading was recorded.
+   * A read unless one started within `minGapMs` (or is running: it's shared).
+   * Resolves true when a new reading was recorded; never rejects.
    */
-  refresh(): Promise<boolean> {
+  refresh(minGapMs: number = BUDGET_POLL.minGapMs): Promise<boolean> {
     if (this.inFlight) return this.inFlight;
-    if (this.now().getTime() - this.lastAttempt < BUDGET_POLL.minGapMs) {
+    if (this.now().getTime() - this.lastAttempt < minGapMs) {
       return Promise.resolve(false);
     }
     return this.read();
@@ -89,6 +92,8 @@ export class BudgetPoller {
     this.inFlight = this.reader
       .read(this.stopping.signal)
       .then((windows) => {
+        // Recording nothing would delete the last good reading.
+        if (windows.length === 0) throw new Error('the answer had no quota windows');
         this.budget.record(this.platform, this.source, windows);
         if (this.failing) this.log('info', `reading ${this.what} works again`);
         this.failing = false;

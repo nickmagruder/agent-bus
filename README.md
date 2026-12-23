@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.34.2 · [MIT license](LICENSE)
+**Version:** 0.34.4 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -278,9 +278,10 @@ broker enforces its rules itself rather than trusting agent instructions:
   limits.
 - **One local program, read-only.** To show Codex's quota left, the broker
   starts the Codex app's own `codex app-server` every 30 minutes and when a
-  task for Codex waits for my approval (no shell, fixed arguments, none of
-  the broker's tokens in its environment, killed after its answer or 20 s)
-  and keeps only the rate-limit window fields of its answer. Antigravity's
+  task for Codex waits for my approval or a Codex turn ends (at most once a
+  minute; no shell, fixed arguments, none of the broker's tokens in its
+  environment, killed after its answer or 20 s) and keeps only the rate-limit
+  window fields of its answer. Antigravity's
   works the same way: `agy usage --json`, same limits, only window fields kept.
 - **Who wrote it travels with it.** Every message and question outcome
   carries `from` and `trust` in both text and the structured result, because
@@ -294,8 +295,9 @@ broker enforces its rules itself rather than trusting agent instructions:
   (read-only; anonymous unless `AGENT_BUS_GITHUB_TOKEN` is set). Links in
   the digest only ever point at those repos' own PRs. With
   `AGENT_BUS_COPILOT_BILLING_TOKEN` set, the broker reads this month's
-  Copilot AI-credit usage every 30 minutes (that token needs only the Plan
-  permission, read) and keeps only the total. With the GitHub App set
+  Copilot AI-credit usage every 30 minutes and when a Copilot turn ends
+  (that token needs only the Plan permission, read) and keeps only the total.
+  With the GitHub App set
   ([below](#optional-a-github-app-that-posts-worker-reviews)), it posts a review worker's text as
   one `COMMENT` review, to the PR and commit stored with the task and nowhere
   else. That is its only GitHub write; the app's key and tokens never reach a
@@ -909,6 +911,10 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.34.4 (2026-12-22)
+
+- **Quota readings are refreshed when a turn ends** (part of [#271](https://github.com/nickmagruder/agent-bus/issues/271)): when a Codex, Copilot or Antigravity session's `Stop` arrives, the broker reads that platform's quota again, at most once a minute per platform. The read starts after the hook has its answer, so a slow or failed one never holds up the agent. An answer with no quota windows now counts as a failed read, so it no longer deletes the last good reading. Claude Code still reports its own: `report_usage` now also asks for a report at the end of a turn. **Restart the broker after updating.**
 
 ### 0.34.2 (2026-12-22)
 

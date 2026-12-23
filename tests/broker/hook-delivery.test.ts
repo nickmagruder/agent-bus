@@ -25,6 +25,7 @@ let http: RunningHttpServer;
 let serverOptions: HttpOptions;
 let reactions: { channel: string; ts: string; name: string }[];
 let lastResponse: ServerResponse | undefined;
+let refreshBudget: ReturnType<typeof vi.fn<NonNullable<HttpOptions['refreshBudget']>>>;
 let logs: { level: string; message: string; data?: Record<string, unknown> }[];
 
 beforeEach(async () => {
@@ -50,6 +51,7 @@ beforeEach(async () => {
     reactions: { add: (channel, ts, name) => reactions.push({ channel, ts, name }) },
   });
   service = new BusService(store, queue);
+  refreshBudget = vi.fn(() => Promise.resolve(true));
   serverOptions = {
     port: 0,
     tokens: TOKENS,
@@ -58,6 +60,7 @@ beforeEach(async () => {
     inbox,
     questions,
     notifier,
+    refreshBudget,
     log: (level, message, data) => logs.push({ level, message, ...(data ? { data } : {}) }),
   };
   http = await startHttpServer(serverOptions);
@@ -260,6 +263,29 @@ describe('/hook bus-ID delivery', () => {
     expect(
       contextOf(await postHook('PreInvocation', 'agy-9', { invocationNum: 0 }, TOKENS.antigravity)),
     ).toBeUndefined();
+  });
+});
+
+describe('/hook Stop quota refresh (#271)', () => {
+  it('waits for the Stop that ends the turn, not one that keeps the agent going', async () => {
+    sessionWithReply();
+    expect(JSON.parse((await postStop()) ?? '{}')).toMatchObject({ action: 'blocked' });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(refreshBudget).not.toHaveBeenCalled();
+    await postHook('Stop', 'app-1', { stopHookActive: true });
+    await expect.poll(() => refreshBudget.mock.calls).toEqual([['claude', 60_000]]);
+  });
+
+  it('logs a refresh that rejects, and still answers', async () => {
+    refreshBudget.mockRejectedValueOnce(new Error('boom'));
+    expect(JSON.parse((await postStop()) ?? '{}')).toHaveProperty('action');
+    await expect
+      .poll(() => logs)
+      .toContainEqual({
+        level: 'error',
+        message: 'hook quota refresh failed',
+        data: { error: 'boom' },
+      });
   });
 });
 

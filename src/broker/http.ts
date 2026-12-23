@@ -10,6 +10,7 @@ import {
 } from '../shared/hook-protocol.ts';
 import type { Platform } from '../shared/platform.ts';
 import type { Approvals } from './approvals.ts';
+import { BUDGET_POLL } from './budget-poller.ts';
 import { errorMessage, type Logger } from './log.ts';
 import { createBusMcpServer, type McpDeps } from './mcp.ts';
 import { StopDelivery } from './stop-hook.ts';
@@ -179,6 +180,20 @@ async function handle(
       'close',
       afterResponse('delivery', () => delivery.settle(written)),
     );
+    // The turn used quota: read what's left (#271). Nothing waits for the read,
+    // and a blocked Stop is skipped, since that turn goes on to another Stop.
+    if (parsed.data.event === 'Stop' && result.action !== 'blocked') {
+      res.once(
+        'close',
+        afterResponse('quota refresh', () => {
+          options
+            .refreshBudget?.(verdict.platform, BUDGET_POLL.turnEndGapMs)
+            .catch((error: unknown) => {
+              options.log('error', 'hook quota refresh failed', { error: errorMessage(error) });
+            });
+        }),
+      );
+    }
     // The bus ID: UserPromptSubmit / PreInvocation re-sends it until the broker can tell the
     // agent has it (see BusService.markContextDelivered).
     if (contextHasKey) {

@@ -34,7 +34,7 @@ import {
 import { TASK_LIMITS, type TaskService, type TaskTarget } from './tasks.ts';
 import { WORKER_HIBERNATE_TEXT } from './workers/supervisor.ts';
 
-export const SERVER_INFO = { name: 'agent-bus', version: '0.34.2' } as const;
+export const SERVER_INFO = { name: 'agent-bus', version: '0.34.4' } as const;
 
 export interface McpDeps {
   service: BusService;
@@ -55,8 +55,11 @@ export interface McpDeps {
   leases?: Leases | undefined;
   /** Each platform's quota left (#70); `report_usage` and `list_quota` refuse without it. */
   budget?: Budget | undefined;
-  /** On-demand refresh for polled platforms (`codex`, `copilot`, `antigravity`). */
-  refreshBudget?: ((platform: Platform) => Promise<boolean>) | undefined;
+  /**
+   * On-demand refresh for polled platforms (`codex`, `copilot`, `antigravity`),
+   * skipped within `minGapMs` of the last read (default 5 minutes).
+   */
+  refreshBudget?: ((platform: Platform, minGapMs?: number) => Promise<boolean>) | undefined;
 }
 
 /** `report_usage` limits (#70). */
@@ -306,9 +309,9 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
       description:
         'Claude Code only: report your plan limits so other agents and Nick can see how much room ' +
         'Claude Code has when handing off work. Read them with your get_usage tool (the plan windows: ' +
-        'label, percentUsed, resetsAt) and pass each window here. Call it when you register and before ' +
-        'create_task or claim_task. Shown as self-reported. Needs your session key. A rate_limited ' +
-        'answer means a recent report stands: carry on.',
+        'label, percentUsed, resetsAt) and pass each window here. Call it when you register, before ' +
+        'create_task or claim_task, and at the end of a turn. Shown as self-reported. ' +
+        'Needs your session key. A rate_limited answer means a recent report stands: carry on.',
       inputSchema: {
         session: sessionArg,
         key: keyArg.optional().describe('Your secret session key. Required.'),
