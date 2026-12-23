@@ -209,6 +209,46 @@ describe('edits through the outbox (#105, #97)', () => {
   });
 });
 
+describe('a rewrite while the first post is in flight (#155)', () => {
+  const buttons = [{ type: 'actions', elements: [] }];
+
+  /** Makes `postMessage` resolve only after `duringPost` has run. */
+  function rewriteDuringPost(duringPost: () => void): void {
+    const send = slack.postMessage.bind(slack);
+    slack.postMessage = async (args) => {
+      await Promise.resolve();
+      duringPost();
+      return send(args);
+    };
+  }
+
+  it('edits the message to drop its buttons', async () => {
+    const post = store.enqueue({ target: DM_TARGET, text: 'Approve?', blocks: buttons });
+    rewriteDuringPost(() => {
+      expect(store.updateQueuedPost(post.id, 'Approve?', null)).toBe(true);
+    });
+    const queue = makeQueue();
+    queue.kick();
+    await queue.idle();
+    expect(slack.posts).toMatchObject([{ blocks: buttons }]);
+    // Same text, so only the blocks say it changed; no blocks in the edit clears them.
+    expect(slack.updates).toEqual([
+      { channel: slack.posts[0]?.channel, ts: slack.posts[0]?.ts, text: 'Approve?' },
+    ]);
+  });
+
+  it('queues no edit when nothing rewrote the post', async () => {
+    store.enqueue({ target: DM_TARGET, text: 'Approve?', blocks: buttons });
+    rewriteDuringPost(() => undefined);
+    const queue = makeQueue();
+    queue.kick();
+    await queue.idle();
+    expect(slack.posts).toHaveLength(1);
+    expect(slack.updates).toEqual([]);
+    expect(store.queuedTargets()).toEqual([]);
+  });
+});
+
 describe('review cases (PR 110)', () => {
   it('lets a Slack error after a long outage still have its own tries', async () => {
     const queue = makeQueue();
