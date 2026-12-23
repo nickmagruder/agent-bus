@@ -260,7 +260,9 @@ describe('install-task.ps1 -Update', () => {
       'commit.txt',
     ]);
     expect(run.output).toContain('agent-bus broker listening');
-    expect(run.output).toContain('/health');
+    expect(run.output).toMatch(
+      /Invoke-RestMethod "http:\/\/127\.0\.0\.1:\d+\/health" -Headers @\{ Authorization = "Bearer \$env:AGENT_BUS_TOKEN_CLAUDE" \}/u,
+    );
   });
 
   it('reinstalls and checks the worker packages when they are installed', () => {

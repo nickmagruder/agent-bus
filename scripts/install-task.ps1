@@ -303,9 +303,11 @@ function Update-Broker {
     }
 
     $log = Join-Path $data "logs\broker-$((Get-Date).ToString('yyyy-MM-dd', [cultureinfo]::InvariantCulture)).log"
+    $port = if ($env:AGENT_BUS_PORT) { $env:AGENT_BUS_PORT } else { 47823 }
     Write-Host ''
     Write-Host 'The task was started, but nothing has checked the broker yet. Within a minute:'
-    Write-Host '  Slack: /health answers with ok True and slack connected (README "Updating a running broker")'
+    Write-Host '  Health: this PowerShell command (not a Slack one) shows ok True and slack connected:'
+    Write-Host "         Invoke-RestMethod `"http://127.0.0.1:$port/health`" -Headers @{ Authorization = `"Bearer `$env:AGENT_BUS_TOKEN_CLAUDE`" }"
     Write-Host "  Log:   a new 'agent-bus broker listening' line and no errors after it, in"
     Write-Host "         $log"
     Write-Host "         No new line? See launcher.log in the same folder."
