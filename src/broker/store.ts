@@ -477,6 +477,10 @@ export interface HeldPingRecord {
 /** Whether a permission prompt can be approved from Slack, or only denied (Phase 4, A1). */
 export type ApprovalTier = 'approvable' | 'deny_only';
 
+/**
+ * `approved` and `denied` are the answer I sent from Slack, which the hook
+ * passes on; the app ignores it if I had already answered there (#181).
+ */
 export type ApprovalState = 'waiting' | 'approved' | 'denied' | 'cancelled' | 'expired';
 
 /** A held permission prompt waiting for my answer in Slack (Phase 4). */

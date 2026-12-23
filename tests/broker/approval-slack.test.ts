@@ -274,6 +274,13 @@ describe('approval DMs in Slack', () => {
           .all() as { data: string }[]
       ).map((row) => JSON.parse(row.data) as Record<string, unknown>);
 
+    const answersSent = (broker: Broker) =>
+      (
+        broker.store.db
+          .prepare("SELECT data FROM events WHERE kind = 'approval.answer_sent' ORDER BY id")
+          .all() as { data: string }[]
+      ).map((row) => JSON.parse(row.data) as Record<string, unknown>);
+
     it('approve decides while a hook listens, and edits the DM', async () => {
       const { broker, id, wait } = await sent();
       expect(broker.approvals.decideByButton(id, 'approve', USER_ID)).toBe('approved');
@@ -282,7 +289,14 @@ describe('approval DMs in Slack', () => {
       await settle(broker);
       const edit = slack.updates.at(-1);
       expect(edit?.ts).toBe(dms()[0]?.ts);
-      expect(edit?.text).toContain('Approved from Slack');
+      expect(edit?.text).toContain(
+        'Approve sent to the app; if you already answered there, that answer wins',
+      );
+      expect(edit?.text).not.toContain('Approved');
+      expect(answersSent(broker)).toEqual([
+        { approvalId: id, reason: 'button', answer: 'approve' },
+      ]);
+      expect(broker.store.countEvents({ kind: 'approval.approved', since: new Date(0) })).toBe(0);
       expect(actionIds(edit?.blocks)).toEqual([]);
     });
 
@@ -293,7 +307,13 @@ describe('approval DMs in Slack', () => {
       );
       expect(await approvable.wait).toBe('denied');
       await settle(approvable.broker);
-      expect(slack.updates.at(-1)?.text).toContain('Denied from Slack');
+      expect(slack.updates.at(-1)?.text).toContain(
+        'Deny sent to the app; if you already answered there, that answer wins',
+      );
+      expect(slack.updates.at(-1)?.text).not.toContain('Denied');
+      expect(answersSent(approvable.broker)).toEqual([
+        { approvalId: approvable.id, reason: 'button', answer: 'deny' },
+      ]);
 
       const denyOnly = await sent({ appSessionId: 'app-2', toolSummary: 'git push' });
       expect(denyOnly.broker.approvals.decideByButton(denyOnly.id, 'deny', USER_ID)).toBe('denied');
@@ -315,7 +335,8 @@ describe('approval DMs in Slack', () => {
       expect(broker.store.getApproval(id)).toMatchObject({ state: 'expired', reason: 'no_hook' });
       await settle(broker);
       expect(slack.updates.at(-1)?.text).toContain('The app stopped waiting');
-      expect(broker.store.countEvents({ kind: 'approval.approved', since: new Date(0) })).toBe(0);
+      expect(answersSent(broker)).toEqual([]);
+      expect(broker.store.countEvents({ kind: 'approval.expired', since: new Date(0) })).toBe(1);
     });
 
     it('a click just after a round ended still decides', async () => {
@@ -357,7 +378,26 @@ describe('approval DMs in Slack', () => {
       expect(slack.updates.at(-1)?.text).toContain('Answered in the app');
       expect(broker.approvals.decideByButton(id, 'approve', USER_ID)).toBe('closed');
       expect(broker.store.getApproval(id)).toMatchObject({ state: 'cancelled', reason: 'Stop' });
+      expect(answersSent(broker)).toEqual([]);
+      expect(broker.store.countEvents({ kind: 'approval.cancelled', since: new Date(0) })).toBe(1);
     });
+
+    it.each(['approve', 'deny'] as const)(
+      'keeps saying my %s was only sent when the session then shows an in-app answer',
+      async (choice) => {
+        const { broker, id } = await sent();
+        broker.approvals.decideByButton(id, choice, USER_ID);
+        await settle(broker);
+        // I had answered in the app first; its next event comes too late to cancel.
+        broker.service.hook('claude', { event: 'Stop', appSessionId: 'app-1' });
+        await settle(broker);
+        expect(slack.updates.at(-1)?.text).toContain('if you already answered there');
+        expect(answersSent(broker)).toEqual([{ approvalId: id, reason: 'button', answer: choice }]);
+        expect(broker.store.countEvents({ kind: 'approval.cancelled', since: new Date(0) })).toBe(
+          0,
+        );
+      },
+    );
 
     it('a click past the deadline, before the tick, expires it instead', async () => {
       const { broker, id } = await sent();
@@ -373,9 +413,8 @@ describe('approval DMs in Slack', () => {
       expect(broker.approvals.decideByButton(id, 'deny', USER_ID)).toBe('closed');
       expect(broker.approvals.decideByButton(id, 'approve', USER_ID)).toBe('closed');
       expect(broker.store.getApproval(id)).toMatchObject({ state: 'approved', reason: 'button' });
-      const since = new Date(0);
-      expect(broker.store.countEvents({ kind: 'approval.approved', since })).toBe(1);
-      expect(broker.store.countEvents({ kind: 'approval.denied', since })).toBe(0);
+      expect(answersSent(broker)).toHaveLength(1);
+      expect(answersSent(broker)[0]).toMatchObject({ answer: 'approve' });
     });
 
     it('a click on an unknown approval', async () => {
@@ -404,8 +443,14 @@ describe('approvalMessage', () => {
   });
 
   it.each([
-    [{ state: 'approved', reason: 'button' }, 'Approved from Slack'],
-    [{ state: 'denied', reason: 'button' }, 'Denied from Slack'],
+    [
+      { state: 'approved', reason: 'button' },
+      'Approve sent to the app; if you already answered there, that answer wins',
+    ],
+    [
+      { state: 'denied', reason: 'button' },
+      'Deny sent to the app; if you already answered there, that answer wins',
+    ],
     [{ state: 'cancelled', reason: 'stop' }, 'Answered in the app'],
     [{ state: 'cancelled', reason: 'superseded' }, 'Replaced by a newer prompt'],
     [{ state: 'expired', reason: 'deadline' }, 'Expired: answer in the app'],
@@ -490,7 +535,7 @@ describe('approval DM edits without the queue running', () => {
     await Promise.resolve();
     const post = store.getPost(postId);
     expect(post?.state).toBe('queued');
-    expect(post?.text).toContain('Denied from Slack');
+    expect(post?.text).toContain('Deny sent to the app');
     expect(actionIds(post?.blocks)).toEqual([]);
     expect(edits).toEqual([]);
   });
@@ -588,7 +633,7 @@ describe('approval buttons in Slack', () => {
     expect(calls).toEqual(['ack', 'decide']);
     expect(replies).toEqual([]);
     expect(decide).toHaveBeenCalledWith('ap-0123456789ab', 'approve', USER_ID);
-    expect(log).toHaveBeenCalledWith('info', 'approval approved by button', {
+    expect(log).toHaveBeenCalledWith('info', 'approve sent to the app by button', {
       approval: 'ap-0123456789ab',
     });
   });
