@@ -5,6 +5,7 @@ import { Notifier, Questions } from '../../../src/broker/questions.ts';
 import { BusService, WORKER_NOT_RUNNING } from '../../../src/broker/service.ts';
 import { DM_TARGET, Store, type OutboxRecord } from '../../../src/broker/store.ts';
 import { ACTOR, TaskStore, type NewTask, type TaskRecord } from '../../../src/broker/task-store.ts';
+import { TaskAttempts } from '../../../src/broker/task-attempts.ts';
 import { TASK_SLACK, TaskSlack } from '../../../src/broker/task-slack.ts';
 import { TaskInbox } from '../../../src/broker/task-inbox.ts';
 import { TaskService } from '../../../src/broker/tasks.ts';
@@ -320,6 +321,33 @@ describe('spawn', () => {
     expect(run.repoRoot).toBe(REPO);
     expect(run.mode).toBe('read_only');
   });
+
+  it("a spawned worker's attempt has the model its app reports (#273)", async () => {
+    scripts.push({ start: { sessionId: 'cli-session-1', model: 'opus-x' }, prompt: 'hang' });
+    const task = approved(newTask({ model: 'opus', effort: 'high' }));
+    const run = await settled(supervisor.spawn(task).runId, 'running');
+    expect(new TaskAttempts(store).since(new Date(0), 10)).toEqual([
+      expect.objectContaining({
+        taskId: task.id,
+        sessionId: run.sessionId,
+        model: 'opus-x',
+        effort: 'high',
+        settingsSource: 'worker',
+      }),
+    ]);
+  });
+
+  it.each(['Opus X <!channel>', `sk-${'a'.repeat(24)}`])(
+    "a reported model that isn't a model name is left null: %s",
+    async (model) => {
+      scripts.push({ start: { sessionId: 'cli-session-1', model }, prompt: 'hang' });
+      const { runId } = supervisor.spawn(approved(newTask({ model: 'opus' })));
+      await settled(runId, 'running');
+      expect(new TaskAttempts(store).since(new Date(0), 10)).toEqual([
+        expect.objectContaining({ model: null, effort: null, settingsSource: null }),
+      ]);
+    },
+  );
 
   it('claims the task for the worker session and approves nothing itself', async () => {
     scripts.push({ prompt: 'hang' });

@@ -360,7 +360,9 @@ export class WorkerSupervisor {
         effort: current.effort ?? null,
         repoRoot: repo.root,
       });
-      if (!this.deps.tasks.claimForWorker(current.id, session.id)) {
+      // The model is what the app reports once it starts (recordWorkerModel).
+      const settings = { effort: current.effort };
+      if (!this.deps.tasks.claimForWorker(current.id, session.id, settings)) {
         throw new SpawnRefusedError('not_pending');
       }
       return { run, key };
@@ -949,6 +951,7 @@ export class WorkerSupervisor {
       if (opening.kind === 'spawn') this.deps.runs.setCliSessionId(live.runId, sessionId);
       live.secrets.push(sessionId);
       live.model = model;
+      this.deps.tasks.recordWorkerModel(task.id, live.sessionId, model);
       // A resume answers what the worker asked: its task is `working` again (D-O).
       if (opening.kind === 'resume') this.deps.tasks.resumeForWorker(task.id, live.sessionId);
       const patch = opening.kind === 'resume' ? { resumeTrigger: null, reason: 'resumed' } : {};

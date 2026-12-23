@@ -14,6 +14,7 @@ import {
 } from './review-tasks.ts';
 import { BusError, WORKER_NOT_RUNNING, type BusErrorCode, type BusService } from './service.ts';
 import type { SessionRecord, Store } from './store.ts';
+import { TaskAttempts } from './task-attempts.ts';
 import type { TaskEvents } from './task-slack.ts';
 import {
   ACTOR,
@@ -184,6 +185,29 @@ function targetKey(target: ResolvedTarget): string {
   return 'session' in target ? target.session : `${target.platform}/${target.project}`;
 }
 
+/** Refuses a model or effort that isn't a plain name. Never echoes it: it may be anything the agent sent. */
+function checkSettings(
+  { model, effort }: { model?: string | undefined; effort?: string | undefined },
+  refuse: (code: BusErrorCode, message: string) => never,
+): void {
+  for (const [field, value] of [
+    ['model', model],
+    ['effort', effort],
+  ] as const) {
+    if (value === undefined) continue;
+    if (!MODEL_NAME.test(value)) {
+      refuse(
+        'bad_option',
+        `${field} must be 1 to 40 lower-case letters, digits, dots or hyphens, ` +
+          'starting with a letter or digit (for example opus or high).',
+      );
+    }
+    if (holdsSecret(value)) {
+      refuse('secret_in_text', `${field} holds something that looks like a token or key.`);
+    }
+  }
+}
+
 /**
  * What a creator said about the work (#273), checked and in its stored form.
  * No refusal echoes a value: it may be anything the agent sent.
@@ -236,6 +260,9 @@ export interface ClaimTaskInput {
   session: string;
   key: string | undefined;
   task: string;
+  /** What the claimer runs on, by its own word (#273); unknown when left out. */
+  model?: string | undefined;
+  effort?: string | undefined;
 }
 
 /**
@@ -268,6 +295,7 @@ export class TaskService {
   private readonly store: Store;
   private readonly service: BusService;
   private readonly tasks: TaskStore;
+  private readonly attempts: TaskAttempts;
   private readonly now: () => Date;
   /** Wakes a session's held wait_for_reply when something arrives for it (#60). */
   private readonly wake: ((sessionId: string) => void) | undefined;
@@ -290,6 +318,7 @@ export class TaskService {
     this.store = store;
     this.service = service;
     this.tasks = new TaskStore(store, now);
+    this.attempts = new TaskAttempts(store);
     this.now = now;
     this.events = events;
     this.github = review?.github;
@@ -569,19 +598,7 @@ export class TaskService {
     if (!TASK_MODES.includes(mode)) {
       refuse('bad_option', `mode must be one of: ${TASK_MODES.join(', ')}.`);
     }
-    for (const [field, value] of [
-      ['model', input.model],
-      ['effort', input.effort],
-    ] as const) {
-      // The value is never echoed: it may be anything the agent sent.
-      if (value !== undefined && !MODEL_NAME.test(value)) {
-        refuse(
-          'bad_option',
-          `${field} must be 1 to 40 lower-case letters, digits, dots or hyphens, ` +
-            'starting with a letter or digit (for example opus or high).',
-        );
-      }
-    }
+    checkSettings(input, refuse);
     const work = checkedWork(input.work, refuse);
 
     const target = this.resolveTarget(caller, input.to, refuse);
@@ -716,12 +733,14 @@ export class TaskService {
     if (task.approval !== 'approved') {
       refuse('bad_state', `${task.id} still waits for Nick's approval.`);
     }
+    checkSettings(input, refuse);
     const claimed = this.store.transaction(() => {
       const after = this.tasks.moveTask(task.id, {
         from: 'submitted',
         to: 'working',
         by: caller.id,
         holder: caller.id,
+        settings: { model: input.model, effort: input.effort, source: 'self' },
       });
       if (after) this.events?.moved(after, 'submitted', caller.id);
       return after;
@@ -740,18 +759,33 @@ export class TaskService {
    * Claims an approved pool task for the worker session the broker just
    * registered for it (#177, Task 4a). Broker-only: a worker's tool policy
    * refuses claim_task (D-N). Undefined when it's no longer open to claim.
+   * `settings`: what the run starts with (#273).
    */
-  claimForWorker(taskId: string, sessionId: string): TaskRecord | undefined {
+  claimForWorker(
+    taskId: string,
+    sessionId: string,
+    settings: { model?: string | undefined; effort?: string | undefined } = {},
+  ): TaskRecord | undefined {
     return this.store.transaction(() => {
       const after = this.tasks.moveTask(taskId, {
         from: 'submitted',
         to: 'working',
         by: sessionId,
         holder: sessionId,
+        settings: { ...settings, source: 'worker' },
       });
       if (after) this.events?.moved(after, 'submitted', sessionId);
       return after;
     });
+  }
+
+  /**
+   * Records the model a worker's app reports once it starts (#273). Its words
+   * end up in statistics, so anything but a plain model name stays unknown.
+   */
+  recordWorkerModel(taskId: string, sessionId: string, model: string | undefined): void {
+    if (model === undefined || !MODEL_NAME.test(model) || holdsSecret(model)) return;
+    this.attempts.setWorkerModel(taskId, sessionId, model);
   }
 
   /**

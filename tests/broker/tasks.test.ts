@@ -17,6 +17,7 @@ import {
   type CreateTaskInput,
   type TaskTarget,
 } from '../../src/broker/tasks.ts';
+import { TaskAttempts } from '../../src/broker/task-attempts.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { mintSessionKey } from '../../src/shared/session-key.ts';
 import { APP_KEY, TOKENS, USER_ID } from './fakes.ts';
@@ -99,6 +100,61 @@ function denials(): { reason: string; action: string }[] {
 function taskCount(): number {
   return Number((store.db.prepare('SELECT COUNT(*) AS n FROM tasks').get() as { n: number }).n);
 }
+
+describe('model and effort at claim (#273)', () => {
+  function claimWith(settings: { model?: string; effort?: string }) {
+    const task = tasks.createTask({
+      platform: 'claude',
+      ...sessionOf(agent('claude')),
+      title: 'Read the code',
+      brief: 'Summarize src/broker on main.',
+      to: { platform: 'codex', project: 'agent-bus' },
+      model: 'opus',
+      effort: 'high',
+    });
+    approve(task);
+    const codex = agent('codex', 'agent-bus');
+    const claimIt = () =>
+      tasks.claimTask({ platform: 'codex', ...sessionOf(codex), task: task.id, ...settings });
+    return { task, claimIt };
+  }
+  const sessionOf = (who: Agent) => ({ session: who.id, key: who.key });
+  const attempts = () => new TaskAttempts(store).since(new Date(0), 10);
+
+  it('a claim records the model and effort the agent gives', () => {
+    const { task, claimIt } = claimWith({ model: 'gpt-5.5', effort: 'medium' });
+    // The request stays as it was: the attempt holds what really ran.
+    expect(claimIt()).toMatchObject({ model: 'opus', effort: 'high' });
+    expect(attempts()).toEqual([
+      expect.objectContaining({
+        taskId: task.id,
+        model: 'gpt-5.5',
+        effort: 'medium',
+        settingsSource: 'self',
+      }),
+    ]);
+  });
+
+  it('a claim without them records null, not the requested values', () => {
+    claimWith({}).claimIt();
+    expect(attempts()).toEqual([
+      expect.objectContaining({ model: null, effort: null, settingsSource: null }),
+    ]);
+  });
+
+  it.each([
+    [{ model: 'Opus; rm' }, 'bad_option'],
+    [{ effort: 'HIGH' }, 'bad_option'],
+    [{ model: `sk-${'a'.repeat(24)}` }, 'secret_in_text'],
+  ] as const)("refuses a model that isn't a model name: %j", (settings, code) => {
+    const { task, claimIt } = claimWith(settings);
+    const error = expectBusError(claimIt, code);
+    for (const value of Object.values(settings)) expect(error.message).not.toContain(value);
+    expect(records.getTask(task.id)).toMatchObject({ state: 'submitted', holder: null });
+    expect(attempts()).toEqual([]);
+    expect(denials()).toEqual([{ action: 'claim_task', reason: code }]);
+  });
+});
 
 describe('create_task', () => {
   it('opens a task for a named session on another platform, waiting 8 h for my approval', () => {
@@ -915,6 +971,29 @@ describe('over MCP', () => {
     expect(badMode.isError).toBe(true);
     expect(taskCount()).toBe(3);
     await client.close();
+  });
+
+  it('claim_task takes a model and effort (#273)', async () => {
+    const task = create(agent('claude'), { platform: 'codex', project: 'agent-bus' });
+    approve(task);
+    const client = await connect('codex');
+    try {
+      const reg = await client.callTool({
+        name: 'register',
+        arguments: { purpose: 'Working', project: 'agent-bus' },
+      });
+      const { session, key } = reg.structuredContent as { session: string; key: string };
+      const claimed = await client.callTool({
+        name: 'claim_task',
+        arguments: { session, key, task: task.id, model: 'gpt-5.5', effort: 'low' },
+      });
+      expect(claimed.isError).toBeFalsy();
+      expect(new TaskAttempts(store).since(new Date(0), 10)).toEqual([
+        expect.objectContaining({ model: 'gpt-5.5', effort: 'low' }),
+      ]);
+    } finally {
+      await client.close();
+    }
   });
 
   it('create_task and create_tasks take a type, tier, issue and estimate (#273)', async () => {

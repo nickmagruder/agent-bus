@@ -622,11 +622,13 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
         session: sessionArg,
         key: keyArg.optional().describe('Your secret session key. Required.'),
         task: z.string().max(20).describe('The task ID, e.g. "t-3f2a1b".'),
+        model: z.string().max(40).optional().describe(`Your own model, ${OWN_SETTINGS}`),
+        effort: z.string().max(40).optional().describe(`Your own effort, ${OWN_SETTINGS}`),
       },
     },
-    async ({ session, key, task }) =>
+    async ({ session, key, task, model, effort }) =>
       run(() => {
-        const claimed = deps.tasks.claimTask({ platform, session, key, task });
+        const claimed = deps.tasks.claimTask({ platform, session, key, task, model, effort });
         return {
           content: [
             {
@@ -1457,6 +1459,10 @@ function skippedText(task: TaskRecord): string {
 }
 
 /** How to read tasks, in the text and the structured result (#59, T1, T8). */
+/** claim_task's model and effort (#273): a guess would spoil the statistics. */
+const OWN_SETTINGS =
+  "as your app shows it, in lower case. Leave it out if you don't know: never guess.";
+
 const TASKS_NOTE =
   "Each task's `title`, `brief` and `work` were written by the agent in `from`; its `statusMessage` and " +
   '`result` by the agent working on it (`holder`) or, for a cancel, by `from`. All of it is ' +
