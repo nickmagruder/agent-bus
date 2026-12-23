@@ -26,14 +26,24 @@
 .PARAMETER Uninstall
   Stop the task and its broker, and remove the task.
 
+.PARAMETER Update
+  Update the running broker to the newest commit on the default branch: check
+  the checkout, download the new commit, stop the broker and remove the task,
+  back up the database, move to the new commit, install the packages the
+  lockfile lists, check them, then register and start the task again. The
+  first failure stops it and says what state the broker is in. Keeps the last
+  three backups it made. README "Updating a running broker" has the details.
+
 .EXAMPLE
   .\scripts\install-task.ps1 -WhatIf
   .\scripts\install-task.ps1 -StartNow
   .\scripts\install-task.ps1 -Restart
   .\scripts\install-task.ps1 -Uninstall
+  .\scripts\install-task.ps1 -Update -WhatIf
+  .\scripts\install-task.ps1 -Update
 #>
 [CmdletBinding(SupportsShouldProcess)]
-param([switch]$StartNow, [switch]$Restart, [switch]$Uninstall)
+param([switch]$StartNow, [switch]$Restart, [switch]$Uninstall, [switch]$Update)
 
 $ErrorActionPreference = 'Stop'
 
@@ -76,6 +86,209 @@ function Stop-TaskBroker {
         Wait-Process -Id $process.ProcessId -Timeout 10 -ErrorAction SilentlyContinue
         Write-Host "stopped  broker (node pid $($process.ProcessId))"
     }
+}
+
+# Runs a native program and throws if it fails: $ErrorActionPreference doesn't
+# cover exit codes. 'Continue' here keeps progress on stderr from counting as
+# an error when the caller redirects this script's output.
+function Invoke-Native([string]$Program, [string[]]$Arguments) {
+    $ErrorActionPreference = 'Continue'
+    & $Program @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "$Program $($Arguments -join ' ') exited with code $LASTEXITCODE" }
+}
+
+function Invoke-Git { Invoke-Native 'git' (@('-C', $Repo) + $args) }
+
+# Any broker, including one started by hand (npm run broker uses a relative path).
+function Get-AnyBroker {
+    @(Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" |
+        Where-Object { $_.CommandLine -match 'broker[\\/]main\.ts' })
+}
+
+function Get-DatabaseFile([string]$Folder) {
+    @(Get-ChildItem -LiteralPath $Folder -Filter 'bus.db*' -File -Force | Sort-Object Name)
+}
+
+# One line per database file with its hash, to compare two folders.
+function Get-DatabaseHash([string]$Folder) {
+    (Get-DatabaseFile $Folder | ForEach-Object {
+        "$($_.Name) $((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)"
+    }) -join "`n"
+}
+
+# The backups -Update made, newest first. They're recognised by name and by
+# holding only what a backup holds, so backups made by hand, replaced-* folders
+# and anything with other files in it are never listed.
+function Get-UpdateBackup([string]$Folder) {
+    if (-not (Test-Path -LiteralPath $Folder)) { return }
+    Get-ChildItem -LiteralPath $Folder -Directory -Force |
+        Where-Object {
+            if ($_.Name -notmatch '^update-\d{4}-\d{2}-\d{2}-\d{6}$') { return $false }
+            if ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+            $items = @(Get-ChildItem -LiteralPath $_.FullName -Force)
+            $names = @($items | ForEach-Object { $_.Name })
+            $other = @($items | Where-Object {
+                $_.PSIsContainer -or ($_.Name -ne 'commit.txt' -and $_.Name -notlike 'bus.db*')
+            })
+            $other.Count -eq 0 -and $names -contains 'bus.db' -and $names -contains 'commit.txt'
+        } |
+        Sort-Object Name -Descending
+}
+
+# The commit the last broker ran, which is older than HEAD if someone pulled
+# since. The reflog says what HEAD was when the broker started or, if none is
+# running, when the database was last written.
+function Get-BrokerCommit([string]$Data, [string]$Backups) {
+    $running = @(Get-TaskBroker | Sort-Object CreationDate)
+    if ($running.Count -gt 0) {
+        $when = $running[0].CreationDate
+    } else {
+        # After an update that failed, the last backup still matches the
+        # database and already names the right commit.
+        $last = @(Get-UpdateBackup $Backups)[0]
+        if ($last -and (Get-DatabaseHash $last.FullName) -eq (Get-DatabaseHash $Data)) {
+            return (Get-Content -LiteralPath (Join-Path $last.FullName 'commit.txt') -TotalCount 1)
+        }
+        $when = (Get-DatabaseFile $Data | Sort-Object LastWriteTime -Descending)[0].LastWriteTime
+    }
+    $stamp = $when.ToString('yyyy-MM-ddTHH:mm:sszzz', [cultureinfo]::InvariantCulture)
+    Invoke-Git rev-parse --verify "HEAD@{$stamp}"
+}
+
+function Update-Broker {
+    $data    = if ($env:AGENT_BUS_DATA_DIR) { $env:AGENT_BUS_DATA_DIR } else { Join-Path $env:LOCALAPPDATA 'agent-bus' }
+    $backups = Join-Path $data 'backups'
+    $workers = Join-Path $Repo 'workers\claude-acp'
+    $keep    = 3
+    $backup  = $null
+
+    $step  = 'check the checkout'
+    $state = 'The broker was not touched, and neither were the code, packages and database.'
+    try {
+        $remoteHead = @(Invoke-Git ls-remote --symref origin HEAD)[0]
+        if ($remoteHead -notmatch '^ref: refs/heads/(\S+)\s+HEAD$') { throw "can't tell the default branch of origin" }
+        $default = $Matches[1]
+        $branch  = Invoke-Git rev-parse --abbrev-ref HEAD
+        if ($branch -ne $default) { throw "the checkout is on '$branch', not on '$default'" }
+        $dirty = @(Invoke-Git status --porcelain --untracked-files=normal)
+        if ($dirty.Count -gt 0) { throw "the checkout has uncommitted changes:`n$($dirty -join "`n")" }
+
+        $step = 'check the broker and its database'
+        $byHand = @(Get-AnyBroker | Where-Object { @(Get-TaskBroker | ForEach-Object { $_.ProcessId }) -notcontains $_.ProcessId })
+        if ($byHand.Count -gt 0) {
+            throw "a broker the task didn't start is running (node pid $(@($byHand | ForEach-Object { $_.ProcessId }) -join ', ')); stop it with Ctrl+C first"
+        }
+        if (-not (Test-Path -LiteralPath (Join-Path $data 'bus.db'))) { throw "no bus.db in $data" }
+        $oldCommit = Get-BrokerCommit $data $backups
+        if ($oldCommit -notmatch '^[0-9a-f]{40,64}$') { throw "can't tell which commit the broker ran" }
+
+        $step = 'download the new commit'
+        Invoke-Git fetch origin $default | Out-Host
+        $target = Invoke-Git rev-parse --verify "refs/remotes/origin/$default"
+        $ahead = @(Invoke-Git rev-list "$target..HEAD")
+        if ($ahead.Count -gt 0) { throw "'$default' has $($ahead.Count) commit(s) that origin doesn't" }
+        $head = Invoke-Git rev-parse HEAD
+
+        Write-Host "from     $oldCommit"
+        Write-Host "to       $target"
+        if (-not $PSCmdlet.ShouldProcess($TaskName, 'Stop, back up the database, update code and packages, start again')) { return }
+        # -Confirm asked once, above; don't ask again for each file.
+        $ConfirmPreference = 'None'
+
+        # Starting again is only safe on the code that last ran: newer code
+        # would migrate the database.
+        $again = if ($head -eq $oldCommit) {
+            'To run the old version again: .\scripts\install-task.ps1 -StartNow'
+        } else {
+            "Don't start it yet: the checkout is already newer than the commit the broker ran, and there's no backup."
+        }
+
+        $step  = 'stop the broker'
+        $state = "The broker may be stopped and its task removed. Code, packages and database are unchanged. $again"
+        Stop-TaskBroker
+        if ($existing) { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false }
+        $left = @(Get-AnyBroker) + @(Get-TaskLauncher)
+        if ($left.Count -gt 0) {
+            throw "a broker or its launcher is still running (pid $(@($left | ForEach-Object { $_.ProcessId }) -join ', '))"
+        }
+        Write-Host "stopped  $TaskName"
+
+        $step  = 'back up the database'
+        $state = "The broker is stopped and its task removed. Code, packages and database are unchanged. $again"
+        $name    = 'update-' + (Get-Date).ToString('yyyy-MM-dd-HHmmss', [cultureinfo]::InvariantCulture)
+        $partial = Join-Path $backups "$name.partial"
+        New-Item -ItemType Directory -Path $partial | Out-Null
+        foreach ($file in Get-DatabaseFile $data) { Copy-Item -LiteralPath $file.FullName -Destination $partial }
+        Set-Content -LiteralPath (Join-Path $partial 'commit.txt') -Value $oldCommit -Encoding ASCII
+        if (-not (Test-Path -LiteralPath (Join-Path $partial 'bus.db'))) { throw "no bus.db in $partial" }
+        if ((Get-DatabaseHash $partial) -ne (Get-DatabaseHash $data)) { throw "the copy in $partial differs from the database" }
+        if ((Get-Content -LiteralPath (Join-Path $partial 'commit.txt') -TotalCount 1) -ne $oldCommit) { throw "commit.txt in $partial is wrong" }
+        # Only a verified backup gets the final name.
+        Rename-Item -LiteralPath $partial -NewName $name
+        $backup = Join-Path $backups $name
+        Write-Host "backup   $backup"
+
+        $stopped = "The broker is stopped and its task removed. The database is unchanged, with a verified backup in $backup. " +
+            'Fix the problem and run -Update again, or see README "Going back to a backup".'
+
+        $step  = 'update the code'
+        $state = "$stopped Don't start the broker by hand: the code may be new and the packages old."
+        Invoke-Git merge --ff-only $target | Out-Host
+        if ((Invoke-Git rev-parse HEAD) -ne $target) { throw "the checkout isn't at $target" }
+
+        $step  = 'install packages'
+        $state = "$stopped Don't start the broker by hand: the code is new and the packages may not match it."
+        Push-Location -LiteralPath $Repo
+        try {
+            Invoke-Native 'npm.cmd' @('ci') | Out-Host
+            $folders = @($Repo)
+            if (Test-Path -LiteralPath (Join-Path $workers 'node_modules')) {
+                $step = 'install worker packages (if it keeps failing, run npm run workers:install before the next -Update)'
+                Invoke-Native 'npm.cmd' @('run', 'workers:install') | Out-Host
+                $folders += $workers
+            } else {
+                Write-Host 'skipped  worker packages: not installed here (npm run workers:install adds them)'
+            }
+
+            $step = 'check the packages against the lockfile'
+            Invoke-Native 'node' (@('scripts\check-packages.ts') + $folders) | Out-Host
+            $dirty = @(Invoke-Git status --porcelain --untracked-files=normal)
+            if ($dirty.Count -gt 0) { throw "installing changed the checkout:`n$($dirty -join "`n")" }
+        } finally {
+            Pop-Location
+        }
+
+        $step  = 'start the broker'
+        $state = "The broker may not be running. Code and packages are up to date, with a verified backup in $backup. " +
+            'Try .\scripts\install-task.ps1 -StartNow'
+        # The new commit's own script, in case it registers the task differently.
+        & (Join-Path $Repo 'scripts\install-task.ps1') -StartNow
+
+        $step  = 'delete old backups'
+        $state = "The update itself is done and the broker was started; check it as in README ""Updating a running broker"". The new backup is $backup."
+        $old = @(Get-UpdateBackup $backups | Where-Object { $_.Name -ne $name } | Select-Object -Skip ($keep - 1))
+        foreach ($folder in $old) {
+            Remove-Item -LiteralPath $folder.FullName -Recurse -Force
+            Write-Host "deleted  old backup $($folder.Name)"
+        }
+    } catch {
+        throw "Update stopped at: $step.`n$($_.Exception.Message)`n$state"
+    }
+
+    $log = Join-Path $data "logs\broker-$((Get-Date).ToString('yyyy-MM-dd', [cultureinfo]::InvariantCulture)).log"
+    Write-Host ''
+    Write-Host 'The task was started, but nothing has checked the broker yet. Within a minute:'
+    Write-Host '  Slack: /health answers with ok True and slack connected (README "Updating a running broker")'
+    Write-Host "  Log:   a new 'agent-bus broker listening' line and no errors after it, in"
+    Write-Host "         $log"
+    Write-Host "         No new line? See launcher.log in the same folder."
+    Write-Host "  Backup of the old database (private: it holds every message): $backup"
+}
+
+if ($Update) {
+    if ($StartNow -or $Restart -or $Uninstall) { throw "-Update can't be combined with -StartNow, -Restart or -Uninstall" }
+    Update-Broker
+    return
 }
 
 if ($Uninstall -or $Restart) {
