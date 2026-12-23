@@ -136,7 +136,7 @@ function update(options: Options = {}): Run {
     }
     function Get-ScheduledTask { [pscustomobject]@{ TaskName = 'stand-in' } }
     function Stop-ScheduledTask { }
-    function Get-ItemProperty { [pscustomobject]@{ AGENT_BUS_DATA_DIR = ${quote(data)} } }
+    function Get-ItemProperty { [pscustomobject]@{ AGENT_BUS_DATA_DIR = ${quote(data)}; AGENT_BUS_PORT = '50123' } }
     # A launcher that is still there starts the broker again.
     function Stop-Process($Id, [switch]$Force) {
       Write-Call "stop $Id"
@@ -164,6 +164,8 @@ function update(options: Options = {}): Run {
     ...gitEnv(),
     PATH: `${path.join(root, 'bin')};${process.env.PATH ?? ''}`,
     AGENT_BUS_DATA_DIR: data,
+    // As in a window opened before the port changed: the script must not use it.
+    AGENT_BUS_PORT: '50999',
     FAKE_NPM: npm,
     FAKE_NPM_LOG: npmLog,
   };
@@ -261,15 +263,19 @@ describe('install-task.ps1 -Update', () => {
     ]);
     expect(run.output).toContain('agent-bus broker listening');
     expect(run.output).toMatch(
-      /Invoke-RestMethod "http:\/\/127\.0\.0\.1:\d+\/health" -Headers @\{ Authorization = "Bearer \$env:AGENT_BUS_TOKEN_CLAUDE" \}/u,
+      /Invoke-RestMethod "http:\/\/127\.0\.0\.1:50123\/health" -Headers @\{ Authorization = "Bearer \$env:AGENT_BUS_TOKEN_CLAUDE" \}/u,
     );
   });
 
   it('reinstalls and checks the worker packages when they are installed', () => {
     const worker = path.join(app, 'workers', 'claude-acp');
     mkdirSync(path.join(worker, 'node_modules'));
-    const run = update();
+    // No port in the Windows settings: the health command uses the default.
+    const run = update({
+      extra: `function Get-ItemProperty { [pscustomobject]@{ AGENT_BUS_DATA_DIR = $env:AGENT_BUS_DATA_DIR } }`,
+    });
     expect(run).toMatchObject({ error: '', npm: ['ci', 'run workers:install'] });
+    expect(run.output).toContain('http://127.0.0.1:47823/health');
     expect(run.output).toContain(`packages match the lockfile: ${worker}`);
   });
 

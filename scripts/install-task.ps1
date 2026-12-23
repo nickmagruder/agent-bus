@@ -160,6 +160,14 @@ function Get-BrokerCommit([string]$Data, [string]$Matching) {
     Invoke-Git rev-parse --verify "HEAD@{$stamp}"
 }
 
+# The value the task's broker gets: from the user environment, or else the
+# machine's. Either may have changed since this window opened.
+function Get-WindowsVariable([string]$Name) {
+    'HKCU:\Environment', 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' |
+        ForEach-Object { (Get-ItemProperty -LiteralPath $_ -Name $Name -ErrorAction SilentlyContinue).$Name } |
+        Where-Object { $_ } | Select-Object -First 1
+}
+
 function Update-Broker {
     $data    = if ($env:AGENT_BUS_DATA_DIR) { $env:AGENT_BUS_DATA_DIR } else { Join-Path $env:LOCALAPPDATA 'agent-bus' }
     $backups = Join-Path $data 'backups'
@@ -191,11 +199,7 @@ function Update-Broker {
             throw "a broker the task didn't start is running (node pid $(@($byHand | ForEach-Object { $_.ProcessId }) -join ', ')); stop it with Ctrl+C first"
         }
         if (-not (Test-Path -LiteralPath (Join-Path $data 'bus.db'))) { throw "no bus.db in $data" }
-        # The task's broker gets the variable from the user environment, or else
-        # the machine's, and either may have changed since this window opened.
-        $userData = 'HKCU:\Environment', 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' |
-            ForEach-Object { (Get-ItemProperty -LiteralPath $_ -Name AGENT_BUS_DATA_DIR -ErrorAction SilentlyContinue).AGENT_BUS_DATA_DIR } |
-            Where-Object { $_ } | Select-Object -First 1
+        $userData = Get-WindowsVariable AGENT_BUS_DATA_DIR
         if (-not $userData) { $userData = Join-Path $env:LOCALAPPDATA 'agent-bus' }
         if ($userData.TrimEnd('\', '/') -ne $data.TrimEnd('\', '/')) {
             throw "this window uses the data folder $data, but your Windows environment settings say $userData; fix AGENT_BUS_DATA_DIR or open a new window"
@@ -303,7 +307,8 @@ function Update-Broker {
     }
 
     $log = Join-Path $data "logs\broker-$((Get-Date).ToString('yyyy-MM-dd', [cultureinfo]::InvariantCulture)).log"
-    $port = if ($env:AGENT_BUS_PORT) { $env:AGENT_BUS_PORT } else { 47823 }
+    $port = Get-WindowsVariable AGENT_BUS_PORT
+    if (-not $port) { $port = 47823 }
     Write-Host ''
     Write-Host 'The task was started, but nothing has checked the broker yet. Within a minute:'
     Write-Host '  Health: this PowerShell command (not a Slack one) shows ok True and slack connected:'

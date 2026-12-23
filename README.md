@@ -754,8 +754,9 @@ run new code, and migrate the database, too early.
    ```
 
 7. Check the broker's health and its Slack connection. `/health` is an address
-   on this computer, not a Slack command: run this in PowerShell, and it should
-   show `ok` True and `slack` connected. Give the broker up to a minute.
+   on this computer, not a Slack command: run this in a new PowerShell window,
+   and it should show `ok` True and `slack` connected. Give the broker up to a
+   minute.
 
    ```powershell
    $port = if ($env:AGENT_BUS_PORT) { $env:AGENT_BUS_PORT } else { 47823 }
