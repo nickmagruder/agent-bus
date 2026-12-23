@@ -212,6 +212,62 @@ describe('approvals through the broker', () => {
     });
   });
 
+  // A subagent's compaction arrives as the parent's SessionStart (#309).
+  describe.each([
+    { when: 'during the grace', sent: false },
+    { when: 'after the DM was sent', sent: true },
+  ])('a SessionStart $when', ({ sent }) => {
+    async function waitingApproval() {
+      const broker = await start();
+      const { approvalId = '', session } = broker.service.hook(
+        'claude',
+        permission({ subagent: true }),
+      );
+      const outcome = broker.approvals.wait(approvalId, 'claude', new AbortController().signal);
+      if (sent) {
+        now += APPROVAL.graceMs + 1000;
+        expect(broker.service.flushHeldPings()).toBe(1);
+      }
+      expect(broker.store.heldPings(session)).toHaveLength(sent ? 0 : 1);
+      return { broker, approvalId, session, outcome };
+    }
+
+    it.each(['approve', 'deny'] as const)(
+      'from a subagent leaves the approval waiting, and my %s reaches its own hook',
+      async (choice) => {
+        const { broker, approvalId, session, outcome } = await waitingApproval();
+        broker.service.hook('claude', {
+          event: 'SessionStart',
+          appSessionId: 'app-1',
+          source: 'compact',
+          subagent: true,
+        });
+        expect(approvalRows(broker)).toEqual([
+          expect.objectContaining({ id: approvalId, state: 'waiting' }),
+        ]);
+        expect(broker.store.heldPings(session)).toHaveLength(sent ? 0 : 1);
+        const decided = choice === 'approve' ? 'approved' : 'denied';
+        expect(broker.approvals.decideByButton(approvalId, choice, USER_ID)).toBe(decided);
+        expect(await outcome).toBe(decided);
+      },
+    );
+
+    it('from the main conversation cancels the approval and wakes its hook', async () => {
+      const { broker, approvalId, outcome } = await waitingApproval();
+      broker.service.hook('claude', {
+        event: 'SessionStart',
+        appSessionId: 'app-1',
+        source: 'compact',
+      });
+      expect(await outcome).toBe('cancelled');
+      expect(broker.store.getApproval(approvalId)).toMatchObject({
+        state: 'cancelled',
+        reason: 'SessionStart',
+      });
+      expect(broker.approvals.decideByButton(approvalId, 'approve', USER_ID)).toBe('closed');
+    });
+  });
+
   it('cancels when the session ends', async () => {
     const broker = await start();
     const { approvalId } = broker.service.hook('claude', permission());

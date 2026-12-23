@@ -54,7 +54,12 @@ function start(
   platform: Platform,
   app: string,
   project = 'code-notes',
-  extra: { source?: string; surface?: 'desktop' | 'cli'; ephemeral?: boolean } = {},
+  extra: {
+    source?: string;
+    surface?: 'desktop' | 'cli';
+    ephemeral?: boolean;
+    subagent?: boolean;
+  } = {},
 ) {
   const result = service.hook(platform, {
     event: 'SessionStart',
@@ -117,6 +122,19 @@ describe('SessionStart in a leased repo', () => {
     // The same session starting again (/clear) doesn't DM again.
     start('codex', 'app-2');
     expect(dms()).toHaveLength(1);
+  });
+
+  it("a subagent's start claims nothing, warns nobody and keeps the parent's lease (#309)", () => {
+    const subagent = { source: 'compact', subagent: true };
+    expect(start('claude', 'app-1', 'code-notes', subagent).context).toBe('');
+    expect(leases.current('code-notes')).toBeUndefined();
+
+    const parent = start('claude', 'app-1');
+    expect(start('claude', 'app-1', 'code-notes', subagent).context).toBe('');
+    expect(leases.current('code-notes')?.holder).toBe(parent.id);
+
+    expect(start('codex', 'app-2', 'code-notes', subagent).context).toBe('');
+    expect(dms()).toEqual([]);
   });
 
   it('leaves other repos alone', () => {
