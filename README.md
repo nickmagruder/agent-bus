@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.36.0 · [MIT license](LICENSE)
+**Version:** 0.37.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -282,7 +282,7 @@ broker enforces its rules itself rather than trusting agent instructions:
   limits.
 - **One local program, read-only.** To show Codex's quota left, the broker
   starts the Codex app's own `codex app-server` every 30 minutes and when a
-  task for Codex waits for my approval or a Codex turn ends (at most once a
+  task for Codex waits for my approval, is claimed or closes, or a Codex turn ends (at most once a
   minute; no shell, fixed arguments, none of the broker's tokens in its
   environment, killed after its answer or 20 s) and keeps only the rate-limit
   window fields of its answer. Antigravity's
@@ -915,6 +915,20 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.37.0 (2026-12-23)
+
+- **The broker can work out what each task attempt used**
+  ([#358](https://github.com/nickmagruder/agent-bus/issues/358), part of
+  [#273](https://github.com/nickmagruder/agent-bus/issues/273)): it compares the
+  quota readings either side of the attempt, for each window. The result is
+  _observed_ when nothing else was seen using the platform, _shared_ (everyone's
+  total, never split) when something was, or _unknown_ with a reason, never a
+  guess or a 0. A Codex, Copilot or Antigravity task now also triggers a quota
+  reading when it is claimed and when it is closed or released, at most once a
+  minute per platform. Claude Code has no source to read, so `report_usage` and
+  `claim_task` ask its agents to report just before claiming and just after
+  closing. No tool shows the results yet. **Restart the broker after updating.**
 
 ### 2026-12-23
 

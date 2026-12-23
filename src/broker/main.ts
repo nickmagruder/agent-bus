@@ -218,6 +218,8 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     // Claude Code has no source to read: its sessions report their own.
     if (target !== 'claude') pollers[target]?.turnEnded();
   };
+  // A reading either side of each task attempt, to work out what it used (#273).
+  new TaskStore(store, service.clock).onAttempt(turnEnded, log);
   /**
    * Edits a message the bot sent (a question, task, flag or lease DM's
    * outcome) through the outbox, so it's retried and survives a restart

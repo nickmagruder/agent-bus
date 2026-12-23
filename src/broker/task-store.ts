@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import type { Platform } from '../shared/platform.ts';
 import { canMoveTask, TERMINAL_TASK_STATES, type TaskState } from '../shared/task-states.ts';
 import type { TaskWork, TaskWorkInput, UsageEstimate } from '../shared/task-usage.ts';
+import { errorMessage, type Logger } from './log.ts';
 import type { Store } from './store.ts';
 import { TaskAttempts, type AttemptOutcome, type AttemptSettings } from './task-attempts.ts';
 
@@ -245,6 +246,14 @@ export class TaskMoveError extends Error {
 
 type Row = Record<string, unknown>;
 
+type AttemptListener = (platform: Platform) => void;
+
+/**
+ * Who is told when an attempt starts or ends (#273). Kept per database: the
+ * broker makes several TaskStores over one Store, and any of them may move a task.
+ */
+const attemptListeners = new WeakMap<Store, { listener: AttemptListener; log: Logger }[]>();
+
 export class TaskStore {
   private readonly store: Store;
   private readonly now: () => Date;
@@ -254,6 +263,27 @@ export class TaskStore {
     this.attempts = new TaskAttempts(store);
     this.store = store;
     this.now = now;
+  }
+
+  /**
+   * Calls `listener` with a task's platform whenever an attempt at it starts
+   * or ends, through any TaskStore on the same Store. It runs after the move,
+   * which it can't undo or fail. An outer transaction may still roll the move
+   * back, so a listener must only do what is harmless then.
+   */
+  onAttempt(listener: AttemptListener, log: Logger): void {
+    const listeners = attemptListeners.get(this.store) ?? [];
+    attemptListeners.set(this.store, [...listeners, { listener, log }]);
+  }
+
+  private tellAttempt(platform: Platform): void {
+    for (const { listener, log } of attemptListeners.get(this.store) ?? []) {
+      try {
+        listener(platform);
+      } catch (error) {
+        log('warn', 'could not follow up a task attempt', { platform, error: errorMessage(error) });
+      }
+    }
   }
 
   /** Records a new task (submitted, awaiting my approval) and audits it. */
@@ -363,7 +393,8 @@ export class TaskStore {
     if (HELD_STATES.has(move.from) && !move.expectedHolder) {
       throw new Error(`Moving a task out of ${move.from} needs the holder it expects`);
     }
-    return this.store.transaction(() => {
+    const outcome = attemptOutcome(move);
+    const moved = this.store.transaction(() => {
       const at = this.timestamp();
       const holder = holderAfter(move);
       const sets = ['state = ?', 'updated_at = ?'];
@@ -420,12 +451,13 @@ export class TaskStore {
       if (claim && move.holder) {
         this.attempts.start({ id, platform: task.targetPlatform }, move.holder, at, move.settings);
       }
-      const outcome = attemptOutcome(move);
       if (outcome && move.expectedHolder) {
         this.attempts.end(id, move.expectedHolder, at, outcome);
       }
       return task;
     });
+    if (moved && (claim || outcome)) this.tellAttempt(moved.targetPlatform);
+    return moved;
   }
 
   /** Auto-approved reviews that aren't finished, oldest first (#200, Task 4b). */
