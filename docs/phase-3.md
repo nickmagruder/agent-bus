@@ -701,6 +701,7 @@ After the [#99](https://github.com/nickmagruder/agent-bus/pull/99) review:
   other name fails at startup instead of leasing nothing.
 - **A session leases only its own project:** `claim_lease` refuses another
   repo (`not_allowed`), so a stray agent can't warn the real ones off.
+  (Changed in 0.34.6, #279, below.)
 - **A lapsed lease** re-claimed by its old holder starts a new claim time,
   and Break on a lapsed lease clears it without telling the holder to stop.
 - Accepted: the broken notice counts as told when the hook answers, not
@@ -769,6 +770,32 @@ After the clankers#57 review
   nothing changes. Its next claim works as usual: it takes a free lease,
   or meets the new holder as an ordinary contention (the DM comes then,
   not with the notice).
+
+Leasing the repo a session works in
+([#279](https://github.com/nickmagruder/agent-bus/issues/279), 0.34.6,
+2026-12-23):
+
+- **`claim_lease` takes any leased project as `repo`.** A worker often opens
+  in one folder and edits a worktree of another repo, and the rule above
+  refused it the lease it needed. The name must match an entry in
+  `AGENT_BUS_LEASE_REPOS` exactly; anything else is `not_leased`.
+- **What still limits a stray agent:** the session key, that list, one holder
+  per repo, a `lease.claimed` event per claim, my Break button and the 2 h
+  idle lapse. That lapse counts the session's idle time, not the repo's: a
+  session that carries on elsewhere keeps the lease until it calls
+  `release_lease` with the name, so it should do that when it finishes there.
+  Read-only workers still can't call the lease tools. Leases only
+  warn, so a wrong claim delays others but blocks nothing.
+- **It grants the lease only.** The session's `project` doesn't change, and
+  tasks, pool offers, the Slack thread and approvals go by that.
+- **`release_lease` needs the same `repo`;** without it, it means the
+  session's own project. SessionEnd releases every lease the session holds.
+- **After a session end** the next prompt re-claims only the session's own
+  project. For any other repo it tells the session, once
+  (`lease.release_told`), to claim again before editing there: the session may
+  have come back for something else.
+- **A broken notice** can come with a claim on a different repo, and that
+  claim takes nothing either.
 
 ### Quota left ([#70](https://github.com/nickmagruder/agent-bus/issues/70) part 1, 0.25.0, 2026-11-29)
 
