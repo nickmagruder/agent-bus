@@ -22,6 +22,11 @@ import { TASK_LIMITS, TaskService, type CreateReviewTaskInput } from '../../src/
 import type { Platform } from '../../src/shared/platform.ts';
 import { FakeSlack, TOKENS, USER_ID } from './fakes.ts';
 
+// These start a real broker (one restarts it on disk twice, one drives two MCP clients through
+// about 25 HTTP calls): 0.3 to 1.5 s here, and one passed the 5 s default on a busy PC (#348).
+const BROKER_TIMEOUT_MS = 20_000;
+// vi.waitFor gives up after 1 s by default, too short for a restarted broker's router on a busy PC.
+const ROUTER_WAIT = { timeout: 10_000 };
 const SHA = 'a'.repeat(40);
 const REPO = 'octo/agent-bus';
 const REVIEW = { repo: REPO, prNumber: 42, headSha: SHA };
@@ -683,86 +688,92 @@ describe('MCP & broker wiring for typed reviews', () => {
     ).toEqual([]);
   });
 
-  it('takes one trusted review for one task, also after a restart (#321)', async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), 'agent-bus-review-'));
-    const logged: unknown[] = [];
-    const listPullRequestReviews = vi.fn(() =>
-      Promise.resolve([
-        {
-          id: 7,
-          author: 'Octocat',
-          authorAssociation: 'NONE',
-          commitId: SHA,
-          body: '<!-- ai-review -->',
-          state: 'COMMENTED',
-          submittedAt: '2026-12-17T20:00:30Z',
-        },
-      ]),
-    );
-    const start = (reviewAuthors: string[]) =>
-      startBroker(
-        {
-          port: 0,
-          dataDir: dir,
-          tokens: TOKENS,
-          slack: { botToken: 'xoxb-test', appToken: 'xapp-test', userId: USER_ID },
-          reviewRepos: [REPO],
-          reviewAuthors,
-        },
-        {
-          log: (_level, message) => logged.push(message),
-          slackApi: new FakeSlack(),
-          connection: null,
-          digest: null,
-          now: () => now,
-          tickMs: 10,
-          github: {
-            mergedPullRequests: () => Promise.reject(new Error('unused')),
-            getReviewMaterial: () => Promise.reject(new Error('unused')),
-            getPullRequest: () => Promise.resolve(OPEN_PR),
-            listPullRequestReviews,
+  it(
+    'takes one trusted review for one task, also after a restart (#321)',
+    { timeout: BROKER_TIMEOUT_MS },
+    async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), 'agent-bus-review-'));
+      const logged: unknown[] = [];
+      const listPullRequestReviews = vi.fn(() =>
+        Promise.resolve([
+          {
+            id: 7,
+            author: 'Octocat',
+            authorAssociation: 'NONE',
+            commitId: SHA,
+            body: '<!-- ai-review -->',
+            state: 'COMMENTED',
+            submittedAt: '2026-12-17T20:00:30Z',
           },
-        },
-      );
-    const add = (running: Broker) => {
-      const { session } = running.service.register({
-        platform: 'claude',
-        purpose: 'Author',
-        project: 'agent-bus',
-      });
-      const startedAt = now.toISOString();
-      const late = { platform: 'codex', route: 'session', startedAt, outcome: 'review_timeout' };
-      return new TaskStore(running.store, () => now).insertAutoApprovedTask(
-        reviewRow(session.id, [late as ReviewAttempt]),
-      ).id;
-    };
-    const read = (id: string) => broker && new TaskStore(broker.store).getTask(id);
-    try {
-      broker = await start(['octocat']);
-      const first = add(broker);
-      const second = add(broker);
-      now = new Date(now.getTime() + REVIEW_THRESHOLDS.claimWindowMs + 1);
-      await vi.waitFor(() =>
-        expect([read(first)?.state, read(second)?.state].sort()).toEqual([
-          'completed',
-          'submitted',
         ]),
       );
-      const other = read(first)?.state === 'completed' ? second : first;
-      await broker.stop();
-      broker = await start(['octocat']);
-      now = new Date(now.getTime() + 2 * REVIEW_THRESHOLDS.claimWindowMs + 1);
-      await vi.waitFor(() => expect(read(other)?.state).toBe('failed'));
-      expect(logged.join()).not.toContain('AGENT_BUS_REVIEW_AUTHORS');
-      await broker.stop();
-      broker = await start([]);
-      expect(logged.join()).toContain('AGENT_BUS_REVIEW_AUTHORS is not set');
-    } finally {
-      await broker?.stop();
-      broker = undefined;
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
+      const start = (reviewAuthors: string[]) =>
+        startBroker(
+          {
+            port: 0,
+            dataDir: dir,
+            tokens: TOKENS,
+            slack: { botToken: 'xoxb-test', appToken: 'xapp-test', userId: USER_ID },
+            reviewRepos: [REPO],
+            reviewAuthors,
+          },
+          {
+            log: (_level, message) => logged.push(message),
+            slackApi: new FakeSlack(),
+            connection: null,
+            digest: null,
+            now: () => now,
+            tickMs: 10,
+            github: {
+              mergedPullRequests: () => Promise.reject(new Error('unused')),
+              getReviewMaterial: () => Promise.reject(new Error('unused')),
+              getPullRequest: () => Promise.resolve(OPEN_PR),
+              listPullRequestReviews,
+            },
+          },
+        );
+      const add = (running: Broker) => {
+        const { session } = running.service.register({
+          platform: 'claude',
+          purpose: 'Author',
+          project: 'agent-bus',
+        });
+        const startedAt = now.toISOString();
+        const late = { platform: 'codex', route: 'session', startedAt, outcome: 'review_timeout' };
+        return new TaskStore(running.store, () => now).insertAutoApprovedTask(
+          reviewRow(session.id, [late as ReviewAttempt]),
+        ).id;
+      };
+      const read = (id: string) => broker && new TaskStore(broker.store).getTask(id);
+      try {
+        broker = await start(['octocat']);
+        const first = add(broker);
+        const second = add(broker);
+        now = new Date(now.getTime() + REVIEW_THRESHOLDS.claimWindowMs + 1);
+        await vi.waitFor(
+          () =>
+            expect([read(first)?.state, read(second)?.state].sort()).toEqual([
+              'completed',
+              'submitted',
+            ]),
+          ROUTER_WAIT,
+        );
+        const other = read(first)?.state === 'completed' ? second : first;
+        await broker.stop();
+        broker = await start(['octocat']);
+        now = new Date(now.getTime() + 2 * REVIEW_THRESHOLDS.claimWindowMs + 1);
+        await vi.waitFor(() => expect(read(other)?.state).toBe('failed'), ROUTER_WAIT);
+        expect(logged.join()).not.toContain('AGENT_BUS_REVIEW_AUTHORS');
+        await broker.stop();
+        broker = await start([]);
+        expect(logged.join()).toContain('AGENT_BUS_REVIEW_AUTHORS is not set');
+      } finally {
+        await broker?.stop();
+        broker = undefined;
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   afterEach(async () => {
     await broker?.stop();
@@ -779,177 +790,189 @@ describe('MCP & broker wiring for typed reviews', () => {
     return client;
   }
 
-  it('auto-approves with AGENT_BUS_REVIEW_REPOS and empty AGENT_BUS_DIGEST_REPOS and sends honest notices', async () => {
-    const fakeFetch = vi.fn(() =>
-      Promise.resolve(
-        new Response(
-          JSON.stringify({ number: 42, state: 'open', html_url: OPEN_PR.url, head: { sha: SHA } }),
-          {
-            status: 200,
-            headers: { 'content-type': 'application/json' },
-          },
-        ),
-      ),
-    );
-    broker = await startBroker(
-      {
-        port: 0,
-        dataDir: '',
-        tokens: TOKENS,
-        slack: { botToken: 'xoxb-test', appToken: 'xapp-test', userId: USER_ID },
-        reviewRepos: [REPO],
-      },
-      {
-        dbFile: ':memory:',
-        log: silentLogger,
-        slackApi: new FakeSlack(),
-        connection: null,
-        queueOptions: { minIntervalMs: 0 },
-        digest: { fetch: fakeFetch as unknown as typeof fetch },
-      },
-    );
-    const claude = await connect(broker.port, 'claude');
-    const agy = await connect(broker.port, 'antigravity');
-    try {
-      const regC = (
-        await claude.callTool({
-          name: 'register',
-          arguments: { purpose: 'Author', project: 'agent-bus' },
-        })
-      ).structuredContent as { session: string; key: string };
-      const regA = (
-        await agy.callTool({
-          name: 'register',
-          arguments: { purpose: 'Reviewer', project: 'agent-bus' },
-        })
-      ).structuredContent as { session: string; key: string };
-      const reviewArg = { repo: REPO, pr_number: 42, head_sha: SHA };
-
-      const created = await claude.callTool({
-        name: 'create_task',
-        arguments: {
-          session: regC.session,
-          key: regC.key,
-          kind: 'review',
-          review: reviewArg,
-          to_session: regA.session,
-        },
-      });
-      expect(created.isError).toBeFalsy();
-      expect(created.structuredContent).toMatchObject({ approval: 'approved', autoApproved: true });
-      expect(fakeFetch).toHaveBeenCalledTimes(1);
-
-      const checked = await agy.callTool({
-        name: 'check_inbox',
-        arguments: { session: regA.session, key: regA.key },
-      });
-      const text = (checked.content as { text: string }[]).map((c) => c.text).join('\n');
-      expect(text).toContain('agent-bus auto-approved');
-      expect(text).not.toContain('Nick approved');
-      const notices = (checked.structuredContent as { taskNotices: { text: string }[] })
-        .taskNotices;
-      expect(notices[0]?.text).toContain('agent-bus auto-approved');
-      expect(notices[0]?.text).not.toContain('Nick approved');
-
-      await claude.callTool({
-        name: 'create_task',
-        arguments: {
-          session: regC.session,
-          key: regC.key,
-          kind: 'review',
-          review: reviewArg,
-          to_session: regA.session,
-        },
-      });
-      const waited = await agy.callTool({
-        name: 'wait_for_reply',
-        arguments: { session: regA.session, key: regA.key, timeout_seconds: 1 },
-      });
-      const waitText = (waited.content as { text: string }[]).map((c) => c.text).join('\n');
-      expect(waitText).toContain('agent-bus auto-approved');
-      expect(waitText).not.toContain('Nick approved');
-
-      const reportQuota = async (client: Client, session: string, key: string, used: number) =>
-        client.callTool({
-          name: 'report_usage',
-          arguments: { session, key, windows: [{ label: 'weekly', percent_used: used }] },
-        });
-      const agyReview = {
-        name: 'create_task',
-        arguments: {
-          session: regA.session,
-          key: regA.key,
-          kind: 'review',
-          review: reviewArg,
-          to_platform: 'claude',
-          to_project: 'agent-bus',
-        },
-      };
-      expect((await reportQuota(claude, regC.session, regC.key, 80.4)).isError).toBeFalsy();
-      const rerouted = await agy.callTool(agyReview);
-      const reroutedText = (rerouted.content as { text: string }[]).map((c) => c.text).join('\n');
-      expect(reroutedText).toContain('for any codex session');
-      expect(reroutedText).toContain('Skipped: claude (over 80% of its quota used)');
-      expect(rerouted.structuredContent).toMatchObject({
-        state: 'submitted',
-        autoApproved: true,
-        target: 'codex/agent-bus',
-        skipped: [{ platform: 'claude', outcome: 'skipped_quota' }],
-      });
-
-      // Codex's queue is full too, and Copilot's quota is unknown, so it's next; then nobody.
-      const results: { state?: string; text: string }[] = [];
-      for (let i = 0; i < TASK_LIMITS.openPerTarget * 2; i++) {
-        const res = await agy.callTool(agyReview);
-        results.push({
-          state: (res.structuredContent as { state?: string }).state,
-          text: (res.content as { text: string }[]).map((c) => c.text).join('\n'),
-        });
-      }
-      expect(results.slice(0, -1).every((r) => r.state === 'submitted')).toBe(true);
-      expect(results.at(-1)).toMatchObject({ state: 'failed' });
-      expect(results.at(-1)?.text).toContain('codex (its queue is full)');
-      expect(results.at(-1)?.text).toContain('No reviewer has room');
-      expect(results.at(-1)?.text).not.toContain('can see and claim it now');
-
-      const batch = await claude.callTool({
-        name: 'create_tasks',
-        arguments: {
-          session: regC.session,
-          key: regC.key,
-          tasks: [
+  it(
+    'auto-approves with AGENT_BUS_REVIEW_REPOS and empty AGENT_BUS_DIGEST_REPOS and sends honest notices',
+    { timeout: BROKER_TIMEOUT_MS },
+    async () => {
+      const fakeFetch = vi.fn(() =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              number: 42,
+              state: 'open',
+              html_url: OPEN_PR.url,
+              head: { sha: SHA },
+            }),
             {
-              kind: 'review',
-              title: 'R',
-              brief: 'B',
-              to_platform: 'antigravity',
-              to_project: 'agent-bus',
+              status: 200,
+              headers: { 'content-type': 'application/json' },
             },
-          ],
+          ),
+        ),
+      );
+      broker = await startBroker(
+        {
+          port: 0,
+          dataDir: '',
+          tokens: TOKENS,
+          slack: { botToken: 'xoxb-test', appToken: 'xapp-test', userId: USER_ID },
+          reviewRepos: [REPO],
         },
-      });
-      expect(batch.isError).toBe(true);
+        {
+          dbFile: ':memory:',
+          log: silentLogger,
+          slackApi: new FakeSlack(),
+          connection: null,
+          queueOptions: { minIntervalMs: 0 },
+          digest: { fetch: fakeFetch as unknown as typeof fetch },
+        },
+      );
+      const claude = await connect(broker.port, 'claude');
+      const agy = await connect(broker.port, 'antigravity');
+      try {
+        const regC = (
+          await claude.callTool({
+            name: 'register',
+            arguments: { purpose: 'Author', project: 'agent-bus' },
+          })
+        ).structuredContent as { session: string; key: string };
+        const regA = (
+          await agy.callTool({
+            name: 'register',
+            arguments: { purpose: 'Reviewer', project: 'agent-bus' },
+          })
+        ).structuredContent as { session: string; key: string };
+        const reviewArg = { repo: REPO, pr_number: 42, head_sha: SHA };
 
-      for (const bad of [
-        { kind: 'review' },
-        { title: 'Only title' },
-        { title: 'General', brief: 'Body', review: reviewArg },
-      ]) {
-        const res = await claude.callTool({
+        const created = await claude.callTool({
           name: 'create_task',
           arguments: {
             session: regC.session,
             key: regC.key,
-            to_platform: 'antigravity',
-            to_project: 'agent-bus',
-            ...bad,
+            kind: 'review',
+            review: reviewArg,
+            to_session: regA.session,
           },
         });
-        expect(res.isError).toBe(true);
+        expect(created.isError).toBeFalsy();
+        expect(created.structuredContent).toMatchObject({
+          approval: 'approved',
+          autoApproved: true,
+        });
+        expect(fakeFetch).toHaveBeenCalledTimes(1);
+
+        const checked = await agy.callTool({
+          name: 'check_inbox',
+          arguments: { session: regA.session, key: regA.key },
+        });
+        const text = (checked.content as { text: string }[]).map((c) => c.text).join('\n');
+        expect(text).toContain('agent-bus auto-approved');
+        expect(text).not.toContain('Nick approved');
+        const notices = (checked.structuredContent as { taskNotices: { text: string }[] })
+          .taskNotices;
+        expect(notices[0]?.text).toContain('agent-bus auto-approved');
+        expect(notices[0]?.text).not.toContain('Nick approved');
+
+        await claude.callTool({
+          name: 'create_task',
+          arguments: {
+            session: regC.session,
+            key: regC.key,
+            kind: 'review',
+            review: reviewArg,
+            to_session: regA.session,
+          },
+        });
+        const waited = await agy.callTool({
+          name: 'wait_for_reply',
+          arguments: { session: regA.session, key: regA.key, timeout_seconds: 1 },
+        });
+        const waitText = (waited.content as { text: string }[]).map((c) => c.text).join('\n');
+        expect(waitText).toContain('agent-bus auto-approved');
+        expect(waitText).not.toContain('Nick approved');
+
+        const reportQuota = async (client: Client, session: string, key: string, used: number) =>
+          client.callTool({
+            name: 'report_usage',
+            arguments: { session, key, windows: [{ label: 'weekly', percent_used: used }] },
+          });
+        const agyReview = {
+          name: 'create_task',
+          arguments: {
+            session: regA.session,
+            key: regA.key,
+            kind: 'review',
+            review: reviewArg,
+            to_platform: 'claude',
+            to_project: 'agent-bus',
+          },
+        };
+        expect((await reportQuota(claude, regC.session, regC.key, 80.4)).isError).toBeFalsy();
+        const rerouted = await agy.callTool(agyReview);
+        const reroutedText = (rerouted.content as { text: string }[]).map((c) => c.text).join('\n');
+        expect(reroutedText).toContain('for any codex session');
+        expect(reroutedText).toContain('Skipped: claude (over 80% of its quota used)');
+        expect(rerouted.structuredContent).toMatchObject({
+          state: 'submitted',
+          autoApproved: true,
+          target: 'codex/agent-bus',
+          skipped: [{ platform: 'claude', outcome: 'skipped_quota' }],
+        });
+
+        // Codex's queue is full too, and Copilot's quota is unknown, so it's next; then nobody.
+        const results: { state?: string; text: string }[] = [];
+        for (let i = 0; i < TASK_LIMITS.openPerTarget * 2; i++) {
+          const res = await agy.callTool(agyReview);
+          results.push({
+            state: (res.structuredContent as { state?: string }).state,
+            text: (res.content as { text: string }[]).map((c) => c.text).join('\n'),
+          });
+        }
+        expect(results.slice(0, -1).every((r) => r.state === 'submitted')).toBe(true);
+        expect(results.at(-1)).toMatchObject({ state: 'failed' });
+        expect(results.at(-1)?.text).toContain('codex (its queue is full)');
+        expect(results.at(-1)?.text).toContain('No reviewer has room');
+        expect(results.at(-1)?.text).not.toContain('can see and claim it now');
+
+        const batch = await claude.callTool({
+          name: 'create_tasks',
+          arguments: {
+            session: regC.session,
+            key: regC.key,
+            tasks: [
+              {
+                kind: 'review',
+                title: 'R',
+                brief: 'B',
+                to_platform: 'antigravity',
+                to_project: 'agent-bus',
+              },
+            ],
+          },
+        });
+        expect(batch.isError).toBe(true);
+
+        for (const bad of [
+          { kind: 'review' },
+          { title: 'Only title' },
+          { title: 'General', brief: 'Body', review: reviewArg },
+        ]) {
+          const res = await claude.callTool({
+            name: 'create_task',
+            arguments: {
+              session: regC.session,
+              key: regC.key,
+              to_platform: 'antigravity',
+              to_project: 'agent-bus',
+              ...bad,
+            },
+          });
+          expect(res.isError).toBe(true);
+        }
+      } finally {
+        await claude.close();
+        await agy.close();
       }
-    } finally {
-      await claude.close();
-      await agy.close();
-    }
-  });
+    },
+  );
 });

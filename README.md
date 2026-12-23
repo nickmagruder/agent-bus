@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.34.0 · [MIT license](LICENSE)
+**Version:** 0.34.1 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -907,6 +907,10 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.34.1 (2026-12-22)
+
+- **Fewer test timeouts on a busy PC** ([#348](https://github.com/nickmagruder/agent-bus/issues/348)): the tests in `claude-profile` and `review-wiring` that start several processes or a whole broker now allow 20 s instead of 5 s. No product code changed.
 
 ### 0.34.0 (2026-12-22)
 

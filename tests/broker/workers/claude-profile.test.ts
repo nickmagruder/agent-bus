@@ -43,6 +43,11 @@ const FAIL_CLOSED = [
   'grouped-options',
 ];
 
+// Each fake worker is a cold Node start that type-strips its fixture: about 0.2 s idle and up to
+// 0.8 s on a busy PC. The test starting 11 in a row took 9 s at 12 Vitest workers on 8 cores,
+// past the 5 s default (#348).
+const SPAWN_TIMEOUT_MS = 30_000;
+
 let dir = '';
 let runs = 0;
 beforeEach(() => {
@@ -504,7 +509,7 @@ describe('worker permission requests (#325)', () => {
     await h.adapter.close();
   });
 
-  it('refuses everything else', { timeout: 20_000 }, async () => {
+  it('refuses everything else', { timeout: SPAWN_TIMEOUT_MS }, async () => {
     const results = await answersTo(REFUSED.map(([, toolCall]) => toolCall));
     // Paired with its name, so a failure says which case was let through.
     expect(results.map((result, i) => [REFUSED[i]?.[0], result])).toEqual(
@@ -564,6 +569,7 @@ describe('AcpWorkerAdapter with claudeProfile', () => {
 
   it.each(FAIL_CLOSED)(
     'start fails closed with %s, after new and after load, and kills the tree',
+    { timeout: SPAWN_TIMEOUT_MS },
     async (scenario) => {
       for (const resume of [{}, { resumeSessionId: 'sess-old' }]) {
         const h = claudeWorker(scenario);
@@ -621,15 +627,19 @@ describe('AcpWorkerAdapter with claudeProfile', () => {
     expect(h.calls.killed).toBe(0);
   });
 
-  it('a drift read together with the forced set answer is a violation', async () => {
-    for (const resume of [{}, { resumeSessionId: 'sess-old' }]) {
-      const h = claudeWorker('drift-with-set-answer');
-      await lockdownOf(h.start(resume));
-      expect(h.calls.killed).toBeGreaterThan(0);
-      expect(h.calls.deadAtReject).toBe(true);
-      expect(h.methods()).not.toContain('session/prompt');
-    }
-  });
+  it(
+    'a drift read together with the forced set answer is a violation',
+    { timeout: SPAWN_TIMEOUT_MS },
+    async () => {
+      for (const resume of [{}, { resumeSessionId: 'sess-old' }]) {
+        const h = claudeWorker('drift-with-set-answer');
+        await lockdownOf(h.start(resume));
+        expect(h.calls.killed).toBeGreaterThan(0);
+        expect(h.calls.deadAtReject).toBe(true);
+        expect(h.methods()).not.toContain('session/prompt');
+      }
+    },
+  );
 
   it('effort is re-applied after load (effort-reset-on-load)', async () => {
     const h = claudeWorker('effort-reset-on-load');
@@ -657,17 +667,21 @@ describe('AcpWorkerAdapter with claudeProfile', () => {
   it.each([
     ['model', { model: 'sonnet' }],
     ['effort', { effort: 'high' }],
-  ])('a non-default mode update during the %s call is a violation', async (_, patch) => {
-    for (const scenario of ['drift-mid-turn', 'drift-in-config-answer']) {
-      const h = claudeWorker(scenario);
-      await lockdownOf(h.start(patch));
-      expect(h.calls.killed).toBeGreaterThan(0);
-      expect(h.calls.deadAtReject).toBe(true);
-      expect(h.methods()).not.toContain('session/prompt');
-    }
-  });
+  ])(
+    'a non-default mode update during the %s call is a violation',
+    { timeout: SPAWN_TIMEOUT_MS },
+    async (_, patch) => {
+      for (const scenario of ['drift-mid-turn', 'drift-in-config-answer']) {
+        const h = claudeWorker(scenario);
+        await lockdownOf(h.start(patch));
+        expect(h.calls.killed).toBeGreaterThan(0);
+        expect(h.calls.deadAtReject).toBe(true);
+        expect(h.methods()).not.toContain('session/prompt');
+      }
+    },
+  );
 
-  it('session/set_mode is never sent', async () => {
+  it('session/set_mode is never sent', { timeout: SPAWN_TIMEOUT_MS }, async () => {
     for (const scenario of [
       'start-auto',
       'late-default-update',
