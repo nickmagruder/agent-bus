@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.34.4 · [MIT license](LICENSE)
+**Version:** 0.35.1 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -80,7 +80,7 @@ and decisions) is in [docs/design.md](docs/design.md).
 | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `register(purpose, project?, branch?, session?, key?)`                            | Announces a session in `#proj-<project>` (or `#agents`) and returns its ID (`platform/project/xxxx`) and a new secret session key. With `session` it needs that session's current `key`, and swaps it for a new one. Warns on a project no session has used before                                                                                |
 | `list_agents(session, key, project?, platform?)`                                  | Cards (platform, project, branch, purpose, last seen, and the quota its platform has left) of other sessions seen in the last 2 hours, on every platform, most recent first (Phase 3)                                                                                                                                                             |
-| `list_quota(session, key, platform?, refresh?)`                                   | All stored quota windows (used percent, length, reset, source, observation time, stale/incomplete flags) for Claude Code, Codex, Copilot and Antigravity (both pools), even with no live sessions; triggers on-demand refresh for polled platforms                                                                                                |
+| `list_quota(session, key, platform?, refresh?)`                                   | The finished quota report, as rows and a ready-to-paste Markdown table (quota left, time left, balance, status color, reset, estimated exhaustion), plus the stored windows behind it, for Claude Code, Codex, Copilot and Antigravity (both pools), even with no live sessions; refreshes stale polled platforms first                           |
 | `report_usage(session, key, windows)`                                             | Claude Code only: a session passes its plan windows (label, percent used, reset) from the desktop app's `get_usage`, so cards and approval DMs show Claude Code's quota left, marked self-reported. Plain-text labels, at most 6 windows, 12 reports per session per hour (Phase 3)                                                               |
 | `create_task(session, key, title, brief, to_session or to_platform + to_project)` | Hands a task to another platform's session, or to any session of a platform in a project (Copilot only this way). Waits for my approval; hop, loop, cap, size and secret checks (Phase 3)                                                                                                                                                         |
 | `create_tasks(session, key, tasks)`                                               | Opens 1 to 5 tasks in one call, each as `create_task` would (same checks, counting the earlier ones against the caps; if one is refused none is created). I get one approval DM for the set, with a row per task and Approve all / Cancel all. **An Orchestrator round that dispatches more than one task should use this, so I tap once** (#188) |
@@ -92,7 +92,7 @@ and decisions) is in [docs/design.md](docs/design.md).
 | `ask_human(session, key, question, options?, default_action, timeout_minutes?)`   | DMs me the question with buttons for up to five options (a reply in its thread works too) and waits up to 150 s (default), then returns `pending` with a question ID. A pointer goes in the session thread                                                                                                                                        |
 | `wait_for_reply(session, key, question_id?, task?)`                               | Waits again, for one question, for anything new (task items too), or for items about one task                                                                                                                                                                                                                                                     |
 | `send_message(session, key, task, body)`                                          | A message on a task between its creator and the session working on it, to the other's inbox and the task's thread (Phase 3)                                                                                                                                                                                                                       |
-| `claim_lease(session, key, repo?)`, `release_lease(session, key, repo?)`          | Claims (or keeps) the lease on a leased repo, default the session's project, or lets it go; a second claimant is told who holds it, and a holder whose lease I broke is told that instead (Phase 3)                                                                                                                                               |
+| `claim_lease(session, key, repo?)`, `release_lease(session, key, repo?)`          | Claims (or keeps) the lease on a leased repo, or lets it go. `repo` is any project in `AGENT_BUS_LEASE_REPOS`, default the session's own; naming another grants its lease and nothing else; a second claimant is told who holds it, and a holder whose lease I broke is told that instead (Phase 3)                                               |
 
 Questions get one reminder at 15 minutes. At the timeout (default 60) the
 question expires and the agent takes its own `default_action`. The first
@@ -135,6 +135,10 @@ in the app within 60 s reaches me as a DM with buttons:
   and edit tools describe a call. The app runs the tool as if I'd allowed it
   once.
 - **Deny** shows on every prompt; the agent is told "Denied from Slack."
+- After either, the DM says the answer was sent to the app, and that one I
+  already gave there wins. The broker can't see which one the app used.
+  If the app dropped its hook just before my click, the answer never
+  arrives and the app's prompt still waits, so check there if nothing runs.
 - If I answer in the app instead, or the session moves on, the DM is edited
   to say so and its buttons go. After 10 minutes, or if the broker restarts,
   it expires and the app's prompt stays.
@@ -145,8 +149,8 @@ for ones my settings already allow, so few allowlisted shell commands ever
 reach Slack. A prompt from a background subagent always falls back to the
 app: the parent agent ends its turn at once, which cancels the wait. If I
 deny in the app and then tap Approve before the session does anything else,
-the DM says "Approved" but the tool doesn't run: the app ignores a hook
-answer that comes after its own.
+the tool doesn't run: the app ignores a hook answer that comes after its
+own. The DM and the audit log show that Approve as sent, not as approved.
 
 Off by default. Checked live on Claude Code ([#134](https://github.com/nickmagruder/agent-bus/issues/134)); Codex isn't checked
 yet ([#167](https://github.com/nickmagruder/agent-bus/issues/167)), so set only `claude` for now.
@@ -278,9 +282,10 @@ broker enforces its rules itself rather than trusting agent instructions:
   limits.
 - **One local program, read-only.** To show Codex's quota left, the broker
   starts the Codex app's own `codex app-server` every 30 minutes and when a
-  task for Codex waits for my approval (no shell, fixed arguments, none of
-  the broker's tokens in its environment, killed after its answer or 20 s)
-  and keeps only the rate-limit window fields of its answer. Antigravity's
+  task for Codex waits for my approval or a Codex turn ends (at most once a
+  minute; no shell, fixed arguments, none of the broker's tokens in its
+  environment, killed after its answer or 20 s) and keeps only the rate-limit
+  window fields of its answer. Antigravity's
   works the same way: `agy usage --json`, same limits, only window fields kept.
 - **Who wrote it travels with it.** Every message and question outcome
   carries `from` and `trust` in both text and the structured result, because
@@ -294,8 +299,9 @@ broker enforces its rules itself rather than trusting agent instructions:
   (read-only; anonymous unless `AGENT_BUS_GITHUB_TOKEN` is set). Links in
   the digest only ever point at those repos' own PRs. With
   `AGENT_BUS_COPILOT_BILLING_TOKEN` set, the broker reads this month's
-  Copilot AI-credit usage every 30 minutes (that token needs only the Plan
-  permission, read) and keeps only the total. With the GitHub App set
+  Copilot AI-credit usage every 30 minutes and when a Copilot CLI turn ends
+  (that token needs only the Plan permission, read) and keeps only the total.
+  With the GitHub App set
   ([below](#optional-a-github-app-that-posts-worker-reviews)), it posts a review worker's text as
   one `COMMENT` review, to the PR and commit stored with the task and nowhere
   else. That is its only GitHub write; the app's key and tokens never reach a
@@ -913,7 +919,32 @@ are made.
 ### 2026-12-23
 
 - Docs only: `docs/task-usage.md`, a design for recording what each task used
-  ([#273](https://github.com/nickmagruder/agent-bus/issues/273)). It waits for approval; nothing is built.
+  ([#273](https://github.com/nickmagruder/agent-bus/issues/273)). Approved; nothing is built yet.
+
+### 0.35.1 (2026-12-23)
+
+- **Approval DMs no longer claim more than the broker knows** ([#181](https://github.com/nickmagruder/agent-bus/issues/181)): after Approve or Deny, the DM now says "Approve sent to the app; if you already answered there, that answer wins" (or "Deny sent…") instead of "Approved from Slack" or "Denied from Slack". The audit log records `approval.answer_sent` with the answer, where it recorded `approval.approved` or `approval.denied`; older entries keep their names. What the buttons do and what the app is told are unchanged.
+
+### 0.35.0 (2026-12-23)
+
+- **`list_quota` returns the finished quota report** (part of [#271](https://github.com/nickmagruder/agent-bus/issues/271)): one row per window, with quota left, time left, the balance between them and its color, a flag under 20% left, the time to the reset, and when the quota runs out at the current rate. It comes as `rows` and as `table`, Markdown an agent can paste as it is. Weekly and monthly windows come first, and every platform and both Antigravity pools are always listed. What the readings don't support shows as unknown. The existing fields are unchanged; the text answer now starts with the table. Migration v20 adds `platform_budget_history`, which holds up to a day of each window's readings since its last reset, for the estimate. **Restart the broker after updating.**
+
+### 0.34.6 (2026-12-23)
+
+- **A session can lease the repo it works in, not only the one it opened in**
+  (part of [#279](https://github.com/nickmagruder/agent-bus/issues/279)):
+  `claim_lease` now takes any project listed in `AGENT_BUS_LEASE_REPOS` as
+  `repo`, where it refused all but the session's own. The session key is
+  still required, a lease another session holds stays theirs, and only I
+  break leases. Naming a project gives its lease and nothing else: tasks,
+  the Slack thread and approvals still go by the session's own project. When
+  a session that ended comes back, its next prompt re-claims its own project
+  as before, and tells it once to claim any other repo again. **Restart the
+  broker after updating.**
+
+### 0.34.5 (2026-12-22)
+
+- **Quota readings are refreshed when a turn ends** (part of [#271](https://github.com/nickmagruder/agent-bus/issues/271)): when a Codex, Copilot or Antigravity session's `Stop` arrives, the broker reads that platform's quota again, at most once a minute per platform. A turn that ends inside that minute, or during a read, gets one read when the minute is up. The desktop Copilot app and broker-run workers send no `Stop`, so they still wait for the 30-minute read. The read starts after the hook has its answer, so a slow or failed one never holds up the agent. An answer with no quota windows now counts as a failed read, so it no longer deletes the last good reading. Claude Code still reports its own: `report_usage` now also asks for a report at the end of a turn if the last one is over 5 minutes old. **Restart the broker after updating.**
 
 ### 0.34.4 (2026-12-22)
 

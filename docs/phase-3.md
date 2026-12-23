@@ -701,6 +701,7 @@ After the [#99](https://github.com/nickmagruder/agent-bus/pull/99) review:
   other name fails at startup instead of leasing nothing.
 - **A session leases only its own project:** `claim_lease` refuses another
   repo (`not_allowed`), so a stray agent can't warn the real ones off.
+  (Changed in 0.34.6, #279, below.)
 - **A lapsed lease** re-claimed by its old holder starts a new claim time,
   and Break on a lapsed lease clears it without telling the holder to stop.
 - Accepted: the broken notice counts as told when the hook answers, not
@@ -769,6 +770,32 @@ After the clankers#57 review
   nothing changes. Its next claim works as usual: it takes a free lease,
   or meets the new holder as an ordinary contention (the DM comes then,
   not with the notice).
+
+Leasing the repo a session works in
+([#279](https://github.com/nickmagruder/agent-bus/issues/279), 0.34.6,
+2026-12-23):
+
+- **`claim_lease` takes any leased project as `repo`.** A worker often opens
+  in one folder and edits a worktree of another repo, and the rule above
+  refused it the lease it needed. The name must match an entry in
+  `AGENT_BUS_LEASE_REPOS` exactly; anything else is `not_leased`.
+- **What still limits a stray agent:** the session key, that list, one holder
+  per repo, a `lease.claimed` event per claim, my Break button and the 2 h
+  idle lapse. That lapse counts the session's idle time, not the repo's: a
+  session that carries on elsewhere keeps the lease until it calls
+  `release_lease` with the name, so it should do that when it finishes there.
+  Read-only workers still can't call the lease tools. Leases only
+  warn, so a wrong claim delays others but blocks nothing.
+- **It grants the lease only.** The session's `project` doesn't change, and
+  tasks, pool offers, the Slack thread and approvals go by that.
+- **`release_lease` needs the same `repo`;** without it, it means the
+  session's own project. SessionEnd releases every lease the session holds.
+- **After a session end** the next prompt re-claims only the session's own
+  project. For any other repo it tells the session, once
+  (`lease.release_told`), to claim again before editing there: the session may
+  have come back for something else.
+- **A broken notice** can come with a claim on a different repo, and that
+  claim takes nothing either.
 
 ### Quota left ([#70](https://github.com/nickmagruder/agent-bus/issues/70) part 1, 0.25.0, 2026-11-29)
 
@@ -848,7 +875,8 @@ refused. A session may report 12 times an hour and 6 windows at a time; a
 `rate_limited` answer means a recent report stands. Codex sessions are
 refused (the broker reads Codex itself), as are Copilot ones (#121).
 clankers `agent-comms.md` tells Claude Code sessions when to report: at
-register, and before `create_task` or `claim_task`.
+register, and before `create_task` or `claim_task` (and, since #271, at the
+end of a turn: "Refresh at turn end" below).
 
 **Not built: the CLI status-line route.** The issue planned a status-line
 script for Claude Code CLI sessions. Plan limits belong to the account, so
@@ -917,6 +945,50 @@ Antigravity, and Copilot:
 - **Kept path:** Claude stays `self-reported` via `report_usage` (`staleMs`: 6 h),
   with explicit `observedAt` timestamps on every reading and `stale` / empty
   windows in `list_quota` when no Claude session has reported or a reset passed.
+
+**Refresh at turn end ([#271](https://github.com/nickmagruder/agent-bus/issues/271) part 1, 0.34.5, 2026-12-22).**
+A `Stop` hook means the session just used quota, so the broker reads that
+platform again (`/hook` in `src/broker/http.ts`, `BudgetPoller.turnEnded`):
+
+- **Codex, Copilot and Antigravity**, at most once a minute per platform,
+  counted from the last read of any kind. A turn that ends inside the minute,
+  or while a read is running, gets one read when the minute is up, shared by
+  all such turns. The other on-demand reads keep their 5-minute gap.
+- **No `Stop`, no turn-end read.** The Copilot desktop app has no hooks, and
+  broker-run workers keep theirs silent, so both wait for the 30-minute read.
+- **The hook never waits.** The read starts once the response is closed, and
+  a failed read is only logged. A `Stop` that is blocked to hand over my
+  replies is skipped, since that turn goes on to another `Stop`.
+- **A failed read keeps the last reading.** So does an answer with no
+  windows, which used to delete it.
+- **Claude Code** has no source the broker can read (above), so its `Stop`
+  reads nothing. Its sessions are asked to call `report_usage` at the end of a
+  turn if the last report is over 5 minutes old.
+
+**Finished quota report ([#271](https://github.com/nickmagruder/agent-bus/issues/271) part 2, 0.35.0, 2026-12-23).**
+`quotaReport` (`src/broker/quota-report.ts`) works out every row that
+`list_quota` returns. Anything else that shows quota should call it too, so
+the numbers can't disagree. The rules are clankers
+`standards/agent-comms.md` "Quota left". What it adds to them:
+
+- **Quota and time are compared at the reading's own time.** A stale reading
+  shows only its reset and time left, counted from now. One that came with a
+  reset already past counts as stale.
+- **Window length** comes from the source, else from the window's name
+  ("5-hour", "30-day", "weekly"). A "monthly" window has a length only when it
+  resets at the start of a UTC month, as GitHub billing does. Otherwise time
+  left and balance are unknown.
+- **Readings are kept in `platform_budget_history`** (migration v20): at most
+  one per window every 15 minutes, for a day, and 600 per platform. A window's
+  readings are dropped when its reset time moves by more than 5 minutes or its
+  use falls by more than half a point, so an estimate never spans a reset.
+- **Estimated exhaustion** uses the average rate from the oldest kept reading
+  to the latest. The two must be 30 minutes apart (6 hours for windows of a day
+  or longer) and at least 2 points apart. It is unknown when the workload
+  changed: the rate since the newest reading at least 30 minutes (or 6 hours)
+  old, or a faster burst since, gives another outcome, or is more than twice
+  or under half the average.
+- **Self-reported window names** are quoted, since they are an agent's words.
 
 ## Live check ([#63](https://github.com/nickmagruder/agent-bus/issues/63), 2026-11-25 to 2026-11-27)
 

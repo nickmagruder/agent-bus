@@ -1,6 +1,6 @@
 # Per-task usage stats
 
-Status (2026-12-23): **design, waiting for Nick's approval**. Nothing here is
+Status (2026-12-23): **design approved by Nick, with the suggested answers below**. Nothing here is
 built. Issue: [#273](https://github.com/nickmagruder/agent-bus/issues/273).
 Related: quota readings ([#271](https://github.com/nickmagruder/agent-bus/issues/271)),
 turn-end refresh ([#352](https://github.com/nickmagruder/agent-bus/pull/352)),
@@ -181,7 +181,7 @@ other time is unknown.
 
 ## Storage and retention
 
-Migration v20 (or the next free number when it's built):
+Migration v21 (or the next free number when it's built):
 
 - `task_attempts`: `id`, `task_id`, `attempt`, `session_id`, `platform`,
   `model`, `effort`, `settings_source` (`self` or `worker`), `started_at`,

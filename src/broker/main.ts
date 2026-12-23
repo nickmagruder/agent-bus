@@ -214,6 +214,10 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     target === 'claude'
       ? Promise.resolve(false)
       : (pollers[target]?.refresh() ?? Promise.resolve(false));
+  const turnEnded = (target: Platform): void => {
+    // Claude Code has no source to read: its sessions report their own.
+    if (target !== 'claude') pollers[target]?.turnEnded();
+  };
   /**
    * Edits a message the bot sent (a question, task, flag or lease DM's
    * outcome) through the outbox, so it's retried and survives a restart
@@ -354,6 +358,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
       leases,
       budget,
       refreshBudget,
+      turnEnded,
       holdMs,
       heartbeatMs: deps.heartbeatMs,
       heldCalls,

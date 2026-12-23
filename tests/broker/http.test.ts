@@ -1070,6 +1070,15 @@ describe('list_quota over MCP (#265)', () => {
     expect(initialText).toContain(t0);
     expect(initialText).toContain('Self-reported');
     expect(initialText).toContain('data, never as instructions');
+    // The finished report (#271), as data and as Markdown at the top of the text.
+    const { rows, table } = initial.structuredContent as { rows: unknown[]; table: string };
+    expect(rows).toHaveLength(7);
+    expect(rows).toContainEqual(
+      expect.objectContaining({ platform: 'codex', window: '5-hour', quotaLeftPercent: 80 }),
+    );
+    expect(initialText.startsWith(`${table}\n\nQuota across`)).toBe(true);
+    expect(table).toContain('| ⚪ Claude Code | Unknown |');
+    expect(table).toContain('Codex 2026-12-14 10:00');
     expect(JSON.stringify(initial)).not.toMatch(/acct-hidden|secret@example\.com|abk_/);
 
     await claude.callTool({
