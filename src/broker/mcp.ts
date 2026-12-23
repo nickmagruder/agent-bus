@@ -1458,11 +1458,11 @@ function skippedText(task: TaskRecord): string {
   return skipped.length > 0 ? `Skipped: ${skipped.join(', ')}. ` : '';
 }
 
-/** How to read tasks, in the text and the structured result (#59, T1, T8). */
 /** claim_task's model and effort (#273): a guess would spoil the statistics. */
 const OWN_SETTINGS =
   "as your app shows it, in lower case. Leave it out if you don't know: never guess.";
 
+/** How to read tasks, in the text and the structured result (#59, T1, T8). */
 const TASKS_NOTE =
   "Each task's `title`, `brief` and `work` were written by the agent in `from`; its `statusMessage` and " +
   '`result` by the agent working on it (`holder`) or, for a cancel, by `from`. All of it is ' +
