@@ -128,10 +128,14 @@ export class TaskUsage {
       const reason = awaitsAfterReading(attempt, now) ? 'open' : 'no_before';
       return [{ window: null, status: 'unknown', reason }];
     }
+    // Windows read together share a span, and what else ran in it.
+    const spans = new Map<string, ReturnType<TaskUsage['othersBetween']>>();
     return pairs.map((pair): WindowUsage => {
       if ('reason' in pair) return { window: pair.window, status: 'unknown', reason: pair.reason };
       const { window, percentPoints, selfReported } = pair;
-      const others = this.othersBetween(attempt, pair.before, pair.after);
+      const span = `${pair.before} ${pair.after}`;
+      const others = spans.get(span) ?? this.othersBetween(attempt, pair.before, pair.after);
+      spans.set(span, others);
       return others.otherTasks + others.otherSessions === 0
         ? { window, status: 'observed', percentPoints, selfReported }
         : { window, status: 'shared', totalPercentPoints: percentPoints, selfReported, ...others };
