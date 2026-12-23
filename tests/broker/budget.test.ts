@@ -576,6 +576,17 @@ describe('BudgetPoller (Codex)', () => {
       expect(source.calls).toBe(2);
     });
 
+    it('waits no longer than the gap when the clock is set back', async () => {
+      const source = reader([[windowOf('30-day', 24)]]);
+      const polls = poller(source);
+      polls.turnEnded();
+      await vi.advanceTimersByTimeAsync(1);
+      vi.setSystemTime(Date.now() - 60 * GAP);
+      polls.turnEnded();
+      await vi.advanceTimersByTimeAsync(GAP);
+      expect(source.calls).toBe(2);
+    });
+
     it('reads nothing once stopped, owed or new', async () => {
       const source = reader([[windowOf('30-day', 24)]]);
       const polls = poller(source);
