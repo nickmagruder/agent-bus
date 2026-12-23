@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.34.3 · [MIT license](LICENSE)
+**Version:** 0.34.6 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -92,7 +92,7 @@ and decisions) is in [docs/design.md](docs/design.md).
 | `ask_human(session, key, question, options?, default_action, timeout_minutes?)`   | DMs me the question with buttons for up to five options (a reply in its thread works too) and waits up to 150 s (default), then returns `pending` with a question ID. A pointer goes in the session thread                                                                                                                                        |
 | `wait_for_reply(session, key, question_id?, task?)`                               | Waits again, for one question, for anything new (task items too), or for items about one task                                                                                                                                                                                                                                                     |
 | `send_message(session, key, task, body)`                                          | A message on a task between its creator and the session working on it, to the other's inbox and the task's thread (Phase 3)                                                                                                                                                                                                                       |
-| `claim_lease(session, key, repo?)`, `release_lease(session, key, repo?)`          | Claims (or keeps) the lease on a leased repo, default the session's project, or lets it go; a second claimant is told who holds it, and a holder whose lease I broke is told that instead (Phase 3)                                                                                                                                               |
+| `claim_lease(session, key, repo?)`, `release_lease(session, key, repo?)`          | Claims (or keeps) the lease on a leased repo, or lets it go. `repo` is any project in `AGENT_BUS_LEASE_REPOS`, default the session's own; naming another grants its lease and nothing else; a second claimant is told who holds it, and a holder whose lease I broke is told that instead (Phase 3)                                               |
 
 Questions get one reminder at 15 minutes. At the timeout (default 60) the
 question expires and the agent takes its own `default_action`. The first
@@ -909,6 +909,19 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.34.6 (2026-12-23)
+
+- **A session can lease the repo it works in, not only the one it opened in**
+  (part of [#279](https://github.com/nickmagruder/agent-bus/issues/279)):
+  `claim_lease` now takes any project listed in `AGENT_BUS_LEASE_REPOS` as
+  `repo`, where it refused all but the session's own. The session key is
+  still required, a lease another session holds stays theirs, and only I
+  break leases. Naming a project gives its lease and nothing else: tasks,
+  the Slack thread and approvals still go by the session's own project. When
+  a session that ended comes back, its next prompt re-claims its own project
+  as before, and tells it once to claim any other repo again. **Restart the
+  broker after updating.**
 
 ### 0.34.3 (2026-12-22)
 

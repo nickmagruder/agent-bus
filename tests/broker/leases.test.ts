@@ -13,6 +13,7 @@ import { Notifier, Questions } from '../../src/broker/questions.ts';
 import { BusService } from '../../src/broker/service.ts';
 import { toBreakClick } from '../../src/broker/slack/inbound.ts';
 import { DM_TARGET, Store, type OutboxRecord } from '../../src/broker/store.ts';
+import { ACTOR, TaskStore } from '../../src/broker/task-store.ts';
 import { loadBrokerConfig } from '../../src/shared/config.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { TOKENS, USER_ID } from './fakes.ts';
@@ -488,6 +489,34 @@ describe('SessionEnd (#100)', () => {
     expect(leases.current('code-notes')).toBeUndefined();
   });
 
+  it('tells a returning session, once, that a lease it named is gone, and claims nothing (#279)', () => {
+    const session = sessionOf(start('codex', 'app-1', 'clankers').id);
+    leases.claim(session, 'vault', 'tool');
+    end('codex', 'app-1');
+    const back = prompt('codex', 'app-1');
+    expect(back.context).toContain('released its lease on vault');
+    expect(back.context).toContain('Call claim_lease');
+    expect(leases.held()).toEqual([]);
+    expect(prompt('codex', 'app-1').context ?? '').not.toContain('lease');
+
+    // Claimed again before the prompt: nothing to tell.
+    leases.claim(session, 'vault', 'tool');
+    end('codex', 'app-1');
+    leases.claim(session, 'vault', 'tool');
+    expect(prompt('codex', 'app-1').context ?? '').not.toContain('lease');
+  });
+
+  it("doesn't re-claim its own project when only a named lease ended with the session (#279)", () => {
+    const session = sessionOf(start('codex', 'app-1').id);
+    leases.release(session, 'code-notes');
+    leases.claim(session, 'vault', 'tool');
+    end('codex', 'app-1');
+    const back = prompt('codex', 'app-1');
+    expect(back.context).toContain('released its lease on vault');
+    expect(back.context).not.toContain('lease on code-notes');
+    expect(leases.held()).toEqual([]);
+  });
+
   it('creates no session for an app session the broker never saw', () => {
     expect(end('claude', 'never-seen')).toEqual({ session: '', action: 'ignored' });
     expect(store.findByAppSession('claude', 'never-seen')).toBeUndefined();
@@ -667,11 +696,6 @@ describe('the lease tools over MCP', () => {
     expect((await call('claim_lease', {})).isError).toBe(true); // no key
     const claimed = await call('claim_lease', { key: registered.key });
     expect(claimed.structuredContent).toMatchObject({ repo: 'vault', held: true });
-    // Only its own project: a stray agent can't warn the real ones off another repo.
-    const other = await call('claim_lease', { key: registered.key, repo: 'code-notes' });
-    expect(other.isError).toBe(true);
-    expect(JSON.stringify(other.content)).toContain('You can only lease your own project');
-    expect(leases.current('code-notes')).toBeUndefined();
     // A project that isn't leased needs no lease.
     const elsewhere = service.register({
       platform: 'copilot',
@@ -687,6 +711,169 @@ describe('the lease tools over MCP', () => {
     const released = await call('release_lease', { key: registered.key });
     expect(released.structuredContent).toEqual({ repo: 'vault', released: true });
     await client.close();
+  });
+
+  describe('naming another project (#279)', () => {
+    /** A session opened in clankers, which isn't leased, working in another repo. */
+    async function worker() {
+      const { session, key } = service.register({
+        platform: 'claude',
+        purpose: 'Works in another repo',
+        project: 'clankers',
+      });
+      const client = await connect('claude');
+      const call = async (name: string, args: Record<string, unknown> = {}) => {
+        const { content, isError, structuredContent } = await client.callTool({
+          name,
+          arguments: { session: session.id, key, ...args },
+        });
+        return { isError, structuredContent, words: JSON.stringify(content) };
+      };
+      return { id: session.id, call, close: () => client.close() };
+    }
+
+    it('claims, keeps and releases the lease on a leased repo it names', async () => {
+      const { id, call, close } = await worker();
+      const claimed = await call('claim_lease', { repo: 'vault' });
+      expect(claimed.structuredContent).toMatchObject({ repo: 'vault', held: true, holder: id });
+      expect(claimed.words).toContain('you hold the lease on vault');
+      expect(claimed.words).toContain('Pass repo');
+      expect(leases.held().map((lease) => [lease.repo, lease.holder])).toEqual([['vault', id]]);
+
+      // Its activity renews it, and another session is warned off.
+      now = new Date(now.getTime() + 1.5 * HOUR);
+      await call('check_inbox');
+      now = new Date(now.getTime() + 1.5 * HOUR);
+      expect(start('codex', 'app-2', 'vault').context).toContain(
+        `leased to another session, ${id}`,
+      );
+
+      // Without the name it's the session's own project, which holds nothing.
+      expect((await call('release_lease')).isError).toBe(true);
+      expect(leases.current('vault')?.holder).toBe(id);
+      const released = await call('release_lease', { repo: 'vault' });
+      expect(released.structuredContent).toEqual({ repo: 'vault', released: true });
+      expect(leases.held()).toEqual([]);
+      await close();
+    });
+
+    it("refuses a name that isn't exactly a leased project", async () => {
+      const { call, close } = await worker();
+      for (const repo of ['agent-bus', 'no-such-repo', 'Vault', ' vault', 'vault|x', '']) {
+        const refused = await call('claim_lease', { repo });
+        expect(refused.isError).toBe(true);
+        expect(refused.words).toContain("isn't a leased repo");
+      }
+      expect(leases.held()).toEqual([]);
+      expect(events('lease.claimed')).toEqual([]);
+      await close();
+    });
+
+    it('refuses a missing or wrong key, for claim and release', async () => {
+      const { id, call, close } = await worker();
+      const wrongKeys = [undefined, `abk_${'x'.repeat(43)}`];
+      for (const key of wrongKeys) {
+        expect((await call('claim_lease', { repo: 'vault', key })).isError).toBe(true);
+      }
+      expect(leases.held()).toEqual([]);
+      await call('claim_lease', { repo: 'vault' });
+      for (const key of wrongKeys) {
+        expect((await call('release_lease', { repo: 'vault', key })).isError).toBe(true);
+      }
+      expect(leases.current('vault')?.holder).toBe(id);
+      await close();
+    });
+
+    it("can't take or release a lease another session holds", async () => {
+      const holder = start('codex', 'app-1', 'vault');
+      const { call, close } = await worker();
+      const claimed = await call('claim_lease', { repo: 'vault' });
+      expect(claimed.structuredContent).toMatchObject({
+        repo: 'vault',
+        held: false,
+        holder: holder.id,
+      });
+      expect(dms()).toHaveLength(1);
+      const released = await call('release_lease', { repo: 'vault' });
+      expect(released.structuredContent).toEqual({ repo: 'vault', released: false });
+      expect(leases.current('vault')?.holder).toBe(holder.id);
+      expect(events('lease.broken')).toEqual([]);
+      await close();
+    });
+
+    it('leaves a lease Nick broke alone, and says so', async () => {
+      const { id, call, close } = await worker();
+      await call('claim_lease', { repo: 'vault' });
+      start('codex', 'app-2', 'vault');
+      expect(leases.breakByButton(`vault|${id}`, 'U_OTHER')).toBe('not_human');
+      expect(leases.breakByButton(`vault|${id}`, USER_ID)).toBe('broken');
+      // Told at its next claim, whichever repo that names.
+      const told = await call('claim_lease', { repo: 'code-notes' });
+      expect(told.structuredContent).toMatchObject({
+        repo: 'code-notes',
+        held: false,
+        broken: true,
+      });
+      expect(told.words).toContain('Nick broke your lease on vault');
+      expect(told.words).toContain('nor was anything else');
+      expect(leases.held()).toEqual([]);
+      await close();
+    });
+
+    it('says a lease is still held when Nick broke another of the same session', async () => {
+      const { id, call, close } = await worker();
+      await call('claim_lease', { repo: 'vault' });
+      await call('claim_lease', { repo: 'code-notes' });
+      start('codex', 'app-2', 'vault');
+      expect(leases.breakByButton(`vault|${id}`, USER_ID)).toBe('broken');
+      const told = await call('claim_lease', { repo: 'code-notes' });
+      expect(told.structuredContent).toMatchObject({ held: true, holder: id, broken: true });
+      expect(told.words).toContain('Nick broke your lease on vault');
+      expect(told.words).toContain('You still hold the lease on code-notes');
+      expect(leases.held().map((lease) => lease.repo)).toEqual(['code-notes']);
+      await close();
+    });
+
+    it("gives no access to the named project's tasks", async () => {
+      const { id, call, close } = await worker();
+      const vault = service.register({ platform: 'codex', purpose: 'Notes', project: 'vault' });
+      const creator = await connect('codex');
+      const created = await creator.callTool({
+        name: 'create_task',
+        arguments: {
+          session: vault.session.id,
+          key: vault.key,
+          title: 'Tidy the vault',
+          brief: 'Vault work only.',
+          to_platform: 'claude',
+          to_project: 'vault',
+        },
+      });
+      expect(created.isError).toBeFalsy();
+      const task = (store.db.prepare('SELECT id FROM tasks').get() as { id: string }).id;
+      new TaskStore(store, () => now).decideApproval(task, 'approved', ACTOR.nick);
+
+      // The refusals must come from the project check: a session in vault sees the task.
+      const peer = service.register({ platform: 'claude', purpose: 'Notes', project: 'vault' });
+      const listed = await call('list_tasks', { session: peer.session.id, key: peer.key });
+      expect(listed.words).toContain(task);
+
+      const access = async () => ({
+        listed: (await call('list_tasks')).words.includes(task),
+        inbox: (await call('check_inbox')).words.includes(task),
+        claimed: !(await call('claim_task', { task })).isError,
+      });
+      const none = { listed: false, inbox: false, claimed: false };
+      expect(await access()).toEqual(none);
+      expect((await call('claim_lease', { repo: 'vault' })).structuredContent).toMatchObject({
+        held: true,
+      });
+      expect(await access()).toEqual(none);
+      // Its thread, pool and approvals go by the session's project, unchanged.
+      expect(sessionOf(id).project).toBe('clankers');
+      await creator.close();
+      await close();
+    });
   });
 
   /** A Copilot session holding vault's lease, broken by Nick after a Claude session met it. */

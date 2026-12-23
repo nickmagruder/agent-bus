@@ -8,7 +8,8 @@ import { DM_TARGET, LEASE_IDLE_MS, type SessionRecord, type Store } from './stor
  * `AGENT_BUS_LEASE_REPOS` (by project name), one session at a time holds the
  * lease. SessionStart claims a free lease; the holder's activity (any hook or
  * tool call) keeps it, and it lapses after 2 h idle. Copilot, which has no
- * hooks, claims with `claim_lease`. Leases only warn: a second session is
+ * hooks, claims with `claim_lease`, as does a session working in another
+ * listed repo than its own project (#279). Leases only warn: a second session is
  * told who holds it, and I get a DM with Break. Nothing is ever blocked.
  *
  * After a Break the old holder is told once, by whichever comes first: its
@@ -42,9 +43,10 @@ export type ClaimOutcome =
   /**
    * I broke this session's lease and it hadn't been told: the claim reports
    * that (now told) instead of re-taking the lease. `lease` is whoever holds
-   * it now, if anyone. Claiming again afterwards works as usual.
+   * it now, if anyone; `held` when that's the session itself, which can hold
+   * more than one (#279). Claiming again afterwards works as usual.
    */
-  | { held: false; broken: string; repo: string; lease: LeaseRecord | undefined };
+  | { held: boolean; broken: string; repo: string; lease: LeaseRecord | undefined };
 
 export type BreakOutcome = 'broken' | 'changed' | 'not_human';
 
@@ -100,10 +102,15 @@ export class Leases implements LeaseHooks {
 
   /**
    * A prompt: once, the news that I broke this session's lease; and for a
-   * session whose lease SessionEnd released, a fresh claim (#100).
+   * session whose leases SessionEnd released, a fresh claim on its own
+   * project (#100) and the news about any other repo (#279).
    */
   atPrompt(session: SessionRecord): string | undefined {
-    const parts = [this.takeBrokenNotice(session), this.reclaimAfterEnd(session)];
+    const parts = [
+      this.takeBrokenNotice(session),
+      this.reclaimAfterEnd(session),
+      this.othersReleasedAtEnd(session),
+    ];
     const present = parts.filter((part): part is string => Boolean(part));
     return present.length > 0 ? present.join('\n\n') : undefined;
   }
@@ -118,20 +125,7 @@ export class Leases implements LeaseHooks {
     const repo = session.project;
     if (!this.isLeased(repo)) return undefined;
     return this.store.transaction(() => {
-      const ended = this.store.latestEvent({
-        kind: 'lease.released',
-        sessionId: session.id,
-        dataField: { name: 'via', value: 'session_end' },
-      });
-      if (!ended) return undefined;
-      const since = this.store.db
-        .prepare(
-          `SELECT 1 FROM events WHERE session_id = ? AND id > ?
-             AND kind IN ('lease.claimed', 'lease.renewed', 'lease.resumed')
-             AND json_extract(data, '$.repo') = ?`,
-        )
-        .get(session.id, Number(ended.eventId), repo);
-      if (since) return undefined;
+      if (!this.releasedAtEnd(session).includes(repo)) return undefined;
       const outcome = this.claim(session, repo, 'hook');
       this.store.appendEvent({
         kind: 'lease.resumed',
@@ -142,6 +136,45 @@ export class Leases implements LeaseHooks {
       const lead = `agent-bus: this session ended earlier, which released its lease on ${repo}.`;
       return `${lead} ${claimText(outcome)}`;
     });
+  }
+
+  /**
+   * Leases on repos other than the session's project that SessionEnd released
+   * (#279): it's told once and claims again itself if it still edits there,
+   * so a session resumed for something else doesn't take them back.
+   */
+  private othersReleasedAtEnd(session: SessionRecord): string | undefined {
+    return this.store.transaction(() => {
+      const repos = this.releasedAtEnd(session).filter((repo) => repo !== session.project);
+      if (repos.length === 0) return undefined;
+      for (const repo of repos) {
+        this.store.appendEvent({
+          kind: 'lease.release_told',
+          platform: session.platform,
+          sessionId: session.id,
+          data: { repo },
+        });
+      }
+      return (
+        `agent-bus: this session ended earlier, which released its lease on ${repos.join(', ')}. ` +
+        'Call claim_lease with that repo before you edit there again.'
+      );
+    });
+  }
+
+  /** Leased repos SessionEnd released that this session hasn't claimed or been told about since. */
+  private releasedAtEnd(session: SessionRecord): string[] {
+    const rows = this.store.db
+      .prepare(
+        `SELECT json_extract(data, '$.repo') AS repo FROM events
+         WHERE session_id = ? AND kind IN ('lease.released', 'lease.claimed', 'lease.renewed',
+           'lease.resumed', 'lease.release_told')
+         GROUP BY repo
+         HAVING MAX(id) = MAX(CASE WHEN json_extract(data, '$.via') = 'session_end' THEN id END)
+         ORDER BY repo`,
+      )
+      .all(session.id) as Row[];
+    return rows.map((row) => String(row.repo)).filter((repo) => this.isLeased(repo));
   }
 
   /**
@@ -184,7 +217,10 @@ export class Leases implements LeaseHooks {
   claim(session: SessionRecord, repo: string, source: LeaseSource): ClaimOutcome {
     const outcome = this.store.transaction((): ClaimOutcome => {
       const broken = this.takeBrokenNotice(session);
-      if (broken) return { held: false, broken, repo, lease: this.current(repo) };
+      if (broken) {
+        const lease = this.current(repo);
+        return { held: lease?.holder === session.id, broken, repo, lease };
+      }
       const existing = this.current(repo);
       if (existing && existing.holder !== session.id) {
         this.contended(session, existing);
@@ -383,9 +419,10 @@ export function heldText(repo: string): string {
 /** What a claim tells the agent (SessionStart context, claim_lease). */
 export function claimText(outcome: ClaimOutcome): string {
   if ('broken' in outcome) {
+    if (outcome.held) return `${outcome.broken} You still hold the lease on ${outcome.repo}.`;
     const now = outcome.lease
       ? ` ${outcome.repo} is now leased to ${outcome.lease.holder}.`
-      : ` It wasn't re-claimed: claim it again only once Nick says to go on.`;
+      : " It wasn't re-claimed, nor was anything else: claim again only once Nick says to go on.";
     return `${outcome.broken}${now}`;
   }
   return outcome.held ? heldText(outcome.lease.repo) : contendedText(outcome.lease);
