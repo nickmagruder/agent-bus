@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.34.5 · [MIT license](LICENSE)
+**Version:** 0.34.7 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -80,7 +80,7 @@ and decisions) is in [docs/design.md](docs/design.md).
 | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `register(purpose, project?, branch?, session?, key?)`                            | Announces a session in `#proj-<project>` (or `#agents`) and returns its ID (`platform/project/xxxx`) and a new secret session key. With `session` it needs that session's current `key`, and swaps it for a new one. Warns on a project no session has used before                                                                                |
 | `list_agents(session, key, project?, platform?)`                                  | Cards (platform, project, branch, purpose, last seen, and the quota its platform has left) of other sessions seen in the last 2 hours, on every platform, most recent first (Phase 3)                                                                                                                                                             |
-| `list_quota(session, key, platform?, refresh?)`                                   | All stored quota windows (used percent, length, reset, source, observation time, stale/incomplete flags) for Claude Code, Codex, Copilot and Antigravity (both pools), even with no live sessions; triggers on-demand refresh for polled platforms                                                                                                |
+| `list_quota(session, key, platform?, refresh?)`                                   | The finished quota report, as rows and a ready-to-paste Markdown table (quota left, time left, balance, status color, reset, estimated exhaustion), plus the stored windows behind it, for Claude Code, Codex, Copilot and Antigravity (both pools), even with no live sessions; refreshes stale polled platforms first                           |
 | `report_usage(session, key, windows)`                                             | Claude Code only: a session passes its plan windows (label, percent used, reset) from the desktop app's `get_usage`, so cards and approval DMs show Claude Code's quota left, marked self-reported. Plain-text labels, at most 6 windows, 12 reports per session per hour (Phase 3)                                                               |
 | `create_task(session, key, title, brief, to_session or to_platform + to_project)` | Hands a task to another platform's session, or to any session of a platform in a project (Copilot only this way). Waits for my approval; hop, loop, cap, size and secret checks (Phase 3)                                                                                                                                                         |
 | `create_tasks(session, key, tasks)`                                               | Opens 1 to 5 tasks in one call, each as `create_task` would (same checks, counting the earlier ones against the caps; if one is refused none is created). I get one approval DM for the set, with a row per task and Approve all / Cancel all. **An Orchestrator round that dispatches more than one task should use this, so I tap once** (#188) |
@@ -911,6 +911,10 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.34.7 (2026-12-23)
+
+- **`list_quota` returns the finished quota report** (part of [#271](https://github.com/nickmagruder/agent-bus/issues/271)): one row per window, with quota left, time left, the balance between them and its color, a flag under 20% left, the time to the reset, and when the quota runs out at the current rate. It comes as `rows` and as `table`, Markdown an agent can paste as it is. Weekly and monthly windows come first, and every platform and both Antigravity pools are always listed. What the readings don't support shows as unknown. The existing fields are unchanged; the text answer now starts with the table. Migration v20 adds `platform_budget_history`, which holds up to a day of each window's readings since its last reset, for the estimate. **Restart the broker after updating.**
 
 ### 0.34.5 (2026-12-22)
 
