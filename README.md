@@ -910,6 +910,11 @@ are made.
 
 ## Changelog
 
+### 2026-12-23
+
+- Docs only: `docs/task-usage.md`, a design for recording what each task used
+  ([#273](https://github.com/nickmagruder/agent-bus/issues/273)). It waits for approval; nothing is built.
+
 ### 0.34.3 (2026-12-22)
 
 - Tests only: the task delivery and reply tests share one query for a
