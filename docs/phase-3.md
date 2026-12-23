@@ -918,7 +918,7 @@ Antigravity, and Copilot:
   with explicit `observedAt` timestamps on every reading and `stale` / empty
   windows in `list_quota` when no Claude session has reported or a reset passed.
 
-**Refresh at turn end ([#271](https://github.com/nickmagruder/agent-bus/issues/271) part 1, 0.34.4, 2026-12-22).**
+**Refresh at turn end ([#271](https://github.com/nickmagruder/agent-bus/issues/271) part 1, 0.34.5, 2026-12-22).**
 A `Stop` hook means the session just used quota, so the broker reads that
 platform again (`/hook` in `src/broker/http.ts`, `BudgetPoller.refresh`):
 
