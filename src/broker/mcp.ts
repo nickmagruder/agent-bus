@@ -306,9 +306,10 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
       description:
         'Claude Code only: report your plan limits so other agents and Nick can see how much room ' +
         'Claude Code has when handing off work. Read them with your get_usage tool (the plan windows: ' +
-        'label, percentUsed, resetsAt) and pass each window here. Call it when you register and before ' +
-        'create_task or claim_task. Shown as self-reported. Needs your session key. A rate_limited ' +
-        'answer means a recent report stands: carry on.',
+        'label, percentUsed, resetsAt) and pass each window here. Call it when you register, before ' +
+        'create_task or claim_task, and at the end of a turn if ' +
+        'the last Claude Code report is over 5 minutes old. Shown as self-reported. ' +
+        'Needs your session key. A rate_limited answer means a recent report stands: carry on.',
       inputSchema: {
         session: sessionArg,
         key: keyArg.optional().describe('Your secret session key. Required.'),

@@ -875,7 +875,8 @@ refused. A session may report 12 times an hour and 6 windows at a time; a
 `rate_limited` answer means a recent report stands. Codex sessions are
 refused (the broker reads Codex itself), as are Copilot ones (#121).
 clankers `agent-comms.md` tells Claude Code sessions when to report: at
-register, and before `create_task` or `claim_task`.
+register, and before `create_task` or `claim_task` (and, since #271, at the
+end of a turn: "Refresh at turn end" below).
 
 **Not built: the CLI status-line route.** The issue planned a status-line
 script for Claude Code CLI sessions. Plan limits belong to the account, so
@@ -944,6 +945,25 @@ Antigravity, and Copilot:
 - **Kept path:** Claude stays `self-reported` via `report_usage` (`staleMs`: 6 h),
   with explicit `observedAt` timestamps on every reading and `stale` / empty
   windows in `list_quota` when no Claude session has reported or a reset passed.
+
+**Refresh at turn end ([#271](https://github.com/nickmagruder/agent-bus/issues/271) part 1, 0.34.5, 2026-12-22).**
+A `Stop` hook means the session just used quota, so the broker reads that
+platform again (`/hook` in `src/broker/http.ts`, `BudgetPoller.turnEnded`):
+
+- **Codex, Copilot and Antigravity**, at most once a minute per platform,
+  counted from the last read of any kind. A turn that ends inside the minute,
+  or while a read is running, gets one read when the minute is up, shared by
+  all such turns. The other on-demand reads keep their 5-minute gap.
+- **No `Stop`, no turn-end read.** The Copilot desktop app has no hooks, and
+  broker-run workers keep theirs silent, so both wait for the 30-minute read.
+- **The hook never waits.** The read starts once the response is closed, and
+  a failed read is only logged. A `Stop` that is blocked to hand over my
+  replies is skipped, since that turn goes on to another `Stop`.
+- **A failed read keeps the last reading.** So does an answer with no
+  windows, which used to delete it.
+- **Claude Code** has no source the broker can read (above), so its `Stop`
+  reads nothing. Its sessions are asked to call `report_usage` at the end of a
+  turn if the last report is over 5 minutes old.
 
 ## Live check ([#63](https://github.com/nickmagruder/agent-bus/issues/63), 2026-11-25 to 2026-11-27)
 

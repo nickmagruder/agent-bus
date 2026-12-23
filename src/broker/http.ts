@@ -32,6 +32,8 @@ export interface HttpOptions extends Omit<McpDeps, 'tasks' | 'taskInbox'> {
   log: Logger;
   /** Phase 4 approvals for `/approval`; without them every round answers `unknown`. */
   approvals?: Approvals | undefined;
+  /** A session's turn ended: refresh its platform's quota reading (#271). */
+  turnEnded?: ((platform: Platform) => void) | undefined;
   /** Extra fields for GET /health (e.g. the Slack connection state). */
   health?: () => Record<string, unknown>;
 }
@@ -179,6 +181,14 @@ async function handle(
       'close',
       afterResponse('delivery', () => delivery.settle(written)),
     );
+    // The turn used quota: read what's left (#271). Nothing waits for the read,
+    // and a blocked Stop is skipped, since that turn goes on to another Stop.
+    if (parsed.data.event === 'Stop' && result.action !== 'blocked') {
+      res.once(
+        'close',
+        afterResponse('quota refresh', () => options.turnEnded?.(verdict.platform)),
+      );
+    }
     // The bus ID: UserPromptSubmit / PreInvocation re-sends it until the broker can tell the
     // agent has it (see BusService.markContextDelivered).
     if (contextHasKey) {
