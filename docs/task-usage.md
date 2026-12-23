@@ -126,6 +126,10 @@ just after closing a task.
   Claude workers run with hooks off, so the run itself is the evidence. A
   hibernated run counts too, which marks some results shared needlessly.
 
+An attempt stays open until its task closes or is released. If a session dies
+holding a task, every later result on that platform is `shared` until someone
+does that, including for tasks already held when the migration runs.
+
 The first task in an unused window is often unknown: at 0% a window may have no
 reset time (seen on Antigravity), or one that moves until use starts. That is
 accepted, because the same readings could also mean a real reset.
@@ -135,9 +139,16 @@ depends on a model name the broker can't verify.
 
 **What `observed` can't promise.** It means "nothing else was seen". The
 readings cover the whole account, so use on another machine, in an
-unregistered app or on the web is invisible. So is a registered session without
-hooks that makes no bus call, and anything else the same session did. Percentages may be whole numbers: treat a difference as accurate
-to about 1 point, and 0 as "under 1".
+unregistered app or on the web is invisible. So is anything else the same
+session did.
+
+A registered session without hooks is mostly invisible too. `session.used` is
+written once per `SessionStart`, so such a session gets one, on its first bus
+call. After that it shows up only while it holds a task or when it reports
+quota, even if it keeps calling the bus.
+
+Percentages may be whole numbers: treat a difference as accurate to about 1
+point, and 0 as "under 1".
 
 **Never** split a shared total by time, tokens or task count, and never turn
 an unknown into 0.
@@ -247,3 +258,5 @@ know, so PR 4's notes must say to restart the broker as soon as it's updated.
 2026-12-23, independent Claude review of the design and the draft plan at
 `fd3d37f`: 6 blocking and 6 non-blocking findings, all accepted
 ([review](https://github.com/nickmagruder/agent-bus/pull/356#pullrequestreview-6475830999)).
+Re-review at `27db4bd`: 1 blocking and 2 non-blocking, all accepted
+([re-review](https://github.com/nickmagruder/agent-bus/pull/356#pullrequestreview-6475973902)).
