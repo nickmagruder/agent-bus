@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.34.0 · [MIT license](LICENSE)
+**Version:** 0.34.1 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -672,8 +672,8 @@ are marked failed, so pick a quiet moment. `-Update` does these in order:
    `npm run workers:install` if the worker packages are installed.
 5. Checks that the installed packages are the versions the lockfile lists
    (`scripts/check-packages.ts`) and that the install changed no tracked file.
-6. Registers the task again and starts it, then prints what to check in Slack
-   and the log. It doesn't check the broker's health itself.
+6. Registers the task again and starts it, then prints how to check its
+   health and the log. It doesn't check the broker's health itself.
 
 The first step that fails ends the update. The message names the step, says
 what state the broker is in and what to do next.
@@ -753,8 +753,10 @@ run new code, and migrate the database, too early.
    .\scripts\install-task.ps1 -StartNow
    ```
 
-7. Check Slack. `/health` should answer with `ok` True and `slack` connected;
-   give the broker up to a minute.
+7. Check the broker's health and its Slack connection. `/health` is an address
+   on this computer, not a Slack command: run this in a new PowerShell window,
+   and it should show `ok` True and `slack` connected. Give the broker up to a
+   minute.
 
    ```powershell
    $port = if ($env:AGENT_BUS_PORT) { $env:AGENT_BUS_PORT } else { 47823 }
@@ -907,6 +909,12 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.34.1 (2026-12-22)
+
+- **Clearer health check after an update**: `install-task.ps1 -Update` prints the
+  PowerShell command that checks the broker. Its old message, and the README,
+  read as if `/health` were a Slack command.
 
 ### 0.34.0 (2026-12-22)
 
