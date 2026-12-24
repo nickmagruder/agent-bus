@@ -109,6 +109,14 @@ export class TaskAttempts {
       .all(platform, to, from) as Row[];
     return rows.map(toAttempt);
   }
+
+  /** Every attempt a session has made, oldest first. */
+  forSession(sessionId: string): TaskAttempt[] {
+    const rows = this.store.db
+      .prepare('SELECT * FROM task_attempts WHERE session_id = ? ORDER BY id')
+      .all(sessionId) as Row[];
+    return rows.map(toAttempt);
+  }
 }
 
 function toAttempt(row: Row): TaskAttempt {

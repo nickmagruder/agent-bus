@@ -67,11 +67,15 @@ export interface TokenTotals {
   reasoning: number;
 }
 
-/** The share of one quota window its creator expects a task to use. */
+/**
+ * What its creator expects a task to use: a share of one quota window
+ * (`window` and `percent`, 0-100, always together), tokens, or both.
+ */
 export interface UsageEstimate {
-  window: string;
-  /** 0-100. */
-  percent: number;
+  window?: string | undefined;
+  percent?: number | undefined;
+  /** Input, output and cache writes, without cache reads (#360). */
+  tokens?: number | undefined;
 }
 
 export interface TaskWork {

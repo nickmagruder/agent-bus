@@ -19,7 +19,7 @@ import {
 import { TaskAttempts } from '../../src/broker/task-attempts.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { mintSessionKey } from '../../src/shared/session-key.ts';
-import { MODEL_NAME } from '../../src/shared/task-usage.ts';
+import { MODEL_NAME, type UsageEstimate } from '../../src/shared/task-usage.ts';
 import { APP_KEY, TOKENS, USER_ID } from './fakes.ts';
 
 let store: Store;
@@ -276,6 +276,14 @@ describe('create_task', () => {
       expect(records.getTask(task.id)?.work).toEqual(work);
     });
 
+    it.each([{ tokens: 40_000 }, { window: '5-hour', percent: 15, tokens: 0 }])(
+      'takes an estimate in tokens: %j',
+      (estimate) => {
+        const task = createWork(agent('codex'), { estimate });
+        expect(records.getTask(task.id)?.work.estimate).toEqual(estimate);
+      },
+    );
+
     it('leaves them null when not given', () => {
       const none = { workType: null, workTier: null, issueRef: null, estimate: null };
       const codex = agent('codex');
@@ -304,7 +312,13 @@ describe('create_task', () => {
       { window: '5-hour <!channel>', percent: 10 },
       { window: '', percent: 10 },
       { window: 'w'.repeat(41), percent: 10 },
-    ])('refuses a bad estimate: %j', (estimate) => {
+      { window: '5-hour' },
+      { percent: 10, tokens: 10 },
+      { tokens: -1 },
+      { tokens: 1.5 },
+      { tokens: 2 ** 53 },
+      {},
+    ])('refuses a bad estimate: %j', (estimate: UsageEstimate) => {
       const codex = agent('codex');
       const error = expectBusError(() => createWork(codex, { estimate }), 'bad_option');
       expect(error.message).not.toContain(estimate.window || '\u0000');

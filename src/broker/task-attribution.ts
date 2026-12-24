@@ -1,3 +1,4 @@
+import type { TokenTotals } from '../shared/task-usage.ts';
 import type { BudgetReading } from './budget.ts';
 
 /**
@@ -43,6 +44,71 @@ export type ReadingPair =
 export interface AttemptSpan {
   startedAt: string;
   endedAt: string | null;
+}
+
+/** One of a session's running token counts (#360). */
+export interface TokenReading {
+  at: string;
+  totals: TokenTotals[];
+}
+
+export type TokenUsage =
+  | { status: 'unknown'; reason: 'open' | 'no_before' | 'no_after' | 'total_fell' }
+  /** `shared`: the session held another task between the two counts, so the total is for both. */
+  | { status: 'observed' | 'shared'; totals: TokenTotals[] };
+
+export const TOKEN_FIELDS = ['input', 'output', 'cacheRead', 'cacheWrite', 'reasoning'] as const;
+
+/**
+ * What a session used between its last count at or before the attempt and its
+ * first at or after it. `readings` are that session's, in the order recorded;
+ * they have no age limit, since only the session itself adds to them.
+ * `otherAttempts` are the same session's.
+ */
+export function attributeTokens(
+  { startedAt, endedAt }: AttemptSpan,
+  readings: readonly TokenReading[],
+  otherAttempts: readonly AttemptSpan[],
+): TokenUsage {
+  if (endedAt === null) return { status: 'unknown', reason: 'open' };
+  const from = readings.findLastIndex((r) => ms(r.at) <= ms(startedAt));
+  const before = readings[from];
+  if (!before) return { status: 'unknown', reason: 'no_before' };
+  const to = readings.findIndex((r, i) => i > from && ms(r.at) >= ms(endedAt));
+  const after = readings[to];
+  if (!after) return { status: 'unknown', reason: 'no_after' };
+  const between = readings.slice(from, to + 1);
+  if (between.some((r, i) => i > 0 && totalFell(between[i - 1]?.totals ?? [], r.totals))) {
+    return { status: 'unknown', reason: 'total_fell' };
+  }
+  const shared = otherAttempts.some(
+    (other) =>
+      ms(other.startedAt) <= ms(after.at) &&
+      (other.endedAt === null || ms(other.endedAt) >= ms(before.at)),
+  );
+  return {
+    status: shared ? 'shared' : 'observed',
+    totals: after.totals
+      .map((total) => {
+        const start = sameSettings(before.totals, total);
+        const used = { ...total };
+        for (const field of TOKEN_FIELDS) used[field] -= start?.[field] ?? 0;
+        return used;
+      })
+      .filter((used) => TOKEN_FIELDS.some((field) => used[field] > 0)),
+  };
+}
+
+/** A running total only grows, so one that fell or went missing isn't the same count. */
+function totalFell(earlier: readonly TokenTotals[], later: readonly TokenTotals[]): boolean {
+  return earlier.some((total) => {
+    const next = sameSettings(later, total);
+    return !next || TOKEN_FIELDS.some((field) => next[field] < total[field]);
+  });
+}
+
+function sameSettings(totals: readonly TokenTotals[], { model, effort }: TokenTotals) {
+  return totals.find((total) => total.model === model && total.effort === effort);
 }
 
 /** Whether an after reading may still come: the attempt runs on, or ended too recently. */

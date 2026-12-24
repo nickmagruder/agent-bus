@@ -1,12 +1,18 @@
+import { z } from 'zod';
+import { tokenTotalsSchema } from '../shared/hook-protocol.ts';
 import type { Platform } from '../shared/platform.ts';
-import type { TaskWork } from '../shared/task-usage.ts';
+import type { TaskWork, TokenTotals } from '../shared/task-usage.ts';
 import type { Budget } from './budget.ts';
 import type { Store } from './store.ts';
 import type { AttemptOutcome, TaskAttempt, TaskAttempts } from './task-attempts.ts';
 import {
   ATTRIBUTION,
+  attributeTokens,
   awaitsAfterReading,
   pairReadings,
+  TOKEN_FIELDS,
+  type TokenReading,
+  type TokenUsage,
   type UnknownReason,
 } from './task-attribution.ts';
 import type { TaskStore } from './task-store.ts';
@@ -31,7 +37,13 @@ export interface AttemptUsage {
   attempt: TaskAttempt;
   work: TaskWork;
   windows: WindowUsage[];
+  /** The attempt's own session's tokens (#360). */
+  tokens: TokenUsage;
 }
+
+type TokenCounts = Omit<TokenTotals, 'model' | 'effort'>;
+
+const sessionTokens = z.object({ totals: z.array(tokenTotalsSchema) });
 
 /** Attempts alike in platform, model, effort, type and tier; a missing one is `unknown`. */
 export interface UsageGroup {
@@ -63,6 +75,14 @@ export interface UsageGroup {
     medianEstimate: number | null;
     medianActual: number | null;
   }[];
+  /** Over observed attempts, all of an attempt's models together (#360). */
+  medianTokens: TokenCounts | null;
+  /** Actual use is input, output and cache writes: cache reads are cheap, and would swamp them. */
+  tokenEstimate: {
+    compared: number;
+    medianEstimate: number | null;
+    medianActual: number | null;
+  };
 }
 
 /** Fewer figures than this give no median: one or two say little. */
@@ -107,10 +127,15 @@ export class TaskUsage {
   } {
     const since = new Date(this.now().getTime() - options.days * 24 * 60 * 60_000);
     const found = this.attempts.since(since, MAX_ATTEMPTS + 1, options.platform);
+    const sessions = new Map<string, ReturnType<TaskUsage['tokenHistory']>>();
     const items = found.slice(0, MAX_ATTEMPTS).map((attempt) => {
       const task = this.tasks.getTask(attempt.taskId);
       if (!task) throw new Error(`Attempt at missing task ${attempt.taskId}`);
-      return { attempt, work: task.work, windows: this.windowsFor(attempt) };
+      const history = sessions.get(attempt.sessionId) ?? this.tokenHistory(attempt.sessionId);
+      sessions.set(attempt.sessionId, history);
+      const others = history.attempts.filter((other) => !sameAttempt(other, attempt));
+      const tokens = attributeTokens(attempt, history.readings, others);
+      return { attempt, work: task.work, windows: this.windowsFor(attempt), tokens };
     });
     return { items, truncated: found.length > MAX_ATTEMPTS };
   }
@@ -142,13 +167,28 @@ export class TaskUsage {
     });
   }
 
+  /** A session's token counts in the order recorded, and every task attempt it made. */
+  private tokenHistory(sessionId: string): { readings: TokenReading[]; attempts: TaskAttempt[] } {
+    const rows = this.store.db
+      .prepare(
+        `SELECT at, data FROM events
+         WHERE session_id = ? AND kind = 'session.tokens' ORDER BY id`,
+      )
+      .all(sessionId) as { at: string; data: string }[];
+    const readings = rows.flatMap(({ at, data }) => {
+      const parsed = sessionTokens.safeParse(JSON.parse(data));
+      return parsed.success ? [{ at, totals: parsed.data.totals }] : [];
+    });
+    return { readings, attempts: this.attempts.forSession(sessionId) };
+  }
+
   /** What else used the attempt's platform between its two readings. */
   private othersBetween(attempt: TaskAttempt, from: string, to: string) {
-    const { platform, sessionId, taskId } = attempt;
+    const { platform, sessionId } = attempt;
     // Another attempt at the same task counts too: it was a different claim.
     const tasks = this.attempts
       .overlapping(platform, from, to)
-      .filter((other) => other.taskId !== taskId || other.attempt !== attempt.attempt);
+      .filter((other) => !sameAttempt(other, attempt));
     const counted = new Set([sessionId, ...tasks.map((other) => other.sessionId)]);
     const sessions = this.store
       .activeSessions(platform, from, to, ATTRIBUTION.openTurnMs)
@@ -159,6 +199,9 @@ export class TaskUsage {
     };
   }
 }
+
+const sameAttempt = (a: TaskAttempt, b: TaskAttempt) =>
+  a.taskId === b.taskId && a.attempt === b.attempt;
 
 const UNKNOWN = 'unknown';
 
@@ -201,6 +244,43 @@ function summarizeGroup(items: readonly [AttemptUsage, ...AttemptUsage[]]): Usag
     medianMinutes: median(minutes),
     windows: summarizeWindows(items),
     estimates: compareEstimates(items),
+    ...summarizeTokens(items),
+  };
+}
+
+function summarizeTokens(
+  items: readonly AttemptUsage[],
+): Pick<UsageGroup, 'medianTokens' | 'tokenEstimate'> {
+  const observed = items.flatMap(({ work, tokens }) => {
+    if (tokens.status !== 'observed') return [];
+    const used: TokenCounts = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 };
+    for (const total of tokens.totals) {
+      for (const field of TOKEN_FIELDS) used[field] += total[field];
+    }
+    return [{ used, estimate: work.estimate?.tokens }];
+  });
+  const middle = (field: keyof TokenCounts) => median(observed.map(({ used }) => used[field])) ?? 0;
+  const compared = observed.flatMap(({ used, estimate }) =>
+    estimate === undefined
+      ? []
+      : [{ estimate, actual: used.input + used.output + used.cacheWrite }],
+  );
+  return {
+    medianTokens:
+      observed.length < MIN_SAMPLES
+        ? null
+        : {
+            input: middle('input'),
+            output: middle('output'),
+            cacheRead: middle('cacheRead'),
+            cacheWrite: middle('cacheWrite'),
+            reasoning: middle('reasoning'),
+          },
+    tokenEstimate: {
+      compared: compared.length,
+      medianEstimate: enough(compared.map((pair) => pair.estimate)),
+      medianActual: enough(compared.map((pair) => pair.actual)),
+    },
   };
 }
 
@@ -225,7 +305,7 @@ function summarizeWindows(items: readonly AttemptUsage[]): UsageGroup['windows']
 function compareEstimates(items: readonly AttemptUsage[]): UsageGroup['estimates'] {
   const compared = items.flatMap(({ work: { estimate }, windows }) =>
     windows.flatMap((use) =>
-      use.status === 'observed' && use.window === estimate?.window
+      use.status === 'observed' && estimate?.percent !== undefined && use.window === estimate.window
         ? [{ window: use.window, estimate: estimate.percent, actual: use.percentPoints }]
         : [],
     ),

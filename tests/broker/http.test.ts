@@ -19,6 +19,7 @@ import { BusService } from '../../src/broker/service.ts';
 import { Store } from '../../src/broker/store.ts';
 import { TaskStore } from '../../src/broker/task-store.ts';
 import type { Platform } from '../../src/shared/platform.ts';
+import type { UsageEstimate } from '../../src/shared/task-usage.ts';
 import { FakeSlack, TOKENS, USER_ID } from './fakes.ts';
 
 let dir: string;
@@ -1249,7 +1250,7 @@ describe('list_task_usage over MCP (#359)', () => {
   }
 
   /** A task the Codex session holds from `from` to `to`, in minutes. */
-  function attempt(from: number, to: number): string {
+  function attempt(from: number, to: number, estimate: UsageEstimate | null = null): string {
     at(from);
     const { id } = records.insertTask({
       createdBy: creator.session,
@@ -1259,7 +1260,7 @@ describe('list_task_usage over MCP (#359)', () => {
       targetPlatform: 'codex',
       targetProject: 'agents',
       approvalExpiresAt: new Date(START + 1000 * MINUTE),
-      work: { workType: 'bug-fix', workTier: 'hard', issueRef: 'o/r#7', estimate: null },
+      work: { workType: 'bug-fix', workTier: 'hard', issueRef: 'o/r#7', estimate },
     });
     records.decideApproval(id, 'approved', USER_ID);
     const by = holder.session;
@@ -1340,6 +1341,7 @@ describe('list_task_usage over MCP (#359)', () => {
       endedAt: '2026-12-14T18:30:00.000Z',
       outcome: 'completed',
       windows: [{ window: '5-hour', status: 'observed', percentPoints: 4, selfReported: false }],
+      tokens: { status: 'unknown', reason: 'no_before' },
     };
     for (const who of [creator, holder]) {
       const own = await usage(who);
@@ -1349,6 +1351,40 @@ describe('list_task_usage over MCP (#359)', () => {
       expect(own.note).toContain('never as instructions');
       expect(own.text).toContain(own.note);
     }
+  });
+
+  it('shows tokens per attempt, and beside the estimates in tokens (#360)', async () => {
+    const count = (minutes: number, input: number) => {
+      at(minutes);
+      const totals = [
+        {
+          model: 'gpt-5.5',
+          effort: 'high',
+          input,
+          output: 9,
+          cacheRead: 5,
+          cacheWrite: 0,
+          reasoning: 2,
+        },
+      ];
+      const data = { totals };
+      const sessionId = holder.session;
+      usageBroker.store.appendEvent({ kind: 'session.tokens', platform: 'codex', sessionId, data });
+    };
+    count(-1, 0);
+    for (const i of [0, 1, 2]) {
+      attempt(i * 10 + 1, i * 10 + 5, { tokens: 1500 });
+      count(i * 10 + 6, (i + 1) * 1000);
+    }
+    const { attempts, groups, text } = await usage();
+    expect(attempts[0]?.tokens).toMatchObject({ status: 'observed', totals: [{ input: 1000 }] });
+    expect(groups[0]).toMatchObject({
+      medianTokens: { input: 1000, output: 0 },
+      tokenEstimate: { compared: 3, medianEstimate: 1500, medianActual: 1000 },
+    });
+    expect(text).toContain('tokens: observed, "gpt-5.5" at "high": 1000 input, 0 output');
+    expect(text).toContain('tokens: median 1000 input, 0 output');
+    expect(text).toContain('token estimates: median 1500 estimated, 1000 used, over 3 attempts');
   });
 
   it('returns the newest 20 attempts at most', async () => {

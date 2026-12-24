@@ -233,17 +233,36 @@ function checkedWork(
     refuse('bad_option', 'issue must be a GitHub issue or PR as owner/repo#12.');
   }
   if (estimate === null) return { workType, workTier, issueRef: issue, estimate };
-  const window = estimate.window.trim();
+  const { percent, tokens } = estimate;
+  const window = estimate.window?.trim();
+  if ((window === undefined) !== (percent === undefined)) {
+    refuse('bad_option', 'estimate.window and estimate.percent must be given together.');
+  }
+  if (window === undefined && tokens === undefined) {
+    refuse('bad_option', 'estimate needs window and percent, tokens, or both.');
+  }
+  if (tokens !== undefined && !(Number.isSafeInteger(tokens) && tokens >= 0)) {
+    refuse('bad_option', 'estimate.tokens must be a whole number, 0 or more.');
+  }
+  if (window === undefined || percent === undefined) {
+    return { workType, workTier, issueRef: issue, estimate: { tokens } };
+  }
   if (window.length > WINDOW_LABEL.maxChars || !WINDOW_LABEL.pattern.test(window)) {
     refuse(
       'bad_option',
       `estimate.window must be 1 to ${WINDOW_LABEL.maxChars} characters: ${WINDOW_LABEL.rule}.`,
     );
   }
-  if (!(estimate.percent >= 0 && estimate.percent <= 100)) {
+  if (!(percent >= 0 && percent <= 100)) {
     refuse('bad_option', 'estimate.percent must be a number from 0 to 100.');
   }
-  return { workType, workTier, issueRef: issue, estimate: { window, percent: estimate.percent } };
+  const share = { window, percent };
+  return {
+    workType,
+    workTier,
+    issueRef: issue,
+    estimate: tokens === undefined ? share : { ...share, tokens },
+  };
 }
 
 export interface CreateTasksInput {
