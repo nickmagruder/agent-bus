@@ -4,6 +4,7 @@ import { postStyle, type Platform, type WorkerPlatform } from '../shared/platfor
 import { newSessionId, NO_PROJECT, projectSlug } from '../shared/session-id.ts';
 import { hashSessionKey, mintSessionKey, sessionKeyMatches } from '../shared/session-key.ts';
 import { escapeSlackText, toSlackMrkdwn } from '../shared/slack-text.ts';
+import type { TokenTotals } from '../shared/task-usage.ts';
 import { SHOWN_CHARS } from './approval-tier.ts';
 import type { Approvals } from './approvals.ts';
 import type { Headroom } from './budget.ts';
@@ -270,6 +271,8 @@ export interface HookInput {
   ephemeral?: boolean | undefined;
   /** Fired inside a subagent, which shares the session's app ID (#341). */
   subagent?: boolean | undefined;
+  /** The session's running token totals (#360); absent means unknown. */
+  tokens?: TokenTotals[] | undefined;
 }
 
 export type HookAction =
@@ -869,6 +872,14 @@ export class BusService {
     const session = this.hookSession(platform, input);
     if (input.event === 'SessionStart' && input.subagent) {
       return this.subagentStart(platform, session, input);
+    }
+    if (input.tokens && !input.subagent) {
+      this.store.appendEvent({
+        kind: 'session.tokens',
+        platform,
+        sessionId: session.id,
+        data: { totals: input.tokens },
+      });
     }
     // Settle the last Stop block's offer first: a Stop that puts it back can
     // then offer the same replies again.
