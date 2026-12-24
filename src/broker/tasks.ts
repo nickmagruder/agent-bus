@@ -31,6 +31,7 @@ import {
 import { summarizeTaskUsage, TaskUsage, type AttemptUsage, type UsageGroup } from './task-usage.ts';
 import { canMoveTask, type TaskState } from '../shared/task-states.ts';
 import {
+  MODEL_NAME,
   ISSUE_REF,
   WINDOW_LABEL,
   WORK_TIERS,
@@ -102,12 +103,6 @@ const SECRET_PATTERNS: readonly RegExp[] = [
 export function holdsSecret(text: string): boolean {
   return SECRET_PATTERNS.some((pattern) => pattern.test(text));
 }
-
-/**
- * A task's `model` and `effort` (#177): they reach the worker's ACP
- * `session/set_config_option`, so only short lower-case names pass.
- */
-export const MODEL_NAME = /^[a-z0-9][a-z0-9.-]{0,39}$/;
 
 /** What became of a worker's review: on GitHub, or why not (`reason` is safe to log and show). */
 export type ReviewPosting = { posted: true; url: string } | { posted: false; reason: string };
@@ -238,17 +233,36 @@ function checkedWork(
     refuse('bad_option', 'issue must be a GitHub issue or PR as owner/repo#12.');
   }
   if (estimate === null) return { workType, workTier, issueRef: issue, estimate };
-  const window = estimate.window.trim();
+  const { percent, tokens } = estimate;
+  const window = estimate.window?.trim();
+  if ((window === undefined) !== (percent === undefined)) {
+    refuse('bad_option', 'estimate.window and estimate.percent must be given together.');
+  }
+  if (window === undefined && tokens === undefined) {
+    refuse('bad_option', 'estimate needs window and percent, tokens, or both.');
+  }
+  if (tokens !== undefined && !(Number.isSafeInteger(tokens) && tokens >= 0)) {
+    refuse('bad_option', 'estimate.tokens must be a whole number, 0 or more.');
+  }
+  if (window === undefined || percent === undefined) {
+    return { workType, workTier, issueRef: issue, estimate: { tokens } };
+  }
   if (window.length > WINDOW_LABEL.maxChars || !WINDOW_LABEL.pattern.test(window)) {
     refuse(
       'bad_option',
       `estimate.window must be 1 to ${WINDOW_LABEL.maxChars} characters: ${WINDOW_LABEL.rule}.`,
     );
   }
-  if (!(estimate.percent >= 0 && estimate.percent <= 100)) {
+  if (!(percent >= 0 && percent <= 100)) {
     refuse('bad_option', 'estimate.percent must be a number from 0 to 100.');
   }
-  return { workType, workTier, issueRef: issue, estimate: { window, percent: estimate.percent } };
+  const share = { window, percent };
+  return {
+    workType,
+    workTier,
+    issueRef: issue,
+    estimate: tokens === undefined ? share : { ...share, tokens },
+  };
 }
 
 export interface CreateTasksInput {

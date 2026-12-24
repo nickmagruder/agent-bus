@@ -14,9 +14,11 @@ import {
   type StopInboxCheck,
   type StopOffers,
 } from '../../src/broker/service.ts';
+import { hookRequestSchema } from '../../src/shared/hook-protocol.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { DM_TARGET, Store } from '../../src/broker/store.ts';
 import { hashSessionKey, mintSessionKey } from '../../src/shared/session-key.ts';
+import type { TokenTotals } from '../../src/shared/task-usage.ts';
 import { USER_ID } from './fakes.ts';
 
 let store: Store;
@@ -1426,6 +1428,57 @@ it("audits whether a subagent sent the hook, so its Stop isn't the parent's (#27
   const { session } = hook({ event: 'Stop', subagent: true });
   const stored = { kind: 'hook', sessionId: session, dataField: { name: 'event', value: 'Stop' } };
   expect(store.latestEvent(stored)).toMatchObject({ subagent: true });
+});
+
+describe('session tokens (#360)', () => {
+  const totals: TokenTotals[] = [
+    {
+      model: 'model-a',
+      effort: 'high',
+      input: 10,
+      output: 5,
+      cacheRead: 100,
+      cacheWrite: 20,
+      reasoning: 3,
+    },
+  ];
+  const logged = () =>
+    store.db
+      .prepare("SELECT platform, session_id, data FROM events WHERE kind = 'session.tokens'")
+      .all()
+      .map((row) => ({ ...row, data: JSON.parse(String(row.data)) as unknown }));
+
+  it('the broker logs each start and turn end, counted or not', () => {
+    const { session } = hook({ source: 'startup', tokens: [] });
+    hook({ event: 'UserPromptSubmit' });
+    hook({ event: 'Stop' });
+    hook({ event: 'Stop', subagent: true });
+    hook({ event: 'Stop', tokens: totals });
+    expect(logged()).toEqual([
+      { platform: 'claude', session_id: session, data: { totals: [] } },
+      { platform: 'claude', session_id: session, data: { totals: null } },
+      { platform: 'claude', session_id: session, data: { totals } },
+    ]);
+  });
+
+  it('refuses negative, fractional and extra fields', () => {
+    const [entry] = totals;
+    const accepts = (tokens: unknown) =>
+      hookRequestSchema.safeParse({ event: 'Stop', appSessionId: 's', tokens }).success;
+    expect(accepts(totals)).toBe(true);
+    expect(accepts(Array(8).fill(entry))).toBe(true);
+    for (const bad of [
+      { input: -1 },
+      { output: 1.5 },
+      { cacheRead: Number.MAX_SAFE_INTEGER + 1 },
+      { reasoning: null },
+      { model: 'My Model' },
+      { path: 'x' },
+    ]) {
+      expect(accepts([{ ...entry, ...bad }]), JSON.stringify(bad)).toBe(false);
+    }
+    expect(accepts(Array(9).fill(entry))).toBe(false);
+  });
 });
 
 describe('Stop offers: confirmed or put back by the next turn event (#41)', () => {

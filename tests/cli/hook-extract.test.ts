@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   computerAction,
   extractHookRequest,
@@ -11,6 +11,9 @@ import {
   renderPermissionDecision,
   summarizeToolInput,
 } from '../../src/cli/hook-extract.ts';
+import { runHook } from '../../src/cli/hook.ts';
+import { readInTime } from '../../src/cli/session-tokens.ts';
+import type { HookRequest } from '../../src/shared/hook-protocol.ts';
 
 describe('extractHookRequest', () => {
   it('keeps only the fields the broker needs from a Claude PermissionRequest', () => {
@@ -696,6 +699,137 @@ describe('extractHookRequest with a dialect', () => {
     );
     expect(claudeNull).toEqual({ event: 'SessionStart', appSessionId: 'cl-1' });
     expect(claudeNull).not.toHaveProperty('ephemeral');
+  });
+});
+
+describe('session tokens (#360)', () => {
+  let folder: string;
+  const usage = {
+    input_tokens: 10,
+    output_tokens: 5,
+    cache_read_input_tokens: 100,
+    cache_creation_input_tokens: 20,
+    output_tokens_details: { thinking_tokens: 3 },
+  };
+  const total = { input_tokens: 110, cached_input_tokens: 100, output_tokens: 5 };
+  const info = {
+    total_token_usage: { ...total, reasoning_output_tokens: 3 },
+    last_token_usage: total,
+  };
+  const files = {
+    claude: [{ type: 'assistant', effort: 'high', message: { id: 'm1', model: 'model-a', usage } }],
+    codex: [
+      { type: 'session_meta', payload: { id: 'a' } },
+      { type: 'turn_context', payload: { model: 'model-a', effort: 'high' } },
+      { type: 'event_msg', payload: { type: 'token_count', info } },
+    ],
+  };
+  const counted = { model: 'model-a', effort: 'high', input: 10, output: 5, cacheRead: 100 };
+  const transcript = (platform: 'claude' | 'codex') =>
+    path.join(folder, platform, '2026', '11', '22', 'main.jsonl');
+
+  beforeAll(async () => {
+    folder = await mkdtemp(path.join(tmpdir(), 'hook-tokens-'));
+    for (const platform of ['claude', 'codex'] as const) {
+      await mkdir(path.dirname(transcript(platform)), { recursive: true });
+      const lines = files[platform].map((line) => JSON.stringify(line));
+      await writeFile(transcript(platform), `${lines.join('\n')}\n`);
+    }
+  });
+  afterAll(() => rm(folder, { recursive: true, force: true }));
+
+  /** The body the hook posts, with the real reader unless one is given. */
+  async function sent(
+    platform: 'claude' | 'codex',
+    event: string,
+    extra: object = {},
+    readTokens?: typeof readInTime,
+  ) {
+    let body = '';
+    await runHook({
+      argv: [platform],
+      stdin: JSON.stringify({
+        hook_event_name: event,
+        session_id: 's',
+        cwd: folder,
+        transcript_path: transcript(platform),
+        ...extra,
+      }),
+      env: { [`AGENT_BUS_TOKEN_${platform.toUpperCase()}`]: 'test' },
+      cwd: folder,
+      fetch: (_url, init) => {
+        body = String(init?.body);
+        return Promise.resolve(Response.json({}));
+      },
+      ...(readTokens && { readTokens }),
+    });
+    return JSON.parse(body) as HookRequest;
+  }
+
+  /** Counts however busy the machine running the tests is. */
+  const patient: typeof readInTime = (source) => readInTime(source, { maxMs: 10_000 });
+
+  it.each(['claude', 'codex'] as const)(
+    'sends tokens on SessionStart and Stop only (%s)',
+    async (app) => {
+      for (const event of ['SessionStart', 'Stop']) {
+        expect((await sent(app, event, {}, patient)).tokens, event).toMatchObject([counted]);
+      }
+      for (const event of ['UserPromptSubmit', 'PostToolUse', 'Notification', 'SessionEnd']) {
+        expect(await sent(app, event), event).not.toHaveProperty('tokens');
+      }
+    },
+    30_000,
+  );
+
+  it('never sends the transcript path', async () => {
+    const body = JSON.stringify(await sent('claude', 'Stop', { cwd: 'C:/repo' }, patient));
+    expect(body).toContain('tokens');
+    expect(body).not.toMatch(/transcript|jsonl|hook-tokens-/);
+  });
+
+  it("a resumed or compacted SessionStart isn't fresh", async () => {
+    const fresh = async (source: string) => {
+      const reader = vi.fn<typeof readInTime>(() => Promise.resolve(undefined));
+      await sent('claude', 'SessionStart', { source }, reader);
+      return reader.mock.calls[0]?.[0].fresh;
+    };
+    for (const source of ['startup', 'clear']) expect(await fresh(source)).toBe(true);
+    for (const source of ['resume', 'compact']) expect(await fresh(source)).toBe(false);
+  });
+
+  it('a failed read still sends the hook', async () => {
+    for (const transcript_path of [folder, 'C:/none.jsonl', 7, undefined]) {
+      const body = await sent('claude', 'Stop', { transcript_path });
+      expect(body).toMatchObject({ event: 'Stop', appSessionId: 's' });
+      expect(body).not.toHaveProperty('tokens');
+    }
+  });
+
+  it('a reader that never answers is left behind, and the hook still sends', async () => {
+    const script = path.join(folder, 'stuck.ts');
+    await writeFile(script, 'setInterval(() => {}, 1000);\n');
+    const startedAt = performance.now();
+    const body = await sent('claude', 'Stop', {}, (source) => readInTime(source, { script }));
+    expect(performance.now() - startedAt).toBeLessThan(3000);
+    expect(body).toMatchObject({ event: 'Stop' });
+    expect(body).not.toHaveProperty('tokens');
+  });
+
+  it('half-written output from the reader still sends the hook', async () => {
+    const script = path.join(folder, 'half.ts');
+    await writeFile(script, "process.stdout.write('[{');\n");
+    const body = await sent('claude', 'Stop', {}, (source) =>
+      readInTime(source, { script, maxMs: 10_000 }),
+    );
+    expect(body).toMatchObject({ event: 'Stop' });
+    expect(body).not.toHaveProperty('tokens');
+  });
+
+  it("a subagent's hook reads none", async () => {
+    const reader = vi.fn<typeof readInTime>();
+    await sent('claude', 'Stop', { agent_id: 'sub' }, reader);
+    expect(reader).not.toHaveBeenCalled();
   });
 });
 

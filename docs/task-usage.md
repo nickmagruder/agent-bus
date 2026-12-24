@@ -3,8 +3,8 @@
 Status (2026-12-23): **design approved by Nick, with the suggested answers below**. PR 1
 (attempts, [#357](https://github.com/nickmagruder/agent-bus/issues/357)), PR 2
 (attribution, [#358](https://github.com/nickmagruder/agent-bus/issues/358)) and PR 3
-(summary, [#359](https://github.com/nickmagruder/agent-bus/issues/359)) are built; tokens
-([#360](https://github.com/nickmagruder/agent-bus/issues/360)) aren't. Issue: [#273](https://github.com/nickmagruder/agent-bus/issues/273).
+(summary, [#359](https://github.com/nickmagruder/agent-bus/issues/359)) and PR 4 (tokens,
+[#360](https://github.com/nickmagruder/agent-bus/issues/360)) are built. Issue: [#273](https://github.com/nickmagruder/agent-bus/issues/273).
 Related: quota readings ([#271](https://github.com/nickmagruder/agent-bus/issues/271)),
 turn-end refresh ([#352](https://github.com/nickmagruder/agent-bus/pull/352)),
 dashboard ([#272](https://github.com/nickmagruder/agent-bus/issues/272)), the
@@ -52,8 +52,8 @@ says "unknown" wherever the data can't support a number.
 - **Tier** is `trivial`, `standard` or `hard`.
 - **Issue ref** is `owner/repo#number`. A typed review task uses its PR.
 - **Estimate** is one window name and a percentage of that window. Many tasks will be
-  shared, so few such estimates can be checked. PR 4 therefore adds an optional
-  token estimate: input, output and cache writes, without cache reads.
+  shared, so few such estimates can be checked. It can therefore also be, or add,
+  a number of tokens: input, output and cache writes, without cache reads.
 
 ### Sources by platform
 
@@ -64,20 +64,48 @@ plus the code. "Unconfirmed" means nobody has shown it works.
 | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
 | **Quota readings**                  | `report_usage` only, so an agent must call it. Self-reported                                                                                                   | App-server rate limits, polled                                                        | GitHub billing, monthly, needs a token. How soon a task's use shows up is **unconfirmed**                                  | `agy usage --json`, polled, two pools with two windows each                      |
 | **Token counts**                    | Transcript `message.usage` with `message.model` and an `effort` field. Lines repeat a message, so count each `message.id` once. Subagents write separate files | Rollout `token_count` events hold running totals; `turn_context` has model and effort | The CLI's session store has per-turn tokens, model and effort. The desktop app, VS Code and PR reviews are **unconfirmed** | **Unconfirmed.** Conversation databases hold opaque blobs; no token column found |
-| **Transcript path in hook payload** | Documented for its hooks; not re-checked here                                                                                                                  | Yes (`transcript_path`, null for ephemeral threads)                                   | **Unconfirmed**                                                                                                            | **Unconfirmed**                                                                  |
+| **Transcript path in hook payload** | Yes (`transcript_path`), seen at `SessionStart` and `Stop`                                                                                                     | Yes (`transcript_path`, null for ephemeral threads)                                   | **Unconfirmed**                                                                                                            | **Unconfirmed**                                                                  |
 | **In PR 4**                         | Yes                                                                                                                                                            | Yes                                                                                   | No                                                                                                                         | No                                                                               |
 
 Also unconfirmed:
 
-- whether a transcript is fully written when `Stop` fires;
-- whether Codex subagents write their own rollout files. If they do and can't
-  be matched to the parent, that session's tokens are unknown;
+- whether Codex writes a turn's last `token_count` before its `Stop` hook runs.
+  If it doesn't, that count is unknown (see below);
+- whether the Claude desktop app writes its transcript as early as the CLI does;
 - whether Codex workers run these hooks. Claude workers don't: the broker
   starts them with hooks off, so their tokens are unknown. The `worker.usage`
   event's `used` and `size` are **context size**, not tokens consumed, and must
   never be shown as usage;
 - whether a worker's prompt result carries token totals. The adapter parses
   only `stopReason`.
+
+### Reading the transcripts
+
+Checked on 2026-12-23, comparing key names and counts only: three live Claude
+CLI turns, and transcripts already on the machine (195 Claude, 143 Codex).
+
+- **Claude, live:** in all three turns the last message was in the file, with its
+  final use, when `Stop` fired. At `SessionStart` the file didn't exist yet.
+- **Claude, files:** a message's use sits on each of its lines, and the last line
+  wins. None of 1,292 subagent message IDs appeared in the main file, so the
+  subagent files are added to it.
+- **Codex, files:** subagents do write their own rollouts, and all 99 named their
+  parent thread. Those files are added to the parent's. Totals never fell.
+
+A count is **unknown** when any part of it is in doubt: a count is missing or
+isn't a whole number, a Codex reply came after the last `token_count`, a Codex
+file starts from another's total, Codex reports cache writes (never seen above 0,
+so it isn't known whether `input_tokens` includes them), or a session used more
+than 8 pairs of model and effort. The same goes for a transcript over 64 MB with
+its subagents, or one that takes over 500 ms to read.
+
+The hook reads in a separate process and stops waiting after 500 ms, start-up
+included (about 130 to 270 ms on an idle PC). A slow disk can't hold the hook up; the
+count is unknown instead. So a busy PC gives more unknown counts.
+
+The hook reads at `SessionStart` and `Stop` only, and never for a subagent's own
+hook. When reading fails, the hook is sent as usual, without counts, and the broker
+records that the turn wasn't counted.
 
 ## Attribution
 
@@ -160,12 +188,21 @@ point, and 0 as "under 1".
 an unknown into 0.
 
 **Tokens** follow the same shape: the session's running totals after the end
-minus those before the start. They are unknown when either is missing or a
-total fell. They are shared when the same session held another task at any time
-between the two counts, including one done just before or after in the same
+minus those before the start. They are unknown when either is missing, when a
+total fell, or when the hook couldn't count at the last turn end before the start or
+the first one after the end (`not_counted`): the next count along would take in turns
+outside the attempt. They are shared when the same session held another task at any
+time between the two counts, including one done just before or after in the same
 turn. Other sessions don't matter. A zero baseline is trusted only when a
 session has just started or been cleared; a transcript that can't be found any
-other time is unknown.
+other time is unknown. Unlike quota readings, a count has no age limit: only the
+session itself adds to its total. An attempt's figure covers whole turns, so it
+includes whatever else the session did in the turns that hold the claim and the end.
+
+**Known gap:** a turn that was interrupted or ended in an error runs no `Stop` hook,
+so nothing marks it as uncounted. The same goes for a hook that never reached the
+broker. If that turn came just before or after an attempt, its tokens are included in
+the attempt's figure, which still says `observed`.
 
 ## Privacy
 
@@ -223,6 +260,9 @@ anything. A task released before it and claimed after it starts at attempt 1.
   difference. A median needs at least 3 observed attempts; below that it's
   null. Where estimates exist, it shows the median estimate beside the median
   actual, for the attempts that have both and under the same minimum of 3.
+- **Tokens:** each attempt has its counts per model and effort, as observed, shared
+  or unknown. A group has the median of each count over its observed attempts, all
+  of an attempt's models together, and token estimates beside actual use.
 - **Attempts:** the newest 20 the caller may already see, with the reason for
   each unknown.
 - **Cap:** groups cover the newest 200 attempts in the range, and the result

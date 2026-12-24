@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { MODEL_NAME, type TokenTotals } from './task-usage.ts';
 
 /**
  * The hook CLI → broker request (`POST /hook`). The CLI picks these fields
@@ -16,6 +17,19 @@ export const HOOK_LIMITS = {
 export const HOOK_SURFACES = ['desktop', 'cli'] as const;
 
 export type HookSurface = (typeof HOOK_SURFACES)[number];
+
+const count = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+
+/** One entry of a session's token counts (#360): numbers and two plain names, nothing else. */
+export const tokenTotalsSchema: z.ZodType<TokenTotals> = z.strictObject({
+  model: z.string().regex(MODEL_NAME),
+  effort: z.string().regex(MODEL_NAME).nullable(),
+  input: count,
+  output: count,
+  cacheRead: count,
+  cacheWrite: count,
+  reasoning: count,
+});
 
 const text = (max: number) => z.string().max(max).optional();
 
@@ -56,6 +70,8 @@ export const hookRequestSchema = z.strictObject({
   ephemeral: z.boolean().optional(),
   /** Fired inside a subagent (Claude Code, Codex `agent_id`): not the session's own activity (#341). */
   subagent: z.boolean().optional(),
+  /** `SessionStart` and `Stop`: the session's running totals; absent means unknown (#360). */
+  tokens: z.array(tokenTotalsSchema).max(8).optional(),
 });
 
 export type HookRequest = z.infer<typeof hookRequestSchema>;

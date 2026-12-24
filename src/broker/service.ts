@@ -4,6 +4,7 @@ import { postStyle, type Platform, type WorkerPlatform } from '../shared/platfor
 import { newSessionId, NO_PROJECT, projectSlug } from '../shared/session-id.ts';
 import { hashSessionKey, mintSessionKey, sessionKeyMatches } from '../shared/session-key.ts';
 import { escapeSlackText, toSlackMrkdwn } from '../shared/slack-text.ts';
+import type { TokenTotals } from '../shared/task-usage.ts';
 import { SHOWN_CHARS } from './approval-tier.ts';
 import type { Approvals } from './approvals.ts';
 import type { Headroom } from './budget.ts';
@@ -270,6 +271,8 @@ export interface HookInput {
   ephemeral?: boolean | undefined;
   /** Fired inside a subagent, which shares the session's app ID (#341). */
   subagent?: boolean | undefined;
+  /** The session's running token totals (#360); absent means unknown. */
+  tokens?: TokenTotals[] | undefined;
 }
 
 export type HookAction =
@@ -469,6 +472,10 @@ export interface StopOffers {
  * open `Stop` offer before the next `Stop` confirms it (AG6).
  */
 const TURN_EVENTS = ['Stop', 'UserPromptSubmit', 'SessionStart'] as const;
+
+/** The hooks that count the session's tokens, and the platforms they do it on (#360). */
+const COUNTED_EVENTS: ReadonlySet<string> = new Set(['SessionStart', 'Stop']);
+const COUNTED_PLATFORMS: ReadonlySet<Platform> = new Set(['claude', 'codex']);
 
 /** Platforms whose Stop hooks run and honour `decision: block` / `continue` (Phase 0, AG6). */
 const STOP_BLOCK_PLATFORMS: ReadonlySet<Platform> = new Set(['claude', 'codex', 'antigravity']);
@@ -869,6 +876,15 @@ export class BusService {
     const session = this.hookSession(platform, input);
     if (input.event === 'SessionStart' && input.subagent) {
       return this.subagentStart(platform, session, input);
+    }
+    if (COUNTED_EVENTS.has(input.event) && COUNTED_PLATFORMS.has(platform) && !input.subagent) {
+      this.store.appendEvent({
+        kind: 'session.tokens',
+        platform,
+        sessionId: session.id,
+        // Null marks a turn that wasn't counted, so it isn't charged to a later task.
+        data: { totals: input.tokens ?? null },
+      });
     }
     // Settle the last Stop block's offer first: a Stop that puts it back can
     // then offer the same replies again.

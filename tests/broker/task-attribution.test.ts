@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { BudgetReading } from '../../src/broker/budget.ts';
-import { pairReadings, type ReadingPair } from '../../src/broker/task-attribution.ts';
+import {
+  attributeTokens,
+  pairReadings,
+  type AttemptSpan,
+  type ReadingPair,
+} from '../../src/broker/task-attribution.ts';
+import type { TokenTotals } from '../../src/shared/task-usage.ts';
 
 const WINDOW = '5-hour';
 
@@ -191,5 +197,116 @@ describe('pairing the readings around an attempt (#273)', () => {
   it('has nothing to say without a reading on either side', () => {
     expect(pair([])).toEqual([]);
     expect(pair([reading('20:15', 10)])).toEqual([]);
+  });
+});
+
+describe("counting an attempt's tokens (#360)", () => {
+  const span = (start: string, end: string | null): AttemptSpan => ({
+    startedAt: time(start),
+    endedAt: end === null ? null : time(end),
+  });
+  const total = (input: number, model = 'model-a', output = 0): TokenTotals => ({
+    model,
+    effort: 'high',
+    input,
+    output,
+    cacheRead: 0,
+    cacheWrite: 0,
+    reasoning: 0,
+  });
+  const count = (clock: string, ...totals: TokenTotals[]) => ({ at: time(clock), totals });
+  const RUN = span('20:00', '20:30');
+
+  it('subtracts the last count at or before the start from the first at or after the end', () => {
+    const counts = [
+      count('10:00', total(100)),
+      count('20:00', total(1000, 'model-a', 10)),
+      count('20:10', total(1500, 'model-a', 40)),
+      count('20:30', total(3000, 'model-a', 60), total(7, 'model-b')),
+      count('20:40', total(9000, 'model-a', 90)),
+    ];
+    expect(attributeTokens(RUN, counts, [])).toEqual({
+      status: 'observed',
+      totals: [total(2000, 'model-a', 50), total(7, 'model-b')],
+    });
+  });
+
+  it("a resumed session's old tokens aren't counted", () => {
+    // Counted hours before the start: tokens have no age limit.
+    const counts = [count('12:00', total(5000)), count('25:15', total(7000))];
+    expect(attributeTokens(RUN, counts, [])).toEqual({
+      status: 'observed',
+      totals: [total(2000)],
+    });
+  });
+
+  it('a new session starts from its empty SessionStart count', () => {
+    const counts = [count('19:59'), count('20:31', total(2000))];
+    expect(attributeTokens(RUN, counts, [])).toEqual({
+      status: 'observed',
+      totals: [total(2000)],
+    });
+  });
+
+  it("doesn't charge a turn that wasn't counted to the attempt", () => {
+    const missed = (clock: string) => ({ at: time(clock), totals: null });
+    const [before, after] = [count('19:00', total(5)), count('20:40', total(9))];
+    const unknown = { status: 'unknown', reason: 'not_counted' };
+    expect(attributeTokens(RUN, [before, missed('19:30'), after], [])).toEqual(unknown);
+    expect(attributeTokens(RUN, [before, missed('20:35'), after], [])).toEqual(unknown);
+    // Its use is in the next count, and all of it is the attempt's.
+    expect(attributeTokens(RUN, [before, missed('20:10'), after], [])).toMatchObject({
+      status: 'observed',
+      totals: [total(4)],
+    });
+  });
+
+  it('leaves out a model the attempt did not use', () => {
+    const counts = [
+      count('19:59', total(5, 'model-b')),
+      count('20:31', total(5, 'model-b'), total(9)),
+    ];
+    expect(attributeTokens(RUN, counts, [])).toMatchObject({ totals: [total(9)] });
+  });
+
+  it.each([
+    ['open', span('20:00', null), [count('19:59'), count('20:31', total(5))]],
+    ['no_before', RUN, [count('20:01', total(5000)), count('20:31', total(7000))]],
+    ['no_before', RUN, []],
+    ['no_after', RUN, [count('19:59', total(5)), count('20:29', total(9))]],
+  ])('is unknown, not the running total: %s', (reason, run, counts) => {
+    expect(attributeTokens(run, counts, [])).toEqual({ status: 'unknown', reason });
+  });
+
+  it.each([
+    ['the total', [total(50, 'model-a', 90)]],
+    ['one of its counts', [total(200, 'model-a', 5)]],
+    ['a model, which went', [total(999, 'model-b')]],
+  ])('a total that fell is unknown, even if it rose again: %s', (_, fell) => {
+    const before = count('19:59', total(100, 'model-a', 10));
+    const after = count('20:31', total(900, 'model-a', 99), total(999, 'model-b'));
+    const reason = { status: 'unknown', reason: 'total_fell' };
+    expect(attributeTokens(RUN, [before, count('20:31', ...fell)], [])).toEqual(reason);
+    expect(attributeTokens(RUN, [before, count('20:10', ...fell), after], [])).toEqual(reason);
+  });
+
+  it('is shared when the session held another task between the two counts', () => {
+    const counts = [count('19:50'), count('20:50', total(2000))];
+    const first = span('20:00', '20:10');
+    const second = span('20:20', '20:40');
+    for (const [run, other] of [
+      [first, second],
+      [second, first],
+    ] as const) {
+      expect(attributeTokens(run, counts, [other])).toEqual({
+        status: 'shared',
+        totals: [total(2000)],
+      });
+    }
+    const apart = [span('19:00', '19:40'), span('21:00', null)];
+    expect(attributeTokens(first, counts, apart)).toMatchObject({ status: 'observed' });
+    expect(attributeTokens(first, counts, [span('19:00', null)])).toMatchObject({
+      status: 'shared',
+    });
   });
 });

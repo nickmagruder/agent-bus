@@ -10,7 +10,8 @@ import {
   type AttemptUsage,
   type WindowUsage,
 } from '../../src/broker/task-usage.ts';
-import type { TaskWork } from '../../src/shared/task-usage.ts';
+import type { TokenUsage } from '../../src/broker/task-attribution.ts';
+import type { TaskWork, TokenTotals } from '../../src/shared/task-usage.ts';
 
 const NO_WORK: TaskWork = { workType: null, workTier: null, issueRef: null, estimate: null };
 
@@ -18,6 +19,7 @@ function item(
   attempt: Partial<TaskAttempt> = {},
   work: Partial<TaskWork> = {},
   windows: WindowUsage[] = [],
+  tokens: TokenUsage = { status: 'unknown', reason: 'no_before' },
 ): AttemptUsage {
   return {
     attempt: {
@@ -35,8 +37,20 @@ function item(
     },
     work: { ...NO_WORK, ...work },
     windows,
+    tokens,
   };
 }
+
+/** Tokens of one model: 1 read from the cache per 1 of input. */
+const spent = (input: number, output = 0, cacheWrite = 0): TokenTotals => ({
+  model: 'gpt-6',
+  effort: 'high',
+  input,
+  output,
+  cacheRead: input,
+  cacheWrite,
+  reasoning: output,
+});
 
 const observed = (percentPoints: number, window = '5-hour'): WindowUsage => ({
   window,
@@ -169,6 +183,41 @@ const OTHER = 'codex/clankers/bbbb';
 const TITLE = 'Implement the secret plan';
 const ISSUE = 'nickmagruder/agent-bus#359';
 
+describe('tokens in summarizeTaskUsage (#360)', () => {
+  const counted = (totals: TokenTotals[], tokens?: number) =>
+    item({}, tokens === undefined ? {} : { estimate: { tokens } }, [], {
+      status: 'observed',
+      totals,
+    });
+
+  it("a group's median needs 3 observed attempts", () => {
+    const two = [counted([spent(10, 4)]), counted([spent(20, 5), spent(10, 1, 6)])];
+    const rest = [item({}, {}, [], { status: 'shared', totals: [spent(9000)] }), item()];
+    expect(summarizeTaskUsage([...two, ...rest])[0]?.medianTokens).toBeNull();
+    expect(summarizeTaskUsage([...two, ...rest, counted([spent(50, 9)])])[0]).toMatchObject({
+      medianTokens: { input: 30, output: 6, cacheRead: 30, cacheWrite: 0, reasoning: 6 },
+    });
+  });
+
+  it('compares a token estimate with input, output and cache writes', () => {
+    const [group] = summarizeTaskUsage([
+      counted([spent(100, 20, 3)], 100),
+      counted([spent(200), spent(50)], 300),
+      counted([spent(900)], 500),
+      counted([spent(7)]),
+      item({}, { estimate: { tokens: 1 } }, [], { status: 'shared', totals: [spent(1)] }),
+      item({}, { estimate: { window: '5-hour', percent: 5 } }),
+    ]);
+    expect(group?.tokenEstimate).toEqual({ compared: 3, medianEstimate: 300, medianActual: 250 });
+    expect(group?.estimates).toEqual([]);
+    expect(summarizeTaskUsage([counted([spent(5)], 5)])[0]?.tokenEstimate).toEqual({
+      compared: 1,
+      medianEstimate: null,
+      medianActual: null,
+    });
+  });
+});
+
 describe('TaskUsage.recent (#273)', () => {
   let store: Store;
   let tasks: TaskStore;
@@ -266,6 +315,45 @@ describe('TaskUsage.recent (#273)', () => {
       windows: [{ window: '5-hour', status: 'observed', percentPoints: 12 }],
     });
     expect(truncated).toBe(false);
+  });
+
+  /** The session's running total, as its hook sends it. */
+  function countTokens(sessionId: string, input: number): void {
+    const data = { totals: [spent(input)] };
+    store.appendEvent({ kind: 'session.tokens', platform: 'codex', sessionId, data });
+  }
+
+  const tokensOf = (id: string) =>
+    usage.recent({ days: 1 }).items.find((i) => i.attempt.taskId === id)?.tokens;
+
+  it("another session's work doesn't make its tokens shared", () => {
+    at('2026-11-22T12:00:00Z');
+    countTokens(CODEX, 5000);
+    const other = newTask();
+    claim(other, OTHER);
+    const id = runAfterCutoff(() => countTokens(OTHER, 90_000));
+    countTokens(CODEX, 7000);
+    expect(windowsOf(id)).toMatchObject([{ status: 'shared' }]);
+    expect(tokensOf(id)).toEqual({ status: 'observed', totals: [spent(2000)] });
+    expect(tokensOf(other)).toEqual({ status: 'unknown', reason: 'open' });
+  });
+
+  it('two attempts at one task by the same session share their tokens', () => {
+    at('2026-11-22T20:00:00Z');
+    countTokens(CODEX, 5000);
+    const id = newTask();
+    claim(id, CODEX);
+    const release = { from: 'working', to: 'submitted', by: CODEX, expectedHolder: CODEX } as const;
+    expect(tasks.moveTask(id, release)).toBeDefined();
+    at('2026-11-22T20:10:00Z');
+    claim(id, CODEX);
+    at('2026-11-22T20:20:00Z');
+    finish(id, CODEX);
+    countTokens(CODEX, 7000);
+    expect(usage.recent({ days: 5 }).items.map((i) => i.tokens)).toEqual([
+      { status: 'shared', totals: [spent(2000)] },
+      { status: 'shared', totals: [spent(2000)] },
+    ]);
   });
 
   it('leaves out attempts that ended before the range, and other platforms', () => {

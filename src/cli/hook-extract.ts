@@ -18,6 +18,7 @@ import {
   str,
   type Payload,
 } from './hook-dialect.ts';
+import type { TokenSource } from './session-tokens.ts';
 
 /**
  * Subagent hooks (Antigravity `conversationId !== rootConversationId`, AG8;
@@ -87,6 +88,21 @@ export function extractHookRequest(
   return Object.fromEntries(
     Object.entries(request).filter(([, value]) => value !== undefined),
   ) as HookRequest;
+}
+
+/** What to count the session's tokens from, when this hook sends them (#360). */
+export function tokenSource(
+  platform: Platform,
+  event: string,
+  payload: unknown,
+): TokenSource | undefined {
+  if (!isRecord(payload) || str(payload.agent_id)) return undefined;
+  const transcriptPath = str(payload.transcript_path);
+  if (!transcriptPath || (platform !== 'claude' && platform !== 'codex')) return undefined;
+  if (event !== 'SessionStart' && event !== 'Stop') return undefined;
+  const fresh =
+    event === 'SessionStart' && (payload.source === 'startup' || payload.source === 'clear');
+  return { platform, transcriptPath, fresh };
 }
 
 /**
