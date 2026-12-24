@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.39.2 · [MIT license](LICENSE)
+**Version:** 0.39.3 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -140,8 +140,9 @@ in the app within 60 s reaches me as a DM with buttons:
   If the app dropped its hook just before my click, the answer never
   arrives and the app's prompt still waits, so check there if nothing runs.
 - If I answer in the app instead, or the session moves on, the DM is edited
-  to say so and its buttons go. After 10 minutes, or if the broker restarts,
-  it expires and the app's prompt stays.
+  to say so and its buttons go. They also go once the app has dropped its hook
+  for 15 s. After 10 minutes, or if the broker restarts, it expires and the
+  app's prompt stays.
 
 In practice Approve shows up most for file edits. Claude Code doesn't
 prompt at all for commands it treats as read-only (`git status`, `ls`) or
@@ -176,6 +177,7 @@ never register as separate sessions or steal parent replies.
 | `PermissionRequest` | Claude Code and Codex only (Antigravity has no `PermissionRequest` hook): urgent DM with the tool and command, held for 60 s first: if a matching tool completion, a later turn or session event, or a keyed agent-bus call resolves the hold in that time, no DM is sent. With remote approvals on for the platform (`AGENT_BUS_REMOTE_APPROVALS`, Claude Code and Codex), the DM has a Deny button, plus Approve for lower-risk prompts only, and the hook waits up to 690 s for my click: Approve prints allow, Deny prints deny, anything else prints nothing (see [Remote approvals](#remote-approvals)). These DMs aren't throttled, since a session has at most one waiting approval. Otherwise the DM goes out at most once per session per 2 minutes, and the hook prints nothing: the app's own prompt decides. Prompts for agent-bus's own tools (`mcp__agent-bus__*`, Codex `mcp__agent_bus__*`) are held the same way, even read-only ones, since the session can't reach me until they're answered; approving one makes the agent-bus call, which cancels the DM. A denied prompt, or a call the broker refuses (a stale key), can leave the hold pending until a later turn or session event, so a DM can still follow. No DM for other tools that only read: Claude Code's `Read`, `Glob`, `Grep`, `LS`, `WebFetch`, `WebSearch` and similar; MCP tools whose name starts with `get`, `list`, `read`, `search`, `find`, `fetch`, `describe` or `view` and has no write word in it (so `find_and_replace` still DMs); the browser tab listing; and browser screenshots and zooms, judged by the call's own `action` argument. Shell commands always DM. |
 | `Notification`      | Claude `permission_prompt` only: same DM, sharing the 2-minute throttle with `PermissionRequest`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `Stop`              | When I've replied in Slack: blocks the stop (`decision: "block"` on Claude Code / Codex, `decision: "continue"` on Antigravity) and hands the agent my replies (up to 5, at most 6 blocks per session per hour). Otherwise "Turn finished; waiting for you" with a snippet in the session's thread; at most one per 10 minutes. If the final message ends on a question to me and nothing happens for 5 minutes, I get a DM (see [Idle alerts](#idle-alerts)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `Interrupt`         | Codex only, when I stop a turn: drops any held approval DM, or edits a sent one and removes its buttons. Nothing is posted or printed. Optional, and not yet checked live ([#369](https://github.com/nickmagruder/agent-bus/issues/369)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `SessionEnd`        | Releases the session's repo leases at once instead of letting them lapse after 2 hours idle, and drops any held approval DM. Nothing is posted or printed; an app session the broker never saw is ignored. Claude Code sends it on exit, `/clear`, `/resume` and logout, and when a desktop-app session is archived (checked live, [#112](https://github.com/nickmagruder/agent-bus/issues/112)). Codex documents it for a conversation that closes, is archived or sits idle 30 minutes, but the Codex desktop app sent none on `/exit`, archive or quit; Antigravity has no `SessionEnd` hook, so there leases lapse after 2 hours idle or on `release_lease`. Optional: without it, leases lapse as before.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
 A session's thread root is posted on its first thread post, so short sessions
@@ -549,7 +551,10 @@ for research into detecting the approval sooner.
 `UserPromptSubmit`, `PermissionRequest`, `Stop` and `SessionEnd` hooks in `~/.codex/hooks.json` with `codex` in
 place of `claude` and the same timeouts, `PermissionRequest`'s 720 s included (the broker handles `Notification` for Claude only). Codex
 asks you to
-review and trust the hooks once (Settings › Hooks). You can also wire the
+review and trust the hooks once (Settings › Hooks). Add an `Interrupt` hook too,
+with the same command and a 3 s timeout (Codex's maximum), so stopping a turn
+clears its approval DM; not yet checked live
+([#369](https://github.com/nickmagruder/agent-bus/issues/369)). You can also wire the
 optional Codex `PreToolUse` hook with the same command and a 5 s timeout.
 
 For a new attended Codex CLI session on Windows, run the launcher from the
@@ -920,6 +925,17 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.39.3 (2026-12-24)
+
+- **Approval DMs no longer mislead after a turn is stopped or ends**
+  ([#369](https://github.com/nickmagruder/agent-bus/issues/369)). Only a
+  finished tool call edits the DM to "Answered in the app"; any other sign the
+  session moved on says "No longer waiting: the session moved on". If the app
+  drops its hook, the buttons go within about 25 s instead of staying until the
+  deadline. Codex's `Interrupt` hook, new in the setup steps, is meant to clear
+  the DM as soon as I stop the turn; that isn't checked live yet. Which prompts
+  can be approved is unchanged. **Restart the broker after updating.**
 
 ### 0.39.2 (2026-12-23)
 

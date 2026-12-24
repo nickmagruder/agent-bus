@@ -241,9 +241,31 @@ describe('approval DMs in Slack', () => {
     await settle(broker);
     const edit = slack.updates.at(-1);
     expect(edit?.ts).toBe(dms()[0]?.ts);
-    expect(edit?.text).toContain('Answered in the app');
+    expect(edit?.text).toContain('No longer waiting: the session moved on');
+    expect(edit?.text).not.toContain('Answered in the app');
     expect(actionIds(edit?.blocks)).toEqual([]);
   });
+
+  it.each(['Stop', 'Interrupt'])(
+    "removes the buttons on Codex's %s without claiming an in-app answer",
+    async (event) => {
+      const broker = await start(['codex']);
+      const { approvalId } = broker.service.hook('codex', permission());
+      await flush(broker);
+      expect(actionIds(dms()[0]?.blocks)).not.toEqual([]);
+      broker.service.hook('codex', { event, appSessionId: 'app-1' });
+      await settle(broker);
+      expect(broker.store.getApproval(approvalId ?? '')).toMatchObject({
+        state: 'cancelled',
+        reason: event,
+      });
+      const edit = slack.updates.at(-1);
+      expect(edit?.ts).toBe(dms()[0]?.ts);
+      expect(edit?.text).toContain('No longer waiting: the session moved on');
+      expect(edit?.text).not.toContain('Answered in the app');
+      expect(actionIds(edit?.blocks)).toEqual([]);
+    },
+  );
 
   it('edits the DM on expiry', async () => {
     const broker = await start();
@@ -339,6 +361,23 @@ describe('approval DMs in Slack', () => {
       expect(broker.store.countEvents({ kind: 'approval.expired', since: new Date(0) })).toBe(1);
     });
 
+    it('the tick removes the buttons once no hook is listening', async () => {
+      const { broker, id, wait, controller } = await sent();
+      controller.abort();
+      await wait;
+      now += APPROVAL_WAIT.liveMs - 1;
+      broker.approvals.tick();
+      expect(broker.store.getApproval(id)?.state).toBe('waiting');
+      now += 1;
+      broker.approvals.tick();
+      expect(broker.store.getApproval(id)).toMatchObject({ state: 'expired', reason: 'no_hook' });
+      await settle(broker);
+      expect(slack.updates.at(-1)?.text).toContain('The app stopped waiting');
+      expect(actionIds(slack.updates.at(-1)?.blocks)).toEqual([]);
+      expect(broker.approvals.decideByButton(id, 'approve', USER_ID)).toBe('closed');
+      expect(answersSent(broker)).toEqual([]);
+    });
+
     it('a click just after a round ended still decides', async () => {
       const { broker, id, wait, controller } = await sent();
       controller.abort();
@@ -375,7 +414,7 @@ describe('approval DMs in Slack', () => {
       const { broker, id } = await sent();
       broker.service.hook('claude', { event: 'Stop', appSessionId: 'app-1' });
       await settle(broker);
-      expect(slack.updates.at(-1)?.text).toContain('Answered in the app');
+      expect(slack.updates.at(-1)?.text).toContain('No longer waiting');
       expect(broker.approvals.decideByButton(id, 'approve', USER_ID)).toBe('closed');
       expect(broker.store.getApproval(id)).toMatchObject({ state: 'cancelled', reason: 'Stop' });
       expect(answersSent(broker)).toEqual([]);
@@ -451,11 +490,16 @@ describe('approvalMessage', () => {
       { state: 'denied', reason: 'button' },
       'Deny sent to the app; if you already answered there, that answer wins',
     ],
-    [{ state: 'cancelled', reason: 'stop' }, 'Answered in the app'],
+    [{ state: 'cancelled', reason: 'PostToolUse' }, 'Answered in the app'],
+    [{ state: 'cancelled', reason: 'Stop' }, 'No longer waiting: the session moved on'],
+    [{ state: 'cancelled', reason: 'mcp' }, 'No longer waiting: the session moved on'],
     [{ state: 'cancelled', reason: 'superseded' }, 'Replaced by a newer prompt'],
     [{ state: 'expired', reason: 'deadline' }, 'Expired: answer in the app'],
     [{ state: 'expired', reason: 'broker_restart' }, 'Expired: answer in the app'],
-    [{ state: 'expired', reason: 'no_hook' }, 'The app stopped waiting: answer in the app'],
+    [
+      { state: 'expired', reason: 'no_hook' },
+      'The app stopped waiting: if it still asks, answer there',
+    ],
   ] as const)('a closed DM says what happened: %o', (fields, outcome) => {
     const message = approvalMessage(session, approval(fields), pingText);
     expect(message.text).toContain(outcome);

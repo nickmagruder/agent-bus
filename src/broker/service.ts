@@ -117,7 +117,17 @@ const PROMPT_EVENTS: ReadonlySet<string> = new Set(['PermissionRequest', 'Notifi
 const TOOL_EVENTS: ReadonlySet<string> = new Set(['PostToolUse', 'PreToolUse']);
 
 const ANSWER_IN_APP = 'Answer in the app.';
-const ANSWERED_IN_APP = ':ballot_box_with_check: Answered in the app';
+
+/**
+ * What a permission DM says once its session moved on, by the hook event (or
+ * `mcp`) that showed it. Only a finished call proves the prompt was answered:
+ * a turn can also end or be stopped with nobody answering (#369).
+ */
+export function movedOnLine(reason: string): string {
+  return reason === 'PostToolUse'
+    ? ':ballot_box_with_check: Answered in the app'
+    : ':arrow_right: No longer waiting: the session moved on';
+}
 
 const HOUR_MS = 60 * 60_000;
 /** What a DM shows of a summary; the approval tiers use the same limit. */
@@ -901,7 +911,8 @@ export class BusService {
     let approvalId: string | undefined;
 
     // Anything but the prompt itself means the session moved on: a prompt it
-    // was waiting on has been answered in the app, so its held DM is dropped.
+    // was waiting on was answered in the app or given up (Codex's `Interrupt`:
+    // the turn was stopped, #369), so its held DM is dropped.
     if (!PROMPT_EVENTS.has(input.event)) this.cancelHeldPings(session, input.event, input);
     // Anything it does itself ends its idle alert; an idle notification or a
     // background subagent's work says nothing about the question to me (#341).
@@ -1348,7 +1359,7 @@ export class BusService {
       this.approvals?.cancelForSession(session.id, reason, matchesPingId);
       for (const ping of held) this.closeHeldPing(ping, 'cancelled', reason);
       for (const ping of sentToClear) {
-        if (this.clearSentHeldPing(ping)) shouldKick = true;
+        if (this.clearSentHeldPing(ping, reason)) shouldKick = true;
       }
     });
     if (shouldKick) this.queue.kick();
@@ -1359,14 +1370,14 @@ export class BusService {
    * queued) so it no longer asks to "Answer in the app.", and clears
    * `post_id` so it edits at most once (#262).
    */
-  private clearSentHeldPing(ping: HeldPingRecord): boolean {
+  private clearSentHeldPing(ping: HeldPingRecord, reason: string): boolean {
     if (ping.postId === null) return false;
     const post = this.store.getPost(ping.postId);
     if (!post || post.state === 'failed') {
       this.store.setHeldPingPost(ping.id, null);
       return false;
     }
-    const updated = resolvedPermissionText(post.text);
+    const updated = resolvedPermissionText(post.text, movedOnLine(reason));
     if (this.store.updateQueuedPost(post.id, updated, post.blocks)) {
       this.store.setHeldPingPost(ping.id, null);
       return false;
@@ -1780,7 +1791,7 @@ export class BusService {
     }
     this.markUsed(session, action);
     // An agent can't call tools while a permission prompt waits on me, so a
-    // call means any prompt was answered in the app.
+    // call means no prompt is waiting any more.
     this.cancelHeldPings(session, 'mcp');
     this.idleAlerts?.clear(session.id, 'moved');
     return session;
@@ -2009,10 +2020,10 @@ function matchesToolScope(
   return false;
 }
 
-function resolvedPermissionText(text: string): string {
+function resolvedPermissionText(text: string, outcome: string): string {
   return text.endsWith(ANSWER_IN_APP)
-    ? `${text.slice(0, -ANSWER_IN_APP.length)}${ANSWERED_IN_APP}`
-    : text.replace(ANSWER_IN_APP, ANSWERED_IN_APP);
+    ? `${text.slice(0, -ANSWER_IN_APP.length)}${outcome}`
+    : text.replace(ANSWER_IN_APP, outcome);
 }
 
 function truncate(text: string, max = SNIPPET_CHARS): string {
