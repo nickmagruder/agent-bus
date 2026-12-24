@@ -1613,46 +1613,101 @@ export class Store {
     return Number(row.n);
   }
 
+  /** `activeSessionsIn` for one span. */
+  activeSessions(platform: Platform, from: string, to: string, openTurnMs: number): string[] {
+    return this.activeSessionsIn(platform, [{ from, to }], openTurnMs)[0] ?? [];
+  }
+
   /**
-   * The platform's sessions that may have used quota from `from` to `to`
-   * (#273, docs/task-usage.md "Attribution"): those with an event in that
-   * time, those probably mid-turn when it began (the last hook event in the
+   * For each span, the platform's sessions that may have used quota from `from`
+   * to `to` (#273, docs/task-usage.md "Attribution"): those with an event in
+   * that time, those probably mid-turn when it began (the last hook event in the
    * `openTurnMs` before it isn't an idle one), and those of worker runs that
    * hadn't ended, as Claude workers run with hooks off.
    *
-   * The mid-turn half looks up each session's last hook event by index:
-   * reading every hook event of those 6 hours took seconds in a summary (#359).
-   * Left to choose, SQLite takes the platform index and reads them all again.
-   * Last means the highest ID: `at` can step back with the system clock.
+   * Spans overlap, so time is cut at every span's edges and each piece is read
+   * once, however many spans it is in (#365). Last means the highest ID, taken
+   * over the pieces: `at` can step back with the system clock.
    */
-  activeSessions(platform: Platform, from: string, to: string, openTurnMs: number): string[] {
-    const turnsSince = new Date(new Date(from).getTime() - openTurnMs).toISOString();
-    const lastBefore = (kind: 'hook' | 'hook.subagent_start') =>
-      `COALESCE((SELECT MAX(id) FROM events INDEXED BY events_by_session
-         WHERE session_id = sessions.id AND kind = '${kind}' AND at >= ?4 AND at < ?2), 0)`;
+  activeSessionsIn(
+    platform: Platform,
+    spans: readonly { from: string; to: string }[],
+    openTurnMs: number,
+  ): string[][] {
+    // Pieces leave out their end, so a span's last millisecond needs the edge after it.
+    const bounds = spans.map(({ from, to }) => {
+      const start = Date.parse(from);
+      return { open: start - openTurnMs, start, end: Date.parse(to) + 1 };
+    });
+    const edges = [...new Set(bounds.flatMap((at) => Object.values(at)))].sort((x, y) => x - y);
+    const indexOf = new Map(edges.map((edge, index) => [edge, index]));
+
+    // Left to choose, SQLite may take the session index and visit every session.
+    const readPiece = this.db.prepare(
+      `SELECT session_id, MAX(CASE WHEN kind IN ('hook', 'hook.subagent_start') THEN id END) AS last_hook
+       FROM events INDEXED BY events_by_platform
+       WHERE platform = ? AND kind IN ('hook', 'hook.subagent_start', 'session.used', 'budget.reading')
+         AND at >= ? AND at < ? AND session_id IS NOT NULL
+       GROUP BY session_id`,
+    );
+    const pieces = new Map<number, { id: string; lastHook: number | null }[]>();
+    const piecesBetween = (start: number, end: number) => {
+      const found = [];
+      for (let i = indexOf.get(start) ?? 0; i < (indexOf.get(end) ?? 0); i += 1) {
+        let piece = pieces.get(i);
+        if (!piece) {
+          const [from, to] = [edges[i], edges[i + 1]].map((at) => new Date(at ?? 0).toISOString());
+          piece = (readPiece.all(platform, from ?? '', to ?? '') as Row[]).map((row) => ({
+            id: String(row.session_id),
+            lastHook: row.last_hook === null ? null : Number(row.last_hook),
+          }));
+          pieces.set(i, piece);
+        }
+        found.push(piece);
+      }
+      return found;
+    };
+
+    const seen = bounds.map(({ open, start, end }) => {
+      const lastHooks = new Map<string, number>();
+      for (const piece of piecesBetween(open, start)) {
+        for (const { id, lastHook } of piece) {
+          if (lastHook !== null && lastHook > (lastHooks.get(id) ?? 0)) lastHooks.set(id, lastHook);
+        }
+      }
+      return { lastHooks, during: piecesBetween(start, end).flat() };
+    });
+    const midTurn = this.midTurnEvents(seen.flatMap(({ lastHooks }) => [...lastHooks.values()]));
+    const runsBetween = this.db.prepare(
+      `SELECT session_id FROM worker_runs
+       WHERE platform = ?1 AND started_at <= ?3 AND (ended_at IS NULL OR ended_at >= ?2)`,
+    );
+    return spans.map(({ from, to }, index) => {
+      const active = new Set(
+        (runsBetween.all(platform, from, to) as Row[]).map((row) => String(row.session_id)),
+      );
+      for (const { id } of seen[index]?.during ?? []) active.add(id);
+      for (const [id, event] of seen[index]?.lastHooks ?? [])
+        if (midTurn.has(event)) active.add(id);
+      return [...active].sort();
+    });
+  }
+
+  /** Those of the given hook events that leave their session mid-turn. */
+  private midTurnEvents(ids: readonly number[]): Set<number> {
     const rows = this.db
       .prepare(
-        `SELECT session_id FROM events
-         WHERE platform = ?1 AND kind IN ('hook', 'hook.subagent_start', 'session.used', 'budget.reading')
-           AND at >= ?2 AND at <= ?3 AND session_id IS NOT NULL
-         UNION
-         SELECT session_id FROM events
-         WHERE id IN (
-             SELECT MAX(${lastBefore('hook')}, ${lastBefore('hook.subagent_start')})
-             FROM sessions WHERE platform = ?1)
+        `SELECT id FROM events
+         WHERE id IN (SELECT value FROM json_each(?))
            AND NOT CASE json_extract(data, '$.event')
              WHEN 'SessionEnd' THEN 1
              WHEN 'Stop' THEN COALESCE(json_extract(data, '$.action'), '') <> 'blocked'
                AND json_extract(data, '$.subagent') IS NULL
              WHEN 'SessionStart' THEN COALESCE(json_extract(data, '$.source'), '') <> 'compact'
-             ELSE 0 END
-         UNION
-         SELECT session_id FROM worker_runs
-         WHERE platform = ?1 AND started_at <= ?3 AND (ended_at IS NULL OR ended_at >= ?2)
-         ORDER BY session_id`,
+             ELSE 0 END`,
       )
-      .all(platform, from, to, turnsSince) as Row[];
-    return rows.map((row) => String(row.session_id));
+      .all(JSON.stringify([...new Set(ids)])) as Row[];
+    return new Set(rows.map((row) => Number(row.id)));
   }
 
   // Outbox

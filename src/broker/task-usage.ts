@@ -41,6 +41,14 @@ export interface AttemptUsage {
   tokens: TokenUsage;
 }
 
+type ReadingPair = ReturnType<typeof pairReadings>[number];
+/** The times of the two readings around an attempt. */
+interface Span {
+  before: string;
+  after: string;
+}
+type SessionLookup = (platform: Platform, span: Span) => string[];
+
 type TokenCounts = Omit<TokenTotals, 'model' | 'effort'>;
 
 const sessionTokens = z.object({ totals: z.array(tokenTotalsSchema).nullable() });
@@ -118,7 +126,7 @@ export class TaskUsage {
 
   /**
    * The attempts still open or ended in the last `days` days, newest first.
-   * What else ran is looked up per attempt, so neither limit can hide it.
+   * What else ran is looked up apart from the list, so neither limit can hide it.
    */
   recent(options: { days: number; platform?: Platform }): {
     items: AttemptUsage[];
@@ -128,43 +136,84 @@ export class TaskUsage {
     const since = new Date(this.now().getTime() - options.days * 24 * 60 * 60_000);
     const found = this.attempts.since(since, MAX_ATTEMPTS + 1, options.platform);
     const sessions = new Map<string, ReturnType<TaskUsage['tokenHistory']>>();
-    const items = found.slice(0, MAX_ATTEMPTS).map((attempt) => {
+    const listed = found.slice(0, MAX_ATTEMPTS);
+    const windows = this.windowsForAll(listed);
+    const items = listed.map((attempt, index) => {
       const task = this.tasks.getTask(attempt.taskId);
       if (!task) throw new Error(`Attempt at missing task ${attempt.taskId}`);
       const history = sessions.get(attempt.sessionId) ?? this.tokenHistory(attempt.sessionId);
       sessions.set(attempt.sessionId, history);
       const others = history.attempts.filter((other) => !sameAttempt(other, attempt));
       const tokens = attributeTokens(attempt, history.readings, others);
-      return { attempt, work: task.work, windows: this.windowsFor(attempt), tokens };
+      return { attempt, work: task.work, windows: windows[index] ?? [], tokens };
     });
     return { items, truncated: found.length > MAX_ATTEMPTS };
   }
 
   windowsFor(attempt: TaskAttempt): WindowUsage[] {
+    return this.windowsForAll([attempt])[0] ?? [];
+  }
+
+  private windowsForAll(attempts: readonly TaskAttempt[]): WindowUsage[][] {
     const now = this.now();
+    const paired = attempts.map((attempt) => ({ attempt, pairs: this.pairsFor(attempt, now) }));
+    const activeBetween = this.sessionLookup(paired);
+    return paired.map(({ attempt, pairs }) => {
+      if (pairs.length === 0) {
+        const reason = awaitsAfterReading(attempt, now) ? 'open' : 'no_before';
+        return [{ window: null, status: 'unknown', reason }];
+      }
+      // Windows read together share a span, and what else ran in it.
+      const spans = new Map<string, ReturnType<TaskUsage['othersBetween']>>();
+      return pairs.map((pair): WindowUsage => {
+        if ('reason' in pair)
+          return { window: pair.window, status: 'unknown', reason: pair.reason };
+        const { window, percentPoints, selfReported } = pair;
+        const span = spanKey(pair);
+        const others = spans.get(span) ?? this.othersBetween(attempt, pair, activeBetween);
+        spans.set(span, others);
+        return others.otherTasks + others.otherSessions === 0
+          ? { window, status: 'observed', percentPoints, selfReported }
+          : {
+              window,
+              status: 'shared',
+              totalPercentPoints: percentPoints,
+              selfReported,
+              ...others,
+            };
+      });
+    });
+  }
+
+  private pairsFor(attempt: TaskAttempt, now: Date): ReadingPair[] {
     const end = attempt.endedAt === null ? now : new Date(attempt.endedAt);
     const readings = this.budget.readingsBetween(
       attempt.platform,
       new Date(new Date(attempt.startedAt).getTime() - ATTRIBUTION.beforeMs),
       new Date(end.getTime() + ATTRIBUTION.afterMs),
     );
-    const pairs = pairReadings(attempt, readings, now);
-    if (pairs.length === 0) {
-      const reason = awaitsAfterReading(attempt, now) ? 'open' : 'no_before';
-      return [{ window: null, status: 'unknown', reason }];
+    return pairReadings(attempt, readings, now);
+  }
+
+  /** Looks up every span's active sessions together: one at a time took too long (#365). */
+  private sessionLookup(
+    paired: readonly { attempt: TaskAttempt; pairs: readonly ReadingPair[] }[],
+  ): SessionLookup {
+    const platforms = new Map<Platform, Map<string, Span>>();
+    for (const { attempt, pairs } of paired) {
+      const spans = platforms.get(attempt.platform) ?? new Map<string, Span>();
+      platforms.set(attempt.platform, spans);
+      for (const pair of pairs) if (!('reason' in pair)) spans.set(spanKey(pair), pair);
     }
-    // Windows read together share a span, and what else ran in it.
-    const spans = new Map<string, ReturnType<TaskUsage['othersBetween']>>();
-    return pairs.map((pair): WindowUsage => {
-      if ('reason' in pair) return { window: pair.window, status: 'unknown', reason: pair.reason };
-      const { window, percentPoints, selfReported } = pair;
-      const span = `${pair.before} ${pair.after}`;
-      const others = spans.get(span) ?? this.othersBetween(attempt, pair.before, pair.after);
-      spans.set(span, others);
-      return others.otherTasks + others.otherSessions === 0
-        ? { window, status: 'observed', percentPoints, selfReported }
-        : { window, status: 'shared', totalPercentPoints: percentPoints, selfReported, ...others };
-    });
+    const found = new Map<string, string[]>();
+    for (const [platform, spans] of platforms) {
+      const ranges = [...spans.values()].map(({ before, after }) => ({ from: before, to: after }));
+      const active = this.store.activeSessionsIn(platform, ranges, ATTRIBUTION.openTurnMs);
+      [...spans.keys()].forEach((key, index) =>
+        found.set(`${platform} ${key}`, active[index] ?? []),
+      );
+    }
+    return (platform, span) => found.get(`${platform} ${spanKey(span)}`) ?? [];
   }
 
   /** A session's token counts in the order recorded, and every task attempt it made. */
@@ -183,22 +232,22 @@ export class TaskUsage {
   }
 
   /** What else used the attempt's platform between its two readings. */
-  private othersBetween(attempt: TaskAttempt, from: string, to: string) {
+  private othersBetween(attempt: TaskAttempt, span: Span, activeBetween: SessionLookup) {
     const { platform, sessionId } = attempt;
     // Another attempt at the same task counts too: it was a different claim.
     const tasks = this.attempts
-      .overlapping(platform, from, to)
+      .overlapping(platform, span.before, span.after)
       .filter((other) => !sameAttempt(other, attempt));
     const counted = new Set([sessionId, ...tasks.map((other) => other.sessionId)]);
-    const sessions = this.store
-      .activeSessions(platform, from, to, ATTRIBUTION.openTurnMs)
-      .filter((id) => !counted.has(id));
+    const sessions = activeBetween(platform, span).filter((id) => !counted.has(id));
     return {
       otherTasks: new Set(tasks.map((other) => other.taskId)).size,
       otherSessions: sessions.length,
     };
   }
 }
+
+const spanKey = ({ before, after }: Span) => `${before} ${after}`;
 
 const sameAttempt = (a: TaskAttempt, b: TaskAttempt) =>
   a.taskId === b.taskId && a.attempt === b.attempt;
