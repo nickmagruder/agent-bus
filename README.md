@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.39.1 · [MIT license](LICENSE)
+**Version:** 0.39.2 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -920,6 +920,14 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.39.2 (2026-12-23)
+
+- The Markdown linter now installs a patched KaTeX, clearing a low-severity
+  advisory ([#264](https://github.com/nickmagruder/agent-bus/issues/264)).
+  `micromark-extension-math` still asks for the older 0.16, so
+  `package.json` overrides it; drop the override once it allows 0.18.2 or
+  later. Development only: the broker never loads KaTeX.
 
 ### 0.39.1 (2026-12-23)
 
