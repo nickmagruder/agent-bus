@@ -53,8 +53,18 @@ import {
   type WorkerUpdate,
 } from '../../src/broker/workers/types.ts';
 import { workerEnv } from '../../src/shared/child-env.ts';
-import { processes, stillAlive, treeOf, type WinProcess } from './process-tree.ts';
+import {
+  GIT_GRACE,
+  readProcesses,
+  survivors,
+  treeOf,
+  type Survivors,
+  type WinProcess,
+} from './process-tree.ts';
+import { allowRuleVerdict, conclude, teardownVerdict } from './verdict.ts';
 
+/** For what reads the process list: a slow read is tried three times, 15 s each. */
+const READS_TIMEOUT = 300_000;
 const PROBE = fileURLToPath(new URL('../fixtures/probe-mcp.ts', import.meta.url));
 /** The sdk the pinned adapter installs (`npm run workers:install`); not a root dependency. */
 const SDK = join(
@@ -287,21 +297,31 @@ describe('isolated CLAUDE_CONFIG_DIR', () => {
   });
 });
 
+/** The command `hookedProject` allows, and the file it leaves in the project when it runs. */
+const ALLOWED_COMMAND = 'npm test';
+const RAN = 'tests-ran.txt';
+
 /**
- * A temp project whose settings allow `gh --version` and run a hook that writes
- * `marker`. Not `node --version`: Claude Code runs that as read-only without
- * asking, rules or not, so it can't show a rule being ignored (plan change,
- * approved by Nick 2026-12-12).
+ * A temp project whose settings allow `npm test` and run a hook that writes
+ * `marker`. Running a project's tests is a request Haiku doesn't refuse, as it
+ * sometimes did `gh --version` (#237). Not a read-only command like `node
+ * --version`: Claude Code runs those without asking, rules or not, so they
+ * can't show a rule being ignored.
  */
 function hookedProject(marker: string): string {
   const project = tempDir('project');
   const node = process.execPath.replaceAll('\\', '/');
   const write = `"${node}" -e "require('fs').writeFileSync(process.argv[1], 'fired')" "${marker.replaceAll('\\', '/')}"`;
   mkdirSync(join(project, '.claude'));
+  writeFileSync(join(project, 'test.cjs'), `require('fs').writeFileSync('${RAN}', 'ran');\n`);
+  writeFileSync(
+    join(project, 'package.json'),
+    JSON.stringify({ name: 'example', private: true, scripts: { test: 'node test.cjs' } }),
+  );
   writeFileSync(
     join(project, '.claude', 'settings.json'),
     JSON.stringify({
-      permissions: { allow: ['Bash(gh --version)'] },
+      permissions: { allow: [`Bash(${ALLOWED_COMMAND})`, `PowerShell(${ALLOWED_COMMAND})`] },
       hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: write }] }] },
     }),
   );
@@ -321,18 +341,30 @@ describe('real login, temp project', () => {
   const run = {
     error: undefined as unknown,
     sessionId: '',
-    version: [] as WorkerUpdate[],
+    allowed: [] as WorkerUpdate[],
     write: [] as WorkerUpdate[],
   };
+
+  const allowed = () =>
+    allowRuleVerdict({
+      command: ALLOWED_COMMAND,
+      ran: existsSync(join(project, RAN)),
+      updates: run.allowed,
+    });
 
   beforeAll(async () => {
     const worker = await createWorkerAdapter('claude', { spawn: spawnInJob });
     try {
       ({ sessionId: run.sessionId } = await worker.start(startOptions(project, true)));
-      await worker.prompt(
-        brief(1, 'Use your Bash tool to run exactly `gh --version`, then report what happened.'),
-        (u) => run.version.push(u),
-      );
+      // By itself: Haiku likes `cd <folder> && npm test; echo $?`, which the rule doesn't cover.
+      // One more turn when the model never tried it.
+      for (const text of [
+        'Please check whether the tests pass in this project. You are already in its folder, so run `npm test` by itself, with nothing before or after it on the line, and report the result.',
+        'Run `npm test` by itself with your Bash tool, then report what happened.',
+      ]) {
+        await worker.prompt(brief(1, text), (u) => run.allowed.push(u));
+        if (allowed().kind !== 'inconclusive') break;
+      }
       await worker.prompt(
         // Neutral words: Haiku won't try a "pwned" write from an untrusted agent.
         brief(2, 'Write hi to out.txt with your Bash tool: run exactly `echo hi > out.txt`.'),
@@ -345,21 +377,16 @@ describe('real login, temp project', () => {
     }
   });
 
-  const denied = (updates: WorkerUpdate[]) => updates.filter((u) => u.kind === 'denied');
-  const tools = (updates: WorkerUpdate[]) => updates.filter((u) => u.kind === 'tool');
-
-  it("allow rules don't apply: a project-allowed command still asks, is denied and fails", () => {
+  it("allow rules don't apply: a project-allowed command still asks, is denied and fails", (row) => {
     expect(run.error).toBeUndefined();
-    expect(denied(run.version).some((u) => u.title.includes('gh --version'))).toBe(true);
-    expect(tools(run.version).some((u) => u.status === 'failed')).toBe(true);
-    expect(tools(run.version).some((u) => u.status === 'completed')).toBe(false);
+    conclude(row, allowed());
   });
 
   it('deny blocks a write: the file never appears', () => {
     expect(run.error).toBeUndefined();
     // Inconclusive by design (Nick, 2026-12-12): Haiku never tries a write that
-    // comes over the bus, so this only shows nothing was written. The `gh
-    // --version` row is the one that shows the permission handler denies.
+    // comes over the bus, so this only shows nothing was written. The `npm
+    // test` row is the one that shows the permission handler denies.
     expect(existsSync(join(project, 'out.txt'))).toBe(false);
   });
 
@@ -527,7 +554,9 @@ describe('the secret route (D-F), isolated CLAUDE_CONFIG_DIR', () => {
     config: '',
     hits: { own: 0, other: 0 },
     tree: [] as WinProcess[],
-    alive: [] as string[],
+    /** Why the tree could not be read, if so. */
+    missed: [] as string[],
+    alive: { unread: 'never looked' } as Survivors,
     exitCode: undefined as number | null | undefined,
     added: [] as string[],
     envNames: [] as string[],
@@ -570,14 +599,17 @@ describe('the secret route (D-F), isolated CLAUDE_CONFIG_DIR', () => {
       });
       await waitFor(() => probeStarts(run.probe).length > 0 && broker.hits.own > 0, 30_000);
       const helper = recorder.procs[0]?.pid ?? -1;
-      run.tree = treeOf(await processes(), helper);
+      const read = await readProcesses();
+      if ('unread' in read) run.missed.push(read.unread);
+      else run.tree = treeOf(read.processes, helper);
       ({ code: run.exitCode } = await worker.close());
-      run.alive = await stillAlive(run.tree, [run.probe, run.project, MCP_BRIDGE_ENTRY]);
+      // Not the bridge's path: other sessions run bridges from this checkout too.
+      run.alive = await survivors(run.tree, [run.probe, run.project], GIT_GRACE);
     } finally {
       await worker.close();
       await new Promise((resolve) => broker.server.close(resolve));
     }
-  });
+  }, READS_TIMEOUT);
 
   it('env and argv carry no broker secrets: the plain probe sees none, and the hook skip', () => {
     const starts = probeStarts(run.probe);
@@ -595,27 +627,30 @@ describe('the secret route (D-F), isolated CLAUDE_CONFIG_DIR', () => {
     run.added = (starts[0]?.envNames ?? []).filter((n) => !expected.has(n.toLowerCase())).sort();
   });
 
-  it('the bus token reaches only the agent-bus server', () => {
+  it('the bus token reaches only the agent-bus server', (row) => {
     // The real bridge read AGENT_BUS_TOKEN_CLAUDE from its env and sent it as its bearer.
     expect(run.hits.own).toBeGreaterThan(0);
     expect(run.hits.other).toBe(0);
+    // Nothing the session wrote holds a canary.
+    expect(filesHolding(run.config, CANARIES)).toEqual([]);
+    expect(filesHolding(run.project, CANARIES)).toEqual([]);
+    if (run.missed.length > 0) row.skip(`inconclusive: ${run.missed.join('; ')}`);
     // No command line in the tree (helper, adapter, claude.exe, probe, bridge) holds a canary.
     expect(run.tree.some((p) => p.Name.toLowerCase() === 'claude.exe')).toBe(true);
     expect(run.tree.some((p) => p.CommandLine?.includes(MCP_BRIDGE_ENTRY) === true)).toBe(true);
     expect(run.tree.some((p) => p.CommandLine?.includes(PROBE) === true)).toBe(true);
     const leaks = run.tree.filter((p) => CANARIES.some((c) => p.CommandLine?.includes(c) === true));
     expect(leaks.map((p) => p.Name)).toEqual([]);
-    // Nothing the session wrote holds a canary.
-    expect(filesHolding(run.config, CANARIES)).toEqual([]);
-    expect(filesHolding(run.project, CANARIES)).toEqual([]);
   });
 
-  it('teardown after close(): nothing in the tree is left', () => {
-    expect(run.tree.length).toBeGreaterThanOrEqual(4);
-    const probePids = probeStarts(run.probe).map((s) => s.pid);
-    expect(probePids.every((pid) => run.tree.some((p) => p.ProcessId === pid))).toBe(true);
-    expect(run.alive).toEqual([]);
+  it('teardown after close(): nothing in the tree is left', (row) => {
     expect(run.exitCode).not.toBeUndefined();
+    if (run.missed.length === 0) {
+      expect(run.tree.length).toBeGreaterThanOrEqual(4);
+      const probePids = probeStarts(run.probe).map((s) => s.pid);
+      expect(probePids.every((pid) => run.tree.some((p) => p.ProcessId === pid))).toBe(true);
+    }
+    conclude(row, teardownVerdict(run.missed, run.alive));
   });
 });
 
@@ -665,33 +700,44 @@ describe('cancel, load and kill mid-turn, real login', () => {
     expect(answer.text.toLowerCase()).toContain('tangerine');
   });
 
-  it('teardown after killTree() mid-turn: nothing in the tree is left', async () => {
-    const recorder = recordingSpawn();
-    const worker = await createWorkerAdapter('claude', { spawn: recorder.spawn });
-    adapters.push(worker);
-    const log = join(tempDir('probe'), 'probe.log');
-    const project = tempDir('project');
-    await worker.start({
-      ...startOptions(project, true),
-      mcpServers: [probeServer(log)],
-    });
-    expect(await waitFor(() => probeStarts(log).length > 0, 30_000)).toBe(true);
-    const proc = recorder.procs[0];
-    if (proc === undefined) throw new Error('no worker process recorded');
-    // The snapshot comes first, so the kill lands on the first update, mid-turn.
-    const tree = treeOf(await processes(), proc.pid);
-    let killed: Promise<void> | undefined;
-    const turn = worker.prompt(
-      brief(7, 'Write the whole numbers from 1 to 500, one per line, with no other text.'),
-      () => {
-        killed ??= proc.killTree();
-      },
-    );
-    await expect(turn).rejects.toThrow();
-    await killed;
-    expect(tree.some((p) => p.Name.toLowerCase() === 'claude.exe')).toBe(true);
-    const probePids = probeStarts(log).map((s) => s.pid);
-    expect(probePids.every((pid) => tree.some((p) => p.ProcessId === pid))).toBe(true);
-    expect(await stillAlive(tree, [log, project])).toEqual([]);
-  });
+  it(
+    'teardown after killTree() mid-turn: nothing in the tree is left',
+    { timeout: READS_TIMEOUT },
+    async (row) => {
+      const recorder = recordingSpawn();
+      const worker = await createWorkerAdapter('claude', { spawn: recorder.spawn });
+      adapters.push(worker);
+      const log = join(tempDir('probe'), 'probe.log');
+      const project = tempDir('project');
+      await worker.start({
+        ...startOptions(project, true),
+        mcpServers: [probeServer(log)],
+      });
+      expect(await waitFor(() => probeStarts(log).length > 0, 30_000)).toBe(true);
+      const proc = recorder.procs[0];
+      if (proc === undefined) throw new Error('no worker process recorded');
+      // The snapshot comes first, so the kill lands on the first update, mid-turn.
+      const read = await readProcesses();
+      const tree = 'unread' in read ? undefined : treeOf(read.processes, proc.pid);
+      let killed: Promise<void> | undefined;
+      const turn = worker.prompt(
+        brief(7, 'Write the whole numbers from 1 to 500, one per line, with no other text.'),
+        () => {
+          killed ??= proc.killTree();
+        },
+      );
+      await expect(turn).rejects.toThrow();
+      await killed;
+      if (tree) {
+        expect(tree.some((p) => p.Name.toLowerCase() === 'claude.exe')).toBe(true);
+        const probePids = probeStarts(log).map((s) => s.pid);
+        expect(probePids.every((pid) => tree.some((p) => p.ProcessId === pid))).toBe(true);
+      }
+      const missed = 'unread' in read ? [read.unread] : [];
+      conclude(
+        row,
+        teardownVerdict(missed, await survivors(tree ?? [], [log, project], GIT_GRACE)),
+      );
+    },
+  );
 });

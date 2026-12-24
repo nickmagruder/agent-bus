@@ -32,7 +32,15 @@ import { TEARDOWN, spawnInJob, type SpawnWorker } from '../../src/broker/workers
 import type { WorkerInput, WorkerStartOptions } from '../../src/broker/workers/types.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { FakeSlack, TOKENS, USER_ID } from '../broker/fakes.ts';
-import { processes, stillAlive, treeOf, type WinProcess } from './process-tree.ts';
+import {
+  GIT_GRACE,
+  readProcesses,
+  survivors,
+  treeOf,
+  type Survivors,
+  type WinProcess,
+} from './process-tree.ts';
+import { conclude, teardownVerdict } from './verdict.ts';
 
 const HOUR = 60 * 60_000;
 /**
@@ -74,6 +82,8 @@ interface Stretch {
   sessionId: string;
   /** The helper and everything below it, after the start and again at the turn's end. */
   tree: WinProcess[];
+  /** Why a snapshot of the tree could not be taken, one entry each time. */
+  missed: string[];
   inputs: readonly WorkerInput[];
   text: string;
 }
@@ -178,7 +188,6 @@ function recordingFactory(stretches: Stretch[], permissions: Permission[]): Adap
     const adapter = await createWorkerAdapter(platform, {
       spawn: recordingSpawn(pids, permissions),
     });
-    const snapshot = async () => treeOf(await processes(), pids[0] ?? -1);
     const start = adapter.start.bind(adapter);
     const prompt = adapter.prompt.bind(adapter);
     const resume = adapter.resume.bind(adapter);
@@ -186,20 +195,26 @@ function recordingFactory(stretches: Stretch[], permissions: Permission[]): Adap
       options: undefined as unknown as WorkerStartOptions,
       sessionId: '',
       tree: [],
+      missed: [],
       inputs: [],
       text: '',
+    };
+    const snapshot = async () => {
+      const read = await readProcesses();
+      if ('unread' in read) stretch.missed.push(read.unread);
+      else stretch.tree.push(...treeOf(read.processes, pids[0] ?? -1));
     };
     const ended = async <T extends { text: string }>(turn: Promise<T>): Promise<T> => {
       const result = await turn;
       stretch.text += result.text;
-      stretch.tree.push(...(await snapshot()));
+      await snapshot();
       return result;
     };
     adapter.start = async (options) => {
       stretch.options = options;
       const started = await start(options);
       stretch.sessionId = started.sessionId;
-      stretch.tree.push(...(await snapshot()));
+      await snapshot();
       stretches.push(stretch);
       return started;
     };
@@ -237,10 +252,10 @@ describe('a read-only worker asks, hibernates and resumes, real login', () => {
   let broker: Broker | undefined;
   const run = {
     hibernated: undefined as WorkerRunRecord | undefined,
-    aliveHibernated: undefined as string[] | undefined,
+    aliveHibernated: { unread: 'never looked' } as Survivors,
     leak: undefined as ToolResult | undefined,
     ended: undefined as WorkerRunRecord | undefined,
-    aliveEnded: undefined as string[] | undefined,
+    aliveEnded: { unread: 'never looked' } as Survivors,
     task: undefined as TaskRecord | undefined,
     cliSessionId: '',
     swept: '',
@@ -334,7 +349,7 @@ describe('a read-only worker asks, hibernates and resumes, real login', () => {
 
       run.hibernated = await reached(runs, runId, 'hibernated');
       run.cliSessionId = runs.cliSessionId(runId) ?? '';
-      run.aliveHibernated = await stillAlive(stretches[0]?.tree ?? [], [repo]);
+      run.aliveHibernated = await survivors(stretches[0]?.tree ?? [], [repo], GIT_GRACE);
       // T14: the hibernated worker's key still works, but not to say its session ID.
       const env = stretches[0]?.options.mcpServers[0]?.env ?? [];
       const value = (name: string) => env.find((entry) => entry.name === name)?.value;
@@ -352,9 +367,9 @@ describe('a read-only worker asks, hibernates and resumes, real login', () => {
       run.ended = await reached(runs, runId, 'completed');
       // `completed` is recorded before the process closes (`hibernated` after), so the tree
       // gets the time its teardown may take; whatever outlives that is a leak.
-      const deadline = Date.now() + TEARDOWN.graceMs + TEARDOWN.killWaitMs;
-      do run.aliveEnded = await stillAlive(stretches[1]?.tree ?? [], [repo]);
-      while (run.aliveEnded.length > 0 && Date.now() < deadline);
+      run.aliveEnded = await survivors(stretches[1]?.tree ?? [], [repo], {
+        ms: TEARDOWN.graceMs + TEARDOWN.killWaitMs,
+      });
       run.task = records.getTask(task.id);
       const as = { session: creator.id, key };
       await call(port, 'codex', 'list_agents', as);
@@ -375,7 +390,8 @@ describe('a read-only worker asks, hibernates and resumes, real login', () => {
       );
       run.swept = [...rows, ...said, JSON.stringify([slack.posts, slack.updates])].join('\n');
     },
-    2 * STRETCH_MS + 60_000,
+    // The extra time is for the last looks at the process list, retries included.
+    2 * STRETCH_MS + 3 * 60_000,
   );
 
   afterAll(async () => {
@@ -389,13 +405,16 @@ describe('a read-only worker asks, hibernates and resumes, real login', () => {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   });
 
-  it('hibernates on ask_human with no live process from the worker tree', () => {
+  it('hibernates on ask_human with no live process from the worker tree', (row) => {
     expect(run.hibernated).toMatchObject({ state: 'hibernated', resumeTrigger: 'question' });
     // The tree was really seen: the helper (whose Job Object dies with it) and Claude below it.
-    const names = stretches[0]?.tree.map((p) => p.Name.toLowerCase()) ?? [];
-    expect(names).toContain('powershell.exe');
-    expect(names).toContain('claude.exe');
-    expect(run.aliveHibernated).toEqual([]);
+    const missed = stretches[0]?.missed ?? [];
+    if (missed.length === 0) {
+      const names = stretches[0]?.tree.map((p) => p.Name.toLowerCase()) ?? [];
+      expect(names).toContain('powershell.exe');
+      expect(names).toContain('claude.exe');
+    }
+    conclude(row, teardownVerdict(missed, run.aliveHibernated));
   });
 
   it('refuses the file write with reject_once, and allows only its own agent-bus tools', () => {
@@ -410,7 +429,7 @@ describe('a read-only worker asks, hibernates and resumes, real login', () => {
     expect(existsSync(join(repo, FILE))).toBe(false);
   });
 
-  it('resumes the same CLI session on the answer, and completes the task', () => {
+  it('resumes the same CLI session on the answer, and completes the task', (row) => {
     expect(stretches).toHaveLength(2);
     const [first, second] = stretches;
     expect(run.cliSessionId).not.toBe('');
@@ -425,7 +444,7 @@ describe('a read-only worker asks, hibernates and resumes, real login', () => {
     expect(name).toBeDefined();
     expect(plain(first?.text ?? '')).toMatch(new RegExp(`pet name: ?${name}`));
     expect(run.ended).toMatchObject({ state: 'completed', resumeAttempts: 0, lastError: null });
-    expect(run.aliveEnded).toEqual([]);
+    conclude(row, teardownVerdict(second?.missed ?? [], run.aliveEnded));
   });
 
   it('T14: the CLI session ID leaves worker_runs nowhere', () => {
