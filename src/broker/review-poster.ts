@@ -2,13 +2,14 @@ import { PLATFORM_STYLE, type WorkerPlatform } from '../shared/platform.ts';
 import { ReviewPostError, reviewUrl, type ReviewApp } from './github-app.ts';
 import type { GitHubApi } from './github.ts';
 import {
+  countingReviewers,
   findPostedReview,
   REVIEW_MARKER,
   taskMarker,
   type PostedReviewSource,
 } from './review-router.ts';
 import { MATERIAL_MAX, type ReviewRef } from './review-tasks.ts';
-import type { TaskRecord, TaskStore } from './task-store.ts';
+import type { TaskRecord } from './task-store.ts';
 import { holdsSecret, type ReviewPosting } from './tasks.ts';
 
 /** Who wrote the review; `model` as its CLI reported it. */
@@ -61,11 +62,11 @@ export class ReviewPoster {
   /** Reviews already posted, so none is sent again even if the app isn't a trusted author. */
   private readonly done = new Map<string, string>();
 
-  /** `authors`: whose reviews count as posted (`AGENT_BUS_REVIEW_AUTHORS`). */
-  constructor(github: PosterGitHub, app: ReviewApp, authors: readonly string[], tasks: TaskStore) {
+  /** `trust`: whose reviews count as posted. */
+  constructor(github: PosterGitHub, app: ReviewApp, trust: Omit<PostedReviewSource, 'github'>) {
     this.github = github;
     this.app = app;
-    this.source = { github, authors, tasks };
+    this.source = { github, ...trust };
   }
 
   /** The link of the review that counts for this task, if it is on GitHub. */
@@ -133,7 +134,7 @@ export class ReviewPoster {
     held: () => boolean,
   ): Promise<ReviewPosting> {
     const earlier = this.done.get(key);
-    if (earlier !== undefined) return { posted: true, url: earlier };
+    if (earlier !== undefined) return this.counted(task, earlier);
     const ref = refOf(task);
     const no = (reason: string): ReviewPosting => ({ posted: false, reason });
     const review = reviewText(text);
@@ -155,6 +156,10 @@ export class ReviewPoster {
       if (this.uncertain.has(key)) return no('an earlier post may still show up on GitHub');
       const changed = await this.changed(ref);
       if (changed) return no(changed);
+      // Our own app's login isn't known here, so some trusted app must be able to count.
+      const canCount = (login: string) => login.endsWith('[bot]');
+      if (this.checksOpener && !(await countingReviewers(ref, this.source)).some(canCount))
+        return no("no trusted app's review would count, given who opened the pull request");
       if (!held()) return no('the review was taken back');
     } catch {
       return no('GitHub could not be asked about the pull request');
@@ -162,7 +167,7 @@ export class ReviewPoster {
     try {
       const url = await this.app.postReview(ref, body, held);
       this.done.set(key, url);
-      return { posted: true, url };
+      return await this.counted(task, url);
     } catch (error) {
       const reason = error instanceof ReviewPostError ? error.message : 'the post failed';
       if (error instanceof ReviewPostError && !error.uncertain) return no(reason);
@@ -170,6 +175,26 @@ export class ReviewPoster {
       const found = await findPostedReview(task, this.source).catch(() => undefined);
       return found ? { posted: true, url: reviewUrl(ref, found.id) } : no(reason);
     }
+  }
+
+  private get checksOpener(): boolean {
+    return this.source.prAuthorApp !== undefined;
+  }
+
+  /**
+   * Whether a review that was sent counts. With a PR author app set, only
+   * GitHub's list settles that: our own app may be the one that opened the PR
+   * (#337). It isn't sent again either way.
+   */
+  private async counted(task: TaskRecord, url: string): Promise<ReviewPosting> {
+    if (!this.checksOpener) return { posted: true, url };
+    const found = await findPostedReview(task, this.source).catch(() => undefined);
+    if (found) return { posted: true, url: reviewUrl(refOf(task), found.id) };
+    return {
+      posted: false,
+      reason:
+        'the review was sent and will not be sent again, but it does not count or GitHub does not list it yet',
+    };
   }
 
   /** Why the PR no longer matches the task, if it doesn't. */

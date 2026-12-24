@@ -28,6 +28,8 @@ export interface PullRequestHead {
   state: 'open' | 'closed';
   headSha: string;
   url: string;
+  /** Who opened it (an app's login ends in `[bot]`); null when GitHub names nobody. */
+  author: string | null;
 }
 
 export interface PullRequestReviewSummary {
@@ -100,6 +102,7 @@ const pullHeadSchema = z.object({
   state: z.enum(['open', 'closed']),
   head: z.object({ sha: fullSha }),
   html_url: z.string(),
+  user: z.object({ login: z.string() }).nullish(),
 });
 const titledSchema = z.object({ title: z.string(), body: z.string().nullable() });
 const submittedReviewSchema = z.object({
@@ -297,7 +300,14 @@ export function createGitHubApi(
       requireOk(response, repo);
       const pull = pullHeadSchema.parse(await response.json());
       if (pull.number !== number || !isOwnPrUrl(pull.html_url, repo, number)) return null;
-      return { repo, number, state: pull.state, headSha: pull.head.sha, url: pull.html_url };
+      return {
+        repo,
+        number,
+        state: pull.state,
+        headSha: pull.head.sha,
+        url: pull.html_url,
+        author: pull.user?.login ?? null,
+      };
     },
 
     async listPullRequestReviews(repo, number) {

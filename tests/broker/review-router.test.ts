@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Budget, BUDGET, type BudgetWindow } from '../../src/broker/budget.ts';
-import type { PullRequestReviewSummary } from '../../src/broker/github.ts';
+import type { GitHubApi, PullRequestReviewSummary } from '../../src/broker/github.ts';
 import { silentLogger } from '../../src/broker/log.ts';
 import {
   rankReviewCandidates,
@@ -234,8 +234,19 @@ describe('ReviewRouter.tick', () => {
     typeof vi.fn<(repo: string, number: number) => Promise<PullRequestReviewSummary[]>>
   >;
   let author: SessionRecord;
+  const getPullRequest = vi.fn<GitHubApi['getPullRequest']>();
+  /** The PR as GitHub returns it, opened by `login`. */
+  const prBy = (login: string | null) => ({
+    repo: 'octo/agent-bus',
+    number: 42,
+    state: 'open' as const,
+    headSha: HEAD,
+    url: 'https://github.com/octo/agent-bus/pull/42',
+    author: login,
+  });
 
   beforeEach(() => {
+    getPullRequest.mockReset().mockResolvedValue(prBy('octocat'));
     woken = [];
     listReviews = vi.fn(() => Promise.resolve([]));
     slack = new TaskSlack({
@@ -264,8 +275,9 @@ describe('ReviewRouter.tick', () => {
       followUp: {
         store,
         events: slack,
-        github: { listPullRequestReviews: listReviews },
+        github: { listPullRequestReviews: listReviews, getPullRequest },
         reviewAuthors: ['octocat', 'my-app[bot]'],
+        prAuthorApp: undefined,
         wake: (id) => woken.push(id),
         log: silentLogger,
         ...over,
@@ -602,6 +614,69 @@ describe('ReviewRouter.tick', () => {
     listReviews.mockResolvedValue([posted()]);
     await ticker({ reviewAuthors: [] }).tick();
     expect(get(task)).toMatchObject({ state: 'submitted', targetPlatform: 'codex' });
+  });
+
+  describe('a PR opened by a GitHub App (#337)', () => {
+    const prAuthorApp = 'pr-app[bot]';
+    // Both apps are listed, so only the self-review rule can refuse the author's.
+    const reviewAuthors = ['octocat', 'my-app[bot]', prAuthorApp];
+    async function tickWith(reviewer: string | null, over: Partial<ReviewFollowUp> = {}) {
+      const task = review();
+      claim(task, session('antigravity'));
+      pass(reviewDeadlineMs + 1);
+      listReviews.mockResolvedValue([posted({ author: reviewer })]);
+      await ticker({ reviewAuthors, prAuthorApp, ...over }).tick();
+      return get(task);
+    }
+    const PASSED_ON = { state: 'submitted', targetPlatform: 'codex' };
+
+    it.each(['my-app[bot]', 'octocat'])('takes a review by %s', async (reviewer) => {
+      getPullRequest.mockResolvedValue(prBy('PR-App[bot]'));
+      expect((await tickWith(reviewer)).state).toBe('completed');
+    });
+
+    it.each([
+      ['the app that opened it', 'PR-App[bot]'],
+      ['an unknown bot', 'other-app[bot]'],
+      ['a deleted account', null],
+    ])('refuses a review by %s', async (_what, reviewer) => {
+      getPullRequest.mockResolvedValue(prBy(prAuthorApp));
+      expect(await tickWith(reviewer)).toMatchObject(PASSED_ON);
+    });
+
+    it('refuses the reviewer app on a PR it opened itself', async () => {
+      getPullRequest.mockResolvedValue(prBy('my-app[bot]'));
+      expect(await tickWith('my-app[bot]')).toMatchObject(PASSED_ON);
+    });
+
+    it("never counts the author app's reviews, whoever opened the PR", async () => {
+      expect(await tickWith(prAuthorApp)).toMatchObject(PASSED_ON);
+    });
+
+    it("still takes a person's review of a PR from the same login", async () => {
+      expect((await tickWith('octocat')).state).toBe('completed');
+    });
+
+    it.each([
+      ['has no author', prBy(null)],
+      ['has an empty author', prBy('')],
+      ['is not found', null],
+    ])('refuses every review when the PR %s', async (_what, pr) => {
+      getPullRequest.mockResolvedValue(pr);
+      expect(await tickWith('my-app[bot]')).toMatchObject(PASSED_ON);
+    });
+
+    it('waits when the PR cannot be read, and completes nothing', async () => {
+      getPullRequest.mockRejectedValue(new Error('GitHub answered 503'));
+      expect((await tickWith('my-app[bot]')).state).toBe('working');
+    });
+
+    it('changes nothing with no app set, and never asks who opened the PR', async () => {
+      getPullRequest.mockResolvedValue(prBy('my-app[bot]'));
+      const task = await tickWith('my-app[bot]', { prAuthorApp: undefined });
+      expect(task.state).toBe('completed');
+      expect(getPullRequest).not.toHaveBeenCalled();
+    });
   });
 
   describe('two tasks for one PR and commit (#321)', () => {
