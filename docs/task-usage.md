@@ -191,14 +191,18 @@ an unknown into 0.
 minus those before the start. They are unknown when either is missing, when a
 total fell, or when the hook couldn't count at the last turn end before the start or
 the first one after the end (`not_counted`): the next count along would take in turns
-outside the attempt. A turn end whose hook never reached the broker leaves no
-such mark, so its tokens go to the next attempt counted. They are shared when the same session held another task at any time
-between the two counts, including one done just before or after in the same
+outside the attempt. They are shared when the same session held another task at any
+time between the two counts, including one done just before or after in the same
 turn. Other sessions don't matter. A zero baseline is trusted only when a
 session has just started or been cleared; a transcript that can't be found any
 other time is unknown. Unlike quota readings, a count has no age limit: only the
 session itself adds to its total. An attempt's figure covers whole turns, so it
 includes whatever else the session did in the turns that hold the claim and the end.
+
+**Known gap:** a turn that was interrupted or ended in an error runs no `Stop` hook,
+so nothing marks it as uncounted. The same goes for a hook that never reached the
+broker. If that turn came just before or after an attempt, its tokens are included in
+the attempt's figure, which still says `observed`.
 
 ## Privacy
 
