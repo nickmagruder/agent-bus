@@ -941,11 +941,12 @@ are made.
 
 ### 0.41.1 (2026-12-24)
 
-- **The live worker checks no longer fail for reasons outside agent-bus**
+- **Four causes of false failures in the live worker checks are fixed**
   ([#237](https://github.com/nickmagruder/agent-bus/issues/237)). The teardown
-  rows count only the run's own processes, retry an unreadable process list,
-  and give a `git.exe` that is still finishing 5 seconds. The allow-rule row
-  uses `npm test`, a command Haiku doesn't take for a trick. A row that couldn't
+  rows count only the run's own processes and give a `git.exe` that is still
+  finishing 5 seconds. The process list is read as UTF-8, with retries: a curly
+  quote in any program's command line used to break it. The allow-rule row uses
+  `npm test`, a command Haiku doesn't take for a trick. A row that couldn't
   check something now shows as skipped with "inconclusive" and the reason, never
   as passed. Tests only: nothing changes in the broker.
 

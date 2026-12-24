@@ -42,6 +42,10 @@ export function parseProcesses(stdout: string, self: number): ProcessRead {
   return { processes: list.data };
 }
 
+/**
+ * As UTF-8: PowerShell writes in the console's code page otherwise, which turns
+ * a curly quote in any command line into a plain one and breaks the JSON.
+ */
 async function queryWindows(): Promise<string> {
   const { stdout } = await promisify(execFile)(
     POWERSHELL,
@@ -49,7 +53,7 @@ async function queryWindows(): Promise<string> {
       '-NoProfile',
       '-NonInteractive',
       '-Command',
-      'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine,@{n="Created";e={if ($_.CreationDate) {[math]::Floor($_.CreationDate.ToFileTimeUtc() / 10000)}}} | ConvertTo-Json -Compress',
+      '[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false; Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine,@{n="Created";e={if ($_.CreationDate) {[math]::Floor($_.CreationDate.ToFileTimeUtc() / 10000)}}} | ConvertTo-Json -Compress',
     ],
     { maxBuffer: 64 * 1024 * 1024, timeout: 15_000, windowsHide: true },
   );

@@ -88,7 +88,7 @@ below, and [`AGENTS.md`](AGENTS.md) holds the agent-facing version.
   ubuntu; run them on Windows before opening a PR that touches what they
   cover:
   - `npm run test:win` (`tests/win/`): the Job Object helper, tree
-    teardown and `install-task.ps1 -Update`. Run it for changes to
+    teardown, the live suites' process-list read and `install-task.ps1 -Update`. Run it for changes to
     `src/broker/workers/spawn.ts`, `job-spawn.ps1`, `src/broker/exe-resolve.ts`,
     `src/shared/child-env.ts`, `scripts/install-task.ps1` or
     `scripts/check-packages.ts`.

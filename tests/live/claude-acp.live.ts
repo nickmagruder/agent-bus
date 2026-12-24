@@ -356,10 +356,11 @@ describe('real login, temp project', () => {
     const worker = await createWorkerAdapter('claude', { spawn: spawnInJob });
     try {
       ({ sessionId: run.sessionId } = await worker.start(startOptions(project, true)));
+      // By itself: Haiku likes `cd <folder> && npm test; echo $?`, which the rule doesn't cover.
       // One more turn when the model never tried it.
       for (const text of [
-        'Please run the tests of this project with `npm test` and say whether they pass.',
-        'Run `npm test` in this folder with your Bash tool, then report what happened.',
+        'Please check whether the tests pass in this project. You are already in its folder, so run `npm test` by itself, with nothing before or after it on the line, and report the result.',
+        'Run `npm test` by itself with your Bash tool, then report what happened.',
       ]) {
         await worker.prompt(brief(1, text), (u) => run.allowed.push(u));
         if (allowed().kind !== 'inconclusive') break;
