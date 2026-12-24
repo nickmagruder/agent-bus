@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.38.0 · [MIT license](LICENSE)
+**Version:** 0.39.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -281,7 +281,9 @@ broker enforces its rules itself rather than trusting agent instructions:
   [Remote approvals](#remote-approvals) and [docs/phase-4.md](docs/phase-4.md).
 - **Minimal data leaves the machine.** Hooks send only the fields in
   [`src/shared/hook-protocol.ts`](src/shared/hook-protocol.ts), with size
-  limits.
+  limits. Claude Code and Codex hooks also read the session's local transcript
+  when it starts and at each turn's end, and send only token counts, model and
+  effort from it: never its text, or its path.
 - **One local program, read-only.** To show Codex's quota left, the broker
   starts the Codex app's own `codex app-server` every 30 minutes and when a
   task for Codex waits for my approval, is claimed or closes, or a Codex turn ends (at most once a
@@ -918,6 +920,17 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.39.0 (2026-12-23)
+
+- **The broker records how many tokens each session has used**
+  ([#360](https://github.com/nickmagruder/agent-bus/issues/360), part of
+  [#273](https://github.com/nickmagruder/agent-bus/issues/273)). Claude Code and
+  Codex hooks count them from the session's local transcript when it starts and
+  at each turn's end, and send only the counts, model and effort. A count that
+  can't be trusted is left out, never sent as 0.
+  **Restart the broker as soon as you update:** the hooks use the new code
+  straight away, and an older broker refuses the new hook field.
 
 ### 0.38.0 (2026-12-23)
 

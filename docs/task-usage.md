@@ -3,8 +3,9 @@
 Status (2026-12-23): **design approved by Nick, with the suggested answers below**. PR 1
 (attempts, [#357](https://github.com/nickmagruder/agent-bus/issues/357)), PR 2
 (attribution, [#358](https://github.com/nickmagruder/agent-bus/issues/358)) and PR 3
-(summary, [#359](https://github.com/nickmagruder/agent-bus/issues/359)) are built; tokens
-([#360](https://github.com/nickmagruder/agent-bus/issues/360)) aren't. Issue: [#273](https://github.com/nickmagruder/agent-bus/issues/273).
+(summary, [#359](https://github.com/nickmagruder/agent-bus/issues/359)) are built. Of PR 4
+([#360](https://github.com/nickmagruder/agent-bus/issues/360)), the broker stores the token
+counts; the summary doesn't show them yet. Issue: [#273](https://github.com/nickmagruder/agent-bus/issues/273).
 Related: quota readings ([#271](https://github.com/nickmagruder/agent-bus/issues/271)),
 turn-end refresh ([#352](https://github.com/nickmagruder/agent-bus/pull/352)),
 dashboard ([#272](https://github.com/nickmagruder/agent-bus/issues/272)), the
@@ -64,20 +65,45 @@ plus the code. "Unconfirmed" means nobody has shown it works.
 | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
 | **Quota readings**                  | `report_usage` only, so an agent must call it. Self-reported                                                                                                   | App-server rate limits, polled                                                        | GitHub billing, monthly, needs a token. How soon a task's use shows up is **unconfirmed**                                  | `agy usage --json`, polled, two pools with two windows each                      |
 | **Token counts**                    | Transcript `message.usage` with `message.model` and an `effort` field. Lines repeat a message, so count each `message.id` once. Subagents write separate files | Rollout `token_count` events hold running totals; `turn_context` has model and effort | The CLI's session store has per-turn tokens, model and effort. The desktop app, VS Code and PR reviews are **unconfirmed** | **Unconfirmed.** Conversation databases hold opaque blobs; no token column found |
-| **Transcript path in hook payload** | Documented for its hooks; not re-checked here                                                                                                                  | Yes (`transcript_path`, null for ephemeral threads)                                   | **Unconfirmed**                                                                                                            | **Unconfirmed**                                                                  |
+| **Transcript path in hook payload** | Yes (`transcript_path`), seen at `SessionStart` and `Stop`                                                                                                     | Yes (`transcript_path`, null for ephemeral threads)                                   | **Unconfirmed**                                                                                                            | **Unconfirmed**                                                                  |
 | **In PR 4**                         | Yes                                                                                                                                                            | Yes                                                                                   | No                                                                                                                         | No                                                                               |
 
 Also unconfirmed:
 
-- whether a transcript is fully written when `Stop` fires;
-- whether Codex subagents write their own rollout files. If they do and can't
-  be matched to the parent, that session's tokens are unknown;
+- whether Codex writes a turn's last `token_count` before its `Stop` hook runs.
+  If it doesn't, that count is unknown (see below);
+- whether the Claude desktop app writes its transcript as early as the CLI does;
 - whether Codex workers run these hooks. Claude workers don't: the broker
   starts them with hooks off, so their tokens are unknown. The `worker.usage`
   event's `used` and `size` are **context size**, not tokens consumed, and must
   never be shown as usage;
 - whether a worker's prompt result carries token totals. The adapter parses
   only `stopReason`.
+
+### Reading the transcripts
+
+Checked on 2026-12-23, comparing key names and counts only: three live Claude
+CLI turns, and transcripts already on the machine (195 Claude, 143 Codex).
+
+- **Claude, live:** in all three turns the last message was in the file, with its
+  final use, when `Stop` fired. At `SessionStart` the file didn't exist yet.
+- **Claude, files:** a message's use sits on each of its lines, and the last line
+  wins. None of 1,292 subagent message IDs appeared in the main file, so the
+  subagent files are added to it.
+- **Codex, files:** subagents do write their own rollouts, and all 99 named their
+  parent thread. Those files are added to the parent's. Totals never fell.
+
+A count is **unknown** when any part of it is in doubt: a count is missing or
+isn't a whole number, a Codex reply came after the last `token_count`, a Codex
+file starts from another's total, Codex reports cache writes (never seen above 0,
+so it isn't known whether `input_tokens` includes them), or a session used more
+than 8 pairs of model and effort. The same goes for a transcript over 64 MB with
+its subagents, or one that takes over 500 ms to read. The clock is checked between
+file operations, so one slow operation can overrun that limit; the longest seen was
+0.9 s, on an old file the system hadn't cached.
+
+The hook reads at `SessionStart` and `Stop` only, and never for a subagent's own
+hook. When reading fails, the hook is sent as usual, without counts.
 
 ## Attribution
 
