@@ -63,6 +63,19 @@ const reviewAuthorList = z
   );
 
 /**
+ * `AGENT_BUS_PR_AUTHOR_APP` (#337): the login of the GitHub App that opens
+ * agents' PRs. Set but empty is an error, or a slip would turn the check off.
+ */
+const prAuthorAppLogin = z
+  .string()
+  .transform((value) => value.trim().toLowerCase())
+  .refine(
+    (login) => LOGIN_PATTERN.test(login) && login.endsWith('[bot]'),
+    "AGENT_BUS_PR_AUTHOR_APP must be one GitHub App's login, <app name>[bot]",
+  )
+  .optional();
+
+/**
  * `AGENT_BUS_LEASE_REPOS` (#31): comma-separated project names (the repo
  * folder name sessions report) whose repos are leased to one session at a time.
  */
@@ -179,6 +192,7 @@ const envSchema = z
       repos.map((repo) => repo.toLowerCase()),
     ),
     AGENT_BUS_REVIEW_AUTHORS: reviewAuthorList,
+    AGENT_BUS_PR_AUTHOR_APP: prAuthorAppLogin,
     AGENT_BUS_GITHUB_TOKEN: z.string().min(1).optional(),
     AGENT_BUS_GITHUB_APP_ID: z
       .string()
@@ -255,6 +269,8 @@ export interface BrokerConfig {
   reviewRepos?: readonly string[];
   /** Lowercase logins whose GitHub reviews may complete a review task (#321); empty trusts nobody. */
   reviewAuthors?: readonly string[];
+  /** Lowercase login of the app that opens agents' PRs (#337); unset: no self-review check. */
+  prAuthorApp?: string | undefined;
   /** ask_human / wait_for_reply hold limit; unset keeps the 150 s default. */
   holdSeconds?: number | undefined;
   /** Project names whose repos are leased (#31); empty: no leases. */
@@ -322,6 +338,7 @@ export function loadBrokerConfig(
         : undefined,
     reviewRepos: e.AGENT_BUS_REVIEW_REPOS,
     reviewAuthors: e.AGENT_BUS_REVIEW_AUTHORS,
+    prAuthorApp: e.AGENT_BUS_PR_AUTHOR_APP,
     holdSeconds: e.AGENT_BUS_HOLD_SECONDS,
     leaseRepos: e.AGENT_BUS_LEASE_REPOS,
     remoteApprovals: e.AGENT_BUS_REMOTE_APPROVALS,

@@ -37,6 +37,7 @@ const OPEN_PR: PullRequestHead = {
   state: 'open',
   headSha: SHA,
   url: `https://github.com/${REPO}/pull/42`,
+  author: 'octocat',
 };
 
 let store: Store;
@@ -724,20 +725,20 @@ describe('MCP & broker wiring for typed reviews', () => {
     async () => {
       const dir = await mkdtemp(path.join(tmpdir(), 'agent-bus-review-'));
       const logged: unknown[] = [];
+      let onGitHub = { id: 7, submittedAt: '2026-12-17T20:00:30Z' };
       const listPullRequestReviews = vi.fn(() =>
         Promise.resolve([
           {
-            id: 7,
+            ...onGitHub,
             author: 'Octocat',
             authorAssociation: 'NONE',
             commitId: SHA,
             body: '<!-- ai-review -->',
             state: 'COMMENTED',
-            submittedAt: '2026-12-17T20:00:30Z',
           },
         ]),
       );
-      const start = (reviewAuthors: string[]) =>
+      const start = (reviewAuthors: string[], prAuthorApp?: string) =>
         startBroker(
           {
             port: 0,
@@ -746,6 +747,7 @@ describe('MCP & broker wiring for typed reviews', () => {
             slack: { botToken: 'xoxb-test', appToken: 'xapp-test', userId: USER_ID },
             reviewRepos: [REPO],
             reviewAuthors,
+            prAuthorApp,
           },
           {
             log: (_level, message) => logged.push(message),
@@ -797,6 +799,17 @@ describe('MCP & broker wiring for typed reviews', () => {
         await broker.stop();
         broker = await start([]);
         expect(logged.join()).toContain('AGENT_BUS_REVIEW_AUTHORS is not set');
+        await broker.stop();
+        // A new review that would count, but for the PR author app's login (#337).
+        broker = await start(['octocat'], 'octocat');
+        const self = add(broker);
+        onGitHub = { id: 8, submittedAt: new Date(now.getTime() + 1000).toISOString() };
+        now = new Date(now.getTime() + REVIEW_THRESHOLDS.claimWindowMs + 1);
+        await vi.waitFor(
+          () => expect(read(self)?.review?.attempts.length).toBeGreaterThan(1),
+          ROUTER_WAIT,
+        );
+        expect(read(self)?.state).toBe('submitted');
       } finally {
         await broker?.stop();
         broker = undefined;

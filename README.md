@@ -371,6 +371,7 @@ User environment variables, never files:
 | `AGENT_BUS_GITHUB_APP_ID`          | Optional; Client ID or App ID of the GitHub App that posts review workers' reviews. Set it together with the key, or neither. Unset: no review workers start                                                                                                                                                               |
 | `AGENT_BUS_GITHUB_APP_PRIVATE_KEY` | Optional; that app's `.pem` file as one line of base64                                                                                                                                                                                                                                                                     |
 | `AGENT_BUS_REVIEW_AUTHORS`         | Optional; comma-separated GitHub logins whose marked reviews may complete an auto-approved review task, e.g. `<your login>,<app name>[bot]`. Being the repo's owner or a collaborator isn't enough. Unset: nobody's                                                                                                        |
+| `AGENT_BUS_PR_AUTHOR_APP`          | Optional; the login of the GitHub App that opens agents' pull requests, `<app name>[bot]`. Its own reviews then never count. Unset: pull requests come from your login, and nothing extra is checked                                                                                                                       |
 | `AGENT_BUS_COPILOT_BILLING_TOKEN`  | Optional; fine-grained token with only Account permissions → Plan: read. Shows Copilot's quota left from GitHub's billing API. Unset: Copilot shows as unknown                                                                                                                                                             |
 | `AGENT_BUS_COPILOT_CREDITS`        | Optional; your Copilot plan's monthly AI credits (default `1500`, Copilot Pro; Pro+ `7000`)                                                                                                                                                                                                                                |
 | `AGENT_BUS_LEASE_REPOS`            | Optional; comma-separated project names (as sessions report them: lowercase letters, digits, hyphens, up to 40 characters, not `misc`) leased to one session at a time                                                                                                                                                     |
@@ -415,6 +416,14 @@ Do these steps yourself: no agent should see the key.
    ```
 
 6. Delete the `.pem`, or move it to your password manager.
+
+If agents also open pull requests through a GitHub App ([#337](https://github.com/nickmagruder/agent-bus/issues/337)),
+make that a second app and set its login, so its own reviews never count. Keep
+it out of `AGENT_BUS_REVIEW_AUTHORS`, and restart the broker:
+
+```powershell
+[Environment]::SetEnvironmentVariable("AGENT_BUS_PR_AUTHOR_APP", "<author app name>[bot]", "User")
+```
 
 Any program running as your Windows user can read the variable. To revoke it,
 delete the key on the app's page or uninstall the app.
@@ -920,6 +929,18 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.40.0 (2026-12-24)
+
+- **An app that opens pull requests can't review them**
+  ([#337](https://github.com/nickmagruder/agent-bus/issues/337), part of
+  [clankers#247](https://github.com/nickmagruder/clankers/issues/247)). Set
+  the new, optional `AGENT_BUS_PR_AUTHOR_APP` to the login of the GitHub App that
+  opens agents' pull requests. A review by that app then never completes a
+  review task, nor does any app's review of a pull request it opened itself.
+  When GitHub doesn't say who opened the pull request, no review counts. The
+  broker reads the opener from GitHub on each check. Without the setting nothing
+  changes. **Restart the broker after updating.**
 
 ### 0.39.2 (2026-12-23)
 

@@ -2,6 +2,7 @@ import type { Platform } from '../shared/platform.ts';
 import type { Budget } from './budget.ts';
 import type { GitHubApi, PullRequestReviewSummary } from './github.ts';
 import { errorMessage, type Logger } from './log.ts';
+import type { ReviewRef } from './review-tasks.ts';
 import type { Store } from './store.ts';
 import type { TaskEvents } from './task-slack.ts';
 import {
@@ -130,9 +131,11 @@ const TASK_MARKER = /<!-- agent-bus-task: (\S+) -->\s*$/;
 
 /** What `findPostedReview` checks a review against. */
 export interface PostedReviewSource {
-  github: Pick<GitHubApi, 'listPullRequestReviews'> | undefined;
+  github: Pick<GitHubApi, 'listPullRequestReviews' | 'getPullRequest'> | undefined;
   /** Lowercase logins whose reviews count (`AGENT_BUS_REVIEW_AUTHORS`); empty: nobody's. */
   authors: readonly string[];
+  /** The app that opens agents' PRs, lowercase (`AGENT_BUS_PR_AUTHOR_APP`); unset: none does. */
+  prAuthorApp?: string | undefined;
   tasks: TaskStore;
 }
 
@@ -164,6 +167,25 @@ function isAnothersReview(
 }
 
 /**
+ * The logins whose reviews count on this PR (#337). With a PR author app set,
+ * that app's never do, nor any app's on a PR it opened; when GitHub doesn't
+ * say who opened the PR, nobody's do. A person's login may still review its
+ * own PR: agents of both sides post through it. Rejects when GitHub can't be asked.
+ */
+export async function countingReviewers(
+  { repo, prNumber }: Pick<ReviewRef, 'repo' | 'prNumber'>,
+  { github, authors, prAuthorApp }: Omit<PostedReviewSource, 'tasks'>,
+): Promise<readonly string[]> {
+  if (prAuthorApp === undefined) return authors;
+  if (!github) throw new Error('no GitHub client');
+  const opener = (await github.getPullRequest(repo, prNumber))?.author?.toLowerCase();
+  if (!opener) return [];
+  return authors.filter(
+    (login) => login !== prAuthorApp && !(login === opener && login.endsWith('[bot]')),
+  );
+}
+
+/**
  * The newest marked review by a trusted author at an auto-approved task's
  * head SHA, submitted since the task was opened and not another task's, if
  * any. The one rule for "this review was done": the router's deadlines and a
@@ -171,10 +193,12 @@ function isAnothersReview(
  */
 export async function findPostedReview(
   task: TaskRecord,
-  { github, authors, tasks }: PostedReviewSource,
+  source: PostedReviewSource,
 ): Promise<PullRequestReviewSummary | undefined> {
   const { review } = task;
+  const { github, tasks } = source;
   if (!review || !github) throw new Error('no GitHub client');
+  const authors = await countingReviewers(review, source);
   const reviews = await github.listPullRequestReviews(review.repo, review.prNumber);
   const completed = tasks.completedReviewsOfPr(task);
   return reviews
@@ -202,9 +226,11 @@ export type ClaimTimeoutResult = boolean | 'skipped_unavailable' | 'worker_faile
 export interface ReviewFollowUp {
   store: Store;
   events: Pick<TaskEvents, 'moved' | 'reviewFallback' | 'reviewExhausted'>;
-  github: Pick<GitHubApi, 'listPullRequestReviews'> | undefined;
+  github: PostedReviewSource['github'];
   /** Whose GitHub reviews may complete a task (#321). */
   reviewAuthors: readonly string[];
+  /** The app whose PRs agents open (#337); unset: none. */
+  prAuthorApp?: string | undefined;
   /** Wakes a session's held wait_for_reply when a notice arrives for it. */
   wake: (sessionId: string) => void;
   log: Logger;
@@ -387,9 +413,9 @@ export class ReviewRouter {
 
   private findPosted(
     task: TaskRecord,
-    { github, reviewAuthors: authors }: ReviewFollowUp,
+    { github, reviewAuthors: authors, prAuthorApp }: ReviewFollowUp,
   ): Promise<PullRequestReviewSummary | undefined> {
-    return findPostedReview(task, { github, authors, tasks: this.tasks });
+    return findPostedReview(task, { github, authors, prAuthorApp, tasks: this.tasks });
   }
 
   private logGitHubError(task: TaskRecord, error: unknown, followUp: ReviewFollowUp): void {

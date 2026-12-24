@@ -65,7 +65,14 @@ const listReviews = vi.fn<(repo: string, number: number) => Promise<PullRequestR
 const postReview = vi.fn<ReviewApp['postReview']>();
 const getMaterial = vi.fn<GitHubApi['getReviewMaterial']>();
 const getPullRequest: GitHubApi['getPullRequest'] = (repo, number) =>
-  Promise.resolve({ repo, number, state: 'open', headSha: HEAD, url: REVIEW_LINK });
+  Promise.resolve({
+    repo,
+    number,
+    state: 'open',
+    headSha: HEAD,
+    url: REVIEW_LINK,
+    author: 'octocat',
+  });
 
 beforeEach(() => {
   now = new Date('2026-12-21T20:00:00Z');
@@ -134,7 +141,7 @@ beforeEach(() => {
     notifier,
     questions,
     realpath: (p) => p,
-    reviews: new ReviewPoster(github, { postReview }, ['octocat'], records),
+    reviews: new ReviewPoster(github, { postReview }, { authors: ['octocat'], tasks: records }),
   };
   supervisor = new WorkerSupervisor(deps);
   router = new ReviewRouter({

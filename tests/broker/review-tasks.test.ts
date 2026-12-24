@@ -15,6 +15,7 @@ const PR: PullRequestHead = {
   state: 'open',
   headSha: SHA,
   url: 'https://github.com/octo/agent-bus/pull/7',
+  author: 'octocat',
 };
 
 type Params = Parameters<typeof evaluateReviewAutoApproval>[0];
@@ -51,6 +52,11 @@ describe('buildReviewTitle', () => {
 });
 
 describe('buildReviewBrief', () => {
+  it('tells an attended reviewer not to post as the PR author app, if one is set (#337)', () => {
+    expect(buildReviewBrief(REVIEW, 'pr-app[bot]')).toContain('If that login is pr-app[bot]');
+    expect(buildReviewBrief(REVIEW)).not.toContain('If that login is');
+  });
+
   const brief = buildReviewBrief(REVIEW);
 
   it('asks for the line that ties the review to its task (#321)', () => {

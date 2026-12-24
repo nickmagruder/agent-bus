@@ -97,6 +97,24 @@ describe('loadBrokerConfig: AGENT_BUS_REVIEW_AUTHORS (#321)', () => {
   );
 });
 
+describe('loadBrokerConfig: AGENT_BUS_PR_AUTHOR_APP (#337)', () => {
+  const app = (value?: string) =>
+    loadBrokerConfig({ ...validEnv, AGENT_BUS_PR_AUTHOR_APP: value }).prAuthorApp;
+
+  it('is off by default', () => {
+    expect(app()).toBeUndefined();
+  });
+
+  it("reads an app's login in any case", () => {
+    expect(app(' PR-App[bot] ')).toBe('pr-app[bot]');
+  });
+
+  // An empty value would otherwise turn the check off without a word.
+  it.each(['', 'pr-app', 'pr-app[bot],x[bot]', '@pr-app[bot]', '[bot]'])('refuses %j', (value) => {
+    expect(() => app(value)).toThrow('AGENT_BUS_PR_AUTHOR_APP must be');
+  });
+});
+
 describe('loadBrokerConfig: the GitHub App (#326)', () => {
   const app = (id?: string, key?: string) =>
     loadBrokerConfig({
