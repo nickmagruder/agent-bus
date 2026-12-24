@@ -939,6 +939,12 @@ are made.
 
 ## Changelog
 
+### 2026-12-24
+
+- Docs only: `docs/cross-project-sessions.md`, a design for one session that claims
+  pool tasks from every project ([#301](https://github.com/nickmagruder/agent-bus/issues/301)).
+  Not approved yet; nothing is built.
+
 ### 0.40.0 (2026-12-24)
 
 - **An app that opens pull requests can't review them**
