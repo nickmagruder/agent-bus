@@ -1,7 +1,7 @@
 # Cross-project sessions
 
 Status (2026-12-24): **design approved by Nick, with both choices under
-"Decisions"; nothing is built yet**.
+"Decisions"; PR 1 (scope and claiming) is built in 0.42.0, the rest is not**.
 Issue: [#301](https://github.com/nickmagruder/agent-bus/issues/301). Related:
 leases on another repo ([#279](https://github.com/nickmagruder/agent-bus/issues/279)),
 native workers ([#177](https://github.com/nickmagruder/agent-bus/issues/177)).
