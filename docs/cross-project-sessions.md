@@ -1,10 +1,11 @@
 # Cross-project sessions
 
-Status (2026-12-24): **design, waiting for Nick's approval; nothing is built**.
+Status (2026-12-24): **design approved by Nick, with both choices under
+"Decisions"; nothing is built yet**.
 Issue: [#301](https://github.com/nickmagruder/agent-bus/issues/301). Related:
 leases on another repo ([#279](https://github.com/nickmagruder/agent-bus/issues/279)),
 native workers ([#177](https://github.com/nickmagruder/agent-bus/issues/177)).
-Code references are to `main` at `0ef5efd`.
+Code references are to `main` at `a54ea23`.
 
 ## Problem
 
@@ -29,11 +30,11 @@ the scope: an older broker may ignore the argument, so a worker checks for
 `project: "*"` is not used, because `projectSlug` turns it into `misc`
 (`src/shared/session-id.ts`), the same as any unusable name.
 
-## The four open questions
+## The issue's four questions
 
 ### 1. Does a claim move the session, or create a child?
 
-**Recommendation: neither.** The claim sets the task's holder, as today
+**Decision: neither.** The claim sets the task's holder, as today
 (`src/broker/tasks.ts:789-826`), and the task's project comes from the task.
 
 - **Moving the session** doesn't fit: the project is part of the session's ID,
@@ -48,7 +49,7 @@ the scope: an older broker may ignore the argument, so a worker checks for
 
 ### 2. Can it hold more than one lease?
 
-**Recommendation: yes, with no new broker limit.** Leases are stored per repo,
+**Decision: yes, with no new broker limit.** Leases are stored per repo,
 and any session can already claim several by name (issue #279,
 `src/broker/mcp.ts:1022-1028`). One task at a time stays a worker rule.
 
@@ -59,12 +60,12 @@ than one, the call is refused and asks for `repo`. `release_lease` follows the
 same rule, so after closing its task a worker must name the repo; the refusal
 lists the leases it still holds.
 
-**Alternative:** allow one lease per cross-project session. It would block a
+**Not chosen:** allow one lease per cross-project session. It would block a
 task that edits two repos, and limit these sessions more than ordinary ones.
 
 ### 3. Where do lease-break notices go?
 
-**Recommendation: to the session, through the routes that exist.** The issue
+**Decision: to the session, through the routes that exist.** The issue
 says the hook delivers them for the working folder's repo. The code keys them
 by session: `takeBrokenNotice` looks up breaks by session ID
 (`src/broker/leases.ts:319`). It is called from the prompt hook
@@ -84,12 +85,12 @@ After a session ends and resumes, only its own project's lease is taken back
 automatically. For other repos it is told to claim again
 (`src/broker/leases.ts:150-170`), which is the safer result here.
 
-**Alternative:** send notices by folder. A root folder has no repo, and two
+**Not chosen:** send notices by folder. A root folder has no repo, and two
 sessions in one repo would hear each other's notices.
 
 ### 4. Does `list_agents` with a project include them?
 
-**Recommendation: yes.** `project: X` returns sessions in X and live
+**Decision: yes.** `project: X` returns sessions in X and live
 cross-project sessions, still narrowed by `platform` when that is given. Each
 card gains `scope`, and `workingIn`: the projects of the open tasks it holds.
 The caller can then tell an idle root worker from one busy elsewhere.
@@ -98,7 +99,7 @@ The approval DM's "no session was seen" warning uses the same query
 (`src/broker/task-slack.ts:827-845`), so it stops warning when a cross-project
 worker is live. Without this it would tell Nick to start a worker he already has.
 
-**Alternative:** a separate `include_cross_project` argument. Every caller
+**Not chosen:** a separate `include_cross_project` argument. Every caller
 asking "is a worker polling for X?" would have to know about it, and one that
 didn't would get a wrong answer.
 
@@ -182,15 +183,17 @@ Sizes are estimates of changed lines, tests and docs included.
 
 Each agent-bus PR is a minor version. A live check follows PR 2.
 
-## Decisions for Nick
+## Decisions
 
-1. **Which projects does "all" cover?** Suggested: every project on the bus, as
-   the issue asks. Root mode today leaves out practice repos and folders outside
-   the root. With "all", a worker would see their pool tasks and has to leave
-   them, while the approval DM would count it as available for them. The
-   alternative is a list of allowed projects in the broker's settings: stricter,
-   about 80 more lines, and one more list to keep current.
-2. **Where should a root worker's `notify_human` updates appear?** Suggested:
-   its one thread in `#agents`, named for the task's project. The alternative is
-   the task's thread, which keeps updates beside the task, but a reply there
-   reaches the task's creator as well as the worker.
+Nick chose both on 2026-12-24.
+
+1. **"All" covers every project on the bus**, as the issue asks. Root mode today
+   leaves out practice repos and folders outside the root. With "all", a worker
+   sees their pool tasks and has to leave them, while the approval DM counts it
+   as available for them. Not chosen: a list of allowed projects in the broker's
+   settings, which is stricter, but about 80 more lines and one more list to
+   keep current.
+2. **A root worker's `notify_human` updates stay in its own thread** in
+   `#agents`, named for the task's project. Not chosen: the task's thread, which
+   keeps updates beside the task, but a reply there reaches the task's creator
+   as well as the worker.
