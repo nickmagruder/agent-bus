@@ -11,7 +11,6 @@ import { ACTOR, TASK_MODES, TaskStore, type TaskRecord } from '../../src/broker/
 import {
   canSee,
   holdsSecret,
-  MODEL_NAME,
   TASK_LIMITS,
   TaskService,
   type CreateTaskInput,
@@ -20,6 +19,7 @@ import {
 import { TaskAttempts } from '../../src/broker/task-attempts.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { mintSessionKey } from '../../src/shared/session-key.ts';
+import { MODEL_NAME } from '../../src/shared/task-usage.ts';
 import { APP_KEY, TOKENS, USER_ID } from './fakes.ts';
 
 let store: Store;

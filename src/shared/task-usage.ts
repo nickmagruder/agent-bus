@@ -47,6 +47,26 @@ export const WINDOW_LABEL = {
   rule: 'letters, digits, spaces, · - / and a . between digits only',
 } as const;
 
+/**
+ * A task's `model` and `effort` (#177): they reach the worker's ACP
+ * `session/set_config_option`, so only short lower-case names pass.
+ */
+export const MODEL_NAME = /^[a-z0-9][a-z0-9.-]{0,39}$/;
+
+/**
+ * Tokens a session used at one model and effort (#360). `input` leaves out
+ * cached input, and `reasoning` is a part of `output`.
+ */
+export interface TokenTotals {
+  model: string;
+  effort: string | null;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  reasoning: number;
+}
+
 /** The share of one quota window its creator expects a task to use. */
 export interface UsageEstimate {
   window: string;

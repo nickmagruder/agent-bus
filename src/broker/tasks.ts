@@ -31,6 +31,7 @@ import {
 import { summarizeTaskUsage, TaskUsage, type AttemptUsage, type UsageGroup } from './task-usage.ts';
 import { canMoveTask, type TaskState } from '../shared/task-states.ts';
 import {
+  MODEL_NAME,
   ISSUE_REF,
   WINDOW_LABEL,
   WORK_TIERS,
@@ -102,12 +103,6 @@ const SECRET_PATTERNS: readonly RegExp[] = [
 export function holdsSecret(text: string): boolean {
   return SECRET_PATTERNS.some((pattern) => pattern.test(text));
 }
-
-/**
- * A task's `model` and `effort` (#177): they reach the worker's ACP
- * `session/set_config_option`, so only short lower-case names pass.
- */
-export const MODEL_NAME = /^[a-z0-9][a-z0-9.-]{0,39}$/;
 
 /** What became of a worker's review: on GitHub, or why not (`reason` is safe to log and show). */
 export type ReviewPosting = { posted: true; url: string } | { posted: false; reason: string };
