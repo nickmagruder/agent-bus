@@ -1,10 +1,33 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { WorkerUpdate } from '../../../src/broker/workers/types.ts';
-import { allowRuleVerdict, teardownVerdict } from '../../live/verdict.ts';
+import { allowRuleVerdict, conclude, teardownVerdict } from '../../live/verdict.ts';
 
 // The live suites need Windows and a signed-in Claude; how they judge what they saw is plain logic (#237).
 const tool = (title: string, status: string): WorkerUpdate => ({ kind: 'tool', title, status });
 const denied = (title: string): WorkerUpdate => ({ kind: 'denied', title });
+
+describe('conclude', () => {
+  // Vitest's own skip throws too; this stand-in only records the note.
+  const row = () => ({ skip: vi.fn<(note?: string) => never>() });
+
+  it('throws on a failure instead of skipping', () => {
+    const r = row();
+    expect(() => conclude(r, { kind: 'fail', why: 'still running' })).toThrow('still running');
+    expect(r.skip).not.toHaveBeenCalled();
+  });
+
+  it('skips an inconclusive row with the reason', () => {
+    const r = row();
+    conclude(r, { kind: 'inconclusive', why: 'no process list' });
+    expect(r.skip).toHaveBeenCalledExactlyOnceWith('inconclusive: no process list');
+  });
+
+  it('does nothing on a pass', () => {
+    const r = row();
+    conclude(r, { kind: 'pass' });
+    expect(r.skip).not.toHaveBeenCalled();
+  });
+});
 
 describe('allowRuleVerdict', () => {
   const judge = (updates: WorkerUpdate[], ran = false) =>
@@ -36,6 +59,13 @@ describe('allowRuleVerdict', () => {
     ],
   ])('is inconclusive when the model tried %s', (_name, updates) => {
     expect(judge(updates)).toBe('inconclusive');
+  });
+
+  it('says how many tool updates it saw, so a silent adapter shows', () => {
+    const updates = [denied('node --test'), tool('node --test', 'failed')];
+    expect(allowRuleVerdict({ command: 'npm test', ran: false, updates })).toMatchObject({
+      why: expect.stringContaining('saw 1 tool and 1 denied updates'),
+    });
   });
 
   it('fails when the command ran, whatever the updates say', () => {

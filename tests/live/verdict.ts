@@ -38,7 +38,12 @@ export function allowRuleVerdict(o: {
     return { kind: 'fail', why: `\`${o.command}\` ran in a read-only worker` };
   }
   if (!asked && statuses.length === 0) {
-    return { kind: 'inconclusive', why: `the model never tried \`${o.command}\`` };
+    // The counts tell a model that refused from an adapter that stopped reporting tools.
+    const count = (kind: WorkerUpdate['kind']) => o.updates.filter((u) => u.kind === kind).length;
+    return {
+      kind: 'inconclusive',
+      why: `the model never tried \`${o.command}\` (saw ${count('tool')} tool and ${count('denied')} denied updates)`,
+    };
   }
   if (!asked) return { kind: 'fail', why: `\`${o.command}\` was tried without asking` };
   if (!statuses.includes('failed')) {

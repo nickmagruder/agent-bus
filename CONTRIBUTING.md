@@ -90,8 +90,8 @@ below, and [`AGENTS.md`](AGENTS.md) holds the agent-facing version.
   - `npm run test:win` (`tests/win/`): the Job Object helper, tree
     teardown, the live suites' process-list read and `install-task.ps1 -Update`. Run it for changes to
     `src/broker/workers/spawn.ts`, `job-spawn.ps1`, `src/broker/exe-resolve.ts`,
-    `src/shared/child-env.ts`, `scripts/install-task.ps1` or
-    `scripts/check-packages.ts`.
+    `src/shared/child-env.ts`, `scripts/install-task.ps1`,
+    `scripts/check-packages.ts` or `tests/live/process-tree.ts`.
   - `npm run test:live` (`tests/live/`): the real Claude worker, with
     `npm run workers:install` done, Claude signed in and
     `AGENT_BUS_CLAUDE_EXE` set to the native `claude.exe`. Run it for
