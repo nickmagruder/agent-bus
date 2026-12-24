@@ -97,12 +97,15 @@ isn't a whole number, a Codex reply came after the last `token_count`, a Codex
 file starts from another's total, Codex reports cache writes (never seen above 0,
 so it isn't known whether `input_tokens` includes them), or a session used more
 than 8 pairs of model and effort. The same goes for a transcript over 64 MB with
-its subagents, or one that takes over 500 ms to read. The clock is checked between
-file operations, so one slow operation can overrun that limit; the longest seen was
-0.9 s, on an old file the system hadn't cached.
+its subagents, or one that takes over 500 ms to read.
+
+The hook reads in a separate process and stops waiting after 500 ms, start-up
+included (about 130 to 270 ms on an idle PC). A slow disk can't hold the hook up; the
+count is unknown instead. So a busy PC gives more unknown counts.
 
 The hook reads at `SessionStart` and `Stop` only, and never for a subagent's own
-hook. When reading fails, the hook is sent as usual, without counts.
+hook. When reading fails, the hook is sent as usual, without counts, and the broker
+records that the turn wasn't counted.
 
 ## Attribution
 
@@ -185,8 +188,11 @@ point, and 0 as "under 1".
 an unknown into 0.
 
 **Tokens** follow the same shape: the session's running totals after the end
-minus those before the start. They are unknown when either is missing or a
-total fell. They are shared when the same session held another task at any time
+minus those before the start. They are unknown when either is missing, when a
+total fell, or when the hook couldn't count at the last turn end before the start or
+the first one after the end (`not_counted`): the next count along would take in turns
+outside the attempt. A turn end whose hook never reached the broker leaves no
+such mark, so its tokens go to the next attempt counted. They are shared when the same session held another task at any time
 between the two counts, including one done just before or after in the same
 turn. Other sessions don't matter. A zero baseline is trusted only when a
 session has just started or been cleared; a transcript that can't be found any

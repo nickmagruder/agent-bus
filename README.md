@@ -927,8 +927,9 @@ are made.
   ([#360](https://github.com/nickmagruder/agent-bus/issues/360), part of
   [#273](https://github.com/nickmagruder/agent-bus/issues/273)). Claude Code and
   Codex hooks count them from the session's local transcript when it starts and
-  at each turn's end, and send only the counts, model and effort. A count that
-  can't be trusted is left out, never sent as 0.
+  at each turn's end, and send only the counts, model and effort. Reading holds a
+  hook up for at most about 500 ms. A count that can't be trusted is left out,
+  never sent as 0, and a task next to an uncounted turn shows as unknown.
 - **`list_task_usage` shows tokens per task:** what the session used between its
   last count before the attempt and its first one after, so a resumed session's
   older tokens don't count. It is `shared` when the session held another task
