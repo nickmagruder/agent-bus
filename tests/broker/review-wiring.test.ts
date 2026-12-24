@@ -860,6 +860,7 @@ describe('MCP & broker wiring for typed reviews', () => {
           tokens: TOKENS,
           slack: { botToken: 'xoxb-test', appToken: 'xapp-test', userId: USER_ID },
           reviewRepos: [REPO],
+          prAuthorApp: 'pr-app[bot]',
         },
         {
           dbFile: ':memory:',
@@ -903,6 +904,9 @@ describe('MCP & broker wiring for typed reviews', () => {
           autoApproved: true,
         });
         expect(fakeFetch).toHaveBeenCalledTimes(1);
+        const { task: id } = created.structuredContent as { task: string };
+        const stored = new TaskStore(broker.store).getTask(id);
+        expect(stored?.brief).toContain('If that login is pr-app[bot]');
 
         const checked = await agy.callTool({
           name: 'check_inbox',

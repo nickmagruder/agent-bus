@@ -192,7 +192,8 @@ export class ReviewPoster {
     if (found) return { posted: true, url: reviewUrl(refOf(task), found.id) };
     return {
       posted: false,
-      reason: 'the review was sent, but does not count or is not listed on GitHub yet',
+      reason:
+        'the review was sent and will not be sent again, but it does not count or GitHub does not list it yet',
     };
   }
 

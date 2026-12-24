@@ -134,8 +134,11 @@ export interface PostedReviewSource {
   github: Pick<GitHubApi, 'listPullRequestReviews' | 'getPullRequest'> | undefined;
   /** Lowercase logins whose reviews count (`AGENT_BUS_REVIEW_AUTHORS`); empty: nobody's. */
   authors: readonly string[];
-  /** The app that opens agents' PRs, lowercase (`AGENT_BUS_PR_AUTHOR_APP`); unset: none does. */
-  prAuthorApp?: string | undefined;
+  /**
+   * The app that opens agents' PRs, lowercase (`AGENT_BUS_PR_AUTHOR_APP`); undefined: none does.
+   * Always named, since leaving it out would turn the check off unseen.
+   */
+  prAuthorApp: string | undefined;
   tasks: TaskStore;
 }
 
@@ -229,8 +232,8 @@ export interface ReviewFollowUp {
   github: PostedReviewSource['github'];
   /** Whose GitHub reviews may complete a task (#321). */
   reviewAuthors: readonly string[];
-  /** The app whose PRs agents open (#337); unset: none. */
-  prAuthorApp?: string | undefined;
+  /** The app that opens agents' PRs (#337); undefined: none does. */
+  prAuthorApp: string | undefined;
   /** Wakes a session's held wait_for_reply when a notice arrives for it. */
   wake: (sessionId: string) => void;
   log: Logger;

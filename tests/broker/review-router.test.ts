@@ -277,6 +277,7 @@ describe('ReviewRouter.tick', () => {
         events: slack,
         github: { listPullRequestReviews: listReviews, getPullRequest },
         reviewAuthors: ['octocat', 'my-app[bot]'],
+        prAuthorApp: undefined,
         wake: (id) => woken.push(id),
         log: silentLogger,
         ...over,

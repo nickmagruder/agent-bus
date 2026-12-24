@@ -979,7 +979,7 @@ export class TaskService {
     if (!outcome.posted) {
       return refuse(
         'bad_state',
-        `agent-bus did not post the review: ${outcome.reason}. If you can't fix that, end your ` +
+        `agent-bus has no review that counts for this task: ${outcome.reason}. If you can't fix that, end your ` +
           'turn: agent-bus gives it to the next reviewer.',
       );
     }
