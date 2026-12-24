@@ -230,7 +230,7 @@ describe('Store migrations', () => {
       const store = new Store(file);
       try {
         expect(store.schemaVersion).toBe(SCHEMA_VERSION);
-        expect(SCHEMA_VERSION).toBe(21);
+        expect(SCHEMA_VERSION).toBe(22);
         const [legacy] = store.heldPings('codex/x/0001');
         expect(legacy).toMatchObject({
           toolName: null,
@@ -271,6 +271,26 @@ describe('Store migrations', () => {
           },
         ]);
         expect(new TaskAttempts(store).since(new Date(0), 10)).toEqual([]);
+      } finally {
+        store.close();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('v22 keeps old sessions, each in its own project only (#301)', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'agent-bus-store-'));
+    try {
+      const file = path.join(dir, 'bus.db');
+      oldDatabase(file, 21, seedTasks([['t-000001', 'submitted']]));
+      const store = new Store(file);
+      try {
+        expect(store.schemaVersion).toBe(SCHEMA_VERSION);
+        expect(store.getSession('codex/x/0001')).toMatchObject({
+          project: 'x',
+          crossProject: false,
+        });
       } finally {
         store.close();
       }

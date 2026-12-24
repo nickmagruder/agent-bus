@@ -21,6 +21,7 @@ import {
   reviewIdsIn,
   TASK_MODES,
   TaskStore,
+  inPool,
   type ReviewMetadata,
   type TaskKind,
   type TaskMessageRecord,
@@ -786,8 +787,9 @@ export class TaskService {
 
   /**
    * Claims an approved, unclaimed task: a named target its own task, or a
-   * pool member a task for its platform and project. Of two racing claims
-   * exactly one wins; the other is told who has it (T13).
+   * pool member (`inPool`) a pool task. Of two racing claims exactly one
+   * wins; the other is told who has it (T13). A session never claims work
+   * that came from a task it created itself (`task_loop`, #301).
    */
   claimTask(input: ClaimTaskInput): TaskRecord {
     // An approved task aimed at the caller stays visible to claim_task once
@@ -803,6 +805,15 @@ export class TaskService {
       refuse('bad_state', `${task.id} still waits for Nick's approval.`);
     }
     checkSettings(input, refuse);
+    // Creating the sub-task only compared home projects (loopsBack), and a
+    // session's scope can change later, so the claimer itself is checked here.
+    if (task.state === 'submitted' && createdAncestor(this.tasks, task, caller.id)) {
+      refuse(
+        'task_loop',
+        `${task.id} is part of work you handed out yourself, so you can't take it. ` +
+          'Leave it for another session and go on to other tasks.',
+      );
+    }
     const claimed = this.store.transaction(() => {
       const after = this.tasks.moveTask(task.id, {
         from: 'submitted',
@@ -1431,6 +1442,21 @@ function loopsBack(
   return false;
 }
 
+/** Whether the session created any task above this one in its chain (#301). */
+function createdAncestor(
+  tasks: Pick<TaskStore, 'getTask'>,
+  task: TaskRecord,
+  sessionId: string,
+): boolean {
+  for (let id = task.parentId; id;) {
+    const above = tasks.getTask(id);
+    if (!above) return false;
+    if (above.createdBy === sessionId) return true;
+    id = above.parentId;
+  }
+  return false;
+}
+
 /** Platforms whose pool for `project` would hand a sub-task of `parent` back up its chain (Q18). */
 export function loopingPlatforms(
   store: Pick<Store, 'getSession'>,
@@ -1444,11 +1470,9 @@ export function loopingPlatforms(
   );
 }
 
-/** Whether a task is for this session: named for it, or for its platform and project's pool. */
+/** Whether a task is for this session: named for it, or in its pool. */
 function aimedAt(task: TaskRecord, caller: SessionRecord): boolean {
-  return task.targetSession === null
-    ? task.targetPlatform === caller.platform && task.targetProject === caller.project
-    : task.targetSession === caller.id;
+  return task.targetSession === caller.id || inPool(task, caller);
 }
 
 /** The single-task form of TaskStore.visibleTasks: the two must agree (tested). */
@@ -1456,9 +1480,5 @@ export function canSee(task: TaskRecord, caller: SessionRecord): boolean {
   if (task.createdBy === caller.id || task.holder === caller.id) return true;
   if (task.approval !== 'approved') return false;
   if (task.targetSession !== null) return task.targetSession === caller.id;
-  return (
-    task.state === 'submitted' &&
-    task.targetPlatform === caller.platform &&
-    task.targetProject === caller.project
-  );
+  return task.state === 'submitted' && inPool(task, caller);
 }

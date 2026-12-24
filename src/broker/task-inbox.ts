@@ -3,6 +3,9 @@ import { FALLBACK_CHANNEL } from './slack/directory.ts';
 import type { DeliveryVia, SessionRecord, Store } from './store.ts';
 import {
   TaskStore,
+  inPool,
+  POOL_SQL,
+  poolParams,
   type TaskMessageRecord,
   type TaskNotice,
   type TaskRecord,
@@ -82,7 +85,7 @@ export class TaskInbox {
   /**
    * Takes a session's undelivered pointers, oldest first, marking them
    * delivered via `via`. First it offers the session, once each, the
-   * approved and unclaimed pool tasks for its platform and project (D7, Q13):
+   * approved and unclaimed tasks in its pool (`inPool`; D7, Q13):
    * a pool has no session to address until one checks in. `stopSafe` limits
    * what's taken to what may ride the Stop hook (notices and my replies,
    * never agent text, D3); `task` limits it to
@@ -335,14 +338,14 @@ export class TaskInbox {
     const rows = this.store.db
       .prepare(
         `SELECT id FROM tasks
-         WHERE target_session IS NULL AND target_platform = ? AND target_project = ?
+         WHERE ${POOL_SQL}
            AND approval = 'approved' AND state = 'submitted' AND created_by != ?
            AND NOT EXISTS (SELECT 1 FROM task_inbox
                            WHERE task_inbox.task_id = tasks.id AND task_inbox.session_id = ?
                              AND task_inbox.kind = 'offer')
          ORDER BY created_at, id`,
       )
-      .all(session.platform, session.project, session.id, session.id) as Row[];
+      .all(...poolParams(session), session.id, session.id) as Row[];
     const at = this.now().toISOString();
     const insert = this.store.db.prepare(
       `INSERT INTO task_inbox (session_id, task_id, kind, created_at) VALUES (?, ?, 'offer', ?)`,
@@ -361,11 +364,7 @@ export class TaskInbox {
     const kind = row.kind as TaskInboxKind;
     if (kind === 'offer') {
       const open =
-        task.approval === 'approved' &&
-        task.state === 'submitted' &&
-        task.targetSession === null &&
-        task.targetPlatform === session.platform &&
-        task.targetProject === session.project;
+        task.approval === 'approved' && task.state === 'submitted' && inPool(task, session);
       if (!open) return undefined;
     }
     // An auto-approved review that moved on to another reviewer, or closed (#200).

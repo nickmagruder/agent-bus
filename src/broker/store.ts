@@ -450,6 +450,8 @@ export const MIGRATIONS: readonly string[] = [
     WHERE t.state IN ('working', 'input-required') AND t.holder IS NOT NULL
     GROUP BY t.id;
   `,
+  // v22: whether a session takes pool tasks from every project (#301).
+  `ALTER TABLE sessions ADD COLUMN cross_project INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
@@ -483,6 +485,8 @@ export interface SessionRecord {
   surface: SessionSurface;
   /** Whether an authenticated `/hook` lifecycle event ever arrived for it. Internal (T14). */
   hookVerified: boolean;
+  /** Registered with `scope: "all"`: its pool is its platform's tasks in every project (#301). */
+  crossProject: boolean;
   createdAt: string;
   lastSeenAt: string;
 }
@@ -763,6 +767,7 @@ export class Store {
       appSessionId?: string | null;
       surface?: SessionSurface;
       hookVerified?: boolean;
+      crossProject?: boolean;
     },
   ): SessionRecord {
     const at = this.timestamp();
@@ -770,8 +775,8 @@ export class Store {
       .prepare(
         `INSERT INTO sessions
            (id, platform, project, branch, purpose, channel, app_session_id, surface,
-            hook_verified, created_at, last_seen_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            hook_verified, cross_project, created_at, last_seen_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         session.id,
@@ -783,6 +788,7 @@ export class Store {
         session.appSessionId ?? null,
         session.surface ?? 'desktop',
         session.hookVerified ? 1 : 0,
+        session.crossProject ? 1 : 0,
         at,
         at,
       );
@@ -842,6 +848,23 @@ export class Store {
         id,
         at.toISOString(),
       );
+  }
+
+  /** Turns a session's cross-project scope on or off (#301). */
+  setCrossProject(id: string, crossProject: boolean): void {
+    this.db
+      .prepare('UPDATE sessions SET cross_project = ? WHERE id = ?')
+      .run(crossProject ? 1 : 0, id);
+  }
+
+  /** Deletes a session's undelivered pool offers; they're made again if they still apply (#301). */
+  dropWaitingOffers(sessionId: string): void {
+    this.db
+      .prepare(
+        `DELETE FROM task_inbox
+         WHERE session_id = ? AND kind = 'offer' AND delivered_at IS NULL`,
+      )
+      .run(sessionId);
   }
 
   /**
@@ -1908,6 +1931,7 @@ function toSession(row: Row): SessionRecord {
     announcedAt: nullableString(row.announced_at),
     surface: row.surface as SessionSurface,
     hookVerified: Number(row.hook_verified) === 1,
+    crossProject: Number(row.cross_project) === 1,
     createdAt: String(row.created_at),
     lastSeenAt: String(row.last_seen_at),
   };
