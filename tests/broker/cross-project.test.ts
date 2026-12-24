@@ -241,6 +241,15 @@ describe('turning the scope on and off', () => {
     expect(offers(root)).toEqual([task.id]);
   });
 
+  it('a take held since before the scope went on sees other projects too', () => {
+    const task = approved(agent('claude', 'clankers'), pool('crashmap'));
+    const root = agent('codex', 'clankers');
+    const held = record(root);
+    refresh(root, 'all');
+    const items = taskInbox.take(held, 'wait_for_reply').items;
+    expect(items.map((item) => item.task.id)).toEqual([task.id]);
+  });
+
   it('an offer put back after the scope went off is offered again when it is on', () => {
     const task = approved(agent('claude', 'clankers'), pool('crashmap'));
     const root = agent('codex', undefined, 'all');
