@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BusError, BusService, type SessionScope } from '../../src/broker/service.ts';
-import { Store } from '../../src/broker/store.ts';
+import { Store, type SessionRecord } from '../../src/broker/store.ts';
 import { TaskInbox } from '../../src/broker/task-inbox.ts';
 import { ACTOR, TaskStore, type TaskRecord } from '../../src/broker/task-store.ts';
 import { canSee, TaskService, type TaskTarget } from '../../src/broker/tasks.ts';
@@ -65,17 +65,19 @@ const claim = (who: Agent, task: TaskRecord) => tasks.claimTask({ ...as(who), ta
 
 const listed = (who: Agent) => tasks.listTasks(as(who)).map((task) => task.id);
 
-function offers(who: Agent): string[] {
+function record(who: Agent): SessionRecord {
   const session = store.getSession(who.id);
   if (!session) throw new Error('no session');
-  return taskInbox.take(session, 'check_inbox').items.map((item) => item.task.id);
+  return session;
+}
+
+function offers(who: Agent): string[] {
+  return taskInbox.take(record(who), 'check_inbox').items.map((item) => item.task.id);
 }
 
 /** Makes the offers without taking any. */
 function offerOnly(who: Agent): void {
-  const session = store.getSession(who.id);
-  if (!session) throw new Error('no session');
-  taskInbox.take(session, 'check_inbox', { limit: 0 });
+  taskInbox.take(record(who), 'check_inbox', { limit: 0 });
 }
 
 function expectBusError(work: () => unknown, code: BusError['code']): BusError {
@@ -227,6 +229,54 @@ describe('turning the scope on and off', () => {
     refresh(root, 'project');
     refresh(root, 'all');
     expect(offers(root)).toEqual([]);
+  });
+
+  it('a held take follows the scope as it is now, both ways', () => {
+    const root = agent('codex', undefined, 'all');
+    const held = record(root);
+    refresh(root, 'project');
+    const task = approved(agent('claude', 'clankers'), pool('crashmap'));
+    expect(taskInbox.take(held, 'wait_for_reply').items).toEqual([]);
+    refresh(root, 'all');
+    expect(offers(root)).toEqual([task.id]);
+  });
+
+  it('an offer put back after the scope went off is offered again when it is on', () => {
+    const task = approved(agent('claude', 'clankers'), pool('crashmap'));
+    const root = agent('codex', undefined, 'all');
+    const held = record(root);
+    const taken = taskInbox.take(held, 'wait_for_reply').items;
+    refresh(root, 'project');
+    taskInbox.untakeIds(
+      held,
+      taken.map((item) => item.id),
+      'wait_for_reply',
+    );
+    expect(offers(root)).toEqual([]);
+    refresh(root, 'all');
+    expect(offers(root)).toEqual([task.id]);
+  });
+
+  it('turning it off keeps waiting messages', () => {
+    const claude = agent('claude', 'clankers');
+    const task = approved(claude, pool('crashmap'));
+    const root = agent('codex', undefined, 'all');
+    claim(root, task);
+    tasks.sendMessage({ ...as(claude), task: task.id, body: 'One more thing' });
+    refresh(root, 'project');
+    expect(offers(root)).toEqual([task.id]);
+  });
+
+  it('a hook-made session starts with its own project and can turn it on', () => {
+    const { session: id, context } = service.hook('codex', {
+      event: 'SessionStart',
+      appSessionId: 'app-root',
+      project: 'clankers',
+    });
+    expect(store.getSession(id)).toMatchObject({ crossProject: false, announcedAt: null });
+    const key = /abk_[\w-]{43}/.exec(context ?? '')?.[0] ?? '';
+    refresh({ platform: 'codex', id, key }, 'all');
+    expect(store.getSession(id)?.crossProject).toBe(true);
   });
 
   it('a held task can still be updated, messaged on and completed after it is off', () => {

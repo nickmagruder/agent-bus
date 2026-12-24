@@ -92,11 +92,13 @@ export class TaskInbox {
    * one task (wait_for_reply's `task`), and `messagesOnly` to messages.
    */
   take(
-    session: SessionRecord,
+    caller: SessionRecord,
     via: DeliveryVia,
     options: { limit?: number; stopSafe?: boolean; task?: string; messagesOnly?: boolean } = {},
   ): TaskInboxTake {
     return this.store.transaction(() => {
+      // A held call's record can be older than a scope change (#301).
+      const session = this.store.getSession(caller.id) ?? caller;
       // A narrowed take (one task, or the Stop hook's) creates no offers:
       // they'd wait undelivered and could go stale.
       if (!options.task && !options.stopSafe) this.offerPoolTasks(session);
@@ -318,6 +320,10 @@ export class TaskInbox {
       );
       let n = 0;
       for (const id of ids) n += Number(put.run(id, session.id, via).changes);
+      // Turned off since the take: drop it, so turning it on offers it again (#301).
+      if (this.store.getSession(session.id)?.crossProject === false) {
+        this.store.dropWaitingOffers(session.id);
+      }
       if (n > 0) {
         this.store.appendEvent({
           kind: 'task_inbox.undelivered',
