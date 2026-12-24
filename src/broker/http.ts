@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { checkRequest } from '../shared/guard.ts';
+import { checkLocal, checkRequest } from '../shared/guard.ts';
 import {
   approvalRequestSchema,
   hookRequestSchema,
@@ -10,6 +10,13 @@ import {
 } from '../shared/hook-protocol.ts';
 import type { Platform } from '../shared/platform.ts';
 import type { Approvals } from './approvals.ts';
+import {
+  DASHBOARD_HEADERS,
+  dashboardPage,
+  dashboardPath,
+  quotaResponse,
+  type DashboardPath,
+} from './dashboard.ts';
 import { errorMessage, type Logger } from './log.ts';
 import { createBusMcpServer, type McpDeps } from './mcp.ts';
 import { StopDelivery } from './stop-hook.ts';
@@ -90,23 +97,27 @@ async function handle(
   options: LiveOptions,
 ): Promise<void> {
   const startedAt = performance.now();
-  const verdict = checkRequest(
-    {
-      host: req.headers.host,
-      origin: firstHeader(req.headers.origin),
-      authorization: req.headers.authorization,
-    },
-    options,
-  );
-  if (!verdict.ok) {
+  const headers = {
+    host: req.headers.host,
+    origin: firstHeader(req.headers.origin),
+    authorization: req.headers.authorization,
+  };
+  const refuse = (verdict: { status: 401 | 403; reason: string }) => {
     options.log('warn', 'request rejected', {
       status: verdict.status,
       reason: verdict.reason,
       url: req.url,
       userAgent: req.headers['user-agent'],
     });
-    return reply(res, verdict.status, verdict.reason);
+    reply(res, verdict.status, verdict.reason);
+  };
+  const dashboard = dashboardPath(req.url);
+  if (dashboard) {
+    const local = checkLocal(headers, options.port);
+    return local.ok ? showQuota(req, res, dashboard, options) : refuse(local);
   }
+  const verdict = checkRequest(headers, options);
+  if (!verdict.ok) return refuse(verdict);
 
   const url = new URL(req.url ?? '/', 'http://127.0.0.1');
   if (url.pathname === '/health') {
@@ -217,6 +228,23 @@ async function handle(
   });
   await server.connect(transport);
   await transport.handleRequest(req, res, body);
+}
+
+/** The quota dashboard and its JSON (#272): GET only, and no token (see `checkLocal`). */
+function showQuota(
+  req: IncomingMessage,
+  res: ServerResponse,
+  path: DashboardPath,
+  { budget }: LiveOptions,
+): void {
+  if (req.method !== 'GET') return methodNotAllowed(res, 'GET');
+  if (!budget) return reply(res, 503, 'Quota tracking is off in this broker.');
+  const snapshot = budget.snapshot();
+  const [type, body] =
+    path === '/dashboard'
+      ? ['text/html', dashboardPage(snapshot)]
+      : ['application/json', JSON.stringify(quotaResponse(snapshot))];
+  res.writeHead(200, { ...DASHBOARD_HEADERS, 'content-type': `${type}; charset=utf-8` }).end(body);
 }
 
 async function readJsonBody(req: IncomingMessage): Promise<unknown> {

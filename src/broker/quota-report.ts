@@ -246,7 +246,7 @@ function withoutFloatNoise(value: number): number {
   return Number(value.toFixed(9));
 }
 
-const STATUS_ICON: Record<QuotaStatus, string> = {
+export const STATUS_ICON: Record<QuotaStatus, string> = {
   green: '🟢',
   yellow: '🟡',
   orange: '🟠',
@@ -280,17 +280,40 @@ function reportTable(rows: readonly QuotaReportRow[]): string {
   return lines.join('\n');
 }
 
-function tableRow(row: QuotaReportRow): string {
+/** A row's figures as people read them, in `list_quota`'s table and on the dashboard (#272). */
+export interface QuotaRowText {
+  name: string;
+  quotaLeft: string;
+  timeLeft: string;
+  balance: string;
+  reset: string;
+  exhaustion: string;
+}
+
+export function rowText(row: QuotaReportRow): QuotaRowText {
   const { quotaLeftPercent: left, timeLeftPercent: time, balancePoints: balance } = row;
+  return {
+    name: rowName(row),
+    quotaLeft: left === null ? 'Unknown' : `${rounded(left, isLow)}%${row.low ? ' (low)' : ''}`,
+    timeLeft: time === null ? 'Unknown' : `${rounded(time)}%`,
+    balance: balance === null ? 'Unknown' : `${signed(rounded(balance, statusOf))} pp`,
+    reset:
+      row.resetsIn === 'unknown' || row.resetsIn === 'not started'
+        ? capitalized(row.resetsIn)
+        : row.resetsIn,
+    exhaustion: exhaustionText(row.exhaustion),
+  };
+}
+
+function tableRow(row: QuotaReportRow): string {
+  const text = rowText(row);
   const cells = [
-    `${STATUS_ICON[row.status]} ${rowName(row)}`,
-    left === null ? 'Unknown' : `${rounded(left, isLow)}%${row.low ? ' (low)' : ''}`,
-    time === null ? 'Unknown' : `${rounded(time)}%`,
-    balance === null ? 'Unknown' : `${signed(rounded(balance, statusOf))} pp`,
-    row.resetsIn === 'unknown' || row.resetsIn === 'not started'
-      ? capitalized(row.resetsIn)
-      : row.resetsIn,
-    exhaustionText(row.exhaustion),
+    `${STATUS_ICON[row.status]} ${text.name}`,
+    text.quotaLeft,
+    text.timeLeft,
+    text.balance,
+    text.reset,
+    text.exhaustion,
   ];
   return `| ${cells.join(' | ')} |`;
 }
@@ -327,7 +350,7 @@ function capitalized(value: string): string {
 }
 
 /** "2026-12-23 14:05" in the report's time zone. */
-function localTime(iso: string): string {
+export function localTime(iso: string): string {
   return new Date(iso).toLocaleString('sv-SE', {
     timeZone: QUOTA_REPORT.timeZone,
     dateStyle: 'short',
