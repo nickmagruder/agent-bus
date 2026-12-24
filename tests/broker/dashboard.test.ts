@@ -87,17 +87,18 @@ function send(path: string, method = 'GET', headers: Record<string, string> = {}
   });
 }
 
-/** The table's body rows as arrays of cell text, header cell first. */
+/** The table's body rows as arrays of cell contents (inner HTML), header cell first. */
 function tableRows(page: string): string[][] {
   const body = /<tbody id="rows">([\s\S]*?)<\/tbody>/.exec(page)?.[1] ?? '';
   return body
     .trim()
     .split('\n')
-    .map((row) =>
-      [...row.matchAll(/<t[hd][^>]*>(.*?)<\/t[hd]>/g)].map((cell) =>
-        (cell[1] ?? '').replace(/<[^>]*>/g, ''),
-      ),
-    );
+    .map((row) => [...row.matchAll(/<t[hd][^>]*>(.*?)<\/t[hd]>/g)].map((cell) => cell[1] ?? ''));
+}
+
+/** A status cell: the icon is hidden from screen readers, so the words must be there. */
+function statusCell(icon: string, words: string): string {
+  return `<span aria-hidden="true">${icon}</span> ${words}`;
 }
 
 describe('GET /api/quota (#272)', () => {
@@ -154,7 +155,7 @@ describe('GET /dashboard (#272)', () => {
     expect(rows).toHaveLength(quotaReport(budget.snapshot()).rows.length);
     const named = (text: string) => rows.findIndex((row) => row[0]?.includes(text));
     expect(rows[named('5-hour limit')]?.slice(1)).toEqual([
-      '🔴 Far behind',
+      statusCell('🔴', 'Far behind'),
       '15% (low)',
       '80%',
       '−65 pp',
@@ -162,22 +163,22 @@ describe('GET /dashboard (#272)', () => {
       'Unknown',
       '2026-12-23 00:00',
     ]);
-    expect(rows[named('Weekly')]?.[1]).toBe('🟢 On pace or ahead');
+    expect(rows[named('Weekly')]?.[1]).toBe(statusCell('🟢', 'On pace or ahead'));
     expect(named('Weekly')).toBeLessThan(named('5-hour limit'));
     expect(rows[named('Codex')]?.slice(1)).toEqual([
-      '⚪ Unknown',
+      statusCell('⚪', 'Unknown'),
       ...Array<string>(5).fill('Unknown'),
       'No reading',
     ]);
   });
 
   it.each([
-    [55, '🟡 Slightly behind'],
-    [70, '🟠 Behind'],
-  ])('says in words what %i%% used at half time means', (used, words) => {
+    [55, '🟡', 'Slightly behind'],
+    [70, '🟠', 'Behind'],
+  ])('says in words what %i%% used at half time means', (used, icon, words) => {
     read('claude', 'self-reported', win('Weekly', used, 3.5 * DAY));
     const row = tableRows(dashboardPage(budget.snapshot(['claude'])))[0];
-    expect(row?.[1]).toBe(words);
+    expect(row?.[1]).toBe(statusCell(icon, words));
   });
 
   it('says when a reading is stale', () => {
@@ -185,7 +186,7 @@ describe('GET /dashboard (#272)', () => {
     const snapshot = budget.snapshot(['claude']);
     for (const window of snapshot.platforms[0]?.windows ?? []) window.stale = true;
     const row = tableRows(dashboardPage(snapshot))[0];
-    expect(row?.[1]).toBe('⚪ Unknown');
+    expect(row?.[1]).toBe(statusCell('⚪', 'Unknown'));
     expect(row?.[7]).toBe('2026-12-23 00:00 (stale)');
   });
 
@@ -206,6 +207,9 @@ describe('GET /dashboard (#272)', () => {
     const page = dashboardPage(snapshot);
     expect(page).not.toContain('<img');
     expect(page).not.toContain('onerror=');
+    // The report quotes self-reported names, so this fails if the page stops escaping.
+    expect(tableRows(page)[0]?.[0]).toContain('&quot;');
+    expect(tableRows(page)[0]?.[0]).not.toContain('"');
     expect(escapeHtml(`<a href="x" id='y'>&`)).toBe(
       '&lt;a href=&quot;x&quot; id=&#39;y&#39;&gt;&amp;',
     );
@@ -215,17 +219,28 @@ describe('GET /dashboard (#272)', () => {
     const { headers, body } = await send('/dashboard');
     expect(body).not.toMatch(/https?:|\ssrc=|@import|url\(/);
     const policy = String(headers['content-security-policy']);
-    expect(policy).toContain("default-src 'none'");
-    expect(policy).toContain("frame-ancestors 'none'");
-    expect(policy).not.toContain('unsafe');
-    for (const tag of ['script', 'style']) {
+    const [script, style] = ['script', 'style'].map((tag) => {
       const blocks = [...body.matchAll(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'g'))];
       expect(blocks).toHaveLength(1);
       const hash = createHash('sha256')
         .update(blocks[0]?.[1] ?? '')
         .digest('base64');
-      expect(policy).toContain(`${tag}-src 'sha256-${hash}'`);
+      return `${tag}-src 'sha256-${hash}'`;
+    });
+    // Without connect-src 'self' the browser would block every refresh.
+    expect(policy).toBe(
+      `default-src 'none'; ${script}; ${style}; connect-src 'self'; img-src data:; ` +
+        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    );
+  });
+
+  it('has the parts its refresh script uses, with failures as an alert', () => {
+    const page = dashboardPage(budget.snapshot());
+    for (const id of ['rows', 'updated', 'notes', 'problem', 'pause']) {
+      expect(page.split(` id="${id}"`)).toHaveLength(2);
+      expect(page).toContain(`'${id}'`);
     }
+    expect(page).toContain('<p id="problem" role="alert"></p>');
   });
 });
 

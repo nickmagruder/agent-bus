@@ -142,7 +142,7 @@ export function dashboardPage(snapshot: QuotaSnapshot): string {
 <p id="updated">Page updated ${escapeHtml(localTime(generatedAt))} (${QUOTA_REPORT.timeZone}).</p>
 <p><button type="button" id="pause" hidden>Pause automatic refresh</button></p>
 <noscript><p>Reload the page to refresh it.</p></noscript>
-<p id="problem" role="status"></p>
+<p id="problem" role="alert"></p>
 <p>Weekly and monthly windows first, then shorter ones. Balance is quota left minus time left, in percentage points (pp). Low means under ${QUOTA_REPORT.lowPercent}% left. Figures are as of each reading.</p>
 <div class="scroll" role="region" aria-label="Quota table" tabindex="0">
 <table>

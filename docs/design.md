@@ -151,7 +151,9 @@ Enforced in the broker, not left to agent instructions:
 
 - **Localhost only:** bind `127.0.0.1`; check `Host` on every request and
   `Origin` whenever one is sent (DNS-rebinding protection); require a bearer
-  token even on localhost. Built on `@modelcontextprotocol/sdk` ≥ 1.24.
+  token even on localhost, except for the read-only quota dashboard
+  (`GET /dashboard` and `GET /api/quota`, #272), which a browser opens and
+  which holds only quota figures. Built on `@modelcontextprotocol/sdk` ≥ 1.24.
 - **Identity comes from the connection, not the message.** Each platform has
   its own token and the broker stamps the sender; an agent can't claim to be
   me or another platform's agent. Within one platform, sessions are told

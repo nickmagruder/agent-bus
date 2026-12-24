@@ -1,5 +1,5 @@
 ---
-applyTo: 'src/shared/guard.ts,src/shared/config.ts,src/shared/hook-protocol.ts,src/shared/slack-text.ts,src/broker/http.ts,src/broker/approvals.ts,src/broker/approval-tier.ts,src/broker/mcp.ts,src/broker/review-tasks.ts,src/broker/service.ts,src/broker/inbox.ts,src/broker/questions.ts,src/broker/slack/inbound.ts,src/broker/store.ts,src/broker/log.ts,src/cli/**/*.ts'
+applyTo: 'src/shared/guard.ts,src/shared/config.ts,src/shared/hook-protocol.ts,src/shared/slack-text.ts,src/broker/http.ts,src/broker/dashboard.ts,src/broker/approvals.ts,src/broker/approval-tier.ts,src/broker/mcp.ts,src/broker/review-tasks.ts,src/broker/service.ts,src/broker/inbox.ts,src/broker/questions.ts,src/broker/slack/inbound.ts,src/broker/store.ts,src/broker/log.ts,src/cli/**/*.ts'
 ---
 
 # Security-critical code
@@ -12,7 +12,11 @@ change here as a possible security regression.
   rejected before any work is done. An `Origin` is optional (hooks and other
   non-browser clients send none) but must be rejected when present and not
   allowed. Tokens are compared in constant time; one platform's token must
-  never act as another platform.
+  never act as another platform. Only `GET /dashboard` and `GET /api/quota`
+  (#272) need no token, since a browser can't send one: they still check `Host`
+  and `Origin`, are read-only, and may show nothing but quota figures. Another
+  path without a token, or a secret, session ID or account detail in these two,
+  is a finding.
 - **Ownership:** every tool that takes a session or question ID checks that the
   caller's platform owns it. Look for a new code path that skips the check.
 - **Slack input:** only events from `SLACK_USER_ID` count. Bots, other users,
