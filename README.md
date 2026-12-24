@@ -969,6 +969,12 @@ are made.
 - The database moves to schema 22 at the first start. Going back to an older
   broker means restoring a backup.
 
+### 2026-12-24
+
+- Docs only: `docs/cross-project-sessions.md`, a design for one session that claims
+  pool tasks from every project ([#301](https://github.com/nickmagruder/agent-bus/issues/301)).
+  Nothing is built yet.
+
 ### 0.41.1 (2026-12-24)
 
 - **Four causes of false failures in the live worker checks are fixed**
