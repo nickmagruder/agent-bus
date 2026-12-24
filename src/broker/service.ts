@@ -233,6 +233,19 @@ export interface RegisterInput {
    * refused before anything changes. A new session needs none.
    */
   key?: string | undefined;
+  /**
+   * `all`: see, get offered and claim this platform's pool tasks in every
+   * project (#301). Left out, a session keeps the scope it has; a new one
+   * starts with `project`.
+   */
+  scope?: SessionScope | undefined;
+}
+
+export type SessionScope = 'all' | 'project';
+
+/** A session's scope in the words `register` uses. */
+export function scopeOf(session: Pick<SessionRecord, 'crossProject'>): SessionScope {
+  return session.crossProject ? 'all' : 'project';
 }
 
 export interface RegisterResult {
@@ -643,6 +656,7 @@ export class BusService {
         branch: input.branch,
         purpose: input.purpose,
         source: 'mcp',
+        scope: input.scope,
       });
       this.announce(record);
       return { record, key: this.issueKey(record, 'register') };
@@ -725,7 +739,8 @@ export class BusService {
     if (project === NO_PROJECT || this.store.projectSeen(project)) return undefined;
     return (
       `No session has worked in project "${project}" before. If that's a typo, register ` +
-      'again with the right project: tasks for a project only reach sessions in it.'
+      'again with the right project: tasks for a project only reach sessions in it, or ones ' +
+      'registered with scope "all".'
     );
   }
 
@@ -1597,6 +1612,7 @@ export class BusService {
     cwd?: string | undefined;
     surface?: SessionSurface;
     hookVerified?: boolean;
+    scope?: SessionScope | undefined;
   }): SessionRecord {
     const project = input.project ? projectSlug(input.project) : NO_PROJECT;
     const projectChannel = `proj-${project}`;
@@ -1618,6 +1634,7 @@ export class BusService {
       appSessionId: input.appSessionId ?? null,
       ...(input.surface ? { surface: input.surface } : {}),
       ...(input.hookVerified ? { hookVerified: true } : {}),
+      crossProject: input.scope === 'all',
     });
     this.store.appendEvent({
       kind: 'session.created',
@@ -1628,6 +1645,7 @@ export class BusService {
         project,
         branch: input.branch ?? null,
         purpose: input.purpose ?? null,
+        scope: scopeOf(session),
         ...(input.cwd ? { cwd: input.cwd } : {}),
       },
     });
@@ -1668,28 +1686,43 @@ export class BusService {
     // A missing or wrong key is refused before anything changes (#66).
     const session = this.keyedSession(input.platform, id, input.key, 'register');
     const purposeChanged = input.purpose !== session.purpose;
+    const previousScope = scopeOf(session);
+    const scope = input.scope ?? previousScope;
     const key = this.store.transaction(() => {
       this.store.touchSession(id, {
         purpose: input.purpose,
         ...(input.branch ? { branch: input.branch } : {}),
       });
+      if (scope !== previousScope) this.changeScope(id, scope);
       this.store.appendEvent({
         kind: 'session.registered',
         platform: input.platform,
         sessionId: id,
-        data: { purpose: input.purpose, branch: input.branch ?? null },
+        data: { purpose: input.purpose, branch: input.branch ?? null, scope, previousScope },
       });
       const updated = this.reload(id);
       if (!updated.announcedAt) {
-        // The root post carries the purpose, so no separate purpose post.
+        // The root post carries the purpose and scope, so no separate posts.
         this.announce(updated);
-      } else if (purposeChanged) {
-        this.postInThread(updated, `*Purpose:* ${toSlackMrkdwn(input.purpose)}`);
+      } else {
+        if (purposeChanged) {
+          this.postInThread(updated, `*Purpose:* ${toSlackMrkdwn(input.purpose)}`);
+        }
+        if (scope !== previousScope) this.postInThread(updated, scopeLine(scope));
       }
       return this.issueKey(updated, 'register');
     });
     this.queue.kick();
     return { session: this.reload(id), created: false, key };
+  }
+
+  /**
+   * Turning the scope off drops the session's waiting pool offers: they would
+   * be thrown away when taken, and a later "all" couldn't offer them again.
+   */
+  private changeScope(id: string, scope: SessionScope): void {
+    this.store.setCrossProject(id, scope === 'all');
+    if (scope === 'project') this.store.dropWaitingOffers(id);
   }
 
   /**
@@ -1843,7 +1876,14 @@ function style(session: SessionRecord): { username: string; icon: string } {
 export function sessionStartText(session: SessionRecord): string {
   const branch = session.branch ? ` on \`${escapeSlackText(session.branch)}\`` : '';
   const purpose = session.purpose ? `\n> ${toSlackMrkdwn(session.purpose)}` : '';
-  return `:large_green_circle: *Session started* \`${session.id}\`${branch}${purpose}`;
+  const scope = session.crossProject ? `\n${scopeLine('all')}` : '';
+  return `:large_green_circle: *Session started* \`${session.id}\`${branch}${purpose}${scope}`;
+}
+
+function scopeLine(scope: SessionScope): string {
+  return scope === 'all'
+    ? "*Scope:* takes its platform's pool tasks in every project"
+    : '*Scope:* takes pool tasks in its own project only';
 }
 
 /** `mrkdwn` must already be escaped. */

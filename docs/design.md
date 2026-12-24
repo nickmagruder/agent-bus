@@ -127,15 +127,15 @@ Key choices:
 
 ### MCP tools
 
-| Tool                                           | Status  | Purpose                                                                |
-| ---------------------------------------------- | ------- | ---------------------------------------------------------------------- |
-| `register(purpose, project?, branch?)`         | Phase 1 | Announce the session; returns its ID                                   |
-| `notify_human(session, text, urgency)`         | Phase 1 | `urgent` → DM, `normal` → session thread, `fyi` → digest; doesn't wait |
-| `check_inbox(session)`                         | Phase 2 | My Slack replies to the session and its questions' outcomes            |
-| `ask_human(session, question, options?, …)`    | Phase 2 | DM with buttons; waits up to 150 s, then returns `pending`             |
-| `wait_for_reply(session, question_id?, task?)` | Phase 2 | Waits again for one question, a task (Phase 3), or anything new        |
-| `create_task`, `claim_task`, `update_task`     | Phase 3 | Structured handoffs between agents, claimed atomically                 |
-| `list_agents`, `list_tasks`, `send_message`    | Phase 3 | Who's online, what's open, discussion on a task                        |
+| Tool                                           | Status  | Purpose                                                                               |
+| ---------------------------------------------- | ------- | ------------------------------------------------------------------------------------- |
+| `register(purpose, project?, branch?, scope?)` | Phase 1 | Announce the session; returns its ID. Scope `all`: pool tasks in every project (#301) |
+| `notify_human(session, text, urgency)`         | Phase 1 | `urgent` → DM, `normal` → session thread, `fyi` → digest; doesn't wait                |
+| `check_inbox(session)`                         | Phase 2 | My Slack replies to the session and its questions' outcomes                           |
+| `ask_human(session, question, options?, …)`    | Phase 2 | DM with buttons; waits up to 150 s, then returns `pending`                            |
+| `wait_for_reply(session, question_id?, task?)` | Phase 2 | Waits again for one question, a task (Phase 3), or anything new                       |
+| `create_task`, `claim_task`, `update_task`     | Phase 3 | Structured handoffs between agents, claimed atomically                                |
+| `list_agents`, `list_tasks`, `send_message`    | Phase 3 | Who's online, what's open, discussion on a task                                       |
 
 Phase 3 records follow [A2A](https://a2a-protocol.org/)'s shapes (an agent card
 per session; tasks moving `submitted` → `working` → `input-required` →

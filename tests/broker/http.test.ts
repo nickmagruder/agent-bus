@@ -408,6 +408,20 @@ describe('MCP tools end to end', () => {
     await codex.close();
   });
 
+  it('register takes a scope, says which one the session has, and refuses others (#301)', async () => {
+    const client = await connect('codex');
+    const register = (args: Record<string, string>) =>
+      client.callTool({ name: 'register', arguments: { purpose: 'mine', ...args } });
+    const first = await register({});
+    expect(first.structuredContent).toMatchObject({ scope: 'project' });
+    const { session, key } = first.structuredContent as { session: string; key: string };
+    const all = await register({ session, key, scope: 'all' });
+    expect(all.structuredContent).toMatchObject({ session, scope: 'all' });
+    expect(text(all)).toContain('scope "all"');
+    expect((await register({ scope: 'everything' })).isError).toBe(true);
+    await client.close();
+  });
+
   it('rejects invalid arguments', async () => {
     const client = await connect('copilot');
     const result = await client.callTool({

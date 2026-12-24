@@ -3,7 +3,7 @@ import type { Platform } from '../shared/platform.ts';
 import { canMoveTask, TERMINAL_TASK_STATES, type TaskState } from '../shared/task-states.ts';
 import type { TaskWork, TaskWorkInput, UsageEstimate } from '../shared/task-usage.ts';
 import { errorMessage, type Logger } from './log.ts';
-import type { Store } from './store.ts';
+import type { SessionRecord, Store } from './store.ts';
 import { TaskAttempts, type AttemptOutcome, type AttemptSettings } from './task-attempts.ts';
 
 /**
@@ -253,6 +253,29 @@ type AttemptListener = (platform: Platform) => void;
  * broker makes several TaskStores over one Store, and any of them may move a task.
  */
 const attemptListeners = new WeakMap<Store, { listener: AttemptListener; log: Logger }[]>();
+
+/** What decides a session's pool: its platform, and its project unless it takes every project's tasks. */
+export type PoolMember = Pick<SessionRecord, 'platform' | 'project' | 'crossProject'>;
+
+/**
+ * Whether a pool task is in this session's pool (D7, #301). The one rule for
+ * seeing, claiming and being offered pool tasks; POOL_SQL is its SQL form.
+ */
+export function inPool(task: TaskRecord, session: PoolMember): boolean {
+  return (
+    task.targetSession === null &&
+    task.targetPlatform === session.platform &&
+    (session.crossProject || task.targetProject === session.project)
+  );
+}
+
+/** `inPool` as a condition on `tasks`; its parameters come from `poolParams`. */
+export const POOL_SQL =
+  '(target_session IS NULL AND target_platform = ? AND (? = 1 OR target_project = ?))';
+
+export function poolParams(session: PoolMember): [string, number, string] {
+  return [session.platform, session.crossProject ? 1 : 0, session.project];
+}
 
 export class TaskStore {
   private readonly store: Store;
@@ -918,21 +941,19 @@ export class TaskStore {
   /**
    * The tasks a session may see, most recently changed first (#59, T7): ones
    * it created or holds; approved ones named for it; and approved, unclaimed
-   * ones in its pool (its platform and project). Nothing else.
+   * ones in its pool (POOL_SQL). Nothing else. Open tasks come before closed
+   * ones, so old closed work can't push an open task past `limit` (#301).
    */
-  visibleTasks(
-    session: { id: string; platform: Platform; project: string },
-    limit: number,
-  ): TaskRecord[] {
+  visibleTasks(session: PoolMember & { id: string }, limit: number): TaskRecord[] {
     const rows = this.store.db
       .prepare(
         `SELECT * FROM tasks WHERE created_by = ? OR holder = ?
            OR (approval = 'approved' AND (target_session = ?
-             OR (target_session IS NULL AND target_platform = ? AND target_project = ?
-                 AND state = 'submitted')))
-         ORDER BY updated_at DESC, id LIMIT ?`,
+             OR (${POOL_SQL} AND state = 'submitted')))
+         ORDER BY state NOT IN ('submitted', 'working', 'input-required'),
+           updated_at DESC, id LIMIT ?`,
       )
-      .all(session.id, session.id, session.id, session.platform, session.project, limit) as Row[];
+      .all(session.id, session.id, session.id, ...poolParams(session), limit) as Row[];
     return rows.map(toTask);
   }
 
