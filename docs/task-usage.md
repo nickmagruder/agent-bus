@@ -3,9 +3,8 @@
 Status (2026-12-23): **design approved by Nick, with the suggested answers below**. PR 1
 (attempts, [#357](https://github.com/nickmagruder/agent-bus/issues/357)), PR 2
 (attribution, [#358](https://github.com/nickmagruder/agent-bus/issues/358)) and PR 3
-(summary, [#359](https://github.com/nickmagruder/agent-bus/issues/359)) are built. Of PR 4
-([#360](https://github.com/nickmagruder/agent-bus/issues/360)), the broker stores the token
-counts; the summary doesn't show them yet. Issue: [#273](https://github.com/nickmagruder/agent-bus/issues/273).
+(summary, [#359](https://github.com/nickmagruder/agent-bus/issues/359)) and PR 4 (tokens,
+[#360](https://github.com/nickmagruder/agent-bus/issues/360)) are built. Issue: [#273](https://github.com/nickmagruder/agent-bus/issues/273).
 Related: quota readings ([#271](https://github.com/nickmagruder/agent-bus/issues/271)),
 turn-end refresh ([#352](https://github.com/nickmagruder/agent-bus/pull/352)),
 dashboard ([#272](https://github.com/nickmagruder/agent-bus/issues/272)), the
@@ -53,8 +52,8 @@ says "unknown" wherever the data can't support a number.
 - **Tier** is `trivial`, `standard` or `hard`.
 - **Issue ref** is `owner/repo#number`. A typed review task uses its PR.
 - **Estimate** is one window name and a percentage of that window. Many tasks will be
-  shared, so few such estimates can be checked. PR 4 therefore adds an optional
-  token estimate: input, output and cache writes, without cache reads.
+  shared, so few such estimates can be checked. It can therefore also be, or add,
+  a number of tokens: input, output and cache writes, without cache reads.
 
 ### Sources by platform
 
@@ -191,7 +190,9 @@ total fell. They are shared when the same session held another task at any time
 between the two counts, including one done just before or after in the same
 turn. Other sessions don't matter. A zero baseline is trusted only when a
 session has just started or been cleared; a transcript that can't be found any
-other time is unknown.
+other time is unknown. Unlike quota readings, a count has no age limit: only the
+session itself adds to its total. An attempt's figure covers whole turns, so it
+includes whatever else the session did in the turns that hold the claim and the end.
 
 ## Privacy
 
@@ -249,6 +250,9 @@ anything. A task released before it and claimed after it starts at attempt 1.
   difference. A median needs at least 3 observed attempts; below that it's
   null. Where estimates exist, it shows the median estimate beside the median
   actual, for the attempts that have both and under the same minimum of 3.
+- **Tokens:** each attempt has its counts per model and effort, as observed, shared
+  or unknown. A group has the median of each count over its observed attempts, all
+  of an attempt's models together, and token estimates beside actual use.
 - **Attempts:** the newest 20 the caller may already see, with the reason for
   each unknown.
 - **Cap:** groups cover the newest 200 attempts in the range, and the result
