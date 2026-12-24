@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.39.3 · [MIT license](LICENSE)
+**Version:** 0.41.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -242,7 +242,12 @@ broker enforces its rules itself rather than trusting agent instructions:
 
 - **Localhost only.** The broker binds `127.0.0.1`. Every request needs a
   matching `Host` and a bearer token, even on localhost, and an `Origin`
-  header, when sent, must be a local one (DNS-rebinding protection).
+  header, when sent, must be a local one (DNS-rebinding protection). The one
+  exception to the token is the [quota dashboard](#quota-dashboard): a browser
+  can't send one, so `GET /dashboard` and `GET /api/quota` check only `Host`
+  and `Origin`. Any program on this computer can read them, so they hold only
+  quota figures: no tokens, keys, session IDs or account details. They send no
+  CORS headers, change nothing, and the page may run only its own script.
 - **Identity from the connection.** Each platform has its own token; the
   broker stamps the caller's platform, and a session can only read its own
   inbox and questions.
@@ -446,6 +451,15 @@ left alone).
 Logs: `%LOCALAPPDATA%\agent-bus\logs\broker-YYYY-MM-DD.log` (JSON lines, local
 date, kept 14 days) and `launcher.log`. `GET /health` (same auth) reports the
 Slack connection state.
+
+#### Quota dashboard
+
+Open `http://127.0.0.1:<port>/dashboard` (the broker's port, `AGENT_BUS_PORT`)
+for the same figures as `list_quota`: quota left, time left, balance, status,
+reset, estimated exhaustion and when each was read, for every platform. The
+page refreshes itself once a minute while it's visible, with a button to pause
+that. `GET /api/quota` returns the rows as JSON. Both show the broker's stored
+readings and never ask a platform for a new one.
 
 ### 5. Connect the apps
 
@@ -907,7 +921,7 @@ On GitHub:
 ```text
 src/
   shared/   config (zod), guard (Host/Origin/bearer), hook protocol, session IDs, Slack text escaping
-  broker/   main.ts, service (rules, routing, caps), mcp (tools), http (/mcp, /hook, /health),
+  broker/   main.ts, service (rules, routing, caps), mcp (tools), http (/mcp, /hook, /health, /dashboard),
             store (SQLite), inbox, questions, heartbeat, log
   broker/slack/  Socket Mode connection and watchdog, Web API adapter, channel directory, post queue, inbound
   cli/      hook.ts, hook-extract.ts (the hook command) and mcp-bridge.ts (stdio-to-HTTP bridge for Antigravity)
@@ -928,6 +942,16 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.41.0 (2026-12-24)
+
+- **A local web dashboard for quota**
+  ([#272](https://github.com/nickmagruder/agent-bus/issues/272)).
+  `GET /dashboard` shows `list_quota`'s figures in a page that refreshes
+  itself, and `GET /api/quota` returns them as JSON. Both are read-only, on
+  `127.0.0.1` only, and are the only paths that need no token, since a browser
+  can't send one; `Host` and `Origin` are still checked. **Restart the broker
+  after updating.**
 
 ### 0.39.3 (2026-12-24)
 
