@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.39.0 · [MIT license](LICENSE)
+**Version:** 0.39.1 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -920,6 +920,14 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.39.1 (2026-12-23)
+
+- **`list_task_usage` answers faster**
+  ([#365](https://github.com/nickmagruder/agent-bus/issues/365)). Finding which
+  other sessions were active now reads each event once per summary, not once for
+  every attempt near it, and no longer slows down as idle sessions add up. The
+  rules and results are unchanged. **Restart the broker after updating.**
 
 ### 0.39.0 (2026-12-23)
 
