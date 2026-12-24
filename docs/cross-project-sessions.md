@@ -27,6 +27,12 @@ the current value, so updating a purpose can't change it. The result returns
 the scope: an older broker may ignore the argument, so a worker checks for
 `"all"` before it relies on it.
 
+Turning the flag off changes only what the session can find and claim next. It
+can still update, message on and close a task it holds, and it keeps its leases.
+While it holds a task from another project, the lease default still follows that
+task. Its undelivered pool offers are deleted, so turning the flag on again
+offers those tasks again. Root mode turns the flag off when the worker stops.
+
 `project: "*"` is not used, because `projectSlug` turns it into `misc`
 (`src/shared/session-id.ts`), the same as any unusable name.
 
@@ -107,12 +113,15 @@ didn't would get a wrong answer.
 
 **What it can newly see.** Approved, unclaimed pool tasks for its own platform
 in every project, with their full briefs, in `list_tasks` and as inbox offers.
+`list_task_usage` shows earlier attempts on those open tasks.
 
 **What stays closed:**
 
-- Other platforms' tasks, tasks awaiting approval, tasks named to another
-  session, and tasks another session holds. An unknown ID and a hidden task
-  still get the same answer (T7).
+- Other platforms' tasks, tasks awaiting approval, and tasks named to another
+  session: an unknown ID and a hidden task still get the same answer (T7).
+- The contents of a pool task another session holds. As in its own project
+  today, `claim_task` on such a task's ID says who holds it, or its state if
+  closed (T13). With the flag, that covers every project's pool on its platform.
 - Its own platform's rule on creating tasks, its caps, and Nick's replies to
   other sessions.
 - Repos and shell access: the broker grants none, and a lease is advisory.
@@ -120,7 +129,10 @@ in every project, with their full briefs, in `list_tasks` and as inbox offers.
 **This is not a new privilege.** `register` accepts any project name from any
 holder of the platform token (`src/broker/service.ts:637-650`), so a session
 can already reach each pool by registering there. The flag makes that one step
-and visible: it is audited, and shown on the Slack card and in `list_agents`.
+and visible. The session's start post shows the scope. A refresh that changes
+the scope, either way, posts one line in the session's thread, even when the
+purpose is unchanged. `session.created` and `session.registered` record the
+scope; a refresh also records the previous one. `list_agents` shows it from PR 2.
 
 **What does change is concentration.** One key now reaches every pool on its
 platform, instead of one pool each. The key itself works as before: tied to one
@@ -137,11 +149,24 @@ stay labeled as untrusted.
 
 **One check would break if left alone.** `loopsBack` stops a session from
 handing a sub-task to a pool that holds the creator of a task further up the
-chain (`src/broker/tasks.ts:1414-1435`). It compares projects. A cross-project
-creator sits in `misc`, so the loop would be missed and its own work could come
-back to it. The check must treat that creator as a member of every pool on its
-platform. It runs when the sub-task is created, so `claim_task` must repeat it
-for a cross-project caller, in case the flag was turned on afterwards.
+chain (`src/broker/tasks.ts:1414-1435`). It runs when the sub-task is created,
+and compares projects. A cross-project creator sits in `misc`, so its own work
+could come back to it through another project's pool.
+
+`claim_task` therefore makes its own check: it walks up from the claimed task's
+parent and refuses (`task_loop`) if the **caller itself** created any task on the
+way. At that point the broker knows who is claiming, so other cross-project
+sessions on the platform can still take the task. It also covers a flag turned on
+after the sub-task was created. The task stays listed and offered; root mode
+skips a task refused with `task_loop` from then on.
+
+**Not chosen:** have `loopsBack` count a cross-project creator as a member of
+every pool on its platform. That would close the platform's pool in every project
+to sub-tasks and typed reviews under that creator's tasks (`loopingPlatforms`
+uses the same rule), even when other workers there are free. The creation check
+stays as it is. Its cost: when the creator is the platform's only worker, the
+sub-task waits in the pool instead of being refused at once. A typed review
+moves on to another reviewer by itself; for other tasks, the creator cancels it.
 
 ## Changes and tests
 
@@ -150,12 +175,12 @@ A migration is needed: schema 21 to 22 adds
 stay as they are. No other table changes. As with any schema change, going back
 to an older broker means restoring a backup.
 
-| Done when                                                     | Change                                                                                                                                                     | Tests                                                                                                                                                                                                                                                                                                               |
-| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Register as cross-project; see and claim every project's pool | `register` and `reregister`; one shared rule used by `visibleTasks`, `aimedAt`, `canSee`, `offerPoolTasks` and the offer re-check in `toItem`; `loopsBack` | Sees and claims in two projects; not another platform's, unapproved, named or held tasks; both forms of the visibility rule agree; offers dropped after the scope is turned off; two claims, one winner; loop refused at creation and at claim; worker refused; wrong key changes nothing; migration keeps old rows |
-| Lease, Slack thread and card use the task's project           | Lease default from the held task; `workingIn` on the card; name on Slack posts                                                                             | Default with zero, one and two open tasks; explicit `repo` still wins; break notice reaches the home session by prompt, claim and inbox; post name before, during and after a task                                                                                                                                  |
-| `list_agents` by project includes them                        | `sessionsSeenFiltered` and `noRecipientGap`                                                                                                                | Found for any project, only on its platform, only while live; no false "no session" warning; cards carry no task ID or title                                                                                                                                                                                        |
-| clankers root mode drops the extra sessions                   | `skills/work-bus-tasks/SKILL.md`, and an ADR replacing 0008                                                                                                | Live check: one root worker claims a task in each of two repos                                                                                                                                                                                                                                                      |
+| Done when                                                     | Change                                                                                                                                                                                                                                                                                                                                      | Tests                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Register as cross-project; see and claim every project's pool | `register` and `reregister`; one shared rule used by `visibleTasks`, `aimedAt`, `canSee`, `offerPoolTasks` and the offer re-check in `toItem`; the caller check in `claim_task`; the scope in the start post, in a line when it changes, and in both audit events; tool descriptions, `projectWarning`, and T7 and T13 in `docs/phase-3.md` | Sees and claims in two projects; not another platform's, unapproved or named tasks; a held task in another project is `unknown_task` to `list_tasks` and `task_taken` to `claim_task`; both forms of the visibility rule agree; offers dropped after the scope is turned off, and made again when it's back on; two claims, one winner; a creator up the chain (one level or more) refused at claim, also when the flag came later, while another cross-project session can claim; a held task can be updated, messaged on and completed after the scope is off; a scope change posts once, an unchanged or omitted one never; worker refused; wrong key changes nothing; 50 closed tasks don't hide an older open one; migration keeps old rows |
+| Lease, Slack thread and card use the task's project           | Lease default from the held task; `workingIn` on the card; name on Slack posts                                                                                                                                                                                                                                                              | Default with zero, one and two open tasks; explicit `repo` still wins; break notice reaches the home session by prompt, claim and inbox; post name before, during and after a task                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `list_agents` by project includes them                        | `sessionsSeenFiltered` and `noRecipientGap`                                                                                                                                                                                                                                                                                                 | Found for any project, only on its platform, only while live; no false "no session" warning; cards carry no task ID or title                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| clankers root mode drops the extra sessions                   | `skills/work-bus-tasks/SKILL.md` (turn the scope off on stopping, skip `task_loop` tasks), and an ADR replacing 0008                                                                                                                                                                                                                        | Live check: one root worker claims a task in each of two repos                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
 **Slack.** Each task already has its own thread in `#agents`, whose first post
 names the target project (`src/broker/task-slack.ts:250` and `:990`). Claims,
@@ -166,16 +191,20 @@ task is open, for example "Codex · agent-bus".
 
 **Busy pools.** `list_tasks` returns the 50 most recently changed tasks
 (`src/broker/tasks.ts:65`), and each inbox read returns 10 task items. Those
-limits now cover every project together. They are enough for today's volume; the
-worker keeps reading its inbox while items remain.
+limits now cover every project together, and the list also holds the session's
+own closed tasks, which pile up in a long-lived home session. `visibleTasks`
+therefore lists open tasks before closed ones, so history can't push an open pool
+task off the list. The limits are then enough for today's volume; the worker keeps
+reading its inbox while items remain.
 
 ## Pull requests
 
 Sizes are estimates of changed lines, tests and docs included.
 
-1. **Scope and claiming (about 450).** Migration, `register`, the shared pool
-   rule, `loopsBack`, audit entry. This includes everything security-relevant,
-   so it gets the fullest review.
+1. **Scope and claiming (about 500).** Migration, `register`, the shared pool
+   rule, the loop check at claim, the scope in Slack posts and audit events, open
+   tasks listed first, and the texts that say pools are per project. This
+   includes everything security-relevant, so it gets the fullest review.
 2. **Finding and working (about 350).** `list_agents`, the approval warning,
    lease defaults, Slack post name. It needs PR 1.
 3. **clankers (about 150).** Root mode and the new ADR, once both are released
