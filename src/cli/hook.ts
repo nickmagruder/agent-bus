@@ -26,7 +26,9 @@ import {
   payloadCwd,
   renderHookOutput,
   renderPermissionDecision,
+  tokenSource,
 } from './hook-extract.ts';
+import { readInTime } from './session-tokens.ts';
 
 /**
  * SessionStart delays the session's first turn and UserPromptSubmit /
@@ -63,6 +65,8 @@ export interface HookRunOptions {
   fetch?: typeof fetch;
   /** Clock for the approval deadline (tests); `Date.now` by default. */
   now?: () => number;
+  /** Counts the session's tokens within a time limit (tests replace it). */
+  readTokens?: typeof readInTime;
 }
 
 export interface HookRunResult {
@@ -131,6 +135,11 @@ export async function runHook(options: HookRunOptions): Promise<HookRunResult> {
   if (request.event === 'PreInvocation' && request.invocationNum !== 0) {
     return { stdout: '' };
   }
+
+  // Counted here, so the transcript's path is never sent (#360).
+  const source = tokenSource(platform, request.event, payload);
+  const tokens = source && (await (options.readTokens ?? readInTime)(source));
+  if (tokens) request.tokens = tokens;
 
   const port = Number(options.env.AGENT_BUS_PORT ?? DEFAULT_PORT);
   const timeout = timeoutFor(request.event);

@@ -93,6 +93,12 @@ describe('Claude transcripts (#360)', () => {
     expect(claude(file)).toEqual([claudeTotal(12, 2)]);
   });
 
+  it('adds Claude subagent files in nested folders', () => {
+    const file = claudeFile([message('m1', 5)]);
+    write(path.join(root, 'main', 'subagents', 'nested', 'b.jsonl'), [message('s1', 7)]);
+    expect(claude(file)).toEqual([claudeTotal(12, 2)]);
+  });
+
   it('splits totals by model and effort', () => {
     const file = claudeFile([
       message('m1', 5),

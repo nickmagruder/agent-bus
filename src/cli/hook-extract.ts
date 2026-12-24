@@ -18,7 +18,7 @@ import {
   str,
   type Payload,
 } from './hook-dialect.ts';
-import { readSessionTokens } from './session-tokens.ts';
+import type { TokenSource } from './session-tokens.ts';
 
 /**
  * Subagent hooks (Antigravity `conversationId !== rootConversationId`, AG8;
@@ -84,21 +84,25 @@ export function extractHookRequest(
     surface: options.surface,
     ephemeral: isCodexEphemeral(options.platform, payload),
     subagent: str(payload.agent_id) ? true : undefined,
-    tokens: sessionTokens(options.platform, event, payload),
   };
   return Object.fromEntries(
     Object.entries(request).filter(([, value]) => value !== undefined),
   ) as HookRequest;
 }
 
-/** The session's token counts, read here so its transcript path is never sent (#360). */
-function sessionTokens(platform: Platform | undefined, event: string, payload: Payload) {
-  const file = str(payload.transcript_path);
-  if (!platform || !file || str(payload.agent_id)) return undefined;
+/** What to count the session's tokens from, when this hook sends them (#360). */
+export function tokenSource(
+  platform: Platform,
+  event: string,
+  payload: unknown,
+): TokenSource | undefined {
+  if (!isRecord(payload) || str(payload.agent_id)) return undefined;
+  const transcriptPath = str(payload.transcript_path);
+  if (!transcriptPath || (platform !== 'claude' && platform !== 'codex')) return undefined;
   if (event !== 'SessionStart' && event !== 'Stop') return undefined;
   const fresh =
     event === 'SessionStart' && (payload.source === 'startup' || payload.source === 'clear');
-  return readSessionTokens(platform, file, { fresh });
+  return { platform, transcriptPath, fresh };
 }
 
 /**

@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   computerAction,
   extractHookRequest,
@@ -11,6 +11,9 @@ import {
   renderPermissionDecision,
   summarizeToolInput,
 } from '../../src/cli/hook-extract.ts';
+import { runHook } from '../../src/cli/hook.ts';
+import { readInTime } from '../../src/cli/session-tokens.ts';
+import type { HookRequest } from '../../src/shared/hook-protocol.ts';
 
 describe('extractHookRequest', () => {
   it('keeps only the fields the broker needs from a Claude PermissionRequest', () => {
@@ -675,7 +678,6 @@ describe('extractHookRequest with a dialect', () => {
       event: 'SessionStart',
       appSessionId: 'cx-main',
       source: 'startup',
-      tokens: [], // no file yet: nothing used
     });
     expect(persisted).not.toHaveProperty('ephemeral');
     expect(persisted).not.toHaveProperty('transcript_path');
@@ -736,53 +738,88 @@ describe('session tokens (#360)', () => {
   });
   afterAll(() => rm(folder, { recursive: true, force: true }));
 
-  const extract = (platform: 'claude' | 'codex', event: string, extra: object = {}) =>
-    extractHookRequest(
-      {
+  /** The body the hook posts, with the real reader unless one is given. */
+  async function sent(
+    platform: 'claude' | 'codex',
+    event: string,
+    extra: object = {},
+    readTokens?: typeof readInTime,
+  ) {
+    let body = '';
+    await runHook({
+      argv: [platform],
+      stdin: JSON.stringify({
         hook_event_name: event,
         session_id: 's',
+        cwd: folder,
         transcript_path: transcript(platform),
         ...extra,
+      }),
+      env: { [`AGENT_BUS_TOKEN_${platform.toUpperCase()}`]: 'test' },
+      cwd: folder,
+      fetch: (_url, init) => {
+        body = String(init?.body);
+        return Promise.resolve(Response.json({}));
       },
-      { platform },
-    );
+      ...(readTokens && { readTokens }),
+    });
+    return JSON.parse(body) as HookRequest;
+  }
+
+  /** Counts however busy the machine running the tests is. */
+  const patient: typeof readInTime = (source) => readInTime(source, { maxMs: 10_000 });
 
   it.each(['claude', 'codex'] as const)(
     'sends tokens on SessionStart and Stop only (%s)',
-    (app) => {
+    async (app) => {
       for (const event of ['SessionStart', 'Stop']) {
-        expect(extract(app, event)?.tokens, event).toMatchObject([counted]);
+        expect((await sent(app, event, {}, patient)).tokens, event).toMatchObject([counted]);
       }
       for (const event of ['UserPromptSubmit', 'PostToolUse', 'Notification', 'SessionEnd']) {
-        expect(extract(app, event), event).not.toHaveProperty('tokens');
+        expect(await sent(app, event), event).not.toHaveProperty('tokens');
       }
     },
+    30_000,
   );
 
-  it('never sends the transcript path', () => {
-    const sent = JSON.stringify(extract('claude', 'Stop'));
-    expect(sent).toContain('tokens');
-    expect(sent).not.toMatch(/transcript|jsonl|hook-tokens-/);
+  it('never sends the transcript path', async () => {
+    const body = JSON.stringify(await sent('claude', 'Stop', { cwd: 'C:/repo' }, patient));
+    expect(body).toContain('tokens');
+    expect(body).not.toMatch(/transcript|jsonl|hook-tokens-/);
   });
 
-  it("a resumed or compacted SessionStart isn't fresh", () => {
-    const start = (source: string) =>
-      extract('claude', 'SessionStart', { source, transcript_path: path.join(folder, 'no.jsonl') });
-    for (const source of ['startup', 'clear']) expect(start(source)?.tokens).toEqual([]);
-    for (const source of ['resume', 'compact']) expect(start(source)).not.toHaveProperty('tokens');
+  it("a resumed or compacted SessionStart isn't fresh", async () => {
+    const fresh = async (source: string) => {
+      const reader = vi.fn<typeof readInTime>(() => Promise.resolve(undefined));
+      await sent('claude', 'SessionStart', { source }, reader);
+      return reader.mock.calls[0]?.[0].fresh;
+    };
+    for (const source of ['startup', 'clear']) expect(await fresh(source)).toBe(true);
+    for (const source of ['resume', 'compact']) expect(await fresh(source)).toBe(false);
   });
 
-  it('a failed read still sends the hook', () => {
+  it('a failed read still sends the hook', async () => {
     for (const transcript_path of [folder, 'C:/none.jsonl', 7, undefined]) {
-      expect(extract('claude', 'Stop', { transcript_path })).toEqual({
-        event: 'Stop',
-        appSessionId: 's',
-      });
+      const body = await sent('claude', 'Stop', { transcript_path });
+      expect(body).toMatchObject({ event: 'Stop', appSessionId: 's' });
+      expect(body).not.toHaveProperty('tokens');
     }
   });
 
-  it("a subagent's hook sends none", () => {
-    expect(extract('claude', 'Stop', { agent_id: 'sub' })).not.toHaveProperty('tokens');
+  it('a reader that never answers is left behind, and the hook still sends', async () => {
+    const script = path.join(folder, 'stuck.ts');
+    await writeFile(script, 'setInterval(() => {}, 1000);\n');
+    const startedAt = performance.now();
+    const body = await sent('claude', 'Stop', {}, (source) => readInTime(source, { script }));
+    expect(performance.now() - startedAt).toBeLessThan(3000);
+    expect(body).toMatchObject({ event: 'Stop' });
+    expect(body).not.toHaveProperty('tokens');
+  });
+
+  it("a subagent's hook reads none", async () => {
+    const reader = vi.fn<typeof readInTime>();
+    await sent('claude', 'Stop', { agent_id: 'sub' }, reader);
+    expect(reader).not.toHaveBeenCalled();
   });
 });
 

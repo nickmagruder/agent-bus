@@ -1,5 +1,7 @@
+import { spawn } from 'node:child_process';
 import { closeSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { json } from 'node:stream/consumers';
 import { StringDecoder } from 'node:string_decoder';
 import type { Platform } from '../shared/platform.ts';
 import { MODEL_NAME, type TokenTotals } from '../shared/task-usage.ts';
@@ -26,6 +28,51 @@ type CheckTime = () => void;
 
 /** Thrown for anything that can't be counted for certain; never leaves this file. */
 class UnknownCount extends Error {}
+
+export interface TokenSource {
+  platform: Platform;
+  transcriptPath: string;
+  /** The session has only just begun, so a missing file means nothing used. */
+  fresh: boolean;
+}
+
+/**
+ * `readSessionTokens` in a process of its own (this file, run directly), left
+ * behind at the deadline: no clock check can interrupt a file operation that
+ * hangs, and the hook has more important things to send. The path goes over
+ * stdin, since other programs can see a command line.
+ */
+export function readInTime(
+  source: TokenSource,
+  { script = import.meta.filename, maxMs = TOKEN_READ.maxMs as number } = {},
+): Promise<TokenTotals[] | undefined> {
+  return new Promise<TokenTotals[] | undefined>((resolve) => {
+    const child = spawn(process.execPath, [script], {
+      stdio: ['pipe', 'pipe', 'ignore'],
+      windowsHide: true,
+    });
+    let output = '';
+    const finish = (tokens?: TokenTotals[]) => {
+      clearTimeout(timer);
+      child.kill();
+      // It may be too stuck to end at once: nothing here waits for it.
+      child.unref();
+      child.stdin.destroy();
+      child.stdout.destroy();
+      resolve(tokens);
+    };
+    const timer = setTimeout(finish, maxMs);
+    child.on('error', () => finish());
+    child.stdin.on('error', () => finish());
+    child.stdout.setEncoding('utf8').on('data', (text: string) => (output += text));
+    child.on('close', (code) => {
+      // After the deadline the output may be cut short, and nobody is waiting for it.
+      if (child.killed || code !== 0 || !output) finish();
+      else finish(JSON.parse(output) as TokenTotals[]);
+    });
+    child.stdin.end(JSON.stringify(source));
+  }).catch(() => undefined);
+}
 
 /** The session's running totals per model and effort, or `undefined` when they can't be known. */
 export function readSessionTokens(
@@ -215,7 +262,7 @@ function rolloutIds(file: string): { id: unknown; parent: unknown } | undefined 
 }
 
 function jsonlFiles(folder: string): string[] {
-  return readdirSync(folder)
+  return readdirSync(folder, { recursive: true, encoding: 'utf8' })
     .filter((file) => file.endsWith('.jsonl'))
     .map((file) => path.join(folder, file));
 }
@@ -289,4 +336,10 @@ function count(value: unknown): number {
 function name(value: unknown): string {
   if (typeof value !== 'string' || !MODEL_NAME.test(value)) throw new UnknownCount();
   return value;
+}
+
+if (import.meta.main) {
+  const source = (await json(process.stdin)) as TokenSource;
+  const tokens = readSessionTokens(source.platform, source.transcriptPath, source);
+  if (tokens) process.stdout.write(JSON.stringify(tokens));
 }
