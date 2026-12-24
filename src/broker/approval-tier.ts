@@ -16,7 +16,10 @@ import type { ApprovalTier } from './store.ts';
 /** What an approval DM shows of a command or path; a longer one can't be approved. */
 export const SHOWN_CHARS = 300;
 
-/** File-edit tools whose summary is the one file they write. Codex: after the live check. */
+/**
+ * File-edit tools whose summary is the one file they write. None on Codex: its
+ * `apply_patch` summary is the whole patch, not one file (#167).
+ */
 export const EDIT_TOOLS: Record<Platform, ReadonlySet<string>> = {
   claude: new Set(['Edit', 'MultiEdit', 'Write']),
   codex: new Set(),
@@ -24,7 +27,10 @@ export const EDIT_TOOLS: Record<Platform, ReadonlySet<string>> = {
   antigravity: new Set(),
 };
 
-/** Shell tools whose summary is the whole command. Codex: after the live check. */
+/**
+ * Shell tools whose summary is the whole command. Codex's `Bash` meets that
+ * (#167) but isn't listed: remote approvals stay off for Codex.
+ */
 export const SHELL_TOOLS: Record<Platform, ReadonlySet<string>> = {
   claude: new Set(['Bash', 'PowerShell']),
   codex: new Set(),

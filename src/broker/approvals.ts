@@ -4,7 +4,7 @@ import { postStyle, type Platform } from '../shared/platform.ts';
 import { classifyApproval } from './approval-tier.ts';
 import { errorMessage, type Logger } from './log.ts';
 import type { MessageEditor } from './questions.ts';
-import { APPROVAL, urgentText, type HookInput } from './service.ts';
+import { APPROVAL, movedOnLine, urgentText, type HookInput } from './service.ts';
 import {
   DM_TARGET,
   type ApprovalRecord,
@@ -41,7 +41,7 @@ export type ApprovalClickOutcome =
 export const APPROVAL_REPLIES: Partial<Record<ApprovalClickOutcome, string>> = {
   closed: 'Too late: this prompt was already answered or expired.',
   not_approvable: 'This one can only be approved in the app.',
-  no_hook: 'The app stopped waiting: answer in the app.',
+  no_hook: 'The app stopped waiting: if it still asks, answer there.',
   unknown: 'This approval no longer exists.',
 };
 
@@ -318,9 +318,17 @@ export class Approvals {
     });
   }
 
-  /** Expires waiting approvals past their deadline. */
+  /**
+   * Expires waiting approvals past their deadline, and those whose hook asked
+   * and then stopped (the app ended it): no click could reach the app, so the
+   * buttons go now (#369).
+   */
   tick(): void {
     this.expireEach(this.store.overdueApprovals(this.clock()), 'deadline');
+    const abandoned = this.store
+      .waitingApprovals()
+      .filter(({ id }) => this.lastRoundEnd.has(id) && !this.isListening(id));
+    this.expireEach(abandoned, 'no_hook');
   }
 
   /** At start: no hook from before the restart is still listening, so none can be answered. */
@@ -431,12 +439,12 @@ function outcomeLine(approval: ApprovalRecord): string {
       return ':outbox_tray: Deny sent to the app; if you already answered there, that answer wins';
     case 'expired':
       return approval.reason === 'no_hook'
-        ? ':hourglass: The app stopped waiting: answer in the app'
+        ? ':hourglass: The app stopped waiting: if it still asks, answer there'
         : ':hourglass: Expired: answer in the app';
     default:
       return approval.reason === 'superseded'
         ? ':arrows_counterclockwise: Replaced by a newer prompt'
-        : ':ballot_box_with_check: Answered in the app';
+        : movedOnLine(approval.reason ?? '');
   }
 }
 
