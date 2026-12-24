@@ -279,8 +279,8 @@ describe('approval DMs in Slack', () => {
 
   describe('an approval whose hook stops during the grace', () => {
     /** One round, ended early, then a tick after `liveMs`. */
-    async function abandon(broker: Broker): Promise<void> {
-      const { approvalId } = broker.service.hook('claude', permission());
+    async function abandon(broker: Broker): Promise<string> {
+      const { approvalId, session } = broker.service.hook('claude', permission());
       const controller = new AbortController();
       const wait = broker.approvals.wait(approvalId ?? '', 'claude', controller.signal);
       controller.abort();
@@ -291,7 +291,27 @@ describe('approval DMs in Slack', () => {
         state: 'expired',
         reason: 'no_hook',
       });
+      return session;
     }
+
+    it('still stops at the urgent cap', async () => {
+      const broker = await start();
+      const session = await abandon(broker);
+      broker.store.transaction(() => {
+        for (let i = 0; i < LIMITS.urgentPerSession; i++) {
+          broker.store.appendEvent({
+            kind: 'notify',
+            platform: 'claude',
+            sessionId: session,
+            data: { urgency: 'urgent', route: 'digest' },
+          });
+        }
+      });
+      expect(await flush(broker)).toBe(0);
+      expect(dms()).toEqual([]);
+      const pings = broker.store.db.prepare('SELECT state FROM held_pings').all();
+      expect(pings).toMatchObject([{ state: 'throttled' }]);
+    });
 
     it('still gets a plain DM, which a later event can edit', async () => {
       const broker = await start();

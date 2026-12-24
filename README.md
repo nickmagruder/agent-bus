@@ -142,8 +142,10 @@ in the app within 60 s reaches me as a DM with buttons:
 - If I answer in the app instead, or the session moves on, the DM is edited
   and its buttons go. It says "Answered in the app" only when a finished tool
   call matches the prompt; otherwise it says the session moved on. The buttons
-  also go once the app has dropped its hook for 15 s. After 10 minutes, or if
-  the broker restarts, it expires and the app's prompt stays.
+  also go once the app has dropped its hook for 15 s. If that happens before
+  the 60 s are up, the DM comes without buttons and says the app stopped
+  waiting. After 10 minutes, or if the broker restarts, it expires and the
+  app's prompt stays.
 
 In practice Approve shows up most for file edits. Claude Code doesn't
 prompt at all for commands it treats as read-only (`git status`, `ls`) or
@@ -934,7 +936,8 @@ are made.
   finished tool call that matches the prompt edits the DM to "Answered in the
   app"; any other sign the session moved on says "No longer waiting: the
   session moved on". If the app drops its hook, the buttons go within about
-  25 s instead of staying until the deadline. Codex's `Interrupt` hook, new in the setup steps, is meant to clear
+  25 s instead of staying until the deadline; if that happens before the DM is
+  sent, it comes without buttons and says the app stopped waiting. Codex's `Interrupt` hook, new in the setup steps, is meant to clear
   the DM as soon as I stop the turn; that isn't checked live yet. Which prompts
   can be approved is unchanged. **Restart the broker after updating.**
 
