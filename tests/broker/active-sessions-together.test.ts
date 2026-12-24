@@ -32,6 +32,48 @@ function add(at: number, sessionId: string, kind: string, data: Record<string, u
   store.appendEvent({ kind, platform: sessionId.split('/')[0] as Platform, sessionId, data });
 }
 
+/** Records task attempts and quota readings at set times, for `TaskUsage`. */
+function tracker() {
+  const clock = () => new Date(now);
+  const tasks = new TaskStore(store, clock);
+  const attempts = new TaskAttempts(store);
+  const usage = new TaskUsage({
+    store,
+    budget: new Budget(store, clock),
+    attempts,
+    tasks,
+    now: clock,
+  });
+  return {
+    usage,
+    read(at: number, platform: Platform, usedPercent: number) {
+      now = at;
+      const windows = [{ window: '5-hour', usedPercent, resetsAt: iso(START + OPEN_TURN_MS) }];
+      const data = { source: 'codex-app-server', windows };
+      store.appendEvent({ kind: 'budget.reading', platform, sessionId: null, data });
+    },
+    claim(at: number, by: string): string {
+      now = at;
+      const { id } = tasks.insertTask({
+        createdBy: by,
+        title: 'Implement the plan',
+        brief: 'Plan in docs/plan.md; open a PR.',
+        targetSession: null,
+        targetPlatform: by.split('/')[0] as Platform,
+        targetProject: 'clankers',
+        approvalExpiresAt: new Date(START + OPEN_TURN_MS),
+      });
+      tasks.decideApproval(id, 'approved', ACTOR.nick);
+      tasks.moveTask(id, { from: 'submitted', to: 'working', by, holder: by });
+      return id;
+    },
+    finish(at: number, id: string, by: string) {
+      now = at;
+      tasks.moveTask(id, { from: 'working', to: 'completed', by, expectedHolder: by });
+    },
+  };
+}
+
 // `active-sessions.test.ts` checks one span at a time against a plain query.
 it('finds the same sessions for spans looked up together as one at a time (#365)', () => {
   let seed = 365;
@@ -56,50 +98,53 @@ it('finds the same sessions for spans looked up together as one at a time (#365)
   expect(store.activeSessionsIn('codex', [], OPEN_TURN_MS)).toEqual([]);
 });
 
+it('takes the last event by ID when another span puts an edge between two (#365)', () => {
+  const id = session('codex/clankers/aaaa');
+  const from = START + 60 * MINUTE;
+  add(from - 1, id, 'hook', { event: 'Stop', action: 'none' });
+  // The clock stepped back, so the later event has the earlier time.
+  add(from - 8_001, id, 'hook', { event: 'UserPromptSubmit' });
+  const spans = [
+    { from: iso(from), to: iso(from) },
+    { from: iso(from - 4_000), to: iso(from - 3_000) },
+  ];
+  expect(store.activeSessionsIn('codex', spans, OPEN_TURN_MS)).toEqual([[id], [id]]);
+});
+
 it('keeps platforms apart when their attempts share the same times (#365)', () => {
-  const clock = () => new Date(now);
-  const tasks = new TaskStore(store, clock);
-  const attempts = new TaskAttempts(store);
-  const budget = new Budget(store, clock);
-  const usage = new TaskUsage({ store, budget, attempts, tasks, now: clock });
+  const { usage, read, claim, finish } = tracker();
   const platforms = ['codex', 'claude'] as const;
-  const readBoth = (at: number, usedPercent: number) => {
-    now = at;
-    const windows = [{ window: '5-hour', usedPercent, resetsAt: iso(START + OPEN_TURN_MS) }];
-    for (const platform of platforms) {
-      const data = { source: 'codex-app-server', windows };
-      store.appendEvent({ kind: 'budget.reading', platform, sessionId: null, data });
-    }
-  };
-  const held = platforms.map((platform) => {
-    const by = session(`${platform}/clankers/aaaa`);
-    const { id } = tasks.insertTask({
-      createdBy: by,
-      title: 'Implement the plan',
-      brief: 'Plan in docs/plan.md; open a PR.',
-      targetSession: null,
-      targetPlatform: platform,
-      targetProject: 'clankers',
-      approvalExpiresAt: new Date(START + OPEN_TURN_MS),
-    });
-    tasks.decideApproval(id, 'approved', ACTOR.nick);
-    return { id, by };
-  });
-  readBoth(START + MINUTE, 10);
-  now = START + 2 * MINUTE;
-  for (const { id, by } of held) {
-    tasks.moveTask(id, { from: 'submitted', to: 'working', by, holder: by });
-  }
+  const holders = platforms.map((platform) => session(`${platform}/clankers/aaaa`));
+  for (const platform of platforms) read(START + MINUTE, platform, 10);
+  const held = holders.map((by) => ({ by, id: claim(START + 2 * MINUTE, by) }));
   // Only Codex has another session at work.
   add(START + 5 * MINUTE, session('codex/clankers/bbbb'), 'hook', { event: 'PostToolUse' });
-  now = START + 10 * MINUTE;
-  for (const { id, by } of held) {
-    tasks.moveTask(id, { from: 'working', to: 'completed', by, expectedHolder: by });
-  }
-  readBoth(START + 11 * MINUTE, 14);
+  for (const { id, by } of held) finish(START + 10 * MINUTE, id, by);
+  for (const platform of platforms) read(START + 11 * MINUTE, platform, 14);
 
   const status = usage
     .recent({ days: 1 })
     .items.map(({ attempt, windows }) => [attempt.platform, windows.map((use) => use.status)]);
   expect(Object.fromEntries(status)).toEqual({ codex: ['shared'], claude: ['observed'] });
+});
+
+it('keeps attempts apart when they share only the reading before them (#365)', () => {
+  const { usage, read, claim, finish } = tracker();
+  const long = session('codex/clankers/aaaa');
+  const short = session('codex/clankers/cccc');
+  read(START + MINUTE, 'codex', 10);
+  const longTask = claim(START + 2 * MINUTE, long);
+  const shortTask = claim(START + 3 * MINUTE, short);
+  finish(START + 5 * MINUTE, shortTask, short);
+  read(START + 6 * MINUTE, 'codex', 12);
+  // At work only between the two readings after.
+  add(START + 8 * MINUTE, session('codex/clankers/bbbb'), 'hook', { event: 'PostToolUse' });
+  finish(START + 10 * MINUTE, longTask, long);
+  read(START + 11 * MINUTE, 'codex', 14);
+
+  const windows = new Map(
+    usage.recent({ days: 1 }).items.map((item) => [item.attempt.taskId, item.windows]),
+  );
+  expect(windows.get(longTask)).toMatchObject([{ otherTasks: 1, otherSessions: 1 }]);
+  expect(windows.get(shortTask)).toMatchObject([{ otherTasks: 1, otherSessions: 0 }]);
 });
