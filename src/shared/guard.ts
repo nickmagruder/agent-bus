@@ -35,21 +35,31 @@ export function allowedOrigins(port: number): string[] {
  * each platform has its own token, the caller can't claim another platform.
  */
 export function checkRequest(input: GuardInput, options: GuardOptions): GuardResult {
-  const host = input.host?.toLowerCase();
-  if (!host || !allowedHosts(options.port).includes(host)) {
-    return { ok: false, status: 403, reason: 'Host not allowed' };
-  }
-  if (
-    input.origin !== undefined &&
-    !allowedOrigins(options.port).includes(input.origin.toLowerCase())
-  ) {
-    return { ok: false, status: 403, reason: 'Origin not allowed' };
-  }
+  const local = checkLocal(input, options.port);
+  if (!local.ok) return local;
   const platform = platformForBearer(input.authorization, options.tokens);
   if (!platform) {
     return { ok: false, status: 401, reason: 'Missing or invalid bearer token' };
   }
   return { ok: true, platform };
+}
+
+/**
+ * The Host and Origin checks alone. Only the quota dashboard's two read-only
+ * paths (#272) stop here: a browser can't send a platform token.
+ */
+export function checkLocal(
+  input: Pick<GuardInput, 'host' | 'origin'>,
+  port: number,
+): { ok: true } | { ok: false; status: 403; reason: string } {
+  const host = input.host?.toLowerCase();
+  if (!host || !allowedHosts(port).includes(host)) {
+    return { ok: false, status: 403, reason: 'Host not allowed' };
+  }
+  if (input.origin !== undefined && !allowedOrigins(port).includes(input.origin.toLowerCase())) {
+    return { ok: false, status: 403, reason: 'Origin not allowed' };
+  }
+  return { ok: true };
 }
 
 /** Compares against every configured platform's token (no early exit) and returns the match. */
