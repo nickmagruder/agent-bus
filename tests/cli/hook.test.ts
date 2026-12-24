@@ -230,7 +230,29 @@ describe('runHook against the broker', () => {
     expect(timeoutFor('PreInvocation')).toBe(timeoutFor('UserPromptSubmit'));
     // Inside the apps' short SessionEnd budget (#100).
     expect(timeoutFor('SessionEnd')).toBe(2000);
+    // Codex allows an Interrupt hook 3 s at most, process start included.
+    expect(timeoutFor('Interrupt')).toBe(2000);
     expect(timeoutFor('PermissionRequest')).toBe(3000);
+  });
+
+  it("drops the held prompt on Codex's Interrupt and prints nothing (#369)", async () => {
+    const run = (hook_event_name: string, fields = {}) =>
+      runHook({
+        argv: ['codex'],
+        stdin: JSON.stringify({
+          hook_event_name,
+          session_id: 'cdx-stop',
+          turn_id: 't1',
+          ...fields,
+        }),
+        env: { AGENT_BUS_TOKEN_CODEX: TOKENS.codex, AGENT_BUS_PORT: String(broker.port) },
+        cwd: repoRoot,
+      });
+    await run('PermissionRequest', { tool_name: 'Bash', tool_input: { command: 'git push' } });
+    const session = broker.store.findByAppSession('codex', 'cdx-stop');
+    expect(broker.store.heldPings(session?.id ?? '')).toHaveLength(1);
+    expect(await run('Interrupt')).toEqual({ stdout: '' });
+    expect(broker.store.heldPings(session?.id ?? '')).toEqual([]);
   });
 
   it('reads Antigravity workspacePaths[0] and prints injectSteps on SessionStart', async () => {

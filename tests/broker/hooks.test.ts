@@ -448,7 +448,7 @@ describe('tool-scoped cancellation and stale plain DM cleanup (#262)', () => {
     markLatestDmSent('D_USER', '1700000000.000202');
     hook({ event: 'Stop' }, 'codex');
     expect(queuedEdits()).toHaveLength(1);
-    expect(queuedEdits()[0]?.text).toContain(':ballot_box_with_check: Answered in the app');
+    expect(queuedEdits()[0]?.text).toContain('No longer waiting: the session moved on');
 
     // A DM older than APPROVAL.staleMs is no longer edited.
     store.db.prepare("UPDATE outbox SET state = 'sent' WHERE edit_ts IS NOT NULL").run();
@@ -826,7 +826,7 @@ describe('tool-scoped cancellation and stale plain DM cleanup (#262)', () => {
       expect(update).toHaveBeenCalledExactlyOnceWith(
         'D_USER',
         '1700000000.000278',
-        expect.stringContaining('Answered in the app'),
+        expect.stringContaining('No longer waiting: the session moved on'),
         [
           expect.objectContaining({ type: 'section' }),
           expect.objectContaining({ type: 'context' }),

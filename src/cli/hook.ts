@@ -45,6 +45,8 @@ export function timeoutFor(event: string): number {
   }
   // The app gives SessionEnd hooks a short budget (Claude Code 1.5 s, Codex 1 s by default).
   if (event === 'SessionEnd') return TIMEOUT_MS.SessionStart;
+  // Codex allows an Interrupt hook 3 s at most, process start included (#369).
+  if (event === 'Interrupt') return TIMEOUT_MS.SessionStart;
   if (event === 'Stop') return TIMEOUT_MS.Stop;
   return TIMEOUT_MS.default;
 }

@@ -519,7 +519,7 @@ describe('classifyApproval', () => {
     ).toBe('deny_only');
   });
 
-  it('refuses every Codex edit and shell prompt until the live check', () => {
+  it('refuses every Codex edit and shell prompt', () => {
     expect(classify('codex', { toolName: 'shell', toolSummary: 'git status' })).toBe('deny_only');
     expect(classify('codex', { toolName: 'Bash', toolSummary: 'git status' })).toBe('deny_only');
     expect(

@@ -1343,7 +1343,7 @@ export class Store {
 
   /**
    * Plain permission DMs for a session sent since `since` that still have
-   * their `post_id` (not yet edited to "Answered in the app", #262).
+   * their `post_id` (not yet edited to say it no longer waits, #262).
    */
   sentHeldPingsWithPost(sessionId: string, since: Date): HeldPingRecord[] {
     const rows = this.db

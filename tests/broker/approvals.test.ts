@@ -472,6 +472,26 @@ describe('Approvals', () => {
     expect(await approvals.wait(id, 'claude', aborted.signal)).toBe('waiting');
   });
 
+  it('the tick keeps an approval whose hook is mid-round or has not asked yet', async () => {
+    const id = openOne();
+    now += APPROVAL_WAIT.liveMs * 2;
+    approvals.tick();
+    expect(store.getApproval(id)?.state).toBe('waiting');
+
+    // An earlier round ended long ago, but a new one is open.
+    const first = new AbortController();
+    const ended = approvals.wait(id, 'claude', first.signal);
+    first.abort();
+    await ended;
+    const second = new AbortController();
+    const open = approvals.wait(id, 'claude', second.signal);
+    now += APPROVAL_WAIT.liveMs * 2;
+    approvals.tick();
+    expect(store.getApproval(id)?.state).toBe('waiting');
+    second.abort();
+    await open;
+  });
+
   it('isListening follows rounds', async () => {
     const id = openOne();
     expect(approvals.isListening(id)).toBe(false);
