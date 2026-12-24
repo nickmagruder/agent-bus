@@ -473,6 +473,10 @@ export interface StopOffers {
  */
 const TURN_EVENTS = ['Stop', 'UserPromptSubmit', 'SessionStart'] as const;
 
+/** The hooks that count the session's tokens, and the platforms they do it on (#360). */
+const COUNTED_EVENTS: ReadonlySet<string> = new Set(['SessionStart', 'Stop']);
+const COUNTED_PLATFORMS: ReadonlySet<Platform> = new Set(['claude', 'codex']);
+
 /** Platforms whose Stop hooks run and honour `decision: block` / `continue` (Phase 0, AG6). */
 const STOP_BLOCK_PLATFORMS: ReadonlySet<Platform> = new Set(['claude', 'codex', 'antigravity']);
 
@@ -873,12 +877,13 @@ export class BusService {
     if (input.event === 'SessionStart' && input.subagent) {
       return this.subagentStart(platform, session, input);
     }
-    if (input.tokens && !input.subagent) {
+    if (COUNTED_EVENTS.has(input.event) && COUNTED_PLATFORMS.has(platform) && !input.subagent) {
       this.store.appendEvent({
         kind: 'session.tokens',
         platform,
         sessionId: session.id,
-        data: { totals: input.tokens },
+        // Null marks a turn that wasn't counted, so it isn't charged to a later task.
+        data: { totals: input.tokens ?? null },
       });
     }
     // Settle the last Stop block's offer first: a Stop that puts it back can

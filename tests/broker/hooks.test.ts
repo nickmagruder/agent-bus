@@ -1448,13 +1448,15 @@ describe('session tokens (#360)', () => {
       .all()
       .map((row) => ({ ...row, data: JSON.parse(String(row.data)) as unknown }));
 
-  it('the broker logs one session.tokens event per hook that has them', () => {
+  it('the broker logs each start and turn end, counted or not', () => {
     const { session } = hook({ source: 'startup', tokens: [] });
     hook({ event: 'UserPromptSubmit' });
     hook({ event: 'Stop' });
+    hook({ event: 'Stop', subagent: true });
     hook({ event: 'Stop', tokens: totals });
     expect(logged()).toEqual([
       { platform: 'claude', session_id: session, data: { totals: [] } },
+      { platform: 'claude', session_id: session, data: { totals: null } },
       { platform: 'claude', session_id: session, data: { totals } },
     ]);
   });

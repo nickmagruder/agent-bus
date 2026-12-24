@@ -248,6 +248,19 @@ describe("counting an attempt's tokens (#360)", () => {
     });
   });
 
+  it("doesn't charge a turn that wasn't counted to the attempt", () => {
+    const missed = (clock: string) => ({ at: time(clock), totals: null });
+    const [before, after] = [count('19:00', total(5)), count('20:40', total(9))];
+    const unknown = { status: 'unknown', reason: 'not_counted' };
+    expect(attributeTokens(RUN, [before, missed('19:30'), after], [])).toEqual(unknown);
+    expect(attributeTokens(RUN, [before, missed('20:35'), after], [])).toEqual(unknown);
+    // Its use is in the next count, and all of it is the attempt's.
+    expect(attributeTokens(RUN, [before, missed('20:10'), after], [])).toMatchObject({
+      status: 'observed',
+      totals: [total(4)],
+    });
+  });
+
   it('leaves out a model the attempt did not use', () => {
     const counts = [
       count('19:59', total(5, 'model-b')),

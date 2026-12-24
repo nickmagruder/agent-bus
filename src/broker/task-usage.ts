@@ -43,7 +43,7 @@ export interface AttemptUsage {
 
 type TokenCounts = Omit<TokenTotals, 'model' | 'effort'>;
 
-const sessionTokens = z.object({ totals: z.array(tokenTotalsSchema) });
+const sessionTokens = z.object({ totals: z.array(tokenTotalsSchema).nullable() });
 
 /** Attempts alike in platform, model, effort, type and tier; a missing one is `unknown`. */
 export interface UsageGroup {
