@@ -99,7 +99,9 @@ below, and [`AGENTS.md`](AGENTS.md) holds the agent-facing version.
     `src/shared/child-env.ts`, the pinned adapter in `workers/claude-acp/`,
     and after a Claude Code update. It spends a few Haiku and Sonnet turns, and runs
     that use the real login leave transcripts in the real config's
-    `projects` folder (the suite names them at the end).
+    `projects` folder (the suite names them at the end). A row skipped as
+    "inconclusive: ..." checked nothing: the model never tried the command,
+    or Windows gave no process list. Run it again; don't count it as a pass.
   - A failing security row in either suite blocks the change: report it,
     never loosen the test.
 
