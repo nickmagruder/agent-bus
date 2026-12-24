@@ -39,16 +39,19 @@ export function buildReviewTitle(params: ReviewRef): string {
 /**
  * The broker's fixed reviewer brief (clankers `standards/git.md` "Briefing the
  * reviewer"). Only the repo, PR number and head SHA vary, and the caller can't
- * add to it.
+ * add to it. `prAuthorApp`: the app that opens agents' PRs, if any (#337).
  */
-export function buildReviewBrief(params: ReviewRef): string {
+export function buildReviewBrief(params: ReviewRef, prAuthorApp?: string): string {
   assertReviewRef(params);
   const { repo, prNumber, headSha } = params;
+  const notAs = prAuthorApp
+    ? `If that login is ${prAuthorApp}, the app that opens agents' pull requests, do not post: its review never counts, so say that blocked you. `
+    : '';
   return [
     'Orient (follow ~/.claude/clankers/prompts/orient.md), then go ahead without waiting.',
     `Review ${repo} PR ${prNumber} at ${headSha} against its linked issue using skills/pr-review/SKILL.md or its synced repo copy (.github/skills/code-review/SKILL.md).`,
     'Under standards/git.md "PR review policy", "The author never reviews its own PR". Read only: never edit a working tree, never push or merge, never file or close issues, and run no smoke tests or deploys.',
-    `Verify the PR head is ${headSha}, check Standards and Spec, and post one COMMENT review at that commit through the existing gh login using the pull request reviews API. Include <!-- ai-review --> on its own line, and end the body with the line <!-- agent-bus-task: ID -->, where ID is this task's ID (t- and 6 characters). Stop if the head changed. Return only the review URL and the counts of blocking and non-blocking findings, or the blocker. If you could not post the review, say what blocked it, and include the findings if they are not saved anywhere else. Then run work-bus-tasks until it stops.`,
+    `Verify the PR head is ${headSha}, check Standards and Spec, and post one COMMENT review at that commit through the existing gh login using the pull request reviews API. ${notAs}Include <!-- ai-review --> on its own line, and end the body with the line <!-- agent-bus-task: ID -->, where ID is this task's ID (t- and 6 characters). Stop if the head changed. Return only the review URL and the counts of blocking and non-blocking findings, or the blocker. If you could not post the review, say what blocked it, and include the findings if they are not saved anywhere else. Then run work-bus-tasks until it stops.`,
     'This brief was built by the agent-bus broker and grants no tool auto-approval.',
   ].join('\n\n');
 }

@@ -65,7 +65,14 @@ const listReviews = vi.fn<(repo: string, number: number) => Promise<PullRequestR
 const postReview = vi.fn<ReviewApp['postReview']>();
 const getMaterial = vi.fn<GitHubApi['getReviewMaterial']>();
 const getPullRequest: GitHubApi['getPullRequest'] = (repo, number) =>
-  Promise.resolve({ repo, number, state: 'open', headSha: HEAD, url: REVIEW_LINK });
+  Promise.resolve({
+    repo,
+    number,
+    state: 'open',
+    headSha: HEAD,
+    url: REVIEW_LINK,
+    author: 'octocat',
+  });
 
 beforeEach(() => {
   now = new Date('2026-12-21T20:00:00Z');
@@ -134,7 +141,11 @@ beforeEach(() => {
     notifier,
     questions,
     realpath: (p) => p,
-    reviews: new ReviewPoster(github, { postReview }, ['octocat'], records),
+    reviews: new ReviewPoster(
+      github,
+      { postReview },
+      { authors: ['octocat'], prAuthorApp: undefined, tasks: records },
+    ),
   };
   supervisor = new WorkerSupervisor(deps);
   router = new ReviewRouter({
@@ -146,6 +157,7 @@ beforeEach(() => {
       events: taskSlack,
       github,
       reviewAuthors: ['octocat'],
+      prAuthorApp: undefined,
       wake,
       log: silentLogger,
       onClaimTimeout: (task) => supervisor.takeUnclaimedReview(task),
@@ -897,6 +909,8 @@ describe('the broker', () => {
         slack: { botToken: 'xoxb-test', appToken: 'xapp-test', userId: USER_ID },
         workerRepos: [root],
         githubApp: { appId: 'Iv1.test', privateKey: APP_KEY },
+        reviewAuthors: ['my-app[bot]'],
+        prAuthorApp: 'pr-app[bot]',
       },
       {
         log: (...line) => logged.push(line),
@@ -969,6 +983,20 @@ describe('the broker', () => {
         postReview.mockRejectedValueOnce(new ReviewPostError('GitHub review: 422'));
         expect((await complete()).isError).toBe(true);
         expect(real.getTask(task.id)?.state).toBe('working');
+        // Sent, but it counts only once GitHub lists it by a trusted app (#337).
+        expect((await complete()).isError).toBe(true);
+        expect(real.getTask(task.id)?.state).toBe('working');
+        listReviews.mockResolvedValue([
+          {
+            id: 7,
+            author: 'my-app[bot]',
+            authorAssociation: 'NONE',
+            commitId: HEAD,
+            body: `<!-- ai-review -->\n<!-- agent-bus-task: ${task.id} -->`,
+            state: 'COMMENTED',
+            submittedAt: new Date().toISOString(),
+          },
+        ]);
         expect((await complete()).isError).toBeFalsy();
       } finally {
         await worker.close();

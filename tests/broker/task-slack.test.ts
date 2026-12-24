@@ -114,6 +114,7 @@ async function reviewTask(from: Agent): Promise<TaskRecord> {
           state: 'open',
           headSha: REVIEW.headSha,
           url: 'https://github.com/octo/clankers/pull/42',
+          author: 'octocat',
         }),
     },
   });

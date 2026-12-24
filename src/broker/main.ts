@@ -270,6 +270,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
   const hasDigestRepos = (config.github?.repos.length ?? 0) > 0;
   const hasReviewRepos = (config.reviewRepos?.length ?? 0) > 0;
   const reviewAuthors = config.reviewAuthors ?? [];
+  const { prAuthorApp } = config;
   if (hasReviewRepos && reviewAuthors.length === 0) {
     log('warn', 'AGENT_BUS_REVIEW_AUTHORS is not set: no review on GitHub completes a task');
   }
@@ -285,7 +286,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     undefined,
     taskSlack,
     (sessionId) => notifier.notify(sessionId),
-    { github, reviewRepos: config.reviewRepos },
+    { github, reviewRepos: config.reviewRepos, prAuthorApp },
   );
   const taskInbox = new TaskInbox(store, service.clock);
   const leases = new Leases({
@@ -397,7 +398,11 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
       reviews:
         github &&
         reviewApp &&
-        new ReviewPoster(github, reviewApp, reviewAuthors, new TaskStore(store, service.clock)),
+        new ReviewPoster(github, reviewApp, {
+          authors: reviewAuthors,
+          prAuthorApp,
+          tasks: new TaskStore(store, service.clock),
+        }),
     });
     taskSlack.useWorkers(workerSupervisor);
     // Like the approvals above, only once the port is ours, and before any
@@ -448,6 +453,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
       events: taskSlack,
       github,
       reviewAuthors,
+      prAuthorApp,
       wake: (sessionId) => notifier.notify(sessionId),
       log,
       onClaimTimeout: (task) => workers.takeUnclaimedReview(task),

@@ -25,7 +25,13 @@ const onGitHub = {
   state: 'COMMENTED',
   submittedAt: '2026-12-21T20:00:00Z',
 };
-const pr = { ...ref, number: 42, state: 'open' as const, url: 'https://github.com/x' };
+const pr = {
+  ...ref,
+  number: 42,
+  state: 'open' as const,
+  url: 'https://github.com/x',
+  author: 'octocat',
+};
 
 const getPullRequest = vi.fn<GitHubApi['getPullRequest']>();
 const listPullRequestReviews = vi.fn<GitHubApi['listPullRequestReviews']>();
@@ -33,12 +39,11 @@ const getReviewMaterial = vi.fn<GitHubApi['getReviewMaterial']>();
 const postReview = vi.fn<ReviewApp['postReview']>();
 let poster: ReviewPoster;
 /** As the broker makes it at each start. */
-const newPoster = (authors: string[] = ['my-app[bot]']) =>
+const newPoster = (authors: string[] = ['my-app[bot]'], prAuthorApp?: string) =>
   new ReviewPoster(
     { getPullRequest, listPullRequestReviews, getReviewMaterial },
     { postReview },
-    authors,
-    new TaskStore(new Store(':memory:')),
+    { authors, prAuthorApp, tasks: new TaskStore(new Store(':memory:')) },
   );
 
 beforeEach(() => {
@@ -171,6 +176,66 @@ describe('ReviewPoster.post', () => {
     listPullRequestReviews.mockResolvedValue([onGitHub]);
     await expect(post()).resolves.toMatchObject({ posted: false });
     expect(postReview).toHaveBeenCalledOnce();
+  });
+
+  describe('with a PR author app set (#337)', () => {
+    const PR_APP = 'pr-app[bot]';
+    /** GitHub shows the review once it was posted, by `reviewer`. */
+    const showAs = (reviewer: string) =>
+      postReview.mockImplementation(() => {
+        listPullRequestReviews.mockResolvedValue([{ ...onGitHub, author: reviewer }]);
+        return Promise.resolve(URL);
+      });
+
+    beforeEach(() => {
+      getPullRequest.mockResolvedValue({ ...pr, author: PR_APP });
+      poster = newPoster(['my-app[bot]', PR_APP], PR_APP);
+    });
+
+    it("counts the reviewer app's post on the app's PR", async () => {
+      showAs('my-app[bot]');
+      await expect(post()).resolves.toEqual({ posted: true, url: URL });
+      expect(postReview).toHaveBeenCalledOnce();
+    });
+
+    it.each([PR_APP, 'other-app[bot]'])('refuses a post that shows as %s, once', async (login) => {
+      showAs(login);
+      const refused = {
+        posted: false,
+        reason: expect.stringContaining('does not count') as string,
+      };
+      await expect(post()).resolves.toEqual(refused);
+      await expect(post()).resolves.toEqual(refused);
+      expect(postReview).toHaveBeenCalledOnce();
+    });
+
+    it('counts a post GitHub lists late, without sending it again', async () => {
+      await expect(post()).resolves.toMatchObject({ posted: false });
+      listPullRequestReviews.mockResolvedValue([onGitHub]);
+      await expect(post()).resolves.toEqual({ posted: true, url: URL });
+      expect(postReview).toHaveBeenCalledOnce();
+    });
+
+    it('does not count a post it could not check', async () => {
+      postReview.mockImplementation(() => {
+        listPullRequestReviews.mockRejectedValue(new Error('GitHub answered 503'));
+        return Promise.resolve(URL);
+      });
+      await expect(post()).resolves.toMatchObject({ posted: false });
+      await expect(post()).resolves.toMatchObject({ posted: false });
+      expect(postReview).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      ['the PR has no known author', ['my-app[bot]'], null],
+      ['only the author app is trusted', [PR_APP], PR_APP],
+      ['the only trusted app opened the PR', ['octocat', 'my-app[bot]'], 'my-app[bot]'],
+    ])('posts nothing when %s', async (_what, authors, author) => {
+      getPullRequest.mockResolvedValue({ ...pr, author });
+      poster = newPoster(authors, PR_APP);
+      await expect(post()).resolves.toMatchObject({ posted: false });
+      expect(postReview).not.toHaveBeenCalled();
+    });
   });
 
   it('may try again after a plain refusal', async () => {

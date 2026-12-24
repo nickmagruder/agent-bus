@@ -299,7 +299,13 @@ describe('review GitHub lookups', () => {
     const fetch: typeof globalThis.fetch = async (input, init) => {
       calls.push(String(input));
       expect(init?.redirect).toBe('error');
-      return Response.json({ number: 42, state, html_url: url, head: { sha: headSha } });
+      return Response.json({
+        number: 42,
+        state,
+        html_url: url,
+        head: { sha: headSha },
+        user: { login: 'pr-app[bot]' },
+      });
     };
     await expect(createGitHubApi({ fetch }).getPullRequest(REPO, 42)).resolves.toEqual({
       repo: REPO,
@@ -307,8 +313,17 @@ describe('review GitHub lookups', () => {
       state,
       url,
       headSha,
+      author: 'pr-app[bot]',
     });
     expect(calls).toEqual([`${GITHUB.apiUrl}/repos/${REPO}/pulls/42`]);
+  });
+
+  it.each([{ user: null }, {}])('gives no author when GitHub names none (%j)', async (user) => {
+    const pull = { number: 42, state: 'open', html_url: url, head: { sha: headSha }, ...user };
+    const fetch = () => Promise.resolve(Response.json(pull));
+    await expect(createGitHubApi({ fetch }).getPullRequest(REPO, 42)).resolves.toMatchObject({
+      author: null,
+    });
   });
 
   it('drops missing PRs or responses with an unrelated URL and throws on server failures', async () => {

@@ -161,6 +161,8 @@ export interface CreateReviewTaskInput {
 export interface ReviewTaskOptions {
   github?: Pick<GitHubApi, 'getPullRequest'> | undefined;
   reviewRepos?: readonly string[] | undefined;
+  /** The app that opens agents' PRs (#337), which reviewers are told not to post as. */
+  prAuthorApp?: string | undefined;
 }
 
 type ResolvedTarget =
@@ -340,6 +342,7 @@ export class TaskService {
   private readonly events: TaskEvents | undefined;
   private readonly github: Pick<GitHubApi, 'getPullRequest'> | undefined;
   private readonly reviewRepos: readonly string[];
+  private readonly prAuthorApp: string | undefined;
   private readonly reviewRouter: ReviewRouter;
   private postReview?: PostReview;
 
@@ -360,6 +363,7 @@ export class TaskService {
     this.events = events;
     this.github = review?.github;
     this.reviewRepos = review?.reviewRepos ?? [];
+    this.prAuthorApp = review?.prAuthorApp;
     const budget = new Budget(store, now);
     this.reviewRouter = new ReviewRouter({ tasks: this.tasks, budget, now });
     this.taskUsage = new TaskUsage({
@@ -437,7 +441,7 @@ export class TaskService {
     const hasFreeTextTitle = input.title !== undefined;
     const hasFreeTextBrief = input.brief !== undefined;
     const title = input.title ?? buildReviewTitle(reviewRef);
-    const brief = input.brief ?? buildReviewBrief(reviewRef);
+    const brief = input.brief ?? buildReviewBrief(reviewRef, this.prAuthorApp);
     const work: TaskWorkInput = {
       ...input.work,
       workType: 'pr-review',
@@ -975,7 +979,7 @@ export class TaskService {
     if (!outcome.posted) {
       return refuse(
         'bad_state',
-        `agent-bus did not post the review: ${outcome.reason}. If you can't fix that, end your ` +
+        `agent-bus has no review that counts for this task: ${outcome.reason}. If you can't fix that, end your ` +
           'turn: agent-bus gives it to the next reviewer.',
       );
     }
