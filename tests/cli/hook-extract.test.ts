@@ -816,6 +816,16 @@ describe('session tokens (#360)', () => {
     expect(body).not.toHaveProperty('tokens');
   });
 
+  it('half-written output from the reader still sends the hook', async () => {
+    const script = path.join(folder, 'half.ts');
+    await writeFile(script, "process.stdout.write('[{');\n");
+    const body = await sent('claude', 'Stop', {}, (source) =>
+      readInTime(source, { script, maxMs: 10_000 }),
+    );
+    expect(body).toMatchObject({ event: 'Stop' });
+    expect(body).not.toHaveProperty('tokens');
+  });
+
   it("a subagent's hook reads none", async () => {
     const reader = vi.fn<typeof readInTime>();
     await sent('claude', 'Stop', { agent_id: 'sub' }, reader);

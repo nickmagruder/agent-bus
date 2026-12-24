@@ -67,8 +67,12 @@ export function readInTime(
     child.stdout.setEncoding('utf8').on('data', (text: string) => (output += text));
     child.on('close', (code) => {
       // After the deadline the output may be cut short, and nobody is waiting for it.
-      if (child.killed || code !== 0 || !output) finish();
-      else finish(JSON.parse(output) as TokenTotals[]);
+      if (child.killed || code !== 0 || !output) return finish();
+      try {
+        finish(JSON.parse(output) as TokenTotals[]);
+      } catch {
+        finish();
+      }
     });
     child.stdin.end(JSON.stringify(source));
   }).catch(() => undefined);
