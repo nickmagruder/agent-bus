@@ -277,6 +277,56 @@ describe('approval DMs in Slack', () => {
     expect(slack.updates.at(-1)?.text).toContain('Expired: answer in the app');
   });
 
+  describe('an approval whose hook stops during the grace', () => {
+    /** One round, ended early, then a tick after `liveMs`. */
+    async function abandon(broker: Broker): Promise<void> {
+      const { approvalId } = broker.service.hook('claude', permission());
+      const controller = new AbortController();
+      const wait = broker.approvals.wait(approvalId ?? '', 'claude', controller.signal);
+      controller.abort();
+      await wait;
+      now += APPROVAL_WAIT.liveMs;
+      broker.approvals.tick();
+      expect(broker.store.getApproval(approvalId ?? '')).toMatchObject({
+        state: 'expired',
+        reason: 'no_hook',
+      });
+    }
+
+    it('still gets a plain DM, which a later event can edit', async () => {
+      const broker = await start();
+      await abandon(broker);
+      expect(await flush(broker)).toBe(1);
+      expect(actionIds(dms()[0]?.blocks)).toEqual([]);
+      expect(dms()[0]?.text).toContain('The app stopped waiting: if it still asks, answer there.');
+      expect(dms()[0]?.text).not.toContain('Answer in the app.');
+      broker.service.hook('claude', { event: 'Stop', appSessionId: 'app-1' });
+      await settle(broker);
+      expect(slack.updates.at(-1)?.text).toContain('No longer waiting: the session moved on');
+      expect(slack.updates.at(-1)?.text).not.toContain('The app stopped waiting');
+    });
+
+    it('is not throttled by another permission DM just before it', async () => {
+      const broker = await start();
+      broker.service.hook('claude', permission({ toolSummary: 'git log' }));
+      expect(await flush(broker)).toBe(1);
+      now += 5000;
+      await abandon(broker);
+      expect(await flush(broker)).toBe(1);
+      expect(dms()).toHaveLength(2);
+    });
+  });
+
+  it("a Codex completion that names no call doesn't claim an in-app answer", async () => {
+    const broker = await start(['codex']);
+    broker.service.hook('codex', permission());
+    await flush(broker);
+    broker.service.hook('codex', { event: 'PostToolUse', appSessionId: 'app-1' });
+    await settle(broker);
+    expect(slack.updates.at(-1)?.text).toContain('No longer waiting: the session moved on');
+    expect(actionIds(slack.updates.at(-1)?.blocks)).toEqual([]);
+  });
+
   describe('clicks', () => {
     /** An approval whose DM went out, with a hook listening unless `listening` is false. */
     async function sent(fields: Partial<HookInput> = {}, listening = true) {

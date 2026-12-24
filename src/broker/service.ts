@@ -117,6 +117,10 @@ const PROMPT_EVENTS: ReadonlySet<string> = new Set(['PermissionRequest', 'Notifi
 const TOOL_EVENTS: ReadonlySet<string> = new Set(['PostToolUse', 'PreToolUse']);
 
 const ANSWER_IN_APP = 'Answer in the app.';
+/** Ends a plain DM whose approval lost its hook: the prompt may be gone (#369). */
+const HOOK_STOPPED = 'The app stopped waiting: if it still asks, answer there.';
+/** A `PostToolUse` that names no call, so it proves no prompt was answered. */
+const UNNAMED_COMPLETION = 'PostToolUse_unnamed';
 
 /**
  * What a permission DM says once its session moved on, by the hook event (or
@@ -1345,21 +1349,22 @@ export class BusService {
     const sentToClear = this.store
       .sentHeldPingsWithPost(session.id, staleSince)
       .filter(matchesPlain);
+    const why = reason === 'PostToolUse' && toolScope === undefined ? UNNAMED_COMPLETION : reason;
     // An approval outlives its held DM once the DM is sent, and I may still
     // answer in the app after that (A11), so it's cancelled even with no
     // held DM left. Both close together, or neither does. (Every hook event
     // comes here; with no held DM or sent DM to clear, cancelForSession opens
     // no transaction unless the session has a waiting approval.)
     if (held.length === 0 && sentToClear.length === 0) {
-      this.approvals?.cancelForSession(session.id, reason, matchesPingId);
+      this.approvals?.cancelForSession(session.id, why, matchesPingId);
       return;
     }
     let shouldKick = false;
     this.store.transaction(() => {
-      this.approvals?.cancelForSession(session.id, reason, matchesPingId);
-      for (const ping of held) this.closeHeldPing(ping, 'cancelled', reason);
+      this.approvals?.cancelForSession(session.id, why, matchesPingId);
+      for (const ping of held) this.closeHeldPing(ping, 'cancelled', why);
       for (const ping of sentToClear) {
-        if (this.clearSentHeldPing(ping, reason)) shouldKick = true;
+        if (this.clearSentHeldPing(ping, why)) shouldKick = true;
       }
     });
     if (shouldKick) this.queue.kick();
@@ -1441,7 +1446,16 @@ export class BusService {
             this.urgentDmAllowed(session, 'approval'),
           );
         } else {
-          ({ action: result, postId } = this.hookPing(session, 'permission', 'urgent', ping.text));
+          // Its hook stopped during the grace, but the app may still ask. An
+          // approval DM skips the throttle, so this stand-in does too (#369).
+          const hookStopped = approval?.state === 'expired' && approval.reason === 'no_hook';
+          ({ action: result, postId } = this.hookPing(
+            session,
+            'permission',
+            'urgent',
+            hookStopped ? resolvedPermissionText(ping.text, HOOK_STOPPED) : ping.text,
+            !hookStopped,
+          ));
         }
         this.store.closeHeldPing(ping.id, result === 'sent' ? 'sent' : 'throttled');
         if (result === 'sent' && postId !== undefined) {
@@ -1478,6 +1492,7 @@ export class BusService {
     kind: HookKind,
     urgency: Urgency,
     mrkdwn: string,
+    throttle = true,
   ): { action: HookAction; postId?: number | undefined } {
     const since = new Date(this.now().getTime() - HOOK_THROTTLE_MS[kind]);
     const recent = this.store.countEvents({
@@ -1486,7 +1501,7 @@ export class BusService {
       since,
       dataField: { name: 'hook', value: kind },
     });
-    if (recent > 0) return { action: 'throttled' };
+    if (throttle && recent > 0) return { action: 'throttled' };
     try {
       const { postId } = this.deliver(session, urgency, mrkdwn, { source: 'hook', hook: kind });
       return { action: 'sent', postId };
@@ -2021,8 +2036,9 @@ function matchesToolScope(
 }
 
 function resolvedPermissionText(text: string, outcome: string): string {
-  return text.endsWith(ANSWER_IN_APP)
-    ? `${text.slice(0, -ANSWER_IN_APP.length)}${outcome}`
+  const ending = [ANSWER_IN_APP, HOOK_STOPPED].find((line) => text.endsWith(line));
+  return ending
+    ? `${text.slice(0, -ending.length)}${outcome}`
     : text.replace(ANSWER_IN_APP, outcome);
 }
 
