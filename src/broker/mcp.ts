@@ -1206,13 +1206,14 @@ function defaultRepo(
     .held()
     .filter((lease) => lease.holder === caller.id)
     .map((lease) => lease.repo);
+  // The refusal comes before a claim could say that Nick broke a lease.
+  const broken = ' If you held a lease before, check_inbox says whether Nick broke it.';
   const still =
     tool === 'claim_lease'
-      ? // The refusal comes before a claim could say that Nick broke a lease.
-        ' If you held a lease before, check_inbox says whether Nick broke it.'
+      ? broken
       : held.length > 0
         ? ` You still hold the lease on ${held.join(', ')}.`
-        : ' You hold no lease.';
+        : ` You hold no lease.${broken}`;
   throw new BusError(
     'which_repo',
     `Pass repo to ${tool}: your session isn't tied to one project, and you don't hold ` +

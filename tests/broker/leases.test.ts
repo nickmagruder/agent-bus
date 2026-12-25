@@ -1013,7 +1013,9 @@ describe('the lease tools over MCP', () => {
 
     it('a refused release says which leases are still held', async () => {
       const claude = await root();
-      expect((await claude.call('release_lease')).words).toContain('You hold no lease');
+      expect((await claude.call('release_lease')).words).toContain(
+        'You hold no lease. If you held a lease before, check_inbox says',
+      );
       const task = await hold(claude, 'code-notes');
       await claude.call('claim_lease');
       await complete(claude, task);
