@@ -295,9 +295,11 @@ Findings:
    listening expires within about 25 s. Checked live on 2026-12-24 (0.42.0,
    Codex Desktop, `codex` in the flag for the test only): `Interrupt` fired
    while the `PermissionRequest` hook was still holding, and the approval was
-   cancelled and its DM text updated within the same second. The 25 s expiry
-   wasn't exercised, because `Interrupt` closed the approval first; check it
-   if `codex` is reconsidered.
+   cancelled. Its DM text was updated within the same second (read from the
+   broker's outbox, not looked at in Slack). The 25 s expiry wasn't exercised,
+   because `Interrupt` closed the approval first, so it's still unknown whether
+   a stop ends the `PermissionRequest` hook. Check both if `codex` is
+   reconsidered.
 
 ## Phase 5 headless worker relationship
 
