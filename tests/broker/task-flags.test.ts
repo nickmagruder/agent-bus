@@ -486,13 +486,76 @@ describe('re-routing a waiting task (#202)', () => {
   });
 
   it('reminds me and expires like any other approval', () => {
-    const task = waiting(agent('claude'), pool('copilot'));
+    const from = agent('claude');
+    const created = tasks.createTask({
+      platform: from.platform,
+      session: from.id,
+      key: from.key,
+      title: 'Implement the plan',
+      brief: 'Plan in docs/plan.md.',
+      to: pool('copilot'),
+    });
+    // The first approval had its reminder already: the new one gets its own.
+    later(TASK_SLACK.remindAfterMs + 1);
+    slackTasks.tick();
+    expect(records.dueApprovalReminders(now)).toEqual([]);
+    slackTasks.decideByButton(created.id, 'approve', USER_ID);
+    later(25 * HOUR);
+    slackTasks.tick();
+    const task = fresh(created);
     slackTasks.flagByButton(task.id, 'reroute_codex', USER_ID);
     later(TASK_SLACK.remindAfterMs + 1);
     expect(records.dueApprovalReminders(now).map((due) => due.id)).toEqual([task.id]);
     later(TASK_LIMITS.approvalTtlMs);
     slackTasks.tick();
     expect(fresh(task)).toMatchObject({ approval: 'expired', state: 'canceled' });
+  });
+
+  it('refuses a click on any DM but the current one, so an old Approve can’t approve the new target', () => {
+    const task = waiting(agent('claude'), pool('copilot'));
+    const on = (ts: string) => ({ channel: 'D_NICK', ts });
+    store.markSent(task.approvalPostId ?? -1, 'D_NICK', '1.1');
+    store.markSent(task.flagPostId ?? -1, 'D_NICK', '1.2');
+    expect(slackTasks.flagByButton(task.id, 'reroute_codex', USER_ID, on('1.1'))).toBe('stale');
+    expect(slackTasks.flagByButton(task.id, 'reroute_codex', USER_ID, on('1.2'))).toBe('rerouted');
+    // The new DM isn't in Slack yet, so no message can approve it.
+    expect(slackTasks.decideByButton(task.id, 'approve', USER_ID, on('1.1'))).toBe('stale');
+    store.markSent(approvalDm(task).id, 'D_NICK', '1.3');
+    for (const action of ['approve', 'cancel', 'spawn_ro'] as const) {
+      expect(slackTasks.decideByButton(task.id, action, USER_ID, on('1.1'))).toBe('stale');
+    }
+    const elsewhere = { channel: 'D_OTHER', ts: '1.3' };
+    expect(slackTasks.decideByButton(task.id, 'approve', USER_ID, elsewhere)).toBe('stale');
+    expect(fresh(task)).toMatchObject({ approval: 'pending', state: 'submitted' });
+    expect(slackTasks.decideByButton(task.id, 'approve', USER_ID, on('1.3'))).toBe('approved');
+  });
+
+  it('refuses a task not flagged, and an auto-approved review', () => {
+    const expiry = new Date(now.getTime() + HOUR);
+    const unflagged = approved(agent('claude'), pool('copilot'));
+    expect(records.rerouteTask(unflagged.id, 'codex', 'nick', expiry)).toBeUndefined();
+    const review = waiting(agent('claude'), pool('copilot'));
+    store.db.prepare('UPDATE tasks SET auto_approved = 1 WHERE id = ?').run(review.id);
+    expect(records.rerouteTask(review.id, 'codex', 'nick', expiry)).toBeUndefined();
+    expect(fresh(review)).toMatchObject({ targetPlatform: 'copilot', approval: 'approved' });
+  });
+
+  it('takes unread messages back from the old target, not from the creator', () => {
+    const claude = agent('claude');
+    const named = agent('codex');
+    const task = waiting(claude, { session: named.id });
+    store.linkTaskThread(task.threadPostId ?? -1, 'C_AGENTS', '2.1');
+    const routed = new TaskInbox(store, () => now).routeNickReply({
+      slackChannelId: 'C_AGENTS',
+      threadTs: '2.1',
+      slackTs: '2.2',
+      slackUser: USER_ID,
+      body: 'Any news?',
+    });
+    expect(routed?.recipients).toEqual([claude.id, named.id]);
+    slackTasks.flagByButton(task.id, 'reroute_copilot', USER_ID);
+    expect(offers(named)).toEqual([]);
+    expect(offers(claude)).toContain(`message ${task.id}`);
   });
 
   it('leaves the rest of a batch on the old approval DM', () => {
@@ -626,6 +689,13 @@ describe('Cancel on the approval DM of an unclaimed task (#202)', () => {
     expect(blockText(approvalDm(task))).toContain('Approved, then canceled');
   });
 
+  it('doesn’t cover an auto-approved review', () => {
+    const task = approved(agent('claude'), { platform: 'codex', project: 'clankers' });
+    store.db.prepare('UPDATE tasks SET auto_approved = 1 WHERE id = ?').run(task.id);
+    expect(slackTasks.decideByButton(task.id, 'cancel', USER_ID)).toBe('closed');
+    expect(fresh(task).state).toBe('submitted');
+  });
+
   it('goes away once someone claims it, and comes back if they release it', () => {
     const claude = agent('claude');
     const codex = agent('codex');
@@ -699,14 +769,15 @@ describe('flag clicks', () => {
   });
 
   it('read the task from the block ID and the action from the action ID', () => {
-    const body = { user: { id: USER_ID } };
+    const message = { channel: 'D_NICK', ts: '1.1' };
+    const body = { user: { id: USER_ID }, container: { channel_id: 'D_NICK', message_ts: '1.1' } };
     expect(
       toFlagClick(body, {
         type: 'button',
         action_id: 'agentbus_flag_release',
         block_id: 't-abc123',
       }),
-    ).toEqual({ taskId: 't-abc123', action: 'release', userId: USER_ID });
+    ).toEqual({ taskId: 't-abc123', action: 'release', userId: USER_ID, message });
     expect(
       toFlagClick(body, {
         type: 'button',
@@ -721,7 +792,7 @@ describe('flag clicks', () => {
         action_id: 'agentbus_flag_reroute_codex',
         block_id: 't-abc123',
       }),
-    ).toEqual({ taskId: 't-abc123', action: 'reroute_codex', userId: USER_ID });
+    ).toEqual({ taskId: 't-abc123', action: 'reroute_codex', userId: USER_ID, message });
     expect(
       toFlagClick(body, {
         type: 'button',
@@ -731,6 +802,12 @@ describe('flag clicks', () => {
     ).toBeUndefined();
     expect(
       toFlagClick(body, { type: 'button', action_id: 'agentbus_task_approve', block_id: 't-1' }),
+    ).toBeUndefined();
+    expect(
+      toFlagClick(
+        { user: { id: USER_ID } },
+        { type: 'button', action_id: 'agentbus_flag_cancel', block_id: 't-1' },
+      ),
     ).toBeUndefined();
     expect(
       toFlagClick({}, { type: 'button', action_id: 'agentbus_flag_cancel', block_id: 't-1' }),

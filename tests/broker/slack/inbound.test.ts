@@ -2,12 +2,14 @@ import type { App } from '@slack/bolt';
 import { describe, expect, it, vi } from 'vitest';
 import type { Logger } from '../../../src/broker/log.ts';
 import {
+  registerFlagActions,
   registerTaskActions,
   registerWorkerActions,
   toTaskClick,
   toWorkerClick,
 } from '../../../src/broker/slack/inbound.ts';
 import {
+  FLAG_ACTION,
   TASK_ACTION,
   WORKER_ACTION,
   WORKER_CLICK_REPLIES,
@@ -20,14 +22,19 @@ describe('Spawn Read-Only task click', () => {
   it('reads spawn_ro from a Slack button payload', () => {
     expect(
       toTaskClick(
-        { user: { id: 'U_TEST' } },
+        { user: { id: 'U_TEST' }, container: { channel_id: 'D_TEST', message_ts: '1.1' } },
         {
           type: 'button',
           action_id: 'agentbus_task_spawn_ro',
           block_id: 't-example',
         },
       ),
-    ).toEqual({ taskId: 't-example', action: 'spawn_ro', userId: 'U_TEST' });
+    ).toEqual({
+      taskId: 't-example',
+      action: 'spawn_ro',
+      userId: 'U_TEST',
+      message: { channel: 'D_TEST', ts: '1.1' },
+    });
   });
 });
 
@@ -55,7 +62,7 @@ it.each([false, true])(
     const registration = action.mock.calls.find(([pattern]) => pattern === TASK_ACTION);
     type Handler = (input: {
       ack: () => Promise<void>;
-      body: { user: { id: string } };
+      body: { user: { id: string }; container: { channel_id: string; message_ts: string } };
       action: { type: string; action_id: string; block_id: string };
       respond: (message: unknown) => Promise<void>;
     }) => Promise<void>;
@@ -66,7 +73,7 @@ it.each([false, true])(
         order.push('ack');
         return Promise.resolve();
       },
-      body: { user: { id: 'U_TEST' } },
+      body: { user: { id: 'U_TEST' }, container: { channel_id: 'D_TEST', message_ts: '1.1' } },
       action: { type: 'button', action_id: 'agentbus_task_spawn_ro', block_id: 't-example' },
       respond,
     });
@@ -76,7 +83,10 @@ it.each([false, true])(
     await pending;
     expect(JSON.stringify(log.mock.calls)).not.toContain(details);
     expect(respond).toHaveBeenCalledTimes(1);
-    expect(decideByButton).toHaveBeenCalledWith('t-example', 'spawn_ro', 'U_TEST');
+    expect(decideByButton).toHaveBeenCalledWith('t-example', 'spawn_ro', 'U_TEST', {
+      channel: 'D_TEST',
+      ts: '1.1',
+    });
     expect(respond).toHaveBeenCalledWith({
       response_type: 'ephemeral',
       replace_original: false,
@@ -84,6 +94,34 @@ it.each([false, true])(
     });
   },
 );
+
+it('passes a flag click on with the message it came from', async () => {
+  const action = vi.fn();
+  const flagByButton = vi.fn(() => 'stale');
+  registerFlagActions(
+    { action } as unknown as App,
+    { flagByButton } as unknown as TaskSlack,
+    vi.fn<Logger>(),
+  );
+  const handler = action.mock.calls.find(([pattern]) => pattern === FLAG_ACTION)?.[1] as (input: {
+    ack: () => Promise<void>;
+    body: unknown;
+    action: unknown;
+    respond: (message: { text: string }) => Promise<void>;
+  }) => Promise<void>;
+  const respond = vi.fn<(message: { text: string }) => Promise<void>>(() => Promise.resolve());
+  await handler({
+    ack: () => Promise.resolve(),
+    body: { user: { id: 'U_TEST' }, container: { channel_id: 'D_TEST', message_ts: '1.1' } },
+    action: { type: 'button', action_id: 'agentbus_flag_cancel', block_id: 't-example' },
+    respond,
+  });
+  expect(flagByButton).toHaveBeenCalledWith('t-example', 'cancel', 'U_TEST', {
+    channel: 'D_TEST',
+    ts: '1.1',
+  });
+  expect(respond.mock.calls[0]?.[0].text).toContain('out of date');
+});
 
 describe('worker expiry DM click', () => {
   const WAIT = '2026-12-18T20:00:00.000Z';

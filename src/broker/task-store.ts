@@ -703,7 +703,9 @@ export class TaskStore {
    * The model, effort and estimate were for the platform it leaves, so they
    * go when the platform changes. The flag's record goes too: its DM is
    * finished, and a later flag gets its own. So do the old pool's offers: a
-   * session is offered a task once, and it may come back to that pool.
+   * session is offered a task once, and it may come back to that pool. Unread
+   * messages go too, except the creator's: one would show the old target the
+   * task, though it can no longer claim it.
    */
   rerouteTask(
     id: string,
@@ -736,7 +738,12 @@ export class TaskStore {
           id,
         ).changes;
       if (changed === 0) return undefined;
-      this.store.db.prepare("DELETE FROM task_inbox WHERE task_id = ? AND kind = 'offer'").run(id);
+      this.store.db
+        .prepare(
+          `DELETE FROM task_inbox WHERE task_id = ? AND (kind = 'offer'
+             OR (kind = 'message' AND delivered_at IS NULL AND session_id != ?))`,
+        )
+        .run(id, before.createdBy);
       this.store.appendEvent({
         kind: 'task.rerouted',
         sessionId: isSession(by) ? by : null,
