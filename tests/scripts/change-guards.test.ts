@@ -1,6 +1,7 @@
 // Tests for the CI change-guard rules. Canonical copy: clankers
 // templates/change-guards/. Copy it verbatim; a repo that keeps tests
-// elsewhere changes only the import path and SCRIPT below.
+// elsewhere changes only the import path and SCRIPT below (agent-bus keeps it
+// in tests/scripts/ for its vitest include).
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
