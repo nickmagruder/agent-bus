@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.44.0 · [MIT license](LICENSE)
+**Version:** 0.44.1 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -952,6 +952,14 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.44.1 (2026-12-25)
+
+- CI and review tooling: re-synced the change guards from
+  [clankers](https://github.com/nickmagruder/clankers/tree/main/templates/change-guards).
+  They now also fail on `oxlint-disable` comments, and compare with the default
+  branch, which CI names in `GUARDS_BASE`, instead of a fixed `main`. The
+  vendored `code-review` skill is re-synced too.
 
 ### 0.44.0 (2026-12-25)
 

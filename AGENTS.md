@@ -94,7 +94,7 @@ into tracked files.
   `memory/` instead.
 - **Tests and checks:** never weaken a test or suppress a lint or type
   error to get past a check. `npm run guards` (CI) fails on `.only`/`.skip`,
-  `eslint-disable`, `@ts-ignore`-style comments and net-removed assertions
+  `eslint-disable`, `oxlint-disable`, `@ts-ignore`-style comments and net-removed assertions
   unless a commit carries `Test-guard: <reason>`.
 - **Tracking:** clankers `standards/github.md`. agent-bus facts: issues get
   a phase label and milestone where they fit, and go on the
@@ -203,7 +203,7 @@ into tracked files.
 - `tests/broker/workers/t14.test.ts`: the T14 sweep: a whole fake worker life over the real HTTP endpoint, then every table, post, log line and tool result scanned for `cli_session_id`; add any new worker text route to its `leaks`
 - `.husky/`: pre-commit (lint-staged, then `scripts/gitleaks-staged.sh`) and commit-msg (`scripts/commit-msg.ts`, rules in `scripts/commit-msg-rules.ts`) hooks
 - `.github/workflows/`: `ci.yml` (the required `check` job: typecheck, lint, knip, change guards, markdownlint, Prettier, tests with coverage, secret scan), `codeql.yml`, `scorecard.yml`, `dependency-review.yml` (fails PRs adding a high advisory), `dependabot-auto-merge.yml` (devDependency patches only, after its own dependency review); actions pinned by SHA
-- `scripts/change-guards.ts` (rules in `scripts/change-guards-rules.ts`, tests in `tests/scripts/`): CI check for weakened tests, suppressions and PR size. Copies of clankers `templates/change-guards/` (the test differs only in its import path): change the rules there and re-sync; this repo's settings live in `scripts/change-guards.config.ts`
+- `scripts/change-guards.ts` (rules in `scripts/change-guards-rules.ts`, tests in `tests/scripts/`): CI check for weakened tests, suppressions and PR size. Copies of clankers `templates/change-guards/` (the test differs only in its import path, `SCRIPT` and header note): change the rules there and re-sync; this repo's settings live in `scripts/change-guards.config.ts`
 - `knip.json`: unused files, exports and dependencies (`ignoreExportsUsedInFile`)
 - `.github/copilot-instructions.md`, `.github/instructions/security.instructions.md`, `.github/skills/code-review/`: PR reviewers' instructions
 - `.github/skills/writing-plans/` (+ `executing-plans`, `subagent-driven-development`, `using-git-worktrees`, `requesting-code-review`): vendored planning skills; see each `UPSTREAM.md`
