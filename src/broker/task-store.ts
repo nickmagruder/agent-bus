@@ -695,6 +695,63 @@ export class TaskStore {
   }
 
   /**
+   * Sends a task flagged as waiting (Q23) to another pool in its project
+   * (#202), back to waiting for my approval, so the new target can't see it
+   * until I approve it again. Compare and swap; undefined when it was
+   * claimed, closed or re-routed first. Never an auto-approved review.
+   *
+   * The model, effort and estimate were for the platform it leaves, so they
+   * go when the platform changes. The flag's record goes too: its DM is
+   * finished, and a later flag gets its own. So do the old pool's offers: a
+   * session is offered a task once, and it may come back to that pool.
+   */
+  rerouteTask(
+    id: string,
+    platform: Platform,
+    by: TaskActor,
+    approvalExpiresAt: Date,
+  ): TaskRecord | undefined {
+    return this.store.transaction(() => {
+      const before = this.getTask(id);
+      if (!before) return undefined;
+      const same = before.targetPlatform === platform ? 1 : 0;
+      const changed = this.store.db
+        .prepare(
+          `UPDATE tasks SET target_platform = ?, target_session = NULL,
+             model = IIF(?, model, NULL), effort = IIF(?, effort, NULL),
+             estimate_json = IIF(?, estimate_json, NULL),
+             approval = 'pending', approved_at = NULL, open_since = NULL,
+             approval_expires_at = ?, approval_reminded_at = NULL,
+             waiting_at = NULL, flag_kind = NULL, flag_post_id = NULL, updated_at = ?
+           WHERE id = ? AND approval = 'approved' AND state = 'submitted'
+             AND waiting_at IS NOT NULL AND auto_approved = 0`,
+        )
+        .run(
+          platform,
+          same,
+          same,
+          same,
+          approvalExpiresAt.toISOString(),
+          this.timestamp(),
+          id,
+        ).changes;
+      if (changed === 0) return undefined;
+      this.store.db.prepare("DELETE FROM task_inbox WHERE task_id = ? AND kind = 'offer'").run(id);
+      this.store.appendEvent({
+        kind: 'task.rerouted',
+        sessionId: isSession(by) ? by : null,
+        data: {
+          task: id,
+          from: before.targetSession ?? before.targetPlatform,
+          to: platform,
+          by,
+        },
+      });
+      return found(this.getTask(id), id);
+    });
+  }
+
+  /**
    * Adds a message to a task's discussion; audited as `task.message`
    * (without the body). One of my Slack messages is stored once: a Slack
    * retry of the same channel and ts returns the stored message and changes
@@ -811,7 +868,7 @@ export class TaskStore {
   /** Records a task's Slack posts: its thread root, its approval DM, and when to remind me (#61). */
   setSlackPosts(
     id: string,
-    posts: { threadPostId: number; approvalPostId: number; approvalRemindAt: Date },
+    posts: { threadPostId: number | null; approvalPostId: number; approvalRemindAt: Date },
   ): void {
     this.store.db
       .prepare(
@@ -902,7 +959,11 @@ export class TaskStore {
     return rows.map(toTask);
   }
 
-  /** Open (not final) tasks for one target: a named session, or a platform + project pool. */
+  /**
+   * Open (not final) tasks for one target: a named session, or a platform +
+   * project pool. A task flagged as waiting (Q23) doesn't count: nobody there
+   * is taking it, and it must not keep new tasks out (#202).
+   */
   countOpenForTarget(
     target: { session: string } | { platform: Platform; project: string },
     creatorPlatform: Platform,
@@ -911,6 +972,7 @@ export class TaskStore {
     // task (decideApproval), so it doesn't count. Only tasks from the
     // creator's platform count, so one platform can't block another's.
     const open = `tasks.state NOT IN ('completed', 'failed', 'canceled', 'rejected')
+      AND NOT (tasks.state = 'submitted' AND tasks.waiting_at IS NOT NULL)
       AND sessions.platform = ?`;
     const from = 'FROM tasks JOIN sessions ON sessions.id = tasks.created_by';
     const row =

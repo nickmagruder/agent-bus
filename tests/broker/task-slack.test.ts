@@ -560,7 +560,7 @@ Check agent-bus for task ${id} and claim it, then follow its brief.
     const claude = agent('claude');
     const task = create(claude, { platform: 'codex', project: 'clankers' });
     slackTasks.decideByButton(task.id, 'approve', USER_ID);
-    expect(slackTasks.decideByButton(task.id, 'cancel', USER_ID)).toBe('closed');
+    expect(slackTasks.decideByButton(task.id, 'approve', USER_ID)).toBe('closed');
     expect(slackTasks.decideByButton('t-ffffff', 'approve', USER_ID)).toBe('unknown');
   });
 

@@ -7,7 +7,7 @@ import { DM_TARGET, Store, type OutboxRecord } from '../../src/broker/store.ts';
 import { TaskInbox } from '../../src/broker/task-inbox.ts';
 import { TASK_SLACK, TaskSlack } from '../../src/broker/task-slack.ts';
 import { TaskStore, type TaskRecord } from '../../src/broker/task-store.ts';
-import { TaskService, type TaskTarget } from '../../src/broker/tasks.ts';
+import { TASK_LIMITS, TaskService, type TaskTarget } from '../../src/broker/tasks.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { USER_ID } from './fakes.ts';
 
@@ -309,7 +309,7 @@ describe('the stuck flag (Q8)', () => {
 });
 
 describe('the waiting flag (Q23)', () => {
-  it('flags an approved task nobody claimed in 24 h: a DM with Cancel only', () => {
+  it('flags an approved task nobody claimed in 24 h: a DM with Cancel and Re-route', () => {
     const claude = agent('claude');
     const task = approved(claude, { platform: 'copilot', project: 'clankers' });
     later(TASK_SLACK.waitingAfterMs - 60_000);
@@ -318,8 +318,14 @@ describe('the waiting flag (Q23)', () => {
     later(2 * 60_000);
     slackTasks.tick();
     expect(fresh(task)).toMatchObject({ flagKind: 'waiting' });
-    expect(buttons(flagDm(task))).toEqual(['agentbus_flag_cancel']);
+    // Not to its creator's platform (D1), nor back to the pool it waits in.
+    expect(buttons(flagDm(task))).toEqual([
+      'agentbus_flag_cancel',
+      'agentbus_flag_reroute_codex',
+      'agentbus_flag_reroute_antigravity',
+    ]);
     expect(blockText(flagDm(task))).toContain('nobody has claimed it');
+    expect(blockText(flagDm(task))).toContain('once you approve it there');
     expect(threadLines(task).at(-1)).toContain(':hourglass: Flagged');
   });
 
@@ -409,6 +415,239 @@ describe('the waiting flag (Q23)', () => {
   });
 });
 
+describe('re-routing a waiting task (#202)', () => {
+  const pool = (platform: Platform) => ({ platform, project: 'clankers' });
+
+  /** Approved for the target, then unclaimed long enough to be flagged. */
+  function waiting(from: Agent, to: TaskTarget): TaskRecord {
+    const task = approved(from, to);
+    later(25 * HOUR);
+    slackTasks.tick();
+    expect(fresh(task).flagKind).toBe('waiting');
+    return fresh(task);
+  }
+
+  function approvalDm(task: TaskRecord): OutboxRecord {
+    const post = store.getPost(fresh(task).approvalPostId ?? -1);
+    if (!post) throw new Error('no approval DM');
+    return post;
+  }
+
+  function offers(who: Agent): string[] {
+    const inbox = new TaskInbox(store, () => now);
+    const session = store.getSession(who.id);
+    if (!session) throw new Error('no session');
+    return inbox.take(session, 'check_inbox').items.map((item) => `${item.kind} ${item.task.id}`);
+  }
+
+  it('sends it to the other pool only once I approve it there', () => {
+    const claude = agent('claude');
+    const codex = agent('codex');
+    const task = waiting(claude, pool('copilot'));
+    expect(slackTasks.flagByButton(task.id, 'reroute_codex', USER_ID)).toBe('rerouted');
+    expect(fresh(task)).toMatchObject({
+      targetPlatform: 'codex',
+      targetSession: null,
+      targetProject: 'clankers',
+      state: 'submitted',
+      approval: 'pending',
+      approvedAt: null,
+      waitingAt: null,
+      threadPostId: task.threadPostId,
+      approvalExpiresAt: new Date(now.getTime() + TASK_LIMITS.approvalTtlMs).toISOString(),
+    });
+    expect(offers(codex)).toEqual([]);
+    const claim = () =>
+      tasks.claimTask({ platform: 'codex', session: codex.id, key: codex.key, task: task.id });
+    expectBusError(claim, 'unknown_task');
+    expect(slackTasks.decideByButton(task.id, 'approve', USER_ID)).toBe('approved');
+    expect(offers(codex)).toEqual([`offer ${task.id}`]);
+    expect(claim().state).toBe('working');
+  });
+
+  it('asks on a new DM, and the old DMs and the thread say where it went', () => {
+    const claude = agent('claude');
+    const task = waiting(claude, pool('copilot'));
+    const oldApproval = task.approvalPostId ?? -1;
+    const oldFlag = task.flagPostId ?? -1;
+    slackTasks.flagByButton(task.id, 'reroute_codex', USER_ID);
+    expect(fresh(task).approvalPostId).not.toBe(oldApproval);
+    expect(approvalDm(task)).toMatchObject({ target: DM_TARGET });
+    expect(buttons(approvalDm(task))).toContain('agentbus_task_approve');
+    for (const id of [oldApproval, oldFlag]) {
+      const post = store.getPost(id);
+      expect(buttons(post ?? {})).toEqual([]);
+      expect(blockText(post ?? {})).toContain('Re-routed to `any codex session in clankers`');
+    }
+    expect(threadLines(task).at(-1)).toContain('waits for approval again');
+    expect(events('task.rerouted')).toEqual([
+      { task: task.id, from: 'copilot', to: 'codex', by: 'nick' },
+    ]);
+  });
+
+  it('reminds me and expires like any other approval', () => {
+    const task = waiting(agent('claude'), pool('copilot'));
+    slackTasks.flagByButton(task.id, 'reroute_codex', USER_ID);
+    later(TASK_SLACK.remindAfterMs + 1);
+    expect(records.dueApprovalReminders(now).map((due) => due.id)).toEqual([task.id]);
+    later(TASK_LIMITS.approvalTtlMs);
+    slackTasks.tick();
+    expect(fresh(task)).toMatchObject({ approval: 'expired', state: 'canceled' });
+  });
+
+  it('leaves the rest of a batch on the old approval DM', () => {
+    const claude = agent('claude');
+    const batch = tasks.createTasks({
+      platform: 'claude',
+      session: claude.id,
+      key: claude.key,
+      tasks: ['One', 'Two'].map((title) => ({ title, brief: title, to: pool('copilot') })),
+    });
+    const [first, second] = batch;
+    if (!first || !second) throw new Error('no tasks');
+    for (const task of batch) slackTasks.decideByButton(task.id, 'approve', USER_ID);
+    later(25 * HOUR);
+    slackTasks.tick();
+    slackTasks.flagByButton(first.id, 'reroute_codex', USER_ID);
+    expect(blockText(approvalDm(second))).toContain(second.id);
+    expect(blockText(approvalDm(second))).not.toContain(first.id);
+    expect(buttons(approvalDm(second))).toEqual(['agentbus_task_cancel']);
+  });
+
+  it('opens a task sent to one session to its platform’s pool, and drops its unread notice', () => {
+    const claude = agent('claude');
+    const named = agent('codex');
+    const task = waiting(claude, { session: named.id });
+    expect(buttons(flagDm(task))).toContain('agentbus_flag_reroute_codex');
+    expect(noticesFor(named)).toEqual([[task.id, 'approved']]);
+    slackTasks.flagByButton(task.id, 'reroute_codex', USER_ID);
+    expect(fresh(task)).toMatchObject({ targetPlatform: 'codex', targetSession: null });
+    expect(offers(named)).toEqual([]);
+  });
+
+  it('keeps the model and effort on the same platform, and drops them on another', () => {
+    const settings = { model: 'gpt-5', effort: 'high' };
+    const setTo = (task: TaskRecord) =>
+      store.db
+        .prepare('UPDATE tasks SET model = ?, effort = ? WHERE id = ?')
+        .run(settings.model, settings.effort, task.id);
+    const claude = agent('claude');
+    const same = waiting(claude, { session: agent('codex').id });
+    setTo(same);
+    slackTasks.flagByButton(same.id, 'reroute_codex', USER_ID);
+    expect(fresh(same)).toMatchObject(settings);
+    const other = waiting(claude, pool('codex'));
+    setTo(other);
+    expect(slackTasks.flagByButton(other.id, 'reroute_copilot', USER_ID)).toBe('rerouted');
+    expect(fresh(other)).not.toHaveProperty('model');
+    expect(fresh(other)).not.toHaveProperty('effort');
+  });
+
+  it('offers it again to a pool it left and came back to', () => {
+    const claude = agent('claude');
+    const codex = agent('codex');
+    const task = waiting(claude, pool('codex'));
+    expect(offers(codex)).toEqual([`offer ${task.id}`]);
+    for (const to of ['copilot', 'codex'] as const) {
+      slackTasks.flagByButton(task.id, `reroute_${to}`, USER_ID);
+      slackTasks.decideByButton(task.id, 'approve', USER_ID);
+      later(25 * HOUR);
+      slackTasks.tick();
+    }
+    expect(offers(codex)).toEqual([`offer ${task.id}`]);
+  });
+
+  it('never offers a pool that holds a creator further up its chain (Q18)', () => {
+    const claude = agent('claude');
+    const codex = agent('codex');
+    claimed(claude, codex);
+    const sub = waiting(codex, pool('copilot'));
+    expect(sub.parentId).not.toBeNull();
+    expect(buttons(flagDm(sub))).toEqual([
+      'agentbus_flag_cancel',
+      'agentbus_flag_reroute_antigravity',
+    ]);
+    expect(slackTasks.flagByButton(sub.id, 'reroute_claude', USER_ID)).toBe('not_offered');
+    expect(fresh(sub)).toMatchObject({ targetPlatform: 'copilot', approval: 'approved' });
+  });
+
+  it('does nothing on a stuck task, a claimed one, or another user’s click', () => {
+    const claude = agent('claude');
+    const codex = agent('codex');
+    const stuck = claimed(claude, codex);
+    later(5 * HOUR);
+    slackTasks.tick();
+    expect(slackTasks.flagByButton(stuck.id, 'reroute_copilot', USER_ID)).toBe('unflagged');
+    const task = waiting(claude, pool('codex'));
+    expect(slackTasks.flagByButton(task.id, 'reroute_copilot', 'U0OTHER')).toBe('not_human');
+    tasks.claimTask({ platform: 'codex', session: codex.id, key: codex.key, task: task.id });
+    expect(slackTasks.flagByButton(task.id, 'reroute_copilot', USER_ID)).toBe('unflagged');
+    expect(records.rerouteTask(task.id, 'copilot', 'nick', now)).toBeUndefined();
+    expect(events('task.rerouted')).toEqual([]);
+  });
+
+  it('frees its place under the per-target cap once flagged', () => {
+    const claude = agent('claude');
+    const open = Array.from({ length: TASK_LIMITS.openPerTarget }, () =>
+      approved(claude, pool('codex')),
+    );
+    expectBusError(() => approved(claude, pool('codex')), 'too_many_tasks');
+    later(25 * HOUR);
+    slackTasks.tick();
+    expect(approved(claude, pool('codex')).state).toBe('submitted');
+    // Claimed after all, they count again.
+    const codex = agent('codex');
+    for (const task of open.slice(0, 2)) {
+      tasks.claimTask({ platform: 'codex', session: codex.id, key: codex.key, task: task.id });
+    }
+    expectBusError(() => approved(claude, pool('codex')), 'too_many_tasks');
+  });
+});
+
+describe('Cancel on the approval DM of an unclaimed task (#202)', () => {
+  function approvalDm(task: TaskRecord): OutboxRecord {
+    const post = store.getPost(fresh(task).approvalPostId ?? -1);
+    if (!post) throw new Error('no approval DM');
+    return post;
+  }
+
+  it('ends it right after approval, without waiting for a flag', () => {
+    const claude = agent('claude');
+    const codex = agent('codex');
+    const task = approved(claude, { session: codex.id });
+    expect(buttons(approvalDm(task))).toEqual(['agentbus_task_cancel']);
+    woken = [];
+    expect(slackTasks.decideByButton(task.id, 'cancel', USER_ID)).toBe('canceled');
+    expect(fresh(task)).toMatchObject({ state: 'canceled', approval: 'approved' });
+    expect(noticesFor(claude)).toContainEqual([task.id, 'canceled']);
+    expect(noticesFor(codex)).toContainEqual([task.id, 'canceled']);
+    expect(woken.toSorted()).toEqual([claude.id, codex.id].toSorted());
+    expect(buttons(approvalDm(task))).toEqual([]);
+    expect(blockText(approvalDm(task))).toContain('Approved, then canceled');
+  });
+
+  it('goes away once someone claims it, and comes back if they release it', () => {
+    const claude = agent('claude');
+    const codex = agent('codex');
+    const task = approved(claude, { platform: 'codex', project: 'clankers' });
+    tasks.claimTask({ platform: 'codex', session: codex.id, key: codex.key, task: task.id });
+    expect(buttons(approvalDm(task))).toEqual([]);
+    expect(blockText(approvalDm(task))).toContain(`claimed by \`${codex.id}\``);
+    expect(slackTasks.decideByButton(task.id, 'cancel', USER_ID)).toBe('closed');
+    expect(fresh(task).state).toBe('working');
+    later(5 * HOUR);
+    slackTasks.tick();
+    slackTasks.flagByButton(task.id, 'release', USER_ID);
+    expect(buttons(approvalDm(task))).toEqual(['agentbus_task_cancel']);
+  });
+
+  it('counts only my click', () => {
+    const task = approved(agent('claude'), { platform: 'codex', project: 'clankers' });
+    expect(slackTasks.decideByButton(task.id, 'cancel', 'U0OTHER')).toBe('not_human');
+    expect(fresh(task).state).toBe('submitted');
+  });
+});
+
 describe('flag clicks', () => {
   it('only count when I click: another user’s or a bot’s is dropped and audited (T5)', () => {
     const claude = agent('claude');
@@ -476,6 +715,20 @@ describe('flag clicks', () => {
         value: 'release',
       }),
     ).toMatchObject({ action: 'cancel' });
+    expect(
+      toFlagClick(body, {
+        type: 'button',
+        action_id: 'agentbus_flag_reroute_codex',
+        block_id: 't-abc123',
+      }),
+    ).toEqual({ taskId: 't-abc123', action: 'reroute_codex', userId: USER_ID });
+    expect(
+      toFlagClick(body, {
+        type: 'button',
+        action_id: 'agentbus_flag_reroute_nowhere',
+        block_id: 't-1',
+      }),
+    ).toBeUndefined();
     expect(
       toFlagClick(body, { type: 'button', action_id: 'agentbus_task_approve', block_id: 't-1' }),
     ).toBeUndefined();

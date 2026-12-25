@@ -1,4 +1,4 @@
-import { PLATFORM_STYLE, type Platform } from '../shared/platform.ts';
+import { PLATFORMS, PLATFORM_STYLE, type Platform } from '../shared/platform.ts';
 import { escapeSlackText } from '../shared/slack-text.ts';
 import type { TaskState } from '../shared/task-states.ts';
 import { headroomLine, shortTime, type Headroom } from './budget.ts';
@@ -16,7 +16,7 @@ import {
   type TaskMessageRecord,
   type TaskRecord,
 } from './task-store.ts';
-import { ancestorCreators, TASK_LIMITS } from './tasks.ts';
+import { ancestorCreators, loopingPlatforms, TASK_LIMITS } from './tasks.ts';
 import {
   SpawnRefusedError,
   type SpawnRefusal,
@@ -80,11 +80,15 @@ type SpawnClickOutcome =
 
 /**
  * Button `action_id`s on a flag DM (stuck: Cancel and Release; waiting:
- * Cancel); the block ID is the task ID.
+ * Cancel and a Re-route per platform); the block ID is the task ID.
  */
-export const FLAG_ACTION = /^agentbus_flag_(cancel|release)$/;
+export const FLAG_ACTION = new RegExp(
+  `^agentbus_flag_(cancel|release|${PLATFORMS.map((platform) => `reroute_${platform}`).join('|')})$`,
+);
 
-export type FlagClickOutcome = 'canceled' | 'released' | 'unflagged' | 'not_human' | 'unknown';
+export type FlagClickAction = 'cancel' | 'release' | `reroute_${Platform}`;
+export type FlagClickOutcome =
+  'canceled' | 'released' | 'rerouted' | 'not_offered' | 'unflagged' | 'not_human' | 'unknown';
 
 /** Button `action_id`s on a hibernated worker's expiry DM (#177, Task 8); the block ID is the run ID. */
 export const WORKER_ACTION = /^agentbus_worker_(resume|release|cancel)$/;
@@ -286,6 +290,8 @@ export class TaskSlack implements TaskEvents {
       );
     }
     this.refreshFlag(task);
+    // Its approval DM offers Cancel only while nobody has it (#202).
+    if (from === 'submitted' || task.state === 'submitted') this.refreshApproval(task);
     this.kickAfterCommit();
   }
 
@@ -387,6 +393,7 @@ export class TaskSlack implements TaskEvents {
     }
     if (!task) return 'unknown';
     if (action === 'spawn_ro') return this.spawnByButton(task);
+    if (action === 'cancel' && cancelableByNick(task)) return this.cancelUnclaimed(task);
     const decided = this.applyDecision(task, action);
     if (!decided) return 'closed';
     if (decided.approval === 'approved' && decided.targetSession)
@@ -394,6 +401,14 @@ export class TaskSlack implements TaskEvents {
     this.refreshApproval(decided);
     this.queue.kick();
     return decided.approval === 'approved' ? 'approved' : 'canceled';
+  }
+
+  /** My Cancel on the approval DM of a task approved but not claimed yet (#202). */
+  private cancelUnclaimed(task: TaskRecord): 'canceled' | 'closed' {
+    const woken = this.moveByNick(task, 'canceled');
+    for (const sessionId of woken ?? []) this.wake?.(sessionId);
+    this.queue.kick();
+    return woken ? 'canceled' : 'closed';
   }
 
   private isPending(task: TaskRecord): boolean {
@@ -603,12 +618,13 @@ export class TaskSlack implements TaskEvents {
   }
 
   /**
-   * A click on a flag DM's Cancel or Release. Only my clicks count (T5).
+   * A click on a flag DM's Cancel, Release or Re-route. Only my clicks count (T5).
    * The flag must still stand: a holder that came back, or a task claimed or
    * closed meanwhile, changes nothing. Cancel ends the task for both sides;
-   * Release takes a stuck task from its holder and opens it to claim again.
+   * Release takes a stuck task from its holder and opens it to claim again;
+   * Re-route sends a waiting one to another pool, once I approve it there.
    */
-  flagByButton(taskId: string, action: 'cancel' | 'release', userId: string): FlagClickOutcome {
+  flagByButton(taskId: string, action: FlagClickAction, userId: string): FlagClickOutcome {
     const task = this.tasks.getTask(taskId);
     if (userId !== this.humanUserId) {
       this.store.appendEvent({
@@ -625,8 +641,13 @@ export class TaskSlack implements TaskEvents {
     }
     if (!task) return 'unknown';
     const flag = activeFlag(task);
+    const platform = PLATFORMS.find((candidate) => action === `reroute_${candidate}`);
     const releasable = flag === 'stuck' && task.targetSession === null;
-    if (!flag || (action === 'release' && !releasable)) {
+    if (
+      !flag ||
+      (action === 'release' && !releasable) ||
+      (platform !== undefined && flag !== 'waiting')
+    ) {
       this.refreshFlag(task);
       this.queue.kick();
       return 'unflagged';
@@ -640,8 +661,10 @@ export class TaskSlack implements TaskEvents {
       this.queue.kick();
       return 'unflagged';
     }
+    if (platform !== undefined && !this.reroutes(task).includes(platform)) return 'not_offered';
     const to = action === 'release' ? 'submitted' : 'canceled';
-    const woken = this.moveByNick(task, to);
+    const woken =
+      platform === undefined ? this.moveByNick(task, to) : this.rerouteByNick(task, platform);
     if (!woken) {
       const current = this.tasks.getTask(task.id);
       if (current) this.refreshFlag(current);
@@ -650,7 +673,81 @@ export class TaskSlack implements TaskEvents {
     }
     for (const sessionId of woken) this.wake?.(sessionId);
     this.queue.kick();
+    if (platform !== undefined) return 'rerouted';
     return to === 'canceled' ? 'canceled' : 'released';
+  }
+
+  /**
+   * The platforms whose pool a waiting task may go to (#202), by the rules it
+   * was created under: not its creator's own platform (D1), nor one that
+   * would hand it back up its chain (Q18). Its own platform only when it
+   * waits for one named session: then the pool there is somewhere new.
+   */
+  private reroutes(task: TaskRecord): Platform[] {
+    const creator = this.store.getSession(task.createdBy)?.platform;
+    const parent = task.parentId ? this.tasks.getTask(task.parentId) : undefined;
+    const looping = loopingPlatforms(this.store, this.tasks, parent, task.targetProject);
+    return PLATFORMS.filter(
+      (platform) =>
+        platform !== creator &&
+        !looping.has(platform) &&
+        (platform !== task.targetPlatform || task.targetSession !== null),
+    );
+  }
+
+  /**
+   * My Re-route of a waiting task (#202): it waits for my approval again, on
+   * a new DM with its own reminder and expiry, and keeps its ID and thread.
+   * The old DMs say so and lose their buttons. Nobody to wake: the new target
+   * hears once I approve it. Undefined, with nothing changed, when the task
+   * moved on meanwhile.
+   */
+  private rerouteByNick(task: TaskRecord, platform: Platform): string[] | undefined {
+    const now = this.now().getTime();
+    const moved = this.store.transaction(() => {
+      const after = this.tasks.rerouteTask(
+        task.id,
+        platform,
+        ACTOR.nick,
+        new Date(now + TASK_LIMITS.approvalTtlMs),
+      );
+      if (!after) return undefined;
+      const dm = this.store.enqueue({ target: DM_TARGET, text: approvalFallback(after) });
+      this.tasks.setSlackPosts(after.id, {
+        threadPostId: after.threadPostId,
+        approvalPostId: dm.id,
+        approvalRemindAt: new Date(now + TASK_SLACK.remindAfterMs),
+      });
+      this.showApprovalPost(dm.id);
+      const line = `:twisted_rightwards_arrows: Re-routed to \`${targetName(after)}\``;
+      this.retireApprovalPost(task, `${line}: a newer message asks for your approval.`);
+      if (task.flagPostId !== null) {
+        this.showPost(
+          task.flagPostId,
+          closedFlagMessage(task, `${line}: it waits for your approval again.`),
+        );
+      }
+      this.mirror(after, `${line} by Nick: it waits for approval again.`, 'state');
+      this.sessionLine(
+        after.createdBy,
+        `${line} by Nick, as nobody claimed it: task \`${after.id}\`, *${title(after)}*. ` +
+          'It waits for approval again.',
+      );
+      return after;
+    });
+    if (!moved) return undefined;
+    this.refreshBudget(moved);
+    return [];
+  }
+
+  /** The DM a re-routed task was approved on: any other tasks on it stay, or it says where the task went. */
+  private retireApprovalPost(task: TaskRecord, outcome: string): void {
+    if (task.approvalPostId === null) return;
+    if (this.tasks.tasksOnApprovalPost(task.approvalPostId).length > 0) {
+      this.showApprovalPost(task.approvalPostId);
+    } else {
+      this.showPost(task.approvalPostId, decidedApprovalMessage(task, outcome));
+    }
   }
 
   /**
@@ -725,7 +822,8 @@ export class TaskSlack implements TaskEvents {
       if (!task) return;
       const seen = flag === 'stuck' ? this.holderSeenAt(task) : undefined;
       const hint = flag === 'waiting' ? this.noSessionHint(task) : undefined;
-      const message = flagMessage(task, seen, hint);
+      const reroutes = flag === 'waiting' ? this.reroutes(task) : [];
+      const message = flagMessage(task, seen, hint, reroutes);
       const dm = this.store.enqueue({
         target: DM_TARGET,
         text: message.text,
@@ -738,7 +836,7 @@ export class TaskSlack implements TaskEvents {
           ? `:warning: Flagged as stuck: no sign of \`${task.holder ?? ''}\` since ` +
               `${localTime(seen ?? task.updatedAt).slice(3)}. Nick can cancel or release it.`
           : `:hourglass: Flagged: open to claim since ${localTime(openSince(task)).slice(3)} ` +
-              'and not claimed yet. Nick can cancel it.',
+              'and not claimed yet. Nick can cancel or re-route it.',
         'state',
       );
     });
@@ -755,7 +853,8 @@ export class TaskSlack implements TaskEvents {
   private refreshFlag(task: TaskRecord): void {
     if (task.flagPostId === null || task.flagKind === null) return;
     const seen = task.flagKind === 'stuck' ? this.holderSeenAt(task) : undefined;
-    this.showPost(task.flagPostId, flagMessage(task, seen, undefined));
+    const reroutes = task.flagKind === 'waiting' ? this.reroutes(task) : [];
+    this.showPost(task.flagPostId, flagMessage(task, seen, undefined, reroutes));
   }
 
   /** Rewrites a post of ours: in the queue if it's still there, or by an edit in Slack. */
@@ -1047,17 +1146,6 @@ export function approvalMessage(
   budget: string | undefined,
   options: { spawnable: boolean } = { spawnable: false },
 ): { text: string; blocks: unknown[] } {
-  const head =
-    `:inbox_tray: Task \`${task.id}\` from \`${task.createdBy}\` to \`${targetName(task)}\`` +
-    `${task.parentId ? ` (sub-task of \`${task.parentId}\`)` : ''}:\n*${title(task)}*`;
-  // The brief gets what's left of the section's limit once rendered; the
-  // thread has it whole.
-  const room = TASK_SLACK.sectionChars - head.length - 1;
-  const section = {
-    type: 'section',
-    text: { type: 'mrkdwn', text: `${head}${agentText(task.brief, room)}` },
-  };
-  const fallback = approvalFallback(task);
   if (task.approval === 'pending') {
     const context = [
       `Approve delivers it to the target; it doesn't mean you endorse it. ` +
@@ -1066,23 +1154,68 @@ export function approvalMessage(
       ...(budget ? [budget] : []),
     ].join('\n');
     return {
-      text: fallback,
+      text: approvalFallback(task),
       blocks: [
-        section,
+        approvalSection(task),
         approvalButtons(task, options.spawnable),
         { type: 'context', elements: [{ type: 'mrkdwn', text: context }] },
       ],
     };
   }
-  const outcome = {
-    approved: ':white_check_mark: Approved: the target can see it now.',
-    canceled: ':no_entry_sign: Canceled.',
-    expired: `:hourglass: Expired ${localTime(task.approvalExpiresAt)}.`,
-  }[task.approval];
+  return decidedApprovalMessage(task, approvalOutcome(task), cancelableByNick(task));
+}
+
+/** An approval DM with nothing left to approve: Cancel alone while nobody has claimed the task (#202). */
+function decidedApprovalMessage(
+  task: TaskRecord,
+  outcome: string,
+  cancelable = false,
+): { text: string; blocks: unknown[] } {
   return {
-    text: `${fallback} (${task.approval})`,
-    blocks: [section, { type: 'context', elements: [{ type: 'mrkdwn', text: outcome }] }],
+    text: `${approvalFallback(task)} (${task.approval})`,
+    blocks: [
+      approvalSection(task),
+      ...(cancelable ? [cancelButtons(task)] : []),
+      { type: 'context', elements: [{ type: 'mrkdwn', text: outcome }] },
+    ],
   };
+}
+
+function approvalSection(task: TaskRecord): unknown {
+  const head =
+    `:inbox_tray: Task \`${task.id}\` from \`${task.createdBy}\` to \`${targetName(task)}\`` +
+    `${task.parentId ? ` (sub-task of \`${task.parentId}\`)` : ''}:\n*${title(task)}*`;
+  // The brief gets what's left of the section's limit once rendered; the
+  // thread has it whole.
+  const room = TASK_SLACK.sectionChars - head.length - 1;
+  return {
+    type: 'section',
+    text: { type: 'mrkdwn', text: `${head}${agentText(task.brief, room)}` },
+  };
+}
+
+/** Where a decided task stands, on its approval DM. */
+function approvalOutcome(task: TaskRecord): string {
+  if (task.approval === 'expired') {
+    return `:hourglass: Expired ${localTime(task.approvalExpiresAt)}.`;
+  }
+  if (task.approval !== 'approved') return ':no_entry_sign: Canceled.';
+  switch (task.state) {
+    case 'submitted':
+      return ':white_check_mark: Approved: the target can see it now. Cancel ends it until someone claims it.';
+    case 'canceled':
+      return ':no_entry_sign: Approved, then canceled.';
+    case 'working':
+    case 'input-required':
+      return `:white_check_mark: Approved, and claimed by \`${task.holder ?? ''}\`.`;
+    default:
+      return `:white_check_mark: Approved; now ${task.state}.`;
+  }
+}
+
+/** Approved, and nobody has claimed it: I can still cancel it from its approval DM (#202). */
+function cancelableByNick(task: TaskRecord): boolean {
+  return task.approval === 'approved' && task.state === 'submitted' && !task.autoApproved;
 }
 
 function approvalFallback(task: TaskRecord): string {
@@ -1111,14 +1244,22 @@ function approvalButtons(task: TaskRecord, spawnable = false): unknown {
             },
           ]
         : []),
-      {
-        type: 'button',
-        action_id: 'agentbus_task_cancel',
-        style: 'danger',
-        text: { type: 'plain_text', text: 'Cancel', emoji: false },
-        value: task.id,
-      },
+      cancelButton(task),
     ],
+  };
+}
+
+function cancelButtons(task: TaskRecord): unknown {
+  return { type: 'actions', block_id: task.id, elements: [cancelButton(task)] };
+}
+
+function cancelButton(task: TaskRecord): unknown {
+  return {
+    type: 'button',
+    action_id: 'agentbus_task_cancel',
+    style: 'danger',
+    text: { type: 'plain_text', text: 'Cancel', emoji: false },
+    value: task.id,
   };
 }
 
@@ -1161,11 +1302,8 @@ export function batchApprovalMessage(
         blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: lines.join('\n') }] });
       }
     } else {
-      const outcome = {
-        approved: ':white_check_mark: Approved: the target can see it now.',
-        canceled: ':no_entry_sign: Canceled.',
-        expired: `:hourglass: Expired ${localTime(task.approvalExpiresAt)}.`,
-      }[task.approval];
+      if (cancelableByNick(task)) blocks.push(cancelButtons(task));
+      const outcome = approvalOutcome(task);
       blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: outcome }] });
     }
   }
@@ -1222,28 +1360,18 @@ export function activeFlag(task: TaskRecord): TaskFlag | undefined {
 
 /**
  * A flag DM: what's wrong and the buttons while the flag stands (stuck:
- * Cancel and Release; waiting: Cancel), then where the task went once it
- * doesn't. `seen`: when a stuck task's holder last showed life.
+ * Cancel and Release; waiting: Cancel, and Re-route to each of `reroutes`),
+ * then where the task went once it doesn't. `seen`: when a stuck task's
+ * holder last showed life.
  */
 export function flagMessage(
   task: TaskRecord,
   seen: string | undefined,
   hint: string | undefined,
+  reroutes: readonly Platform[],
 ): { text: string; blocks: unknown[] } {
   const kind = task.flagKind ?? 'stuck';
   const holder = task.holder ? `\`${task.holder}\`` : 'its holder';
-  const head =
-    kind === 'stuck'
-      ? `:warning: Task \`${task.id}\` from \`${task.createdBy}\`, held by ${holder}, looks ` +
-        `stuck: no sign of ${holder} since ${localTime(seen ?? task.updatedAt).slice(3)}.`
-      : `:hourglass: Task \`${task.id}\` from \`${task.createdBy}\` to \`${targetName(task)}\` ` +
-        `has been open to claim since ${localTime(openSince(task)).slice(3)} and nobody has ` +
-        'claimed it.';
-  const section = {
-    type: 'section',
-    text: { type: 'mrkdwn', text: `${head}\n*${title(task)}*` },
-  };
-  const fallback = `Task ${task.id} ${kind === 'stuck' ? 'looks stuck' : 'waits unclaimed'}`;
   const flag = activeFlag(task);
   if (flag === kind) {
     const buttons = [
@@ -1264,6 +1392,16 @@ export function flagMessage(
             },
           ]
         : []),
+      ...reroutes.map((platform) => ({
+        type: 'button',
+        action_id: `agentbus_flag_reroute_${platform}`,
+        text: {
+          type: 'plain_text',
+          text: `Re-route to ${PLATFORM_STYLE[platform].label}`,
+          emoji: false,
+        },
+        value: task.id,
+      })),
     ];
     const context = [
       kind === 'stuck' && task.targetSession === null
@@ -1273,21 +1411,57 @@ export function flagMessage(
           ? `Cancel ends it for both sides. (No Release: it was sent to ${holder} by name, so ` +
             'only that session could take it again.) Or leave it: the flag goes when the ' +
             'holder shows life.'
-          : 'Cancel ends it. Or leave it: it waits, and shows in the digest.',
+          : 'Cancel ends it. ' +
+            (reroutes.length > 0
+              ? `Re-route sends it to that platform's sessions in \`${task.targetProject}\`, ` +
+                'once you approve it there. '
+              : '') +
+            'Or leave it: it waits, and shows in the digest.',
       ...(hint ? [hint] : []),
     ].join('\n');
     return {
-      text: fallback,
+      text: flagFallback(task),
       blocks: [
-        section,
+        flagSection(task, seen),
         { type: 'actions', block_id: task.id, elements: buttons },
         { type: 'context', elements: [{ type: 'mrkdwn', text: context }] },
       ],
     };
   }
+  return closedFlagMessage(task, flagOutcome(task), seen);
+}
+
+/** A flag DM once its flag no longer stands: where the task went, without buttons. */
+function closedFlagMessage(
+  task: TaskRecord,
+  outcome: string,
+  seen?: string,
+): { text: string; blocks: unknown[] } {
   return {
-    text: `${fallback} (no longer)`,
-    blocks: [section, { type: 'context', elements: [{ type: 'mrkdwn', text: flagOutcome(task) }] }],
+    text: `${flagFallback(task)} (no longer)`,
+    blocks: [
+      flagSection(task, seen),
+      { type: 'context', elements: [{ type: 'mrkdwn', text: outcome }] },
+    ],
+  };
+}
+
+function flagFallback(task: TaskRecord): string {
+  return `Task ${task.id} ${task.flagKind === 'waiting' ? 'waits unclaimed' : 'looks stuck'}`;
+}
+
+function flagSection(task: TaskRecord, seen: string | undefined): unknown {
+  const holder = task.holder ? `\`${task.holder}\`` : 'its holder';
+  const head =
+    task.flagKind === 'waiting'
+      ? `:hourglass: Task \`${task.id}\` from \`${task.createdBy}\` to \`${targetName(task)}\` ` +
+        `has been open to claim since ${localTime(openSince(task)).slice(3)} and nobody has ` +
+        'claimed it.'
+      : `:warning: Task \`${task.id}\` from \`${task.createdBy}\`, held by ${holder}, looks ` +
+        `stuck: no sign of ${holder} since ${localTime(seen ?? task.updatedAt).slice(3)}.`;
+  return {
+    type: 'section',
+    text: { type: 'mrkdwn', text: `${head}\n*${title(task)}*` },
   };
 }
 
@@ -1380,7 +1554,7 @@ function flagOutcome(task: TaskRecord): string {
 export const TASK_CLICK_REPLIES: Partial<
   Record<TaskClickOutcome | `spawn_refused:${SpawnRefusal}`, string>
 > = {
-  closed: 'This task was already decided or has expired.',
+  closed: 'This task was already decided or claimed, or has expired.',
   not_human: 'Only Nick can approve or cancel agent tasks.',
   unknown: 'agent-bus no longer knows this task.',
   'spawn_refused:not_verified':
@@ -1412,7 +1586,8 @@ export function batchClickReply(result: BatchClickResult): string {
 /** Feedback for a flag click that changed nothing, shown only to the clicker. */
 export const FLAG_CLICK_REPLIES: Partial<Record<FlagClickOutcome, string>> = {
   unflagged: 'This task no longer needs you: it was claimed, closed, or its holder came back.',
-  not_human: 'Only Nick can cancel or release agent tasks.',
+  not_offered: "That task can't be re-routed there. The task is unchanged.",
+  not_human: 'Only Nick can cancel, release or re-route agent tasks.',
   unknown: 'agent-bus no longer knows this task.',
 };
 

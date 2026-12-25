@@ -145,6 +145,18 @@ including `contextId` and the result as an artifact, with the states spelled
 in short lowercase (D8); the `TASK_STATE_*` enums appear only on an A2A
 endpoint. `input-required` maps directly onto "needs a human".
 
+**Tasks reach live sessions only.** Until workers can be spawned for any task
+([#177](https://github.com/nickmagruder/agent-bus/issues/177),
+[#179](https://github.com/nickmagruder/agent-bus/issues/179)), the broker
+starts nobody for an approved task: a running session finds it through a hook,
+`check_inbox`, `wait_for_reply` or `list_tasks`. With no such session, or none
+with quota left, it waits. The exceptions are the read-only workers those
+issues have shipped so far, where they are turned on: the spawn button on an
+approval DM, and unclaimed auto-approved reviews (#200). For the rest, the
+approval DM keeps a **Cancel** until someone claims the task, and after 24
+hours unclaimed I get a DM that can also re-route it to another platform's
+pool, which needs my approval again (#202).
+
 ## Safety rules
 
 Enforced in the broker, not left to agent instructions:

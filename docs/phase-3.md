@@ -381,6 +381,8 @@ After the [#86](https://github.com/nickmagruder/agent-bus/pull/86) review:
 - **3 open per target counts only the creator's platform**, so one
   platform's pending tasks can't block another's for 8 h. Open means not
   final; a canceled or expired approval cancels its task, so it never counts.
+  Since #202 an unclaimed task flagged as waiting doesn't count either, until
+  someone claims it.
 - **Refusals give no counts** ("too many open tasks for that target"), so
   they don't hint at tasks the caller can't see (T7).
 - **Secret shapes** also cover private-key blocks, AWS access keys, JWTs,
@@ -628,6 +630,18 @@ Built in [`src/broker/task-slack.ts`](../src/broker/task-slack.ts) (the
   gets `waiting_at`, a DM with **Cancel** (and the "no session seen" hint
   when no session that could take it was seen), and a thread line. A task
   still awaiting approval is never flagged; it expires instead.
+- **Re-route (#202):** the waiting DM also has a button for each platform the
+  task could go to: not its creator's (D1), nor one that would hand it back
+  up its chain (Q18), nor the pool it already waits in. A task sent to one
+  session can go to its own platform's pool. The click (`task.rerouted`) moves
+  the task to that pool in the same project and puts it **back to awaiting
+  approval**, with a new approval DM, reminder and 8 h expiry: nobody there
+  sees it until I approve it. The ID and thread stay. Model, effort and
+  estimate are dropped when the platform changes. The per-target and
+  awaiting-approval caps don't stop a re-route, since the click is mine.
+- **Cancel before the flag (#202):** the approval DM keeps a **Cancel** from
+  approval until someone claims the task, and again after a release. An
+  auto-approved review has no approval DM, so this doesn't cover it.
 - **Not auto-approved reviews (#200):** they never get either flag or DM.
   `ReviewRouter.tick` passes them to the next reviewer within minutes.
 - **Clicks:** only mine count (others dropped, audited `inbound.dropped`

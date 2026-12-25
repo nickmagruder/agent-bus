@@ -348,8 +348,8 @@ describe('each task in a batch on its own', () => {
     expect(slackTasks.decideByButton(a.id, 'approve', USER_ID)).toBe('approved');
     expect(fresh(a).approval).toBe('approved');
     expect(fresh(b).approval).toBe('pending');
-    // The DM now shows a's outcome and keeps b's buttons and the footer.
-    expect(actionBlocks(a).map((block) => block.block_id)).toEqual([b.id, batchBlockId(a)]);
+    // The DM now shows a's outcome with a Cancel (#202), and keeps b's buttons and the footer.
+    expect(actionBlocks(a).map((block) => block.block_id)).toEqual([a.id, b.id, batchBlockId(a)]);
     expect(JSON.stringify(blocksOf(a))).toContain('Approved: the target can see it now');
   });
 
@@ -359,8 +359,13 @@ describe('each task in a batch on its own', () => {
     if (!a || !b) throw new Error('no tasks');
     slackTasks.decideByButton(a.id, 'approve', USER_ID);
     slackTasks.decideByButton(b.id, 'cancel', USER_ID);
-    expect(actionBlocks(a)).toEqual([]);
+    // Only the approved one keeps a button: its Cancel, until someone claims it (#202).
+    expect(actionBlocks(a).map((block) => block.block_id)).toEqual([a.id]);
+    expect(JSON.stringify(actionBlocks(a))).not.toContain('agentbus_task_approve');
     expect(JSON.stringify(blocksOf(a))).toContain('all decided');
+    expect(slackTasks.decideByButton(a.id, 'cancel', USER_ID)).toBe('canceled');
+    expect(actionBlocks(a)).toEqual([]);
+    expect(JSON.stringify(blocksOf(a))).toContain('Approved, then canceled');
   });
 });
 
@@ -378,7 +383,7 @@ describe('Approve all and Cancel all', () => {
       ]);
       expect(threadLines(task)).toContainEqual(expect.stringContaining('Approved by Nick'));
     }
-    expect(actionBlocks(a)).toEqual([]);
+    expect(actionBlocks(a).map((block) => block.block_id)).toEqual([a.id, b.id]);
   });
 
   it('cancel every task still waiting, and tell each creator', () => {

@@ -11,6 +11,7 @@ import {
   batchClickReply,
   FLAG_ACTION,
   FLAG_CLICK_REPLIES,
+  type FlagClickAction,
   TASK_ACTION,
   TASK_CLICK_REPLIES,
   type TaskClickAction,
@@ -217,11 +218,11 @@ function registerBatchActions(app: App, taskSlack: TaskSlack, log: Logger): void
 
 export interface FlagClick {
   taskId: string;
-  action: 'cancel' | 'release';
+  action: FlagClickAction;
   userId: string;
 }
 
-/** Reads a flag DM's Cancel or Release click from a `block_actions` payload. */
+/** Reads a flag DM's Cancel, Release or Re-route click from a `block_actions` payload. */
 export function toFlagClick(body: unknown, action: unknown): FlagClick | undefined {
   if (typeof action !== 'object' || action === null) return undefined;
   const a = action as Record<string, unknown>;
@@ -229,11 +230,11 @@ export function toFlagClick(body: unknown, action: unknown): FlagClick | undefin
   const taskId = str(a.block_id);
   const user = (body as { user?: { id?: unknown } } | null)?.user?.id;
   if (a.type !== 'button' || !match || !taskId || typeof user !== 'string') return undefined;
-  return { taskId, action: match[1] === 'release' ? 'release' : 'cancel', userId: user };
+  return { taskId, action: match[1] as FlagClickAction, userId: user };
 }
 
 /**
- * Handles Cancel and Release on stuck and waiting flag DMs (#61, Q8, Q23).
+ * Handles Cancel, Release and Re-route on stuck and waiting flag DMs (#61, #202).
  * The task comes from the block ID and the action from the action ID; only
  * Nick's clicks count (T5). Acks first, then acts.
  */
