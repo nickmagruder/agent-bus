@@ -1,6 +1,7 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { SlackSendError, type PostMessageArgs, type SlackApi } from '../../src/broker/slack/api.ts';
 import type { Store } from '../../src/broker/store.ts';
+import { ACTOR, TaskStore } from '../../src/broker/task-store.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 
 export const TOKENS: Record<Platform, string> = {
@@ -67,4 +68,24 @@ export function countWaiting(store: Store, sessionId: string): number {
     .prepare('SELECT COUNT(*) AS n FROM task_inbox WHERE session_id = ? AND delivered_at IS NULL')
     .get(sessionId) as { n: number };
   return row.n;
+}
+
+/** An approved task in `project` that the session already holds, put straight in the store. */
+export function holdTask(
+  store: Store,
+  holder: { id: string; platform: Platform },
+  project: string,
+): void {
+  const records = new TaskStore(store);
+  const { id } = records.insertTask({
+    createdBy: holder.id,
+    title: 'A held task',
+    brief: 'Do it.',
+    targetSession: null,
+    targetPlatform: holder.platform,
+    targetProject: project,
+    approvalExpiresAt: new Date('2100-01-01T00:00:00Z'),
+  });
+  records.decideApproval(id, 'approved', ACTOR.nick);
+  records.moveTask(id, { from: 'submitted', to: 'working', by: holder.id, holder: holder.id });
 }

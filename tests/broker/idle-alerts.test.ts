@@ -13,7 +13,7 @@ import { TaskStore } from '../../src/broker/task-store.ts';
 import { extractHookRequest } from '../../src/cli/hook-extract.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { hashSessionKey, mintSessionKey } from '../../src/shared/session-key.ts';
-import { FakeSlack, TOKENS, USER_ID } from './fakes.ts';
+import { FakeSlack, holdTask, TOKENS, USER_ID } from './fakes.ts';
 
 /** #341: a session idle on a question to me gets me a DM, even if the agent forgot to ask. */
 
@@ -462,6 +462,12 @@ describe('the DM', () => {
     stop(request?.lastMessage);
     expect(pass(5 * MINUTE)).toBe(1);
     expect(dms()[0]?.text).toContain('> Which way should I go?');
+  });
+
+  it("carries the held task's project (#301)", () => {
+    holdTask(store, { id: stop() ?? '', platform: 'claude' }, 'crashmap');
+    pass(5 * MINUTE);
+    expect(store.getPost(dms()[0]?.id ?? -1)?.username).toBe('Claude Code · crashmap');
   });
 
   it('one alert that fails does not hold up the others', () => {

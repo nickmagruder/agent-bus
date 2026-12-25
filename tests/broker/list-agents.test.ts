@@ -13,7 +13,7 @@ import { ACTOR, TaskStore } from '../../src/broker/task-store.ts';
 import { TaskService } from '../../src/broker/tasks.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { mintSessionKey } from '../../src/shared/session-key.ts';
-import { TOKENS, USER_ID } from './fakes.ts';
+import { holdTask, TOKENS, USER_ID } from './fakes.ts';
 
 let store: Store;
 let service: BusService;
@@ -379,8 +379,9 @@ describe('over MCP', () => {
     await client.close();
   });
 
-  it('says in the text which sessions take tasks from every project (#301)', async () => {
-    service.register({ platform: 'codex', purpose: 'Any repo', scope: 'all' });
+  it('says in the text which sessions take tasks from every project, and where they work (#301)', async () => {
+    const root = service.register({ platform: 'codex', purpose: 'Any repo', scope: 'all' }).session;
+    for (const project of ['crashmap', 'clankers']) holdTask(store, root, project);
     registered('copilot');
     const client = await connect('claude');
     try {
@@ -392,6 +393,10 @@ describe('over MCP', () => {
       const every = 'takes tasks from every project';
       expect(lines.find((line) => line.startsWith('- codex/'))).toContain(every);
       expect(lines.find((line) => line.startsWith('- copilot/'))).not.toContain(every);
+      expect(lines.find((line) => line.startsWith('- codex/'))).toContain(
+        ', working in clankers, crashmap;',
+      );
+      expect(lines.find((line) => line.startsWith('- copilot/'))).not.toContain('working in');
     } finally {
       await client.close();
     }

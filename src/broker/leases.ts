@@ -422,12 +422,16 @@ export class Leases implements LeaseHooks {
   }
 }
 
-/** What a session that now holds the lease is told (SessionStart context, claim_lease). */
+/**
+ * What a session that now holds the lease is told (SessionStart context,
+ * claim_lease). It names the repo to release: a call without `repo` may mean
+ * another one (#301).
+ */
 export function heldText(repo: string): string {
   return (
     `agent-bus: you hold the lease on ${repo}, so other agents are told not to edit it while ` +
     `you're active (it lapses after ${LEASES.idleMs / 3_600_000} hours idle). ` +
-    'Call release_lease when you finish editing here.'
+    `Call release_lease with repo "${repo}" when you finish editing there.`
   );
 }
 

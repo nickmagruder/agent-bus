@@ -391,6 +391,16 @@ describe('a session that takes tasks in every project (#301)', () => {
     expect(warned(to('codex'))).toEqual({ dm: true, thread: true });
   });
 
+  it("the line in its own thread carries the held task's project", () => {
+    const task = create(agent('claude'), { platform: 'codex', project: 'crashmap' });
+    slackTasks.decideByButton(task.id, 'approve', USER_ID);
+    const root = crossProject('codex');
+    tasks.claimTask({ platform: 'codex', session: root.id, key: root.key, task: task.id });
+    const line = posts((post) => post.sessionId === root.id && post.inThread).at(-1);
+    expect(line?.text).toContain(`Claimed task \`${task.id}\``);
+    expect(line?.username).toBe('Codex · crashmap');
+  });
+
   it('does not count for work that came from it, which it would be refused', () => {
     const root = crossProject('codex');
     const claude = agent('claude');

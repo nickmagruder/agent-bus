@@ -17,6 +17,7 @@ import {
   type QuestionRecord,
   type SessionRecord,
 } from '../../src/broker/store.ts';
+import { holdTask } from './fakes.ts';
 
 const ME = 'U0NICK';
 const CHANNEL = 'C_CLANKERS';
@@ -329,6 +330,15 @@ describe('replies', () => {
 });
 
 describe('reminders and expiry', () => {
+  it("the reminder carries the held task's project (#301)", () => {
+    holdTask(store, session, 'crashmap');
+    const question = ask();
+    now = new Date(now.getTime() + 15 * MINUTE);
+    questions.tick();
+    const post = store.getPost(reload(question).reminderPostId ?? -1);
+    expect(post?.username).toBe('Claude Code · crashmap');
+  });
+
   it('reminds once, then expires to the default', () => {
     const question = ask();
     questions.tick();

@@ -1061,10 +1061,7 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
         const name = repo ?? defaultRepo(deps.leases, caller, 'claim_lease');
         const leases = requireLeased(deps.leases, name);
         const outcome = leases.claim(caller, name, 'tool');
-        const text =
-          outcome.held && !('broken' in outcome) && name !== caller.project
-            ? `${claimText(outcome)} Pass repo "${name}" to it: this isn't your session's project.`
-            : claimText(outcome);
+        const text = claimText(outcome);
         // Codex and Copilot read only structuredContent (#64): the words go there too.
         return {
           content: [{ type: 'text', text }],
@@ -1211,7 +1208,8 @@ function defaultRepo(
     .map((lease) => lease.repo);
   const still =
     tool === 'claim_lease'
-      ? ''
+      ? // The refusal comes before a claim could say that Nick broke a lease.
+        ' If you held a lease before, check_inbox says whether Nick broke it.'
       : held.length > 0
         ? ` You still hold the lease on ${held.join(', ')}.`
         : ' You hold no lease.';

@@ -965,7 +965,8 @@ are made.
   session with scope `all`: they mean the project of its one open task. With
   none or several they are refused (`which_repo`) and ask for `repo`, so name
   the repo when you release after closing the task. Other sessions keep their
-  own project as the default.
+  own project as the default. What a session is told when it gets a lease now
+  always names the repo to release.
 - **A session's Slack posts carry the project of its one open task**, for
   example "Codex · agent-bus". They stay in the session's own thread.
 - Fixed: a cancelled wait could delete a task offer from the session's own

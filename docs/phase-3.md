@@ -800,6 +800,9 @@ Leasing the repo a session works in
   the project of its one open task instead, also after the scope is turned off
   while it still holds a task from another project. With none or several they
   refuse (`which_repo`), and `release_lease` lists the leases still held.
+  A task named to such a session counts as its home project, whatever repo the
+  brief is about, so pass `repo` for those. A claim's answer always names the
+  repo to release.
   SessionEnd releases every lease the session holds.
 - **After a session end** the next prompt re-claims only the session's own
   project. For any other repo it tells the session, once

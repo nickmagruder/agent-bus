@@ -751,7 +751,9 @@ describe('the lease tools over MCP', () => {
       const claimed = await call('claim_lease', { repo: 'vault' });
       expect(claimed.structuredContent).toMatchObject({ repo: 'vault', held: true, holder: id });
       expect(claimed.words).toContain('you hold the lease on vault');
-      expect(claimed.words).toContain('Pass repo');
+      expect(claimed.structuredContent).toMatchObject({
+        text: expect.stringContaining('release_lease with repo "vault"') as string,
+      });
       expect(leases.held().map((lease) => [lease.repo, lease.holder])).toEqual([['vault', id]]);
 
       // Its activity renews it, and another session is warned off.
@@ -951,6 +953,8 @@ describe('the lease tools over MCP', () => {
       const none = await claude.call('claim_lease');
       expect(none.isError).toBe(true);
       expect(none.words).toContain('Pass repo to claim_lease');
+      // It comes before the news of a broken lease, so it says where that is.
+      expect(none.words).toContain('check_inbox says whether Nick broke it');
       expect(heldRepos()).toEqual([]);
 
       const first = await hold(claude, 'code-notes');
@@ -978,6 +982,32 @@ describe('the lease tools over MCP', () => {
       const claimed = await claude.call('claim_lease', { repo: 'vault' });
       expect(claimed.structuredContent).toMatchObject({ repo: 'vault', held: true });
       expect(heldRepos()).toEqual(['vault']);
+      await claude.close();
+    });
+
+    it('a claim says how to release that repo, not the one a call without it means', async () => {
+      const claude = await root();
+      await hold(claude, 'code-notes');
+      await claude.call('claim_lease');
+      const claimed = await claude.call('claim_lease', { repo: 'vault' });
+      const told = /release_lease with repo "([^"]+)"/.exec(
+        (claimed.structuredContent as { text: string }).text,
+      )?.[1];
+      expect(told).toBe('vault');
+      await claude.call('release_lease', { repo: told });
+      expect(heldRepos()).toEqual(['code-notes']);
+      await claude.close();
+    });
+
+    it('is still the project of a task that waits for input', async () => {
+      const claude = await root();
+      const task = await hold(claude, 'code-notes');
+      const asked = { task, state: 'input-required', note: 'Which branch?' };
+      expect((await claude.call('update_task', asked)).isError).toBeFalsy();
+      expect((await claude.call('claim_lease')).structuredContent).toMatchObject({
+        repo: 'code-notes',
+        held: true,
+      });
       await claude.close();
     });
 
