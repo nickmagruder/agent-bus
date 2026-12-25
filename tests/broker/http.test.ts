@@ -504,7 +504,7 @@ describe('MCP tools end to end', () => {
       await claude.callTool({ name: 'report_usage', arguments: { ...mine, windows: full } });
       const one = await create('create_task', task('One'));
       expect(one.isError).toBeFalsy();
-      expect(text(one)).toContain('Warning: Claude Code is at its hard stop');
+      expect(text(one)).toContain('Warning: Claude Code has a quota window at its hard stop');
       expect((one.structuredContent as { quotaWarning: string }).quotaWarning).toContain(
         '3% left in its "5-hour" window',
       );

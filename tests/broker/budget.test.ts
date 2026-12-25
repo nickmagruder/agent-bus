@@ -174,8 +174,8 @@ describe('hardStopWarning (#202)', () => {
     expect(hardStopWarning(budget.headroom('codex'))).toBeUndefined();
     budget.record('codex', 'codex-app-server', [windowOf('weekly', 95)]);
     expect(hardStopWarning(budget.headroom('codex'))).toBe(
-      'Codex is at its hard stop (95% or more used), so the task may wait unclaimed until its ' +
-        'quota resets.',
+      'Codex has a quota window at its hard stop (95% or more used), so the task may wait ' +
+        'unclaimed until it resets.',
     );
   });
 
@@ -745,7 +745,7 @@ describe('the approval DM', () => {
       refresh: () => Promise.resolve(false),
     });
     const id = taskFor();
-    expect(dmText()).toContain(':warning: Codex is at its hard stop');
+    expect(dmText()).toContain(':warning: Codex has a quota window at its hard stop');
     expect(dmText()).toContain('Codex: 3% left');
     expect(slack.decideByButton(id, 'approve', USER_ID)).toBe('approved');
   });

@@ -407,7 +407,8 @@ export function headroomLine(headroom: Headroom, time: (iso: string) => string):
 }
 
 /**
- * A warning when the platform a task goes to is at its hard stop (#202):
+ * A warning when the platform a task goes to has a quota window at its hard
+ * stop (#202), even if only one of its pools or models does:
  * undefined with room left, or when its quota isn't known. A stale reading
  * still counts, as usage only grows until its window resets. It never blocks.
  */
@@ -417,8 +418,8 @@ export function hardStopWarning(headroom: Headroom): string | undefined {
   }
   const used = 100 - BUDGET.hardStopPercentLeft;
   return (
-    `${PLATFORM_STYLE[headroom.platform].label} is at its hard stop (${used}% or more used), so ` +
-    'the task may wait unclaimed until its quota resets.'
+    `${PLATFORM_STYLE[headroom.platform].label} has a quota window at its hard stop (${used}% or ` +
+    'more used), so the task may wait unclaimed until it resets.'
   );
 }
 
