@@ -9,9 +9,11 @@ import { silentLogger } from '../../src/broker/log.ts';
 import { Notifier, Questions } from '../../src/broker/questions.ts';
 import { AGENT_CARDS, BusError, BusService } from '../../src/broker/service.ts';
 import { Store } from '../../src/broker/store.ts';
+import { ACTOR, TaskStore } from '../../src/broker/task-store.ts';
+import { TaskService } from '../../src/broker/tasks.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { mintSessionKey } from '../../src/shared/session-key.ts';
-import { TOKENS, USER_ID } from './fakes.ts';
+import { holdTask, TOKENS, USER_ID } from './fakes.ts';
 
 let store: Store;
 let service: BusService;
@@ -68,6 +70,8 @@ describe('listAgents', () => {
       purpose: 'Implementing #59',
       lastSeen: '2026-11-22T20:00:01.000Z',
       headroom: { platform: 'codex', state: 'unknown' },
+      scope: 'project',
+      workingIn: [],
     });
   });
 
@@ -138,7 +142,17 @@ describe('listAgents', () => {
     const cards = service.listAgents({ platform: 'claude', session: me.id, key: me.key });
     expect(cards).toHaveLength(1);
     expect(Object.keys(cards[0] ?? {}).sort()).toEqual(
-      ['branch', 'headroom', 'lastSeen', 'platform', 'project', 'purpose', 'session'].sort(),
+      [
+        'branch',
+        'headroom',
+        'lastSeen',
+        'platform',
+        'project',
+        'purpose',
+        'scope',
+        'session',
+        'workingIn',
+      ].sort(),
     );
     expect(JSON.stringify(cards)).not.toMatch(/surface|hookVerified|hook_verified|cp-cli-1/);
   });
@@ -154,7 +168,17 @@ describe('listAgents', () => {
     const cards = service.listAgents({ platform: 'claude', session: me.id, key: me.key });
     expect(cards).toHaveLength(1);
     expect(Object.keys(cards[0] ?? {}).sort()).toEqual(
-      ['branch', 'headroom', 'lastSeen', 'platform', 'project', 'purpose', 'session'].sort(),
+      [
+        'branch',
+        'headroom',
+        'lastSeen',
+        'platform',
+        'project',
+        'purpose',
+        'scope',
+        'session',
+        'workingIn',
+      ].sort(),
     );
     const json = JSON.stringify(cards);
     for (const secret of [
@@ -166,6 +190,74 @@ describe('listAgents', () => {
     ]) {
       expect(json).not.toContain(secret);
     }
+  });
+});
+
+describe('cards of sessions that take tasks in every project (#301)', () => {
+  type Who = ReturnType<typeof registered>;
+
+  function crossProject(platform: Platform): Who {
+    const { session, key } = service.register({ platform, purpose: 'Any repo', scope: 'all' });
+    return { id: session.id, key };
+  }
+
+  /** A Codex task in `project`, approved and claimed by `holder`. */
+  function working(from: Who, holder: Who, project: string) {
+    const tasks = new TaskService(store, service, () => now);
+    const { id } = tasks.createTask({
+      platform: 'claude',
+      session: from.id,
+      key: from.key,
+      title: 'Secret title',
+      brief: 'Do it.',
+      to: { platform: 'codex', project },
+    });
+    new TaskStore(store, () => now).decideApproval(id, 'approved', ACTOR.nick);
+    const caller = { platform: 'codex' as const, session: holder.id, key: holder.key, task: id };
+    tasks.claimTask(caller);
+    return {
+      id,
+      complete: () =>
+        tasks.updateTask({
+          ...caller,
+          state: 'completed',
+          result: { text: 'Done', links: [] },
+        }),
+    };
+  }
+
+  const cardsFor = (me: Who, project?: string, onPlatform?: Platform) =>
+    service.listAgents({ platform: 'claude', session: me.id, key: me.key, project, onPlatform });
+
+  it('are found for any project, on their own platform, only while live', () => {
+    const me = registered('claude');
+    const root = crossProject('codex');
+    registered('codex', 'crashmap');
+    const found = (project: string, onPlatform?: Platform) =>
+      cardsFor(me, project, onPlatform).map((card) => card.session);
+    expect(found('clankers')).toEqual([root.id]);
+    expect(found('never-seen', 'codex')).toEqual([root.id]);
+    expect(found('clankers', 'copilot')).toEqual([]);
+    expect(found('???')).toEqual([]);
+    advance(AGENT_CARDS.seenWithinMs + 1_000);
+    expect(found('clankers')).toEqual([]);
+  });
+
+  it('show the scope and the projects of open tasks, and nothing else about them', () => {
+    const me = registered('claude');
+    const root = crossProject('codex');
+    expect(cardsFor(me)).toMatchObject([{ session: root.id, scope: 'all', workingIn: [] }]);
+    const held = [
+      working(me, root, 'crashmap'),
+      working(me, root, 'clankers'),
+      working(me, root, 'crashmap'),
+    ];
+    const [card] = cardsFor(me);
+    expect(card).toMatchObject({ project: 'misc', workingIn: ['clankers', 'crashmap'] });
+    for (const { id } of held) expect(JSON.stringify(card)).not.toContain(id);
+    expect(JSON.stringify(card)).not.toContain('Secret title');
+    for (const task of held) task.complete();
+    expect(cardsFor(me)).toMatchObject([{ workingIn: [] }]);
   });
 });
 
@@ -285,6 +377,29 @@ describe('over MCP', () => {
     expect(refused.isError).toBe(true);
     expect(textOf(refused)).toContain('session key');
     await client.close();
+  });
+
+  it('says in the text which sessions take tasks from every project, and where they work (#301)', async () => {
+    const root = service.register({ platform: 'codex', purpose: 'Any repo', scope: 'all' }).session;
+    for (const project of ['crashmap', 'clankers']) holdTask(store, root, project);
+    registered('copilot');
+    const client = await connect('claude');
+    try {
+      const reg = await client.callTool({ name: 'register', arguments: { purpose: 'Asking' } });
+      const { session, key } = reg.structuredContent as { session: string; key: string };
+      const lines = textOf(
+        await client.callTool({ name: 'list_agents', arguments: { session, key } }),
+      ).split('\n');
+      const every = 'takes tasks from every project';
+      expect(lines.find((line) => line.startsWith('- codex/'))).toContain(every);
+      expect(lines.find((line) => line.startsWith('- copilot/'))).not.toContain(every);
+      expect(lines.find((line) => line.startsWith('- codex/'))).toContain(
+        ', working in clankers, crashmap;',
+      );
+      expect(lines.find((line) => line.startsWith('- copilot/'))).not.toContain('working in');
+    } finally {
+      await client.close();
+    }
   });
 
   it('marks a stored Codex window stale in both card formats', async () => {

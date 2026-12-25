@@ -6,10 +6,10 @@ import { APPROVAL_WAIT, Approvals } from '../../src/broker/approvals.ts';
 import { silentLogger } from '../../src/broker/log.ts';
 import { PortInUseError, startBroker, type Broker } from '../../src/broker/main.ts';
 import { APPROVAL, type HookInput } from '../../src/broker/service.ts';
-import { Store } from '../../src/broker/store.ts';
+import { Store, type HeldPingRecord } from '../../src/broker/store.ts';
 import { hashSessionKey, mintSessionKey } from '../../src/shared/session-key.ts';
 import type { Platform } from '../../src/shared/platform.ts';
-import { FakeSlack, TOKENS, USER_ID } from './fakes.ts';
+import { FakeSlack, holdTask, TOKENS, USER_ID } from './fakes.ts';
 
 const T0 = new Date('2026-12-03T10:00:00.000Z').getTime();
 
@@ -370,7 +370,7 @@ describe('Approvals', () => {
   let store: Store;
   let now: number;
   let approvals: Approvals;
-  let pingId: number;
+  let ping: HeldPingRecord;
 
   beforeEach(() => {
     now = T0;
@@ -383,12 +383,12 @@ describe('Approvals', () => {
       purpose: null,
       channel: 'proj-x',
     });
-    pingId = store.holdPing({
+    ping = store.holdPing({
       sessionId: 'claude/x/0001',
       kind: 'permission',
       text: 'Run?',
       dueAt: new Date(T0 + 60_000),
-    }).id;
+    });
     approvals = new Approvals({
       store,
       clock: () => new Date(now),
@@ -415,7 +415,7 @@ describe('Approvals', () => {
         toolName: 'Bash',
         toolSummary: 'git status',
       },
-      pingId,
+      ping.id,
     );
     if (!record) throw new Error('no approval');
     return record.id;
@@ -441,6 +441,16 @@ describe('Approvals', () => {
     const waiting = approvals.wait(id, 'claude', signal());
     approvals.close(id, 'approved', 'button');
     expect(await waiting).toBe('approved');
+  });
+
+  it("the DM carries the held task's project (#301)", () => {
+    holdTask(store, { id: 'claude/x/0001', platform: 'claude' }, 'crashmap');
+    const id = openOne();
+    const [approval, session] = [store.getApproval(id), store.getSession('claude/x/0001')];
+    if (!approval || !session) throw new Error('nothing to post');
+    expect(approvals.post(approval, ping, session, true)).toBe('sent');
+    const post = store.getPost(store.getApproval(id)?.postId ?? -1);
+    expect(post?.username).toBe('Claude Code · crashmap');
   });
 
   it('a round ends as waiting', async () => {
@@ -550,7 +560,7 @@ describe('Approvals', () => {
     const session = store.getSession('codex/x/0001');
     if (!session) throw new Error('no session');
     expect(
-      approvals.open(session, { event: 'PermissionRequest', appSessionId: 'c' }, pingId),
+      approvals.open(session, { event: 'PermissionRequest', appSessionId: 'c' }, ping.id),
     ).toBeUndefined();
   });
 
@@ -582,7 +592,9 @@ describe('Approvals', () => {
     const record = store.getApproval(id);
     expect(APPROVAL.graceMs + APPROVAL_WAIT.afterGraceMs).toBe(660_000);
     expect(record?.deadlineAt).toBe(new Date(T0 + 660_000).toISOString());
-    expect(events('approval.opened')).toEqual([{ approvalId: id, pingId, tier: record?.tier }]);
+    expect(events('approval.opened')).toEqual([
+      { approvalId: id, pingId: ping.id, tier: record?.tier },
+    ]);
   });
 
   it('tick expires only approvals at or past their deadline, waking their waits', async () => {

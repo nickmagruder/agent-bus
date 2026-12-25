@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { postStyle } from '../shared/platform.ts';
 import { escapeSlackText, toSlackMrkdwn } from '../shared/slack-text.ts';
+import { sessionStyle } from './session-style.ts';
 import { errorMessage, type Logger } from './log.ts';
 import {
   DM_TARGET,
@@ -321,7 +321,7 @@ export class Questions {
           sessionId: session.id,
           text: reminderText(session, question),
           // Like the question DM: the session's name and icon, not the bot's.
-          ...postStyle(session.platform, session.project),
+          ...sessionStyle(this.store, session),
         });
         this.store.setQuestionPost(question.id, 'reminder', post.id);
         this.store.appendEvent({

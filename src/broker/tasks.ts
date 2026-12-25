@@ -807,7 +807,7 @@ export class TaskService {
     checkSettings(input, refuse);
     // Creating the sub-task only compared home projects (loopsBack), and a
     // session's scope can change later, so the claimer itself is checked here.
-    if (task.state === 'submitted' && createdAncestor(this.tasks, task, caller.id)) {
+    if (task.state === 'submitted' && ancestorCreators(this.tasks, task).has(caller.id)) {
       refuse(
         'task_loop',
         `${task.id} is part of work you handed out yourself, so you can't take it. ` +
@@ -1442,19 +1442,19 @@ function loopsBack(
   return false;
 }
 
-/** Whether the session created any task above this one in its chain (#301). */
-function createdAncestor(
+/** The sessions that created a task above this one in its chain: none of them may claim it (#301). */
+export function ancestorCreators(
   tasks: Pick<TaskStore, 'getTask'>,
   task: TaskRecord,
-  sessionId: string,
-): boolean {
+): ReadonlySet<string> {
+  const creators = new Set<string>();
   for (let id = task.parentId; id;) {
     const above = tasks.getTask(id);
-    if (!above) return false;
-    if (above.createdBy === sessionId) return true;
+    if (!above) break;
+    creators.add(above.createdBy);
     id = above.parentId;
   }
-  return false;
+  return creators;
 }
 
 /** Platforms whose pool for `project` would hand a sub-task of `parent` back up its chain (Q18). */

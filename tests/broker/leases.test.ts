@@ -14,6 +14,7 @@ import { BusService } from '../../src/broker/service.ts';
 import { toBreakClick } from '../../src/broker/slack/inbound.ts';
 import { DM_TARGET, Store, type OutboxRecord } from '../../src/broker/store.ts';
 import { ACTOR, TaskStore } from '../../src/broker/task-store.ts';
+import { TaskService } from '../../src/broker/tasks.ts';
 import { loadBrokerConfig } from '../../src/shared/config.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { TOKENS, USER_ID } from './fakes.ts';
@@ -750,7 +751,9 @@ describe('the lease tools over MCP', () => {
       const claimed = await call('claim_lease', { repo: 'vault' });
       expect(claimed.structuredContent).toMatchObject({ repo: 'vault', held: true, holder: id });
       expect(claimed.words).toContain('you hold the lease on vault');
-      expect(claimed.words).toContain('Pass repo');
+      expect(claimed.structuredContent).toMatchObject({
+        text: expect.stringContaining('release_lease with repo "vault"') as string,
+      });
       expect(leases.held().map((lease) => [lease.repo, lease.holder])).toEqual([['vault', id]]);
 
       // Its activity renews it, and another session is warned off.
@@ -887,6 +890,194 @@ describe('the lease tools over MCP', () => {
       await creator.close();
       await close();
     });
+  });
+
+  describe('the repo a call means when it names none (#301)', () => {
+    /** A keyed Claude session opened in vault, by default with scope "all". */
+    async function root(scope: 'all' | 'project' = 'all') {
+      const registered = service.register({
+        platform: 'claude',
+        purpose: 'Any repo',
+        project: 'vault',
+        scope,
+      });
+      const { id } = registered.session;
+      let { key } = registered;
+      const client = await connect('claude');
+      const call = async (name: string, args: Record<string, unknown> = {}) => {
+        const { content, isError, structuredContent } = await client.callTool({
+          name,
+          arguments: { session: id, key, ...args },
+        });
+        return { isError, structuredContent, words: JSON.stringify(content) };
+      };
+      return {
+        id,
+        call,
+        scopeOff: () => {
+          const purpose = 'Any repo';
+          const refresh = { platform: 'claude', purpose, session: id, key, scope: 'project' };
+          key = service.register(refresh as Parameters<BusService['register']>[0]).key;
+        },
+        close: () => client.close(),
+      };
+    }
+
+    type Root = Awaited<ReturnType<typeof root>>;
+
+    /** An approved Claude pool task in `project`, claimed by `holder`. */
+    async function hold(holder: Root, project: string): Promise<string> {
+      const from = service.register({ platform: 'codex', purpose: 'Asks', project });
+      const { id } = new TaskService(store, service, () => now).createTask({
+        platform: 'codex',
+        session: from.session.id,
+        key: from.key,
+        title: 'A task',
+        brief: 'Do it.',
+        to: { platform: 'claude', project },
+      });
+      new TaskStore(store, () => now).decideApproval(id, 'approved', ACTOR.nick);
+      expect((await holder.call('claim_task', { task: id })).isError).toBeFalsy();
+      return id;
+    }
+
+    async function complete(holder: Root, task: string): Promise<void> {
+      const args = { task, state: 'completed', result_text: 'Done' };
+      expect((await holder.call('update_task', args)).isError).toBeFalsy();
+    }
+
+    const heldRepos = () => leases.held().map((lease) => lease.repo);
+
+    it("is the one open task's project; with none or two the call must name it", async () => {
+      const claude = await root();
+      const none = await claude.call('claim_lease');
+      expect(none.isError).toBe(true);
+      expect(none.words).toContain('Pass repo to claim_lease');
+      // It comes before the news of a broken lease, so it says where that is.
+      expect(none.words).toContain('check_inbox says whether Nick broke it');
+      expect(heldRepos()).toEqual([]);
+
+      const first = await hold(claude, 'code-notes');
+      expect((await claude.call('claim_lease')).structuredContent).toMatchObject({
+        repo: 'code-notes',
+        held: true,
+      });
+      await hold(claude, 'vault');
+      for (const tool of ['claim_lease', 'release_lease']) {
+        expect((await claude.call(tool)).words).toContain(`Pass repo to ${tool}`);
+      }
+      expect(heldRepos()).toEqual(['code-notes']);
+
+      await complete(claude, first);
+      expect((await claude.call('claim_lease')).structuredContent).toMatchObject({
+        repo: 'vault',
+        held: true,
+      });
+      await claude.close();
+    });
+
+    it('a named repo wins over the open task', async () => {
+      const claude = await root();
+      await hold(claude, 'code-notes');
+      const claimed = await claude.call('claim_lease', { repo: 'vault' });
+      expect(claimed.structuredContent).toMatchObject({ repo: 'vault', held: true });
+      expect(heldRepos()).toEqual(['vault']);
+      await claude.close();
+    });
+
+    it('a claim says how to release that repo, not the one a call without it means', async () => {
+      const claude = await root();
+      await hold(claude, 'code-notes');
+      await claude.call('claim_lease');
+      const claimed = await claude.call('claim_lease', { repo: 'vault' });
+      const told = /release_lease with repo "([^"]+)"/.exec(
+        (claimed.structuredContent as { text: string }).text,
+      )?.[1];
+      expect(told).toBe('vault');
+      await claude.call('release_lease', { repo: told });
+      expect(heldRepos()).toEqual(['code-notes']);
+      await claude.close();
+    });
+
+    it('is still the project of a task that waits for input', async () => {
+      const claude = await root();
+      const task = await hold(claude, 'code-notes');
+      const asked = { task, state: 'input-required', note: 'Which branch?' };
+      expect((await claude.call('update_task', asked)).isError).toBeFalsy();
+      expect((await claude.call('claim_lease')).structuredContent).toMatchObject({
+        repo: 'code-notes',
+        held: true,
+      });
+      await claude.close();
+    });
+
+    it('a refused release says which leases are still held', async () => {
+      const claude = await root();
+      expect((await claude.call('release_lease')).words).toContain(
+        'You hold no lease. If you held a lease before, check_inbox says',
+      );
+      const task = await hold(claude, 'code-notes');
+      await claude.call('claim_lease');
+      await complete(claude, task);
+      const refused = await claude.call('release_lease');
+      expect(refused.isError).toBe(true);
+      expect(refused.words).toContain('You still hold the lease on code-notes');
+      expect(heldRepos()).toEqual(['code-notes']);
+      const released = await claude.call('release_lease', { repo: 'code-notes' });
+      expect(released.structuredContent).toEqual({ repo: 'code-notes', released: true });
+      await claude.close();
+    });
+
+    it("stays the open task's project after the scope is turned off, until it closes", async () => {
+      const claude = await root();
+      const task = await hold(claude, 'code-notes');
+      claude.scopeOff();
+      expect((await claude.call('claim_lease')).structuredContent).toMatchObject({
+        repo: 'code-notes',
+      });
+      expect((await claude.call('release_lease')).structuredContent).toEqual({
+        repo: 'code-notes',
+        released: true,
+      });
+      await complete(claude, task);
+      expect((await claude.call('claim_lease')).structuredContent).toMatchObject({ repo: 'vault' });
+      await claude.close();
+    });
+
+    it("is an ordinary session's own project, whatever tasks it holds there", async () => {
+      const claude = await root('project');
+      for (let open = 0; open < 3; open++) {
+        expect((await claude.call('claim_lease')).structuredContent).toMatchObject({
+          repo: 'vault',
+          held: true,
+        });
+        await hold(claude, 'vault');
+      }
+      await claude.close();
+    });
+
+    it.each(['a prompt', 'claim_lease', 'check_inbox'])(
+      'a break of the lease it took for a task reaches it by %s',
+      async (way) => {
+        const home = start('claude', 'app-home', 'clankers');
+        const key = /abk_[\w-]{43}/.exec(home.context)?.[0] ?? '';
+        leases.claim(sessionOf(home.id), 'code-notes', 'tool');
+        expect(leases.breakByButton(`code-notes|${home.id}`, USER_ID)).toBe('broken');
+        const told = 'Nick broke your lease on code-notes';
+        if (way === 'a prompt') {
+          expect(prompt('claude', 'app-home').context).toContain(told);
+        } else {
+          const client = await connect('claude');
+          const args = way === 'claim_lease' ? { repo: 'code-notes' } : {};
+          const result = await client.callTool({
+            name: way,
+            arguments: { session: home.id, key, ...args },
+          });
+          expect(JSON.stringify(result.content)).toContain(told);
+          await client.close();
+        }
+      },
+    );
   });
 
   /** A Copilot session holding vault's lease, broken by Nick after a Claude session met it. */

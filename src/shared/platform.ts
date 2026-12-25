@@ -21,8 +21,8 @@ export const PLATFORM_STYLE: Record<Platform, { label: string; icon: string }> =
 };
 
 /**
- * The name and icon a session's posts appear under, e.g. "Claude Code ·
- * agent-bus" with the platform's circle. Every post a session causes uses it.
+ * The name and icon of a post, e.g. "Claude Code · agent-bus" with the
+ * platform's circle. For a session's posts use `sessionStyle`, which picks the project.
  */
 export function postStyle(platform: Platform, project: string): { username: string; icon: string } {
   const { label, icon } = PLATFORM_STYLE[platform];

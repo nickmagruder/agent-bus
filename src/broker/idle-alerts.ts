@@ -1,6 +1,6 @@
-import { postStyle } from '../shared/platform.ts';
 import { redactSessionKeys } from '../shared/session-key.ts';
 import { localTime } from './digest.ts';
+import { sessionStyle } from './session-style.ts';
 import { errorMessage, type Logger } from './log.ts';
 import type { MessageEditor } from './questions.ts';
 import { quote, urgentText, type IdleAlertHooks } from './service.ts';
@@ -299,7 +299,7 @@ export class IdleAlerts implements IdleAlertHooks {
       sessionId: session.id,
       text: message.text,
       blocks: message.blocks,
-      ...postStyle(session.platform, session.project),
+      ...sessionStyle(this.store, session),
     });
     this.store.db
       .prepare(

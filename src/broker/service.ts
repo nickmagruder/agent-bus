@@ -1,6 +1,6 @@
 import { HOOK_LIMITS, type HookSurface } from '../shared/hook-protocol.ts';
 import { redactSessionKeys } from '../shared/session-key.ts';
-import { postStyle, type Platform, type WorkerPlatform } from '../shared/platform.ts';
+import type { Platform, WorkerPlatform } from '../shared/platform.ts';
 import { newSessionId, NO_PROJECT, projectSlug } from '../shared/session-id.ts';
 import { hashSessionKey, mintSessionKey, sessionKeyMatches } from '../shared/session-key.ts';
 import { escapeSlackText, toSlackMrkdwn } from '../shared/slack-text.ts';
@@ -8,6 +8,7 @@ import type { TokenTotals } from '../shared/task-usage.ts';
 import { SHOWN_CHARS } from './approval-tier.ts';
 import type { Approvals } from './approvals.ts';
 import type { Headroom } from './budget.ts';
+import { sessionStyle } from './session-style.ts';
 import { FALLBACK_CHANNEL } from './slack/directory.ts';
 import {
   newQuestionId,
@@ -69,6 +70,10 @@ export interface AgentCard {
   branch: string | null;
   purpose: string | null;
   lastSeen: string;
+  /** "all" takes its platform's pool tasks in every project (#301). */
+  scope: SessionScope;
+  /** The projects of the open tasks it holds; never the tasks' IDs or titles. */
+  workingIn: string[];
   /** Its platform's quota left (#70); the same for every card of a platform. */
   headroom: Headroom;
 }
@@ -77,7 +82,7 @@ export interface ListAgentsInput {
   platform: Platform;
   session: string;
   key: string | undefined;
-  /** Only this project (a repo or folder name, slugged like register's). */
+  /** Only sessions that work in this project (a repo or folder name, slugged like register's). */
   project?: string | undefined;
   /** Only this platform. */
   onPlatform?: Platform | undefined;
@@ -164,6 +169,7 @@ export type BusErrorCode =
   | 'bad_option'
   // Repo leases (#31)
   | 'not_leased'
+  | 'which_repo'
   // A read-only worker's session calling a tool it may not (#177, D-N)
   | 'worker_refused';
 
@@ -747,7 +753,8 @@ export class BusService {
   /**
    * Cards of the sessions seen in the last AGENT_CARDS.seenWithinMs, on every
    * platform (the caller's own included, but never the caller), optionally
-   * narrowed to one project or platform. Needs the caller's session key (#65).
+   * narrowed to one platform or project (which includes the sessions that take
+   * tasks from every project, #301). Needs the caller's session key (#65).
    */
   listAgents(input: ListAgentsInput): AgentCard[] {
     const caller = this.requireKeyedSession(
@@ -767,7 +774,7 @@ export class BusService {
     return this.store
       .sessionsSeenFiltered({
         since: new Date(this.now().getTime() - AGENT_CARDS.seenWithinMs),
-        excludeId: caller.id,
+        excludeIds: [caller.id],
         project,
         platform: input.onPlatform,
         limit: AGENT_CARDS.max,
@@ -779,6 +786,8 @@ export class BusService {
         branch: session.branch,
         purpose: session.purpose,
         lastSeen: session.lastSeenAt,
+        scope: scopeOf(session),
+        workingIn: [...new Set(this.store.openTaskProjects(session.id))],
         headroom: this.budget?.headroom(session.platform) ?? {
           platform: session.platform,
           state: 'unknown',
@@ -857,7 +866,7 @@ export class BusService {
         sessionId: session.id,
         text: message.text,
         blocks: message.blocks,
-        ...style(session),
+        ...sessionStyle(this.store, session),
       });
       this.store.setQuestionPost(id, 'post', post.id);
       this.postInThread(session, questionPointer(record));
@@ -1553,7 +1562,7 @@ export class BusService {
           target: DM_TARGET,
           sessionId: session.id,
           text: urgentText(session, mrkdwn),
-          ...style(session),
+          ...sessionStyle(this.store, session),
         }).id;
       } else if (route === 'thread') {
         this.postInThread(session, mrkdwn);
@@ -1660,7 +1669,7 @@ export class BusService {
       sessionId: session.id,
       inThread: true,
       text: sessionStartText(session),
-      ...style(session),
+      ...sessionStyle(this.store, session),
     });
     this.store.markAnnounced(session.id);
   }
@@ -1678,7 +1687,7 @@ export class BusService {
       sessionId: session.id,
       inThread: true,
       text: mrkdwn,
-      ...style(session),
+      ...sessionStyle(this.store, session),
     });
   }
 
@@ -1717,8 +1726,8 @@ export class BusService {
   }
 
   /**
-   * Turning the scope off drops the session's waiting pool offers: they would
-   * be thrown away when taken, and a later "all" couldn't offer them again.
+   * Turning the scope off drops the session's waiting offers from other projects:
+   * they would be thrown away when taken, and a later "all" couldn't offer them again.
    */
   private changeScope(id: string, scope: SessionScope): void {
     this.store.setCrossProject(id, scope === 'all');
@@ -1867,10 +1876,6 @@ export class BusService {
   private hourAgo(): Date {
     return new Date(this.now().getTime() - HOUR_MS);
   }
-}
-
-function style(session: SessionRecord): { username: string; icon: string } {
-  return postStyle(session.platform, session.project);
 }
 
 export function sessionStartText(session: SessionRecord): string {

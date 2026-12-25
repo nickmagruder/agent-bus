@@ -1,7 +1,8 @@
 # Cross-project sessions
 
-Status (2026-12-24): **design approved by Nick, with both choices under
-"Decisions"; PR 1 (scope and claiming) is built in 0.42.0, the rest is not**.
+Status (2026-12-25): **design approved by Nick, with both choices under
+"Decisions"; PR 1 (scope and claiming) is built in 0.42.0 and PR 2 (finding and
+working) in 0.43.0; PR 3 and the live check are not done**.
 Issue: [#301](https://github.com/nickmagruder/agent-bus/issues/301). Related:
 leases on another repo ([#279](https://github.com/nickmagruder/agent-bus/issues/279)),
 native workers ([#177](https://github.com/nickmagruder/agent-bus/issues/177)).
@@ -30,8 +31,9 @@ the scope: an older broker may ignore the argument, so a worker checks for
 Turning the flag off changes only what the session can find and claim next. It
 can still update, message on and close a task it holds, and it keeps its leases.
 While it holds a task from another project, the lease default still follows that
-task. Its undelivered pool offers are deleted, so turning the flag on again
-offers those tasks again. Root mode turns the flag off when the worker stops.
+task. Its undelivered pool offers from other projects are deleted, so turning
+the flag on again offers those tasks again. Root mode turns the flag off when
+the worker stops.
 
 `project: "*"` is not used, because `projectSlug` turns it into `misc`
 (`src/shared/session-id.ts`), the same as any unusable name.
@@ -132,7 +134,7 @@ can already reach each pool by registering there. The flag makes that one step
 and visible. The session's start post shows the scope. A refresh that changes
 the scope, either way, posts one line in the session's thread, even when the
 purpose is unchanged. `session.created` and `session.registered` record the
-scope; a refresh also records the previous one. `list_agents` shows it from PR 2.
+scope; a refresh also records the previous one. `list_agents` shows it.
 
 **What does change is concentration.** One key now reaches every pool on its
 platform, instead of one pool each. The key itself works as before: tied to one

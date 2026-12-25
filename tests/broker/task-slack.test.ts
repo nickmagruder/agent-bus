@@ -368,6 +368,57 @@ describe('a new task', () => {
   });
 });
 
+describe('a session that takes tasks in every project (#301)', () => {
+  function crossProject(platform: Platform): Agent {
+    const { session, key } = service.register({ platform, purpose: 'Any repo', scope: 'all' });
+    return { id: session.id, key, platform };
+  }
+
+  /** Whether the approval DM, and the thread once approved, say nobody can take the task. */
+  function warned(task: TaskRecord): { dm: boolean; thread: boolean } {
+    const inDm = JSON.stringify(dm(task).blocks).includes('was seen in 2 hours');
+    slackTasks.decideByButton(task.id, 'approve', USER_ID);
+    return { dm: inDm, thread: threadLines(task).some((line) => line.includes('no live session')) };
+  }
+
+  it('counts as one that can take a task in any project of its platform', () => {
+    const claude = agent('claude');
+    crossProject('codex');
+    const to = (platform: Platform) => create(claude, { platform, project: 'crashmap' });
+    expect(warned(to('codex'))).toEqual({ dm: false, thread: false });
+    expect(warned(to('copilot'))).toEqual({ dm: true, thread: true });
+    now = new Date(now.getTime() + 3 * 60 * 60_000);
+    expect(warned(to('codex'))).toEqual({ dm: true, thread: true });
+  });
+
+  it("the line in its own thread carries the held task's project", () => {
+    const task = create(agent('claude'), { platform: 'codex', project: 'crashmap' });
+    slackTasks.decideByButton(task.id, 'approve', USER_ID);
+    const root = crossProject('codex');
+    tasks.claimTask({ platform: 'codex', session: root.id, key: root.key, task: task.id });
+    const line = posts((post) => post.sessionId === root.id && post.inThread).at(-1);
+    expect(line?.text).toContain(`Claimed task \`${task.id}\``);
+    expect(line?.username).toBe('Codex · crashmap');
+  });
+
+  it('does not count for work that came from it, which it would be refused', () => {
+    const root = crossProject('codex');
+    const claude = agent('claude');
+    const parent = create(root, { session: claude.id });
+    slackTasks.decideByButton(parent.id, 'approve', USER_ID);
+    tasks.claimTask({
+      platform: 'claude',
+      session: claude.id,
+      key: claude.key,
+      task: parent.id,
+    });
+    const child = () => create(claude, { platform: 'codex', project: 'crashmap' });
+    expect(warned(child())).toEqual({ dm: true, thread: true });
+    crossProject('codex');
+    expect(warned(child())).toEqual({ dm: false, thread: false });
+  });
+});
+
 describe('approving from Slack', () => {
   it('approves on my click: the named target gets its notice, the thread and DM say so', () => {
     const claude = agent('claude');

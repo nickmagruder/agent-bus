@@ -200,6 +200,21 @@ export class Leases implements LeaseHooks {
     return lease && this.live(lease) ? lease : undefined;
   }
 
+  /**
+   * The repo a lease call means when it names none: the session's project. A
+   * cross-project session's project says nothing about where it works, so for
+   * it, or while a task from another project is still open after its scope was
+   * turned off, it is the project of its one open task; undefined with none or
+   * several (#301).
+   */
+  defaultRepo(session: SessionRecord): string | undefined {
+    const open = this.store.openTaskProjects(session.id);
+    if (!session.crossProject && open.every((project) => project === session.project)) {
+      return session.project;
+    }
+    return open.length === 1 ? open[0] : undefined;
+  }
+
   /** Every lease still held, oldest first (for the digest). */
   held(): LeaseRecord[] {
     const rows = this.store.db.prepare('SELECT * FROM leases ORDER BY claimed_at').all() as Row[];
@@ -407,12 +422,16 @@ export class Leases implements LeaseHooks {
   }
 }
 
-/** What a session that now holds the lease is told (SessionStart context, claim_lease). */
+/**
+ * What a session that now holds the lease is told (SessionStart context,
+ * claim_lease). It names the repo to release: a call without `repo` may mean
+ * another one (#301).
+ */
 export function heldText(repo: string): string {
   return (
     `agent-bus: you hold the lease on ${repo}, so other agents are told not to edit it while ` +
     `you're active (it lapses after ${LEASES.idleMs / 3_600_000} hours idle). ` +
-    'Call release_lease when you finish editing here.'
+    `Call release_lease with repo "${repo}" when you finish editing there.`
   );
 }
 
