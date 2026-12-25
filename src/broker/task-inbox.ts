@@ -373,12 +373,12 @@ export class TaskInbox {
         task.approval === 'approved' && task.state === 'submitted' && inPool(task, session);
       if (!open) return undefined;
     }
-    // An auto-approved review that moved on to another reviewer, or closed (#200).
+    // An approval for a task sent elsewhere since (#202), or an auto-approved
+    // review that moved on to another reviewer or closed (#200).
     if (
       kind === 'notice' &&
       row.notice === 'approved' &&
-      task.autoApproved &&
-      (task.targetSession !== session.id || task.state !== 'submitted')
+      (task.targetSession !== session.id || (task.autoApproved && task.state !== 'submitted'))
     ) {
       return undefined;
     }

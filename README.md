@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.43.0 · [MIT license](LICENSE)
+**Version:** 0.44.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -952,6 +952,22 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.44.0 (2026-12-25)
+
+- **The DM about a task nobody claimed can re-route it**
+  ([#202](https://github.com/nickmagruder/agent-bus/issues/202)). Next to
+  Cancel there is a button for each other platform the task could go to. The
+  task moves to that platform's pool in the same project, keeping its ID and
+  thread, and **waits for my approval again** on a new DM. A task sent to one
+  session can also be opened to its own platform's pool.
+- **An approved task can be canceled until someone claims it.** Its approval DM
+  keeps a Cancel, which asks first, so there's no 24-hour wait for the flag.
+- **Buttons work only on a task's newest approval or flag DM.** An older one
+  answers that it is out of date and changes nothing.
+- **Tasks flagged as unclaimed no longer count toward the limit of 3 open tasks
+  per target**, so old ones don't block new ones. They count again once claimed.
+- [docs/design.md](docs/design.md) says tasks reach only live sessions for now.
 
 ### 0.43.0 (2026-12-25)
 
@@ -2305,7 +2321,8 @@ straight away, and an older broker refuses the new hook field.
     says so.
   - **Unclaimed tasks:** an approved task nobody claims for 24 hours gets a
     DM with **Cancel** and a line in its thread. It keeps waiting if I leave
-    it, and the digest lists it.
+    it, and the digest lists it. Since 0.44.0 the DM can also re-route it to
+    another platform's pool, where it needs my approval again.
   - Only my clicks count; anyone else's is dropped and audited. A click on
     a flag that no longer stands (claimed, closed, holder back) changes
     nothing, and the DM shows where the task went.

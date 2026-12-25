@@ -11,8 +11,10 @@ import {
   batchClickReply,
   FLAG_ACTION,
   FLAG_CLICK_REPLIES,
+  type FlagClickAction,
   TASK_ACTION,
   TASK_CLICK_REPLIES,
+  type ClickedMessage,
   type TaskClickAction,
   type TaskSlack,
   WORKER_ACTION,
@@ -117,6 +119,18 @@ export interface TaskClick {
   taskId: string;
   action: TaskClickAction;
   userId: string;
+  message: ClickedMessage;
+}
+
+/**
+ * The message a click came from. Slack's own fields, not the button's: they
+ * tell a task's current DM from an older one with the same block ID (#202).
+ */
+function clickedMessage(body: unknown): ClickedMessage | undefined {
+  const container = (body as { container?: Record<string, unknown> } | null)?.container;
+  const channel = str(container?.channel_id);
+  const ts = str(container?.message_ts);
+  return channel && ts ? { channel, ts } : undefined;
 }
 
 /** Reads a task Approve, Spawn Read-Only or Cancel click from a `block_actions` payload. */
@@ -126,11 +140,14 @@ export function toTaskClick(body: unknown, action: unknown): TaskClick | undefin
   const match = TASK_ACTION.exec(str(a.action_id) ?? '');
   const taskId = str(a.block_id);
   const user = (body as { user?: { id?: unknown } } | null)?.user?.id;
+  const message = clickedMessage(body);
   if (a.type !== 'button' || !match || !taskId || typeof user !== 'string') return undefined;
+  if (!message) return undefined;
   return {
     taskId,
     action: match[1] === 'spawn_ro' ? 'spawn_ro' : match[1] === 'approve' ? 'approve' : 'cancel',
     userId: user,
+    message,
   };
 }
 
@@ -146,7 +163,12 @@ export function registerTaskActions(app: App, taskSlack: TaskSlack, log: Logger)
     const click = toTaskClick(body, action);
     if (!click) return;
     try {
-      const outcome = await taskSlack.decideByButton(click.taskId, click.action, click.userId);
+      const outcome = await taskSlack.decideByButton(
+        click.taskId,
+        click.action,
+        click.userId,
+        click.message,
+      );
       if (typeof outcome !== 'string') {
         // A Slack response error may include its payload; keep the policy text
         // ephemeral even if sending it fails.
@@ -217,23 +239,26 @@ function registerBatchActions(app: App, taskSlack: TaskSlack, log: Logger): void
 
 export interface FlagClick {
   taskId: string;
-  action: 'cancel' | 'release';
+  action: FlagClickAction;
   userId: string;
+  message: ClickedMessage;
 }
 
-/** Reads a flag DM's Cancel or Release click from a `block_actions` payload. */
+/** Reads a flag DM's Cancel, Release or Re-route click from a `block_actions` payload. */
 export function toFlagClick(body: unknown, action: unknown): FlagClick | undefined {
   if (typeof action !== 'object' || action === null) return undefined;
   const a = action as Record<string, unknown>;
   const match = FLAG_ACTION.exec(str(a.action_id) ?? '');
   const taskId = str(a.block_id);
   const user = (body as { user?: { id?: unknown } } | null)?.user?.id;
+  const message = clickedMessage(body);
   if (a.type !== 'button' || !match || !taskId || typeof user !== 'string') return undefined;
-  return { taskId, action: match[1] === 'release' ? 'release' : 'cancel', userId: user };
+  if (!message) return undefined;
+  return { taskId, action: match[1] as FlagClickAction, userId: user, message };
 }
 
 /**
- * Handles Cancel and Release on stuck and waiting flag DMs (#61, Q8, Q23).
+ * Handles Cancel, Release and Re-route on stuck and waiting flag DMs (#61, #202).
  * The task comes from the block ID and the action from the action ID; only
  * Nick's clicks count (T5). Acks first, then acts.
  */
@@ -243,7 +268,12 @@ export function registerFlagActions(app: App, taskSlack: TaskSlack, log: Logger)
     const click = toFlagClick(body, action);
     if (!click) return;
     try {
-      const outcome = taskSlack.flagByButton(click.taskId, click.action, click.userId);
+      const outcome = taskSlack.flagByButton(
+        click.taskId,
+        click.action,
+        click.userId,
+        click.message,
+      );
       const reply = FLAG_CLICK_REPLIES[outcome];
       if (reply)
         await respond({ response_type: 'ephemeral', replace_original: false, text: reply });
