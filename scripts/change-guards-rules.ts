@@ -50,7 +50,12 @@ const RULES: Rule[] = [
     tests: true,
     python: false,
   },
-  { name: 'eslint-disable comment', pattern: /eslint-disable/, tests: false, python: false },
+  {
+    name: 'lint suppression',
+    pattern: /(?:eslint|oxlint)-disable/,
+    tests: false,
+    python: false,
+  },
   {
     name: 'TypeScript suppression',
     pattern: /@ts-(ignore|expect-error|nocheck)\b/,

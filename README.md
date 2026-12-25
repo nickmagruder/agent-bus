@@ -979,6 +979,11 @@ are made.
 - Docs only: `docs/phase-4.md` finding 3 now records the live check of Codex's
   `Interrupt` hook ([#369](https://github.com/nickmagruder/agent-bus/issues/369)).
   It cancels an approval that is still waiting in Slack.
+- CI and review tooling: re-synced the change guards from
+  [clankers](https://github.com/nickmagruder/clankers/tree/main/templates/change-guards).
+  They now also fail on `oxlint-disable` comments, and compare with the default
+  branch, which CI names in `GUARDS_BASE`, instead of a fixed `main`. The
+  vendored `code-review` skill is re-synced too.
 
 ### 0.42.0 (2026-12-24)
 

@@ -32,6 +32,8 @@ jobs:
       - run: npm run knip
       - name: Change guards (weakened tests, suppressions, PR size)
         run: npm run guards
+        env:
+          GUARDS_BASE: ${{ github.event.repository.default_branch }}
       - run: npm run lint:md
       - run: npm run format:check
       - name: Test (with coverage report)

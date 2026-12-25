@@ -190,10 +190,12 @@ answer and the re-review triggers the author's reply says apply.
 - **Widen to a full review** (sections 1–5 over the whole PR) when a commit
   touches a security invariant, a cross-file call path (a function or
   contract that an unchanged file relies on), a base change that touches
-  what the PR touches or calls, what calls or cites it, or a permission or
-  dependency default it relies on, or anything whose impact you can't bound
-  from those commits alone. Say in the summary that you widened, and why;
-  a reviewer briefed as the cheaper choice also says the author should
-  re-request the full review from a reviewer able to handle the risk.
+  what the PR touches or calls, what its added or changed lines describe,
+  what calls or cites it, or a permission or dependency default it relies
+  on (beyond the README and version overlap that clankers
+  `standards/git.md` "One review for low-risk fixes" allows), or anything whose impact you can't bound from those commits alone. Say in
+  the summary that you widened, and why; a reviewer briefed as the cheaper
+  choice also says the author should re-request the full review from a
+  reviewer able to handle the risk.
 - **Otherwise** report both axes for those commits only, say for each named
   finding whether it is fixed, and list the commits you read.
