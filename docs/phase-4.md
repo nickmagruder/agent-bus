@@ -287,14 +287,17 @@ Findings:
    run, and the DM said "Answered in the app" though nobody answered. Fixed in
    0.39.3 ([#369](https://github.com/nickmagruder/agent-bus/issues/369)): it
    now says the session moved on.
-3. **Stopping the turn in Codex doesn't reach the broker.** The approval
-   stays open with its buttons, and a click then says the answer was sent to
-   the app. Nothing runs; only the DM is misleading. Since 0.39.3
+3. **Stopping the turn in Codex didn't reach the broker.** The approval
+   stayed open with its buttons, and a click then said the answer was sent to
+   the app. Nothing ran; only the DM was misleading. Since 0.39.3
    ([#369](https://github.com/nickmagruder/agent-bus/issues/369)) Codex's
    `Interrupt` hook cancels the approval, and one whose hook has stopped
-   listening expires within about 25 s. Neither is checked live: OpenAI's docs
-   don't say whether `Interrupt` fires while a `PermissionRequest` hook runs,
-   or whether a stop ends that hook. Check both if `codex` is reconsidered.
+   listening expires within about 25 s. Checked live on 2026-12-24 (0.42.0,
+   Codex Desktop, `codex` in the flag for the test only): `Interrupt` fired
+   while the `PermissionRequest` hook was still holding, and the approval was
+   cancelled and its DM text updated within the same second. The 25 s expiry
+   wasn't exercised, because `Interrupt` closed the approval first; check it
+   if `codex` is reconsidered.
 
 ## Phase 5 headless worker relationship
 

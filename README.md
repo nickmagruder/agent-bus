@@ -953,6 +953,12 @@ are made.
 
 ## Changelog
 
+### 2026-12-25
+
+- Docs only: `docs/phase-4.md` finding 3 now records the live check of Codex's
+  `Interrupt` hook ([#369](https://github.com/nickmagruder/agent-bus/issues/369)).
+  It cancels an approval that is still waiting in Slack.
+
 ### 0.42.0 (2026-12-24)
 
 - **A session can take pool tasks from every project**
