@@ -71,7 +71,8 @@ export interface BatchClickResult {
   skipped: number;
 }
 
-export type TaskClickOutcome = 'approved' | 'canceled' | 'closed' | 'not_human' | 'unknown';
+export type TaskClickOutcome =
+  'approved' | 'canceled' | 'closed' | 'stale' | 'not_human' | 'unknown';
 export type TaskClickAction = 'approve' | 'spawn_ro' | 'cancel';
 type SpawnClickOutcome =
   | TaskClickOutcome
@@ -88,7 +89,20 @@ export const FLAG_ACTION = new RegExp(
 
 export type FlagClickAction = 'cancel' | 'release' | `reroute_${Platform}`;
 export type FlagClickOutcome =
-  'canceled' | 'released' | 'rerouted' | 'not_offered' | 'unflagged' | 'not_human' | 'unknown';
+  | 'canceled'
+  | 'released'
+  | 'rerouted'
+  | 'not_offered'
+  | 'unflagged'
+  | 'stale'
+  | 'not_human'
+  | 'unknown';
+
+/** The Slack message a click came from, as Slack names it in the payload. */
+export interface ClickedMessage {
+  channel: string;
+  ts: string;
+}
 
 /** Button `action_id`s on a hibernated worker's expiry DM (#177, Task 8); the block ID is the run ID. */
 export const WORKER_ACTION = /^agentbus_worker_(resume|release|cancel)$/;
@@ -364,17 +378,28 @@ export class TaskSlack implements TaskEvents {
    * An Approve, Spawn Read-Only or Cancel click on the approval DM. Only my clicks count; any
    * other user's (or a bot's) is dropped and audited (T5). Approving tells a
    * named target (its fixed notice, D3); canceling cancels the task.
+   *
+   * `on` is the message clicked, and every click from Slack has one: a
+   * re-routed task (#202) has a new DM, and an old one whose edit never
+   * reached Slack must not approve it for a target it doesn't name.
    */
-  decideByButton(taskId: string, action: 'approve' | 'cancel', userId: string): TaskClickOutcome;
+  decideByButton(
+    taskId: string,
+    action: 'approve' | 'cancel',
+    userId: string,
+    on?: ClickedMessage,
+  ): TaskClickOutcome;
   decideByButton(
     taskId: string,
     action: TaskClickAction,
     userId: string,
+    on?: ClickedMessage,
   ): Promise<SpawnClickOutcome> | SpawnClickOutcome;
   decideByButton(
     taskId: string,
     action: TaskClickAction,
     userId: string,
+    on?: ClickedMessage,
   ): Promise<SpawnClickOutcome> | SpawnClickOutcome {
     const task = this.tasks.getTask(taskId);
     if (userId !== this.humanUserId) {
@@ -392,6 +417,7 @@ export class TaskSlack implements TaskEvents {
       return 'not_human';
     }
     if (!task) return 'unknown';
+    if (on && !this.isPost(task.approvalPostId, on)) return 'stale';
     if (action === 'spawn_ro') return this.spawnByButton(task);
     if (action === 'cancel' && cancelableByNick(task)) return this.cancelUnclaimed(task);
     const decided = this.applyDecision(task, action);
@@ -409,6 +435,12 @@ export class TaskSlack implements TaskEvents {
     for (const sessionId of woken ?? []) this.wake?.(sessionId);
     this.queue.kick();
     return woken ? 'canceled' : 'closed';
+  }
+
+  /** Whether a clicked Slack message is this post. One not yet sent is no message at all. */
+  private isPost(postId: number | null, on: ClickedMessage): boolean {
+    const post = postId === null ? undefined : this.store.getPost(postId);
+    return post?.slackChannelId === on.channel && post.slackTs === on.ts;
   }
 
   private isPending(task: TaskRecord): boolean {
@@ -433,6 +465,8 @@ export class TaskSlack implements TaskEvents {
       const outcome = this.store.transaction((): SpawnClickOutcome => {
         const current = this.tasks.getTask(task.id);
         if (!current || !this.isPending(current)) return 'closed';
+        // Re-routed during the check: this click was for the old target.
+        if (current.approvalPostId !== task.approvalPostId) return 'stale';
         const refusal = workers.canSpawn(current);
         if (refusal) return `spawn_refused:${refusal}`;
         const approved = this.tasks.decideApproval(current.id, 'approved', ACTOR.nick);
@@ -623,8 +657,15 @@ export class TaskSlack implements TaskEvents {
    * closed meanwhile, changes nothing. Cancel ends the task for both sides;
    * Release takes a stuck task from its holder and opens it to claim again;
    * Re-route sends a waiting one to another pool, once I approve it there.
+   * `on` is the message clicked, as in `decideByButton`: an earlier flag's DM
+   * decides nothing.
    */
-  flagByButton(taskId: string, action: FlagClickAction, userId: string): FlagClickOutcome {
+  flagByButton(
+    taskId: string,
+    action: FlagClickAction,
+    userId: string,
+    on?: ClickedMessage,
+  ): FlagClickOutcome {
     const task = this.tasks.getTask(taskId);
     if (userId !== this.humanUserId) {
       this.store.appendEvent({
@@ -641,6 +682,7 @@ export class TaskSlack implements TaskEvents {
     }
     if (!task) return 'unknown';
     const flag = activeFlag(task);
+    if (flag && on && !this.isPost(task.flagPostId, on)) return 'stale';
     const platform = PLATFORMS.find((candidate) => action === `reroute_${candidate}`);
     const releasable = flag === 'stuck' && task.targetSession === null;
     if (
@@ -1557,6 +1599,7 @@ export const TASK_CLICK_REPLIES: Partial<
   Record<TaskClickOutcome | `spawn_refused:${SpawnRefusal}`, string>
 > = {
   closed: 'This task was already decided or claimed, or has expired.',
+  stale: 'This message is out of date: use the newest one about this task. Nothing changed.',
   not_human: 'Only Nick can approve or cancel agent tasks.',
   unknown: 'agent-bus no longer knows this task.',
   'spawn_refused:not_verified':
@@ -1588,6 +1631,7 @@ export function batchClickReply(result: BatchClickResult): string {
 /** Feedback for a flag click that changed nothing, shown only to the clicker. */
 export const FLAG_CLICK_REPLIES: Partial<Record<FlagClickOutcome, string>> = {
   unflagged: 'This task no longer needs you: it was claimed, closed, or its holder came back.',
+  stale: 'This message is out of date: use the newest one about this task. Nothing changed.',
   not_offered: "That task can't be re-routed there. The task is unchanged.",
   not_human: 'Only Nick can cancel, release or re-route agent tasks.',
   unknown: 'agent-bus no longer knows this task.',

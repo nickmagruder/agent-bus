@@ -565,7 +565,7 @@ Check agent-bus for task ${id} and claim it, then follow its brief.
   });
 
   it('reads the task and decision from the click payload, not its value', () => {
-    const body = { user: { id: USER_ID } };
+    const body = { user: { id: USER_ID }, container: { channel_id: 'D_NICK', message_ts: '1.1' } };
     expect(
       toTaskClick(body, {
         type: 'button',
@@ -573,7 +573,19 @@ Check agent-bus for task ${id} and claim it, then follow its brief.
         block_id: 't-abc123',
         value: 't-other',
       }),
-    ).toEqual({ taskId: 't-abc123', action: 'cancel', userId: USER_ID });
+    ).toEqual({
+      taskId: 't-abc123',
+      action: 'cancel',
+      userId: USER_ID,
+      message: { channel: 'D_NICK', ts: '1.1' },
+    });
+    // Which message was clicked can't be told: no click.
+    expect(
+      toTaskClick(
+        { user: { id: USER_ID } },
+        { type: 'button', action_id: 'agentbus_task_approve', block_id: 't-1' },
+      ),
+    ).toBeUndefined();
     expect(
       toTaskClick(body, { type: 'button', action_id: 'agentbus_answer_0', block_id: 't-1' }),
     ).toBeUndefined();
@@ -1044,6 +1056,20 @@ describe('Spawn Read-Only approval', () => {
       expect(store.latestEventOfKind('worker.spawn_refused')).toBeUndefined();
     },
   );
+
+  it('does not spawn a task re-routed during preflight', async () => {
+    const task = eligible();
+    preflight.mockImplementationOnce(() => {
+      slackTasks.decideByButton(task.id, 'approve', USER_ID);
+      now = new Date(now.getTime() + TASK_SLACK.waitingAfterMs + 1);
+      slackTasks.tick();
+      expect(slackTasks.flagByButton(task.id, 'reroute_copilot', USER_ID)).toBe('rerouted');
+      return Promise.resolve();
+    });
+    expect(await click(task)).toBe('stale');
+    expect(fresh(task).approval).toBe('pending');
+    expect(runs.active()).toEqual([]);
+  });
 
   it('does not spawn a task canceled during preflight', async () => {
     const task = eligible();

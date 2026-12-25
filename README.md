@@ -972,6 +972,8 @@ are made.
   session can also be opened to its own platform's pool.
 - **An approved task can be canceled until someone claims it.** Its approval DM
   keeps a Cancel, so there's no 24-hour wait for the flag.
+- **Buttons work only on a task's newest approval or flag DM.** An older one
+  answers that it is out of date and changes nothing.
 - **Tasks flagged as unclaimed no longer count toward the limit of 3 open tasks
   per target**, so old ones don't block new ones. They count again once claimed.
 - [docs/design.md](docs/design.md) says tasks reach only live sessions for now.
