@@ -4,7 +4,13 @@ import {
   type CallToolResult,
 } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { headroomLine, type Budget, type PlatformQuota, type QuotaWindow } from './budget.ts';
+import {
+  hardStopWarning,
+  headroomLine,
+  type Budget,
+  type PlatformQuota,
+  type QuotaWindow,
+} from './budget.ts';
 import { jsonLine } from '../shared/json-line.ts';
 import { PLATFORMS, type Platform } from '../shared/platform.ts';
 import { TASK_STATES } from '../shared/task-states.ts';
@@ -58,7 +64,7 @@ import { TASK_LIMITS, type TaskService, type TaskTarget, type TaskUsageResult } 
 import type { TokenUsage } from './task-attribution.ts';
 import { WORKER_HIBERNATE_TEXT } from './workers/supervisor.ts';
 
-export const SERVER_INFO = { name: 'agent-bus', version: '0.44.1' } as const;
+export const SERVER_INFO = { name: 'agent-bus', version: '0.45.0' } as const;
 
 export interface McpDeps {
   service: BusService;
@@ -572,6 +578,7 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
             work: taskWork(work),
           });
         }
+        const quotaWarning = targetQuotaWarning(deps.budget, task);
         const parent = task.parentId ? ` as a sub-task of ${task.parentId}` : '';
         const statusText = task.autoApproved
           ? task.state === 'failed'
@@ -582,7 +589,7 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
           content: [
             {
               type: 'text',
-              text: `Created ${task.id} for ${targetText(task)}${parent}. ${skippedText(task)}${statusText}`,
+              text: `Created ${task.id} for ${targetText(task)}${parent}. ${skippedText(task)}${statusText}${quotaWarning ? ` Warning: ${quotaWarning}` : ''}`,
             },
           ],
           structuredContent: {
@@ -602,6 +609,7 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
             approvalExpiresAt: task.approvalExpiresAt,
             parent: task.parentId,
             hops: task.hops,
+            ...(quotaWarning ? { quotaWarning } : {}),
           },
         };
       }),
@@ -671,6 +679,8 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
           })),
         });
         const lines = created.map((task) => `${task.id} for ${targetText(task)}`);
+        const quotaWarnings = created.map((task) => targetQuotaWarning(deps.budget, task));
+        const distinct = [...new Set(quotaWarnings.filter((warning) => warning !== undefined))];
         return {
           content: [
             {
@@ -678,17 +688,18 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
               text:
                 `Created ${created.length} tasks: ${lines.join('; ')}. They wait for Nick's approval ` +
                 `(until ${created[0]?.approvalExpiresAt ?? ''}) in one message; each is approved on its own. ` +
-                'Check them with list_tasks.',
+                `Check them with list_tasks.${distinct.map((w) => ` Warning: ${w}`).join('')}`,
             },
           ],
           structuredContent: {
-            tasks: created.map((task) => ({
+            tasks: created.map((task, index) => ({
               task: task.id,
               state: task.state,
               approval: task.approval,
               approvalExpiresAt: task.approvalExpiresAt,
               parent: task.parentId,
               hops: task.hops,
+              ...(quotaWarnings[index] ? { quotaWarning: quotaWarnings[index] } : {}),
             })),
           },
         };
@@ -1398,6 +1409,17 @@ export function inboxText(
   }
   if (remaining > 0) parts.push(`${remaining} more waiting: call check_inbox again.`);
   return parts.join('\n\n');
+}
+
+/**
+ * What to tell a creator whose task goes to a platform past its hard stop
+ * (#202), with the reading behind it; undefined otherwise, or once it closed.
+ */
+function targetQuotaWarning(budget: Budget | undefined, task: TaskRecord): string | undefined {
+  if (!budget || task.state !== 'submitted') return undefined;
+  const headroom = budget.headroom(task.targetPlatform);
+  const warning = hardStopWarning(headroom);
+  return warning && `${warning} ${headroomLine(headroom, (iso) => iso)}.`;
 }
 
 /** The fixed words for each broker notice (D3, Q21): never agent text. */

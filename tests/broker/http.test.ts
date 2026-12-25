@@ -481,6 +481,51 @@ describe('MCP tools end to end', () => {
       await client.close();
     });
 
+    it('warns the creator of a task for a platform at its hard stop, and still creates it', async () => {
+      const claude = await connect('claude');
+      const mine = await claudeSession(claude);
+      const codex = await connect('codex');
+      const creator = await claudeSession(codex);
+      const task = (title: string, platform = 'claude', project = 'clankers') => ({
+        title,
+        brief: 'Do it.',
+        to_platform: platform,
+        to_project: project,
+      });
+      const create = (name: string, args: Record<string, unknown>) =>
+        codex.callTool({ name, arguments: { ...creator, ...args } });
+
+      const roomy = await create('create_task', task('Before'));
+      expect(roomy.isError).toBeFalsy();
+      expect(text(roomy)).not.toContain('Warning:');
+      expect(roomy.structuredContent).not.toHaveProperty('quotaWarning');
+
+      const full = [{ label: '5-hour', percent_used: 97 }];
+      await claude.callTool({ name: 'report_usage', arguments: { ...mine, windows: full } });
+      const one = await create('create_task', task('One'));
+      expect(one.isError).toBeFalsy();
+      expect(text(one)).toContain('Warning: Claude Code has a quota window at its hard stop');
+      expect((one.structuredContent as { quotaWarning: string }).quotaWarning).toContain(
+        '3% left in its "5-hour" window',
+      );
+
+      const many = await create('create_tasks', {
+        // Another project, so the per-target cap stays clear.
+        tasks: [
+          task('Two', 'claude', 'other'),
+          task('Three', 'copilot', 'other'),
+          task('Four', 'claude', 'other'),
+        ],
+      });
+      expect(many.isError).toBeFalsy();
+      // Said once per platform in the text, and on each task it is about.
+      expect(text(many).split('Warning:')).toHaveLength(2);
+      const rows = (many.structuredContent as { tasks: { quotaWarning?: string }[] }).tasks;
+      expect(rows.map((row) => row.quotaWarning !== undefined)).toEqual([true, false, true]);
+      await codex.close();
+      await claude.close();
+    });
+
     it("accepts get_usage's per-model labels, with a version number", async () => {
       const client = await connect('claude');
       const { session, key } = await claudeSession(client);

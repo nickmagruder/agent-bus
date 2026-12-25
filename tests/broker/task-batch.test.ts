@@ -162,6 +162,45 @@ it("create_tasks stores each draft's own values (#273)", () => {
 });
 
 describe('create_tasks', () => {
+  it('warns only on the rows whose platform is at its hard stop (#202)', () => {
+    const reading = { state: 'known', window: 'weekly', resetsAt: null, stale: false } as const;
+    const slack = new TaskSlack({
+      store,
+      service,
+      queue: { kick: () => undefined },
+      editor: { update: () => undefined },
+      humanUserId: USER_ID,
+      log: silentLogger,
+      now: () => now,
+      budget: {
+        headroom: (platform) => ({
+          ...reading,
+          platform,
+          percentLeft: platform === 'codex' ? 3 : 60,
+          observedAt: now.toISOString(),
+          source: 'self-reported',
+        }),
+        refresh: () => Promise.resolve(false),
+      },
+    });
+    const claude = agent('claude');
+    const [full] = new TaskService(store, service, () => now, slack).createTasks({
+      platform: claude.platform,
+      session: claude.id,
+      key: claude.key,
+      tasks: [draft('alpha'), draft('beta', { to: { platform: 'copilot', project: 'beta' } })],
+    });
+    if (!full) throw new Error('no tasks');
+    const lines =
+      JSON.stringify(blocksOf(full)).match(/\w+ has a quota window at its hard stop|Quota: \w+/g) ??
+      [];
+    expect(lines).toEqual([
+      'Codex has a quota window at its hard stop',
+      'Quota: Codex',
+      'Quota: Copilot',
+    ]);
+  });
+
   it('puts the tasks in one DM, written once, a row each with its own buttons', () => {
     const claude = agent('claude');
     const [a, b, c] = createMany(claude, ['alpha', 'beta', 'gamma']);

@@ -877,6 +877,11 @@ Built (`src/broker/budget.ts`, `src/broker/codex-limits.ts`):
   reset. Each `list_agents` card carries its platform's `headroom`, and my
   approval DM shows the target platform's line. When a fresh Codex reading
   arrives while the task still waits, the DM is updated.
+- **The hard-stop warning** ([#202](https://github.com/nickmagruder/agent-bus/issues/202)):
+  with 5% or less left (95% used, where agents start nothing new), the
+  approval DM adds a warning above that line, and `create_task` and
+  `create_tasks` return it as `quotaWarning` and in their text. It never
+  blocks, and there is none while the headroom is unknown.
 - **The Codex reader** finds `codex.exe` through
   `Get-AppxPackage OpenAI.Codex` (PowerShell by its full path) each time. It
   starts the app-server with no shell, fixed arguments, stderr ignored and

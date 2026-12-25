@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.44.1 · [MIT license](LICENSE)
+**Version:** 0.45.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -952,6 +952,15 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.45.0 (2026-12-25)
+
+- **A task for a platform that is nearly out of quota comes with a warning**
+  ([#202](https://github.com/nickmagruder/agent-bus/issues/202)). When the
+  target platform's last known headroom is 5% or less (95% used),
+  `create_task`, `create_tasks` and my approval DM say the task may wait until
+  the quota resets. It only warns: the task is created and can be approved as
+  usual. **Restart the broker after updating.**
 
 ### 0.44.1 (2026-12-25)
 

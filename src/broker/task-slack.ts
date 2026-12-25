@@ -1,7 +1,7 @@
 import { PLATFORMS, PLATFORM_STYLE, type Platform } from '../shared/platform.ts';
 import { escapeSlackText } from '../shared/slack-text.ts';
 import type { TaskState } from '../shared/task-states.ts';
-import { headroomLine, shortTime, type Headroom } from './budget.ts';
+import { hardStopWarning, headroomLine, shortTime, type Headroom } from './budget.ts';
 import { errorMessage, type Logger } from './log.ts';
 import type { MessageEditor } from './questions.ts';
 import { AGENT_CARDS, type BusService } from './service.ts';
@@ -990,9 +990,11 @@ export class TaskSlack implements TaskEvents {
   /** The target platform's quota left, for the approval DM. */
   private budgetLine(task: TaskRecord): string | undefined {
     if (!this.budget) return undefined;
+    const headroom = this.budget.headroom(task.targetPlatform);
+    const warning = hardStopWarning(headroom);
     // A self-reported window name is an agent's text: escaped like any other.
-    const line = headroomLine(this.budget.headroom(task.targetPlatform), shortTime);
-    return `Quota: ${escapeSlackText(line)}.`;
+    const line = `Quota: ${escapeSlackText(headroomLine(headroom, shortTime))}.`;
+    return warning ? `:warning: ${warning}\n${line}` : line;
   }
 
   /**
