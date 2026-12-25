@@ -64,7 +64,7 @@ import { TASK_LIMITS, type TaskService, type TaskTarget, type TaskUsageResult } 
 import type { TokenUsage } from './task-attribution.ts';
 import { WORKER_HIBERNATE_TEXT } from './workers/supervisor.ts';
 
-export const SERVER_INFO = { name: 'agent-bus', version: '0.44.0' } as const;
+export const SERVER_INFO = { name: 'agent-bus', version: '0.45.0' } as const;
 
 export interface McpDeps {
   service: BusService;
