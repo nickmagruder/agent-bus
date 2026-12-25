@@ -440,7 +440,7 @@ function taskLine(task: TaskRecord, timeZone: string): string {
     case 'unclaimed': {
       const open = since(task.openSince ?? task.approvedAt ?? task.createdAt);
       return task.waitingAt
-        ? `• :hourglass: ${head}: flagged, unclaimed since ${open} (cancel it from its DM)`
+        ? `• :hourglass: ${head}: flagged, unclaimed since ${open} (cancel or re-route it from its DM)`
         : `• :hourglass: ${head}: approved, not claimed yet (since ${open})`;
     }
     case 'working':
