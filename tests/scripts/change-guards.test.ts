@@ -1,9 +1,13 @@
 // Tests for the CI change-guard rules. Canonical copy: clankers
 // templates/change-guards/. Copy it verbatim; a repo that keeps tests
-// elsewhere changes only the import path below (agent-bus keeps it in
-// tests/scripts/ for its vitest include).
+// elsewhere changes only the import path and SCRIPT below (agent-bus keeps it
+// in tests/scripts/ for its vitest include).
 
-import { describe, expect, it } from 'vitest';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   checkDiff,
   DEFAULT_CONFIG,
@@ -11,6 +15,8 @@ import {
   parseDiff,
   SIZE_WARNING,
 } from '../../scripts/change-guards-rules.ts';
+
+const SCRIPT = resolve(import.meta.dirname, '../../scripts/change-guards.ts');
 
 /** A one-file unified diff with the given added and removed lines. */
 function diffOf(path: string, added: string[], removed: string[] = []) {
@@ -55,6 +61,16 @@ describe('checkDiff', () => {
       checkDiff(diffOf('lib/a.ts', ['// @ts-expect-error wrong types'])).problems,
     ).toHaveLength(1);
     expect(checkDiff(diffOf('lib/a.ts', ['// @ts-ignore'])).problems).toHaveLength(1);
+  });
+
+  it('flags oxlint-disable comments anywhere in code', () => {
+    for (const line of [
+      '/* oxlint-disable */',
+      '// oxlint-disable-next-line no-console',
+      'run() // oxlint-disable-line typescript/no-floating-promises',
+    ]) {
+      expect(checkDiff(diffOf('lib/a.ts', [line])).problems).toHaveLength(1);
+    }
   });
 
   it('ignores Markdown that mentions the patterns', () => {
@@ -250,4 +266,100 @@ describe('OVERRIDE', () => {
     expect(OVERRIDE.test('Fix x\n\nTest-guard: the old test asserted a bug')).toBe(true);
     expect(OVERRIDE.test('Fix x\n\nTest-guard:')).toBe(false);
   });
+});
+
+describe('change-guards.ts in a repo whose default branch is master', () => {
+  let repo = '';
+
+  // Without the variables a hook or CI sets, which would point git or the
+  // guards at the real repo. The cast is for Next.js repos, whose types require
+  // NODE_ENV.
+  const cleanEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !/^(GIT|GITHUB|GUARDS)_/i.test(name)),
+  ) as NodeJS.ProcessEnv;
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd: repo, env: cleanEnv, stdio: 'pipe' });
+
+  function commit(file: string, content: string) {
+    writeFileSync(join(repo, file), content);
+    git('add', '.');
+    git('commit', '--quiet', '--message', `Add ${file}`);
+  }
+
+  function runGuards(env: Record<string, string> = {}) {
+    const run = spawnSync(process.execPath, [SCRIPT], {
+      cwd: repo,
+      env: { ...cleanEnv, ...env },
+      encoding: 'utf8',
+    });
+    return { status: run.status, output: run.stdout + run.stderr };
+  }
+
+  const setOriginHead = () =>
+    git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/master');
+
+  // A branch that adds a suppression, one commit after master.
+  beforeEach(() => {
+    repo = mkdtempSync(join(tmpdir(), 'change-guards-'));
+    git('init', '--quiet', '--initial-branch=master');
+    git('config', 'user.name', 'Test');
+    git('config', 'user.email', 'test@example.com');
+    git('config', 'commit.gpgsign', 'false');
+    git('config', 'core.hooksPath', join(repo, 'no-hooks'));
+    commit('a.ts', 'export const a = 1\n');
+    git('update-ref', 'refs/remotes/origin/master', 'HEAD');
+    git('switch', '--quiet', '--create', 'feature');
+    commit('b.ts', '// oxlint-disable-next-line no-console\n');
+  }, 30_000);
+
+  afterEach(() => rmSync(repo, { recursive: true, force: true }));
+
+  it('compares with the branch origin/HEAD points at', () => {
+    setOriginHead();
+    const { status, output } = runGuards();
+    expect(output).toContain('::error::b.ts: adds a');
+    expect(status).toBe(1);
+  }, 30_000);
+
+  it('compares with GUARDS_BASE when origin/HEAD is not set, as in CI', () => {
+    git('switch', '--quiet', '--detach');
+    const { status, output } = runGuards({
+      GUARDS_BASE: 'master',
+      GITHUB_REF: 'refs/pull/1/merge',
+    });
+    expect(output).toContain('::error::b.ts: adds a');
+    expect(status).toBe(1);
+  }, 30_000);
+
+  it('only warns on the default branch', () => {
+    const { status, output } = runGuards({
+      GUARDS_BASE: 'master',
+      GITHUB_REF: 'refs/heads/master',
+    });
+    expect(output).toContain('::warning::b.ts: adds a');
+    expect(status).toBe(0);
+  }, 30_000);
+
+  it('fails when nothing names the default branch', () => {
+    // An empty value is what CI passes when its expression finds nothing.
+    for (const { status, output } of [runGuards(), runGuards({ GUARDS_BASE: '' })]) {
+      expect(output).toContain('::error::change-guards: no default branch');
+      expect(status).toBe(1);
+    }
+  }, 30_000);
+
+  it('fails when GUARDS_BASE is HEAD, which a detached checkout would match', () => {
+    setOriginHead();
+    git('switch', '--quiet', '--detach');
+    const { status, output } = runGuards({ GUARDS_BASE: 'HEAD' });
+    expect(output).toContain('::error::change-guards: no default branch');
+    expect(status).toBe(1);
+  }, 30_000);
+
+  it('fails when GUARDS_BASE is not on origin, even with origin/HEAD set', () => {
+    setOriginHead();
+    const { status, output } = runGuards({ GUARDS_BASE: 'main' });
+    expect(output).toContain('::error::change-guards: origin/main');
+    expect(status).toBe(1);
+  }, 30_000);
 });

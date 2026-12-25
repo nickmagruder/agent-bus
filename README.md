@@ -962,6 +962,14 @@ are made.
   the quota resets. It only warns: the task is created and can be approved as
   usual. **Restart the broker after updating.**
 
+### 0.44.1 (2026-12-25)
+
+- CI and review tooling: re-synced the change guards from
+  [clankers](https://github.com/nickmagruder/clankers/tree/main/templates/change-guards).
+  They now also fail on `oxlint-disable` comments, and compare with the default
+  branch, which CI names in `GUARDS_BASE`, instead of a fixed `main`. The
+  vendored `code-review` skill is re-synced too.
+
 ### 0.44.0 (2026-12-25)
 
 - **The DM about a task nobody claimed can re-route it**
