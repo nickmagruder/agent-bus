@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.42.0 · [MIT license](LICENSE)
+**Version:** 0.43.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -79,7 +79,7 @@ and decisions) is in [docs/design.md](docs/design.md).
 | Tool                                                                              | What it does                                                                                                                                                                                                                                                                                                                                                                                                       |
 | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `register(purpose, project?, branch?, session?, key?, scope?)`                    | Announces a session in `#proj-<project>` (or `#agents`) and returns its ID (`platform/project/xxxx`) and a new secret session key. With `session` it needs that session's current `key`, and swaps it for a new one. Warns on a project no session has used before. `scope: "all"` puts the session in its platform's pool in every project, `"project"` turns that off, and leaving it out changes nothing (#301) |
-| `list_agents(session, key, project?, platform?)`                                  | Cards (platform, project, branch, purpose, last seen, and the quota its platform has left) of other sessions seen in the last 2 hours, on every platform, most recent first (Phase 3)                                                                                                                                                                                                                              |
+| `list_agents(session, key, project?, platform?)`                                  | Cards (platform, project, branch, purpose, last seen, scope, the projects of its open tasks, and the quota its platform has left) of other sessions seen in the last 2 hours, on every platform, most recent first (Phase 3); `project` also finds sessions with scope `all` (#301)                                                                                                                                |
 | `list_quota(session, key, platform?, refresh?)`                                   | The finished quota report, as rows and a ready-to-paste Markdown table (quota left, time left, balance, status color, reset, estimated exhaustion), plus the stored windows behind it, for Claude Code, Codex, Copilot and Antigravity (both pools), even with no live sessions; refreshes stale polled platforms first                                                                                            |
 | `list_task_usage(session, key, platform?, days?)`                                 | What recent tasks used of each quota window, to help estimate the next one: groups by platform, model, effort, type and tier, plus the newest 20 attempts on tasks the session can already see. Each window, and the session's own tokens (#360), is observed, shared (everyone's total, never split) or unknown with a reason. Looks back 30 days, 90 at most (#273)                                              |
 | `report_usage(session, key, windows)`                                             | Claude Code only: a session passes its plan windows (label, percent used, reset) from the desktop app's `get_usage`, so cards and approval DMs show Claude Code's quota left, marked self-reported. Plain-text labels, at most 6 windows, 12 reports per session per hour (Phase 3)                                                                                                                                |
@@ -93,7 +93,7 @@ and decisions) is in [docs/design.md](docs/design.md).
 | `ask_human(session, key, question, options?, default_action, timeout_minutes?)`   | DMs me the question with buttons for up to five options (a reply in its thread works too) and waits up to 150 s (default), then returns `pending` with a question ID. A pointer goes in the session thread                                                                                                                                                                                                         |
 | `wait_for_reply(session, key, question_id?, task?)`                               | Waits again, for one question, for anything new (task items too), or for items about one task                                                                                                                                                                                                                                                                                                                      |
 | `send_message(session, key, task, body)`                                          | A message on a task between its creator and the session working on it, to the other's inbox and the task's thread (Phase 3)                                                                                                                                                                                                                                                                                        |
-| `claim_lease(session, key, repo?)`, `release_lease(session, key, repo?)`          | Claims (or keeps) the lease on a leased repo, or lets it go. `repo` is any project in `AGENT_BUS_LEASE_REPOS`, default the session's own; naming another grants its lease and nothing else; a second claimant is told who holds it, and a holder whose lease I broke is told that instead (Phase 3)                                                                                                                |
+| `claim_lease(session, key, repo?)`, `release_lease(session, key, repo?)`          | Claims (or keeps) the lease on a leased repo, or lets it go. `repo` is any project in `AGENT_BUS_LEASE_REPOS`, default the session's own, or with scope `all` the project of its one open task (#301); naming another grants its lease and nothing else; a second claimant is told who holds it, and a holder whose lease I broke is told that instead (Phase 3)                                                   |
 
 Questions get one reminder at 15 minutes. At the timeout (default 60) the
 question expires and the agent takes its own `default_action`. The first
@@ -113,8 +113,8 @@ approved). It reaches them labelled as mine, and gets ✅ once both have read
 it.
 
 When I approve a task and no live session can take it (a named target not
-seen in 2 hours, or no session of the platform in the project seen in that
-time), the task's thread gets one line saying why, with the prompt to paste
+seen in 2 hours, or no session of the platform that takes tasks in the
+project seen in that time), the task's thread gets one line saying why, with the prompt to paste
 into a session of the right platform and repo: `Check agent-bus for task <id>
 and claim it, then follow its brief.` It holds only the task ID. A live
 recipient gets no extra line.
@@ -952,6 +952,26 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.43.0 (2026-12-25)
+
+- **`list_agents` with a project also finds sessions that take tasks from every
+  project** ([#301](https://github.com/nickmagruder/agent-bus/issues/301),
+  part 2). Each card gains `scope` and `workingIn`, the projects of the open
+  tasks that session holds.
+- **The "no live session" warnings count those sessions**, except one that
+  created a task further up the chain, which would be refused the claim.
+- **`claim_lease` and `release_lease` without `repo` follow the task** for a
+  session with scope `all`: they mean the project of its one open task. With
+  none or several they are refused (`which_repo`) and ask for `repo`, so name
+  the repo when you release after closing the task. Other sessions keep their
+  own project as the default.
+- **A session's Slack posts carry the project of its one open task**, for
+  example "Codex · agent-bus". They stay in the session's own thread.
+- Fixed: a cancelled wait could delete a task offer from the session's own
+  project instead of putting it back, so it wasn't offered again
+  ([#376](https://github.com/nickmagruder/agent-bus/issues/376)). Turning the
+  scope off now drops only the waiting offers from other projects.
 
 ### 2026-12-25
 

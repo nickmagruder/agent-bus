@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import type { ApprovalOutcome } from '../shared/hook-protocol.ts';
-import { postStyle, type Platform } from '../shared/platform.ts';
+import type { Platform } from '../shared/platform.ts';
 import { classifyApproval } from './approval-tier.ts';
+import { sessionStyle } from './session-style.ts';
 import { errorMessage, type Logger } from './log.ts';
 import type { MessageEditor } from './questions.ts';
 import { APPROVAL, movedOnLine, urgentText, type HookInput } from './service.ts';
@@ -296,7 +297,7 @@ export class Approvals {
         sessionId: session.id,
         text: message.text,
         blocks: message.blocks,
-        ...postStyle(session.platform, session.project),
+        ...sessionStyle(this.store, session),
       });
       this.store.setApprovalPost(approval.id, post.id);
     });

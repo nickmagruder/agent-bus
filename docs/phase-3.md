@@ -336,6 +336,10 @@ before (Q13), or when the name can't be a project at all and fell back to
 `misc`; `list_agents` with such a name matches nothing. At most 50 cards,
 most recently seen first, filtered in SQL.
 
+Since [#301](https://github.com/nickmagruder/agent-bus/issues/301) (0.43.0),
+`project` also finds sessions with scope `all`, and each card has `scope` and
+`workingIn`: the projects of the session's open tasks, never their IDs or titles.
+
 Known limits: "seen" includes a session that ended within the last 2 hours,
 and a `/hook` call with its app session ID (T14) refreshes it, so a pool
 listing can show sessions that are gone; a pool task waits until one checks
@@ -450,7 +454,9 @@ Decided with Nick before building (all as recommended):
 - **The approval DM** shows title, sender, target and the brief cut at
   2,500 characters (a Block Kit section holds 3,000); the thread has the
   whole brief. When no session that could take it was seen in 2 hours, it
-  says so and how to start one (Q9).
+  says so and how to start one (Q9). A session with scope `all` counts for
+  every project, unless it created a task further up the chain: `claim_task`
+  would refuse it (`task_loop`, #301).
 - **Pool tasks** get no "approved" notice: there's no one session to tell;
   the pool finds them with `list_tasks` (and `check_inbox` with #60).
 - **The lease Break button** stays with #31.
@@ -790,7 +796,11 @@ Leasing the repo a session works in
 - **It grants the lease only.** The session's `project` doesn't change, and
   tasks, pool offers, the Slack thread and approvals go by that.
 - **`release_lease` needs the same `repo`;** without it, it means the
-  session's own project. SessionEnd releases every lease the session holds.
+  session's own project. For a session with scope `all` (#301), both tools mean
+  the project of its one open task instead, also after the scope is turned off
+  while it still holds a task from another project. With none or several they
+  refuse (`which_repo`), and `release_lease` lists the leases still held.
+  SessionEnd releases every lease the session holds.
 - **After a session end** the next prompt re-claims only the session's own
   project. For any other repo it tells the session, once
   (`lease.release_told`), to claim again before editing there: the session may

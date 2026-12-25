@@ -857,14 +857,30 @@ export class Store {
       .run(crossProject ? 1 : 0, id);
   }
 
-  /** Deletes a session's undelivered pool offers; they're made again if they still apply (#301). */
+  /**
+   * Deletes a session's undelivered offers from other projects than its own;
+   * they're made again if its scope is turned back on (#301).
+   */
   dropWaitingOffers(sessionId: string): void {
     this.db
       .prepare(
         `DELETE FROM task_inbox
-         WHERE session_id = ? AND kind = 'offer' AND delivered_at IS NULL`,
+         WHERE session_id = ? AND kind = 'offer' AND delivered_at IS NULL
+           AND task_id IN (SELECT id FROM tasks
+                           WHERE target_project != (SELECT project FROM sessions WHERE id = ?))`,
       )
-      .run(sessionId);
+      .run(sessionId, sessionId);
+  }
+
+  /** The project of each open task a session holds, one entry per task (#301). */
+  openTaskProjects(sessionId: string): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT target_project FROM tasks
+         WHERE holder = ? AND state IN ('working', 'input-required') ORDER BY target_project`,
+      )
+      .all(sessionId) as Row[];
+    return rows.map((row) => String(row.target_project));
   }
 
   /**
@@ -1546,20 +1562,22 @@ export class Store {
 
   /**
    * Sessions seen at or after `since`, most recent first, narrowed in SQL
-   * (agent cards, #58): never `excludeId`, optionally one project or platform,
-   * at most `limit`.
+   * (agent cards, #58): never one of `excludeIds`, optionally one project or
+   * platform, at most `limit`. A project's sessions include those that take
+   * tasks from every project (#301).
    */
   sessionsSeenFiltered(filter: {
     since: Date;
-    excludeId: string;
+    excludeIds: readonly string[];
     project?: string | undefined;
     platform?: Platform | undefined;
     limit: number;
   }): SessionRecord[] {
-    const where = ['last_seen_at >= ?', 'id != ?'];
-    const values: SQLInputValue[] = [filter.since.toISOString(), filter.excludeId];
+    const { excludeIds } = filter;
+    const where = ['last_seen_at >= ?', `id NOT IN (${excludeIds.map(() => '?').join(', ')})`];
+    const values: SQLInputValue[] = [filter.since.toISOString(), ...excludeIds];
     if (filter.project !== undefined) {
-      where.push('project = ?');
+      where.push('(project = ? OR cross_project = 1)');
       values.push(filter.project);
     }
     if (filter.platform !== undefined) {

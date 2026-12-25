@@ -1,10 +1,11 @@
-import { PLATFORM_STYLE, postStyle, type Platform } from '../shared/platform.ts';
+import { PLATFORM_STYLE, type Platform } from '../shared/platform.ts';
 import { escapeSlackText } from '../shared/slack-text.ts';
 import type { TaskState } from '../shared/task-states.ts';
 import { headroomLine, shortTime, type Headroom } from './budget.ts';
 import { errorMessage, type Logger } from './log.ts';
 import type { MessageEditor } from './questions.ts';
 import { AGENT_CARDS, type BusService } from './service.ts';
+import { sessionStyle } from './session-style.ts';
 import { FALLBACK_CHANNEL } from './slack/directory.ts';
 import { DM_TARGET, type Store } from './store.ts';
 import {
@@ -15,7 +16,7 @@ import {
   type TaskMessageRecord,
   type TaskRecord,
 } from './task-store.ts';
-import { TASK_LIMITS } from './tasks.ts';
+import { ancestorCreators, TASK_LIMITS } from './tasks.ts';
 import {
   SpawnRefusedError,
   type SpawnRefusal,
@@ -801,7 +802,7 @@ export class TaskSlack implements TaskEvents {
       sessionId: session.id,
       inThread: true,
       text,
-      ...postStyle(session.platform, session.project),
+      ...sessionStyle(this.store, session),
     });
   }
 
@@ -821,8 +822,9 @@ export class TaskSlack implements TaskEvents {
 
   /**
    * Why no live session can take the task now, or undefined when one can: a
-   * named target seen in the last 2 hours, or any session of the target
-   * platform and project seen in that time (the window `list_agents` uses).
+   * named target seen in the last 2 hours, or any session seen in that time
+   * (the window `list_agents` uses) that takes the pool's tasks. A session that
+   * created a task further up the chain doesn't count: its claim is refused (#301).
    */
   private noRecipientGap(task: TaskRecord): string | undefined {
     const since = new Date(this.now().getTime() - AGENT_CARDS.seenWithinMs);
@@ -834,7 +836,7 @@ export class TaskSlack implements TaskEvents {
     }
     const pool = this.store.sessionsSeenFiltered({
       since,
-      excludeId: '',
+      excludeIds: [...ancestorCreators(this.tasks, task)],
       project: task.targetProject,
       platform: task.targetPlatform,
       limit: 1,

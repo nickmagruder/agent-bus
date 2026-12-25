@@ -266,6 +266,32 @@ describe('turning the scope on and off', () => {
     expect(offers(root)).toEqual([task.id]);
   });
 
+  it('an offer from its own project survives a cancelled wait (#376)', () => {
+    const task = approved(agent('claude', 'clankers'), pool('clankers'));
+    const codex = agent('codex', 'clankers');
+    const taken = taskInbox.take(record(codex), 'wait_for_reply').items;
+    taskInbox.untakeIds(
+      record(codex),
+      taken.map((item) => item.id),
+      'wait_for_reply',
+    );
+    // A wait for one task makes no offers, so it needs the one put back.
+    const again = taskInbox.take(record(codex), 'wait_for_reply', { task: task.id }).items;
+    expect(again.map((item) => item.task.id)).toEqual([task.id]);
+  });
+
+  it("turning it off keeps its own project's waiting offers (#376)", () => {
+    const claude = agent('claude', 'clankers');
+    const own = approved(claude, pool('clankers'));
+    approved(claude, pool('crashmap'));
+    const root = agent('codex', 'clankers', 'all');
+    offerOnly(root);
+    expect(countWaiting(store, root.id)).toBe(2);
+    refresh(root, 'project');
+    expect(countWaiting(store, root.id)).toBe(1);
+    expect(offers(root)).toEqual([own.id]);
+  });
+
   it('turning it off keeps waiting messages', () => {
     const claude = agent('claude', 'clankers');
     const task = approved(claude, pool('crashmap'));
@@ -359,6 +385,46 @@ describe('turning the scope on and off', () => {
       'worker_refused',
     );
     expect(store.getSession(session.id)?.crossProject).toBe(false);
+  });
+});
+
+describe('the name its posts carry', () => {
+  function postedAs(who: Agent): string | null {
+    service.notify({ ...as(who), text: 'Hello', urgency: 'normal' });
+    const row = store.db.prepare('SELECT username FROM outbox ORDER BY id DESC LIMIT 1').get();
+    return (row as { username: string | null }).username;
+  }
+
+  function complete(who: Agent, task: TaskRecord): void {
+    const result = { text: 'Done', links: [] };
+    tasks.updateTask({ ...as(who), task: task.id, state: 'completed', result });
+  }
+
+  it("is the held task's project, and its own before and after", () => {
+    const claude = agent('claude', 'clankers');
+    const root = agent('codex', 'clankers', 'all');
+    const [first, second] = [
+      approved(claude, pool('crashmap')),
+      approved(claude, pool('other')),
+    ] as const;
+    expect(postedAs(root)).toBe('Codex · clankers');
+    claim(root, first);
+    expect(postedAs(root)).toBe('Codex · crashmap');
+    // With two open tasks there is no one project to name.
+    claim(root, second);
+    expect(postedAs(root)).toBe('Codex · clankers');
+    complete(root, first);
+    expect(postedAs(root)).toBe('Codex · other');
+    complete(root, second);
+    expect(postedAs(root)).toBe('Codex · clankers');
+  });
+
+  it('stays its own while the task is only offered, or held by another session', () => {
+    const task = approved(agent('claude', 'clankers'), pool('crashmap'));
+    const root = agent('codex', 'clankers', 'all');
+    offerOnly(root);
+    claim(agent('codex', 'crashmap'), task);
+    expect(postedAs(root)).toBe('Codex · clankers');
   });
 });
 
