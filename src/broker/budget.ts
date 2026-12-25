@@ -24,6 +24,11 @@ export const BUDGET = {
     'github-billing': 2 * 60 * 60_000,
     'self-reported': 6 * 60 * 60_000,
   },
+  /**
+   * At this much used (95%) or more, agents start nothing new, so a task sent
+   * there may just wait (#202). Compared with the rounded figure Slack shows.
+   */
+  hardStopPercentLeft: 5,
   /** At most this many windows per reading. */
   maxWindows: 6,
   /** Samples kept of each window's current period, for the exhaustion estimate (#271). */
@@ -399,6 +404,22 @@ export function headroomLine(headroom: Headroom, time: (iso: string) => string):
   const window = reported ? JSON.stringify(headroom.window) : headroom.window;
   const coverage = headroom.incomplete ? ' (incomplete coverage)' : '';
   return `${name}: ${headroom.percentLeft}% left in its ${window} window${resets}${self}${observed}${coverage}`;
+}
+
+/**
+ * A warning when the platform a task goes to is at its hard stop (#202):
+ * undefined with room left, or when its quota isn't known. A stale reading
+ * still counts, as usage only grows until its window resets. It never blocks.
+ */
+export function hardStopWarning(headroom: Headroom): string | undefined {
+  if (headroom.state === 'unknown' || headroom.percentLeft > BUDGET.hardStopPercentLeft) {
+    return undefined;
+  }
+  const used = 100 - BUDGET.hardStopPercentLeft;
+  return (
+    `${PLATFORM_STYLE[headroom.platform].label} is at its hard stop (${used}% or more used), so ` +
+    'the task may wait unclaimed until its quota resets.'
+  );
 }
 
 /** A short date and time in the broker's time zone, e.g. "Dec 30, 8:13 AM". */

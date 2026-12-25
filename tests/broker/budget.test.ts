@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BUDGET, Budget, headroomLine, type BudgetWindow } from '../../src/broker/budget.ts';
+import {
+  BUDGET,
+  Budget,
+  hardStopWarning,
+  headroomLine,
+  type BudgetWindow,
+} from '../../src/broker/budget.ts';
 import { BUDGET_POLL, BudgetPoller } from '../../src/broker/budget-poller.ts';
 import {
   parseRateLimits,
@@ -158,6 +164,28 @@ describe('Budget', () => {
     };
     expect(count.n).toBe(BUDGET.maxWindows);
     expect(budget.headroom('codex')).toMatchObject({ window: 'over', percentLeft: 0 });
+  });
+});
+
+describe('hardStopWarning (#202)', () => {
+  it('warns from 95% used, and not below or when the quota is unknown', () => {
+    expect(hardStopWarning(budget.headroom('codex'))).toBeUndefined();
+    budget.record('codex', 'codex-app-server', [windowOf('weekly', 94)]);
+    expect(hardStopWarning(budget.headroom('codex'))).toBeUndefined();
+    budget.record('codex', 'codex-app-server', [windowOf('weekly', 95)]);
+    expect(hardStopWarning(budget.headroom('codex'))).toBe(
+      'Codex is at its hard stop (95% or more used), so the task may wait unclaimed until its ' +
+        'quota resets.',
+    );
+  });
+
+  it('still warns on a stale reading, until its window resets', () => {
+    budget.record('codex', 'codex-app-server', [windowOf('weekly', 99, 48 * 3_600_000)]);
+    now = new Date(now.getTime() + 24 * 3_600_000);
+    expect(budget.headroom('codex')).toMatchObject({ stale: true });
+    expect(hardStopWarning(budget.headroom('codex'))).toContain('hard stop');
+    now = new Date(now.getTime() + 25 * 3_600_000);
+    expect(hardStopWarning(budget.headroom('codex'))).toBeUndefined();
   });
 });
 
@@ -708,6 +736,18 @@ describe('the approval DM', () => {
     resolveRead(true);
     await expect.poll(() => refreshed && dmText().includes('Codex: 76% left')).toBe(true);
     expect(dmText()).not.toContain('quota left unknown');
+  });
+
+  it('warns when the target platform is at its hard stop, and still lets me approve', () => {
+    budget.record('codex', 'codex-app-server', [windowOf('weekly', 97)]);
+    const { taskFor, dmText, slack } = setup({
+      headroom: (platform) => budget.headroom(platform),
+      refresh: () => Promise.resolve(false),
+    });
+    const id = taskFor();
+    expect(dmText()).toContain(':warning: Codex is at its hard stop');
+    expect(dmText()).toContain('Codex: 3% left');
+    expect(slack.decideByButton(id, 'approve', USER_ID)).toBe('approved');
   });
 
   it('leaves the DM alone when no new reading came in', async () => {
