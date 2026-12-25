@@ -474,6 +474,7 @@ describe('re-routing a waiting task (#202)', () => {
     expect(fresh(task).approvalPostId).not.toBe(oldApproval);
     expect(approvalDm(task)).toMatchObject({ target: DM_TARGET });
     expect(buttons(approvalDm(task))).toContain('agentbus_task_approve');
+    expect(blockText(approvalDm(task))).not.toContain('"confirm"');
     for (const id of [oldApproval, oldFlag]) {
       const post = store.getPost(id);
       expect(buttons(post ?? {})).toEqual([]);
@@ -674,11 +675,12 @@ describe('Cancel on the approval DM of an unclaimed task (#202)', () => {
     return post;
   }
 
-  it('ends it right after approval, without waiting for a flag', () => {
+  it('ends it right after approval, asking first, without waiting for a flag', () => {
     const claude = agent('claude');
     const codex = agent('codex');
     const task = approved(claude, { session: codex.id });
     expect(buttons(approvalDm(task))).toEqual(['agentbus_task_cancel']);
+    expect(blockText(approvalDm(task))).toContain('"confirm":{"title"');
     woken = [];
     expect(slackTasks.decideByButton(task.id, 'cancel', USER_ID)).toBe('canceled');
     expect(fresh(task)).toMatchObject({ state: 'canceled', approval: 'approved' });
@@ -687,27 +689,6 @@ describe('Cancel on the approval DM of an unclaimed task (#202)', () => {
     expect(woken.toSorted()).toEqual([claude.id, codex.id].toSorted());
     expect(buttons(approvalDm(task))).toEqual([]);
     expect(blockText(approvalDm(task))).toContain('Approved, then canceled');
-  });
-
-  it('asks before canceling, as it appears where Approve was', () => {
-    const actions = (task: TaskRecord) =>
-      (approvalDm(task).blocks as { type: string; elements: object[] }[]).find(
-        (block) => block.type === 'actions',
-      )?.elements;
-    const claude = agent('claude');
-    const pending = tasks.createTask({
-      platform: 'claude',
-      session: claude.id,
-      key: claude.key,
-      title: 'Implement the plan',
-      brief: 'Plan in docs/plan.md.',
-      to: { platform: 'codex', project: 'clankers' },
-    });
-    expect(actions(pending)?.some((button) => 'confirm' in button)).toBe(false);
-    slackTasks.decideByButton(pending.id, 'approve', USER_ID);
-    expect(actions(pending)).toMatchObject([
-      { action_id: 'agentbus_task_cancel', confirm: { confirm: { text: 'Cancel task' } } },
-    ]);
   });
 
   it('doesn’t cover an auto-approved review', () => {

@@ -1298,22 +1298,16 @@ function approvalButtons(task: TaskRecord, spawnable = false): unknown {
  * asks first: a double click on Approve would otherwise end the task for good.
  */
 function cancelButtons(task: TaskRecord): unknown {
+  const plain = (text: string) => ({ type: 'plain_text', text, emoji: false });
   const confirm = {
-    title: { type: 'plain_text', text: 'Cancel this task?', emoji: false },
-    text: {
-      type: 'plain_text',
-      text: "You approved it. Canceling ends it for good; it can't be reopened.",
-      emoji: false,
-    },
-    confirm: { type: 'plain_text', text: 'Cancel task', emoji: false },
-    deny: { type: 'plain_text', text: 'Keep it', emoji: false },
+    title: plain('Cancel this task?'),
+    text: plain("You approved it. Canceling ends it for good; it can't be reopened."),
+    confirm: plain('Cancel task'),
+    deny: plain('Keep it'),
     style: 'danger',
   };
-  return {
-    type: 'actions',
-    block_id: task.id,
-    elements: [{ ...cancelButton(task), confirm }],
-  };
+  const button = { ...cancelButton(task), confirm };
+  return { type: 'actions', block_id: task.id, elements: [button] };
 }
 
 function cancelButton(task: TaskRecord): object {
