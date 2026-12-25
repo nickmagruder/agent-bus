@@ -689,6 +689,27 @@ describe('Cancel on the approval DM of an unclaimed task (#202)', () => {
     expect(blockText(approvalDm(task))).toContain('Approved, then canceled');
   });
 
+  it('asks before canceling, as it appears where Approve was', () => {
+    const actions = (task: TaskRecord) =>
+      (approvalDm(task).blocks as { type: string; elements: object[] }[]).find(
+        (block) => block.type === 'actions',
+      )?.elements;
+    const claude = agent('claude');
+    const pending = tasks.createTask({
+      platform: 'claude',
+      session: claude.id,
+      key: claude.key,
+      title: 'Implement the plan',
+      brief: 'Plan in docs/plan.md.',
+      to: { platform: 'codex', project: 'clankers' },
+    });
+    expect(actions(pending)?.some((button) => 'confirm' in button)).toBe(false);
+    slackTasks.decideByButton(pending.id, 'approve', USER_ID);
+    expect(actions(pending)).toMatchObject([
+      { action_id: 'agentbus_task_cancel', confirm: { confirm: { text: 'Cancel task' } } },
+    ]);
+  });
+
   it('doesn’t cover an auto-approved review', () => {
     const task = approved(agent('claude'), { platform: 'codex', project: 'clankers' });
     store.db.prepare('UPDATE tasks SET auto_approved = 1 WHERE id = ?').run(task.id);

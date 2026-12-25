@@ -961,6 +961,8 @@ are made.
   `create_task`, `create_tasks` and my approval DM say the task may wait until
   the quota resets. It only warns: the task is created and can be approved as
   usual. **Restart the broker after updating.**
+- **The Cancel on an approved task's DM asks first**, since it appears where
+  Approve was.
 
 ### 0.44.0 (2026-12-25)
 
