@@ -474,6 +474,7 @@ describe('re-routing a waiting task (#202)', () => {
     expect(fresh(task).approvalPostId).not.toBe(oldApproval);
     expect(approvalDm(task)).toMatchObject({ target: DM_TARGET });
     expect(buttons(approvalDm(task))).toContain('agentbus_task_approve');
+    expect(blockText(approvalDm(task))).not.toContain('"confirm"');
     for (const id of [oldApproval, oldFlag]) {
       const post = store.getPost(id);
       expect(buttons(post ?? {})).toEqual([]);
@@ -674,11 +675,12 @@ describe('Cancel on the approval DM of an unclaimed task (#202)', () => {
     return post;
   }
 
-  it('ends it right after approval, without waiting for a flag', () => {
+  it('ends it right after approval, asking first, without waiting for a flag', () => {
     const claude = agent('claude');
     const codex = agent('codex');
     const task = approved(claude, { session: codex.id });
     expect(buttons(approvalDm(task))).toEqual(['agentbus_task_cancel']);
+    expect(blockText(approvalDm(task))).toContain('"confirm":{"title"');
     woken = [];
     expect(slackTasks.decideByButton(task.id, 'cancel', USER_ID)).toBe('canceled');
     expect(fresh(task)).toMatchObject({ state: 'canceled', approval: 'approved' });

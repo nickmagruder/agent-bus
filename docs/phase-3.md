@@ -647,7 +647,8 @@ Built in [`src/broker/task-slack.ts`](../src/broker/task-slack.ts) (the
   timestamp. An old DM whose edit never reached Slack still shows Approve, and
   it must not approve the task for a target it doesn't name.
 - **Cancel before the flag (#202):** the approval DM keeps a **Cancel** from
-  approval until someone claims the task, and again after a release. An
+  approval until someone claims the task, and again after a release. It asks
+  first, since it appears where Approve was. An
   auto-approved review has no approval DM, so this doesn't cover it.
 - **Not auto-approved reviews (#200):** they never get either flag or DM.
   `ReviewRouter.tick` passes them to the next reviewer within minutes.

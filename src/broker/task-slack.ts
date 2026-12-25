@@ -1291,11 +1291,24 @@ function approvalButtons(task: TaskRecord, spawnable = false): unknown {
   };
 }
 
+/**
+ * Cancel alone, on an approved task. It appears where Approve just was, so it
+ * asks first: a double click on Approve would otherwise end the task for good.
+ */
 function cancelButtons(task: TaskRecord): unknown {
-  return { type: 'actions', block_id: task.id, elements: [cancelButton(task)] };
+  const plain = (text: string) => ({ type: 'plain_text', text, emoji: false });
+  const confirm = {
+    title: plain('Cancel this task?'),
+    text: plain("You approved it. Canceling ends it for good; it can't be reopened."),
+    confirm: plain('Cancel task'),
+    deny: plain('Keep it'),
+    style: 'danger',
+  };
+  const button = { ...cancelButton(task), confirm };
+  return { type: 'actions', block_id: task.id, elements: [button] };
 }
 
-function cancelButton(task: TaskRecord): unknown {
+function cancelButton(task: TaskRecord): object {
   return {
     type: 'button',
     action_id: 'agentbus_task_cancel',

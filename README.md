@@ -962,7 +962,7 @@ are made.
   thread, and **waits for my approval again** on a new DM. A task sent to one
   session can also be opened to its own platform's pool.
 - **An approved task can be canceled until someone claims it.** Its approval DM
-  keeps a Cancel, so there's no 24-hour wait for the flag.
+  keeps a Cancel, which asks first, so there's no 24-hour wait for the flag.
 - **Buttons work only on a task's newest approval or flag DM.** An older one
   answers that it is out of date and changes nothing.
 - **Tasks flagged as unclaimed no longer count toward the limit of 3 open tasks
