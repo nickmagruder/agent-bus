@@ -142,17 +142,18 @@ the choice. A task's own state stays in `tasks` and is never copied.
 
 ### States
 
-| From         | To           | When                                                                  |
-| ------------ | ------------ | --------------------------------------------------------------------- |
-| `queued`     | `dispatched` | The dispatcher creates a task                                         |
-| `queued`     | `held`       | Its own platform wins (Q3), or the Orchestrator holds it              |
-| `dispatched` | `reported`   | Its task completes, or the Orchestrator says outside work is finished |
-| `dispatched` | `queued`     | A retry or re-route, once the old task is closed                      |
-| `dispatched` | `held`       | A failure or refusal that isn't retried, or nobody claims it          |
-| `held`       | `dispatched` | Its open task is claimed late, or it's being done outside the bus     |
-| `held`       | `queued`     | The Orchestrator releases it (below)                                  |
-| `reported`   | `accepted`   | The Orchestrator checked the result                                   |
-| `reported`   | `held`       | The Orchestrator rejected it                                          |
+| From         | To           | When                                                                                          |
+| ------------ | ------------ | --------------------------------------------------------------------------------------------- |
+| `queued`     | `dispatched` | The dispatcher creates a task                                                                 |
+| `queued`     | `dispatched` | The Orchestrator marks it as being done outside the bus, once its shadow decision is recorded |
+| `queued`     | `held`       | Its own platform wins (Q3), or the Orchestrator holds it                                      |
+| `dispatched` | `reported`   | Its task completes, or the Orchestrator says outside work is finished                         |
+| `dispatched` | `queued`     | A retry or re-route, once the old task is closed                                              |
+| `dispatched` | `held`       | A failure or refusal that isn't retried, or nobody claims it                                  |
+| `held`       | `dispatched` | Its open task is claimed late or Nick re-routes it, or it's being done outside the bus        |
+| `held`       | `queued`     | The Orchestrator releases it (below)                                                          |
+| `reported`   | `accepted`   | The Orchestrator checked the result                                                           |
+| `reported`   | `held`       | The Orchestrator rejected it                                                                  |
 
 **An item never has two open tasks.** Releasing a `held` item withdraws its
 unclaimed task in the same transaction. If the task was claimed first, the release
@@ -190,8 +191,9 @@ items in order and applies these steps:
 1. **Lock.** With no live holder, create nothing.
 2. **Dependencies.** All must be `accepted`.
 3. **Writers.** At most three `workspace_edit` items at once, and one per project.
-   An item counts from `dispatched` until it's `accepted`, `held` or `canceled`, so a
-   worker fixing its own PR after reporting still counts. The Orchestrator's rules also allow a second writer in a repo
+   An item counts while it has an open task, whatever its state, and while it's
+   `reported` or being done outside the bus. So a late claim, a canceled item whose
+   worker is still going, and a worker fixing its own PR all count. The Orchestrator's rules also allow a second writer in a repo
    with its own worktree. The broker can't check that, so the first version
    doesn't allow it.
 4. **Approvals.** At most three of its tasks may wait for Nick at once, leaving
@@ -306,7 +308,7 @@ wins. A worker that loses gets the normal "canceled" answer.
   dispatcher never answers a refusal by asking on another platform.
 
 **Nick's Re-route.** It moves the same task to another platform and back to
-`pending`. The item is `dispatched` and follows the task: the link records the
+`pending`. The item becomes `dispatched` and follows the task: the link records the
 new platform, and the old route counts as tried. If the platform isn't in `routes`,
 its estimate is unknown.
 
@@ -329,8 +331,8 @@ one-row table: holder, epoch, when it was taken, when it was last seen active.
 - **It lapses** after 2 hours without activity, as leases do. Release and Nick's
   **Break** in Slack end it at once. After a **Break**, the next taker needs Nick's
   click; otherwise the session Nick stopped could take it straight back.
-- **It grants little:** queueing work that Nick must still approve. It isn't a
-  trust level. Briefs from the holder stay `untrusted`, and typed review tasks
+- **It grants little:** queueing work that Nick must still approve, and reading and
+  messaging on other sessions' open items ("Handover"). It isn't a trust level. Briefs from the holder stay `untrusted`, and typed review tasks
   from it can be refused, an option Nick noted on #200.
 - **Proposed (Q2):** a free lock needs no click. Slack gets a post with **Break**.
   A lock someone holds can't be taken; it has to lapse, be released or be broken.
@@ -345,6 +347,8 @@ started.
   the lock.
 - **It gets the notices** for those tasks from then on, and a list of the open items
   when it takes the lock. The task's creator still gets its own.
+- **It can message** on those tasks, so it can answer a worker's question. The
+  worker's replies go to the current holder.
 - **`queued` items wait** until it releases each one, so nobody dispatches a brief
   they haven't read. Releasing sets `created_by` and the epoch to the new holder, so
   the hourly limit and the own-platform rule follow the session that decided.
@@ -398,9 +402,10 @@ The dispatcher adds reach, not authority. What must hold:
    move work between the listed routes. It can't add one or skip approval.
 6. **No new identity or secret.** The tools use the session key. Briefs get the
    same secret check as tasks. Audit entries hold IDs, codes and scores, no text.
-7. **The lock holder can read more than today:** the briefs and results of open
-   items another holder queued. It's the only new read access, it ends with the
-   lock, and what it reads is still another agent's text.
+7. **The lock holder can read and message more than today:** the briefs and results
+   of open items another holder queued, and messages on their tasks. It's the only
+   new access, it ends with the lock, and what it reads or sends is still another
+   agent's text.
 8. **Existing limits still apply**, including one level of sub-tasks: a dispatched
    task counts as if the Orchestrator had created it.
 
@@ -433,17 +438,17 @@ last step, and everything before it works without it.
 Each step is one PR with its tests and docs, and a minor version. Sizes are
 estimates of changed lines. Migrations start at schema 23, or the next free one.
 
-| Step | What                                                                                                                                                                               | Lines | Needs                       | Main tests                                                                                                                                                                           |
-| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 1    | Lock: table, `orchestrator_lock`, lapse, **Break**, holder in `list_agents`                                                                                                        | 450   | Q2                          | Two takers, one wins; lapse; an old epoch is refused; after a break, no taker without a click; restart; migration                                                                    |
-| 2    | `scoreRoutes`: a pure function, not used yet                                                                                                                                       | 350   | None                        | Tables of cases from entries 10, 16, 17 and 18; unknown, stale and many windows; 95% and 90%; ties                                                                                   |
-| 3    | Queue: tables, `queue_work`, `update_work`, `list_work`                                                                                                                            | 500   | 1                           | Same `request_id` twice; every state change; dependencies; secrets refused; other sessions don't see the brief; handover in every state                                              |
-| 4    | Shadow mode: the tick records decisions and creates nothing                                                                                                                        | 400   | 2, 3                        | No task is ever created; reasons recorded; restart; one bad item doesn't stop others                                                                                                 |
-| 5    | Live dispatch: creates tasks; own-platform hold                                                                                                                                    | 450   | 4 and its results, #312, Q3 | Always `pending`; limits; a change between score and create; no lock, no task; an outcome after the lock lapses; a release racing a claim; handover with open tasks; Nick's Re-route |
-| 6    | Claim window, withdrawal, retries                                                                                                                                                  | 450   | 5                           | Claim against withdrawal; a task given back; broker off during the window; failed edit is held; Nick's cancel is final                                                               |
-| 7    | Closed-PR check                                                                                                                                                                    | 250   | 5                           | Merged, closed, unreadable; claimed tasks untouched                                                                                                                                  |
-| 8    | clankers, in two PRs. 8a, before the shadow run: take the bus lock and queue work as well as dispatching by hand. 8b: dispatch through the queue, and an ADR updating its ADR 0005 | 200   | 8a: 4. 8b: 6, live check    | clankers' own checks                                                                                                                                                                 |
-| 9    | **Proposed (Q1):** Approve with fallbacks                                                                                                                                          | 450   | 6, Q1                       | Any edit cancels it; an unlisted platform is refused; no worker starts; expiry; one retry                                                                                            |
+| Step | What                                                                                                                                                                                                                          | Lines | Needs                       | Main tests                                                                                                                                                                                                                                                                             |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | Lock: table, `orchestrator_lock`, lapse, **Break**, holder in `list_agents`                                                                                                                                                   | 450   | Q2                          | Two takers, one wins; lapse; an old epoch is refused; after a break, no taker without a click; restart; migration                                                                                                                                                                      |
+| 2    | `scoreRoutes`: a pure function, not used yet                                                                                                                                                                                  | 350   | None                        | Tables of cases from entries 10, 16, 17 and 18; unknown, stale and many windows; 95% and 90%; ties                                                                                                                                                                                     |
+| 3    | Queue: tables, `queue_work`, `update_work`, `list_work`                                                                                                                                                                       | 500   | 1                           | Same `request_id` twice; every state change; dependencies; secrets refused; other sessions don't see the brief; handover in every state                                                                                                                                                |
+| 4    | Shadow mode: the tick records decisions and creates nothing                                                                                                                                                                   | 400   | 2, 3                        | No task is ever created; reasons recorded; restart; one bad item doesn't stop others                                                                                                                                                                                                   |
+| 5    | Live dispatch: creates tasks; own-platform hold                                                                                                                                                                               | 450   | 4 and its results, #312, Q3 | Always `pending`; limits; a change between score and create; no lock, no task; an outcome after the lock lapses; a release racing a claim; the writer limit with a late claim and with claimed work canceled; handover with open tasks, including a worker's question; Nick's Re-route |
+| 6    | Claim window, withdrawal, retries                                                                                                                                                                                             | 450   | 5                           | Claim against withdrawal; a task given back; broker off during the window; failed edit is held; Nick's cancel is final                                                                                                                                                                 |
+| 7    | Closed-PR check                                                                                                                                                                                                               | 250   | 5                           | Merged, closed, unreadable; claimed tasks untouched                                                                                                                                                                                                                                    |
+| 8    | clankers, in two PRs. 8a, before the shadow run: take the bus lock and queue work as well as dispatching by hand, marking each item as done outside the bus. 8b: dispatch through the queue, and an ADR updating its ADR 0005 | 200   | 8a: 4. 8b: 6, live check    | clankers' own checks                                                                                                                                                                                                                                                                   |
+| 9    | **Proposed (Q1):** Approve with fallbacks                                                                                                                                                                                     | 450   | 6, Q1                       | Any edit cancels it; an unlisted platform is refused; no worker starts; expiry; one retry                                                                                                                                                                                              |
 
 **Step 5 has no retries yet.** Until step 6, a failed or refused task makes its item
 `held`, and an unclaimed one stays open until someone claims or cancels it.
@@ -459,10 +464,10 @@ withdrawn and re-routed, and a broker restart with items in every state.
 
 ## Questions for Nick
 
-| #   | Question                                                                                       | Recommendation                                                                                                      |
-| --- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| Q1  | May one click approve a task for a list of platforms shown on the DM?                          | Yes, as a separate button, built last. Until then each re-route asks again                                          |
-| Q2  | Does taking a free Orchestrator lock need your click?                                          | No: a Slack post with **Break**, and a click only after a **Break**. The lock can only queue work you still approve |
-| Q3  | If the Orchestrator's own platform wins, hand the item back, or allow same-platform bus tasks? | Hand it back. Allowing them reverses a Phase 3 decision, and the app can already start sessions                     |
-| Q4  | Should dispatch pause at night, or when you're away?                                           | No setting: at most three tasks wait for you, and the lock lapses after 2 idle hours                                |
-| Q5  | Build it now, or finish the open worker checks (#312) first?                                   | Steps 1 to 4 now, since they start nothing. Step 5 after the shadow results and #312                                |
+| #   | Question                                                                                       | Recommendation                                                                                                                                                                 |
+| --- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Q1  | May one click approve a task for a list of platforms shown on the DM?                          | Yes, as a separate button, built last. Until then each re-route asks again                                                                                                     |
+| Q2  | Does taking a free Orchestrator lock need your click?                                          | No: a Slack post with **Break**, and a click only after a **Break**. The lock lets its holder queue work you still approve, and read and message on other sessions' open items |
+| Q3  | If the Orchestrator's own platform wins, hand the item back, or allow same-platform bus tasks? | Hand it back. Allowing them reverses a Phase 3 decision, and the app can already start sessions                                                                                |
+| Q4  | Should dispatch pause at night, or when you're away?                                           | No setting: at most three tasks wait for you, and the lock lapses after 2 idle hours                                                                                           |
+| Q5  | Build it now, or finish the open worker checks (#312) first?                                   | Steps 1 to 4 now, since they start nothing. Step 5 after the shadow results and #312                                                                                           |
