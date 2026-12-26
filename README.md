@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.45.2 · [MIT license](LICENSE)
+**Version:** 0.45.3 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -953,12 +953,35 @@ are made.
 
 ## Changelog
 
-### 0.45.2 (2026-12-26)
+### 0.45.3 (2026-12-26)
 
 - **The MCP-over-HTTP tests share one setup**
   ([#286](https://github.com/nickmagruder/agent-bus/issues/286)):
   `tests/broker/mcp-harness.ts` starts the endpoint and connects a client, in
   place of a copy in each of 14 test files. Tests only; the broker is unchanged.
+
+### 0.45.2 (2026-12-26)
+
+- **agent-bus no longer posts a review that can't count**
+  ([#337](https://github.com/nickmagruder/agent-bus/issues/337)). With
+  `AGENT_BUS_PR_AUTHOR_APP` set, the broker asks GitHub which app it is before
+  it posts a worker's review. It posts nothing on a pull request that same app
+  opened, when its app isn't in `AGENT_BUS_REVIEW_AUTHORS`, or when GitHub
+  can't say which app it is. Before, such a review was posted and then refused.
+  Without the setting nothing changes. **Restart the broker after updating.**
+
+### 0.45.1 (2026-12-26)
+
+- **A button click no longer points to a newer message that doesn't exist**
+  ([#382](https://github.com/nickmagruder/agent-bus/issues/382)). When
+  agent-bus has no record of a task's newest approval or flag DM (Slack took it
+  but saving that failed, or it was never sent), the click is still refused, and
+  the reply now says what to do instead: have the agent that created the task
+  cancel it and create it again, or, for a flag, use **Cancel** on the approval
+  DM. A click on a task that is already closed or claimed says so.
+- **A re-routed task's messages stay hidden from the session it left**, also
+  when that session's Stop hook had taken one and puts it back after the
+  re-route. **Restart the broker after updating.**
 
 ### 2026-12-26
 

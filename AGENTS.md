@@ -127,8 +127,8 @@ into tracked files.
 - `src/broker/slack/inbound.ts`: Bolt `message` listener feeding the inbox; question, task (Approve/Spawn Read-Only/Cancel), worker expiry (Resume/Release/Cancel, #177) and approval (Approve/Deny) button handlers
 - `src/broker/digest.ts`: daily digest in `#agents` (questions, tasks, merged PRs, `fyi` items, sessions seen; catch-up at start); auto-approved review titles use broker metadata (#200)
 - `src/broker/github.ts`: read-only GitHub client for digest PRs, PR heads and who opened them (#337), submitted reviews (#200) and a review worker's PR text (#326)
-- `src/broker/github-app.ts`: the one GitHub write (#326): `createReviewApp` posts a `COMMENT` review with a one-repo installation token
-- `src/broker/review-poster.ts`: `ReviewPoster` (#326): a review worker's PR material, and the checks around posting its review once, ending with the task it was written for (#321); with a PR author app set, a post counts only once GitHub lists it as a review that counts (#337)
+- `src/broker/github-app.ts`: the one GitHub write (#326): `createReviewApp` posts a `COMMENT` review with a one-repo installation token, and reads the app's own login (#337)
+- `src/broker/review-poster.ts`: `ReviewPoster` (#326): a review worker's PR material, and the checks around posting its review once, ending with the task it was written for (#321); with a PR author app set, it posts only if its own login could count, and a post counts only once GitHub lists it as a review that counts (#337)
 - `src/broker/questions.ts`: `ask_human` questions after they're asked (answers, reminder, expiry, outcomes, waiting); `closeForEndedWorker` closes a worker's open ones with its run and `unfinishedNote` names the answers it never used (#306)
 - `src/broker/http.ts`: `127.0.0.1` HTTP server (`/mcp`, `/hook`, `/approval`, `/health`; `/dashboard` and `/api/quota` without a token) behind the guard
 - `src/cli/hook.ts`: hook command for Claude Code, Codex, Antigravity and Copilot (always exits 0; `--surface desktop|cli`; silent when `AGENT_BUS_WORKER_HOOK_SKIP=1`); a held `PermissionRequest` (Claude Code / Codex) waits on `/approval` for my Slack answer
