@@ -69,9 +69,9 @@ spikes (issues #171 and #174):
   1. **Blocking tool call:** `ask_human` / `wait_for_reply` hold until I answer
      (or return `pending` before the app's tool timeout). Works on all four.
   2. **Stop-hook inbox check:** when a session is about to stop, its `Stop`
-     hook asks the broker for unread messages and, if there are any, hands
-     them to the agent as the reason to keep going (Claude Code, Codex and
-     Antigravity).
+     hook asks the broker for my unread replies, its fixed task notices and
+     expired-question notices and, if there are any, hands them to the agent
+     as the reason to keep going (Claude Code, Codex and Antigravity).
   3. **Inbox polling:** the agent calls `check_inbox` at natural checkpoints.
      Works everywhere, least reliable.
 - **Remote approvals** use the `PermissionRequest` hook (Claude Code and Codex
