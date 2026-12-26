@@ -126,9 +126,10 @@ Reported broker events and database observations from disposable trials on
 | Attended peer routing | Remains fallback while the open checks and resume issues are unresolved.                                                                                                                                                                                                                                                                                     | Evidence applies to the tested non-daemon launch. Peer routing remains gated.                                                                      |
 
 The supplied report did not explicitly correlate MCP registration with each
-hook-verified trial session; the [later trials](#later-trials-2026-12-24-and-2026-12-25)
-did. Surface-marker and Desktop-default fixtures are
-separate from these live observations.
+hook-verified trial session. The
+[later trials](#later-trials-2026-12-24-and-2026-12-25) matched MCP use to it
+(`register` on Desktop, `check_inbox` on CLI). Surface-marker and
+Desktop-default fixtures are separate from these live observations.
 
 ##### Matrix after the fixes (2026-12-16)
 
@@ -153,10 +154,10 @@ closed some of its open cells.
 ##### Later trials (2026-12-24 and 2026-12-25)
 
 One CLI session (Codex CLI 0.177.4 through the Windows launcher, agent-bus
-0.42.0) on 2026-12-24 and two Desktop sessions in different projects
-(agent-bus 0.45.0, Codex Desktop version not recorded) on 2026-12-25, using
-test tasks with no real work. The evidence is in the comments on
-[#275](https://github.com/nickmagruder/agent-bus/issues/275).
+0.42.0) on 2026-12-24, with no pool task, and two Desktop sessions in
+different projects (agent-bus 0.45.0, Codex Desktop version not recorded) on
+2026-12-25, using test tasks with no real work. The evidence is in the
+comments on [#275](https://github.com/nickmagruder/agent-bus/issues/275).
 
 | Check                                             | Desktop, 2026-12-25                                                      | CLI, 2026-12-24                                                |
 | ------------------------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------- |

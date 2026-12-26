@@ -45,8 +45,9 @@ markdownlint already catch. If nothing significant turns up, say so.
   allow only for an `approved` `/approval` answer to its own approval ID and
   deny only for `denied` (Phase 4, A6), nothing otherwise, and always
   exits 0. Only `Stop` may print `decision: block` (`decision: continue` on
-  Antigravity), when the broker hands over my Slack replies or its fixed task
-  notices (loop guard: a per-session hourly cap).
+  Antigravity), when the broker hands over my Slack replies, its fixed task
+  notices or its expired-question notices (loop guard: a per-session hourly
+  cap).
 - Hook payloads hold prompts and tool input: only the fields in
   `src/shared/hook-protocol.ts` leave the machine.
 - Tokens and Slack IDs come from `process.env` (validated with zod in

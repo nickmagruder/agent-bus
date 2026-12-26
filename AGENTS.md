@@ -44,9 +44,9 @@ into tracked files.
   hook prints allow only for my Slack Approve of its own approval and deny
   for my Deny; anything else prints nothing (A6). The other exception
   to "hooks only notify": `Stop` may block to hand the agent my Slack
-  replies and the fixed broker task notices (never agent text, D3), capped
-  per session per hour (`LIMITS.stopBlocksPerSession`), on Claude Code,
-  Codex and Antigravity. Any change to a blocking or approval path needs
+  replies, the fixed broker task notices and the expired-question notices
+  (never agent text, D3), capped per session per hour
+  (`LIMITS.stopBlocksPerSession`), on Claude Code, Codex and Antigravity. Any change to a blocking or approval path needs
   tests for every path.
 - **Planned for Phase 5, not built yet** (#173, #179; see
   `docs/phase-5.md`): none of this applies until it ships with tests for
