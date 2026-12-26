@@ -962,6 +962,7 @@ are made.
   would count only just before posting it, after a worker had spent quota
   writing it. It now also checks before starting the worker. If the review
   wouldn't count, it records why and gives the review to the next platform.
+  **Restart the broker after updating.**
 
 ### 0.45.6 (2026-12-26)
 
