@@ -52,6 +52,49 @@ From the [#175 plan](plans/2026-12-10-phase-5-wave-2-worker-adapter.md) "Decisio
 - **D-E Protocol violations fail closed.** A non-JSON or over-long stdout line, output over the cap, a response to an unknown id, a wrong `sessionId` or an ACP version other than 1 ends the run: pending requests reject and the tree is killed.
 - **D-F The worker's own bus token is never in the worker's environment.** It reaches only the agent-bus MCP server, as the `env` entry of its `mcpServers` item. Verified live by Task 7b (below).
 
+### Typed review auto-approval (#200)
+
+As built, in `src/broker/review-tasks.ts` (rules), `src/broker/tasks.ts` (`createReviewTask`) and `src/broker/review-router.ts` (choice and fallback). **Not checked live:** the live check in [#316](https://github.com/nickmagruder/agent-bus/issues/316) hasn't been done, so this describes the code and its tests, not an observed run.
+
+`create_task` with `kind: "review"` and `review: { repo, pr_number, head_sha }` opens without Nick's approval only when all of these hold:
+
+- the caller gives no title or brief, so the broker writes both;
+- the mode is `read_only` (the default);
+- the target project is the repo's name as a project slug;
+- the repo is in `AGENT_BUS_REVIEW_REPOS` (unset: none is);
+- GitHub answers, and the PR exists and is open;
+- `head_sha` is the PR's current head commit.
+
+Below, the author is the session that asked for the review and its platform: the auto-approval rules don't check who opened the PR.
+
+**What happens otherwise:**
+
+- **A failed rule waits for Nick:** the task opens pending with the usual approval DM. It is never rerouted by quota and has no claim window or review deadline. As for any task, a target that already has 3 open tasks from the author's platform is refused.
+- **The author's own platform is refused outright** (`same_platform`), as for every task: nothing is created and Nick isn't asked. So are a malformed repo, PR number or SHA (`bad_option`; the SHA must be 40 lowercase hex characters), and `kind: "review"` in `create_tasks`.
+
+An auto-approved review sends no approval DM. It gets a thread in `#agents`, a `task.auto_approved` event and a digest line.
+
+**Limits** (`REVIEW_THRESHOLDS` and `TASK_LIMITS.openPerTarget`):
+
+| Limit             | Value                                                                                         |
+| ----------------- | --------------------------------------------------------------------------------------------- |
+| Quota             | A platform with any current window over 80% used is skipped; exactly 80% still fits           |
+| Open tasks        | A target that already has 3 open tasks from the author's platform is skipped                  |
+| Claim window      | 2 minutes from when the review opened to that platform                                        |
+| Review deadline   | 15 minutes from the claim; progress notes don't extend it                                     |
+| How often checked | Every 30 seconds and when the broker starts, so a review can move on slightly after its limit |
+
+**Choosing the reviewer:** the requested target is kept when it has room, even if its quota is unknown. Otherwise the review goes to the pool, for the same project, of the platform with the most left in its tightest window. Unknown or stale quota ranks after every known fit, and ties go Antigravity, Codex, Claude, Copilot. The author's platform is never chosen, nor one whose pool would hand the work back up the task chain (`skipped_unavailable`).
+
+**Fallback:**
+
+- **Unclaimed after 2 minutes:** the broker first tries a read-only worker on that platform ([below](#workers-for-auto-approved-reviews-315-2026-12-21)). If none starts, the review goes to the next platform's pool.
+- **Claimed but not completed after 15 minutes:** the broker completes the task if a review that counts is on GitHub at that commit ([whose does](#whose-review-counts-and-for-which-task-321-2026-12-22)). If not, it takes the task back and passes it on. If GitHub can't be asked, it keeps asking until 30 minutes after the claim.
+- **A late review still counts:** if an earlier reviewer posts after losing the task, it completes when the current claim window ends unclaimed.
+- **One turn each:** a platform that let the claim window or deadline pass, or whose worker failed, isn't tried again. One only skipped for quota or open tasks can be chosen later.
+- **Recorded:** the task keeps every attempt and its outcome. Each move to another platform adds a `task.review_fallback` event, a line in the task's thread and a digest line.
+- **Nobody left:** the task fails; one that no platform had room for at the start opens already `failed`. The task's thread and the creator's session thread say so, and the creator's session hears through the tool result or a notice. Nick gets no DM; the daily digest lists it as a failed task. The author has to get the review another way.
+
 ### Workers for auto-approved reviews (#315, 2026-12-21)
 
 The one exception to P5-7's click: a typed review that the broker approved itself (#200) and nobody claimed for 2 minutes gets a read-only worker without one.
