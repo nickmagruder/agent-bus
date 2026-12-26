@@ -89,7 +89,7 @@ Verify Antigravity's live behavior against a temporary local spike script (kept 
 - Produces in `src/shared/config.ts`: `BrokerConfig.tokens: Partial<Record<Platform, string>>`, optional `AGENT_BUS_TOKEN_ANTIGRAVITY` (≥ 32 chars when set, distinct from all other configured platform tokens via `new Set(defined).size === defined.length`).
 - Produces in `src/shared/guard.ts`: `GuardOptions.tokens: Partial<Record<Platform, string>>`; `platformForBearer` checks `const expected = tokens[platform]; if (!expected) continue;` so `undefined` and `''` are skipped.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
   In `tests/broker/fakes.ts`, add `antigravity: 'g'.repeat(48)` to `TOKENS` (leaving `'a'`, `'z'`, `'w'` unused). Update `tests/broker/shared.test.ts:68` so `validEnv` expects `{ claude: TOKENS.claude, codex: TOKENS.codex, copilot: TOKENS.copilot }`, and add:
 
@@ -162,12 +162,12 @@ Verify Antigravity's live behavior against a temporary local spike script (kept 
   });
   ```
 
-- [ ] **Step 2: Run them to verify they fail**
+- [x] **Step 2: Run them to verify they fail**
 
   Run: `npx vitest run tests/broker/shared.test.ts tests/broker/guard.test.ts tests/broker/approval-tier.test.ts tests/broker/http.test.ts tests/scripts/mcp-call.test.ts`
   Expected: FAIL (`antigravity` missing from `PLATFORMS` / `TOKENS` / `envSchema` / `Record<Platform, ...>`).
 
-- [ ] **Step 3: Implement platform, optional token config, guard, and type updates**
+- [x] **Step 3: Implement platform, optional token config, guard, and type updates**
 
   - `src/shared/platform.ts`: add `'antigravity'` to `PLATFORMS` and `PLATFORM_STYLE`.
   - `src/shared/config.ts`: make `AGENT_BUS_TOKEN_ANTIGRAVITY` optional in `envSchema`, check uniqueness over defined tokens only (`new Set(defined).size === defined.length`), type `BrokerConfig.tokens` as `Partial<Record<Platform, string>>`, and update `REMOTE_APPROVAL_PLATFORMS` error copy to note `copilot` and `antigravity` are unsupported.
@@ -177,12 +177,12 @@ Verify Antigravity's live behavior against a temporary local spike script (kept 
   - `src/broker/approval-tier.ts`: add `antigravity: new Set()` to `EDIT_TOOLS`, `SHELL_TOOLS`, and `OWN_APPROVABLE_TOOLS`, and return `'deny_only'` early for `platform === 'copilot' || platform === 'antigravity'`.
   - `src/broker/mcp.ts` & `scripts/mcp-call.ts`: update `list_agents`, `create_task`, `claim_lease`, `report_usage` (`antigravity` → `"Antigravity's quota is not reported through agent-bus."`), and `USAGE`.
 
-- [ ] **Step 4: Run tests and typecheck to verify they pass**
+- [x] **Step 4: Run tests and typecheck to verify they pass**
 
   Run: `npm run typecheck; npx vitest run tests/broker/shared.test.ts tests/broker/guard.test.ts tests/broker/approval-tier.test.ts tests/broker/http.test.ts tests/scripts/mcp-call.test.ts`
   Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
   ```bash
   git add src/ scripts/mcp-call.ts tests/
