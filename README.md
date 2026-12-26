@@ -996,6 +996,10 @@ are made.
 
 ### 2026-12-26
 
+- Docs only: `docs/dispatcher.md` proposes a dispatcher that queues the
+  Orchestrator's work, picks a platform by quota and follows up unclaimed tasks
+  ([#189](https://github.com/nickmagruder/agent-bus/issues/189)). Nothing is built,
+  and every task still needs my approval.
 - Docs only: the descriptions of what a `Stop` hook may block for now all name
   my Slack replies, the fixed task notices and the expired-question notices
   ([#169](https://github.com/nickmagruder/agent-bus/issues/169)).
