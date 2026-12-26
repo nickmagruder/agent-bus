@@ -11,6 +11,8 @@ import type { ReviewRef } from './review-tasks.ts';
  * caller.
  */
 export interface ReviewApp {
+  /** The app's own login, `<slug>[bot]` in lower case, asked of GitHub each time (#337). */
+  ownLogin(): Promise<string>;
   /**
    * Posts `body` on the ref's own PR and commit; resolves to the review's URL.
    * `held` is asked last, right before the review is sent.
@@ -35,6 +37,8 @@ export function reviewUrl(ref: Pick<ReviewRef, 'repo' | 'prNumber'>, reviewId: n
 }
 
 const idSchema = z.object({ id: z.number().int().positive() });
+/** Only what GitHub allows in a slug, so the login made from it can be compared. */
+const appSchema = z.object({ slug: z.string().regex(/^[\w-]+$/) });
 /** No fixed length or alphabet: GitHub is changing the token's format. */
 const tokenSchema = z.object({ token: z.string().regex(/^[\x21-\x7e]+$/) });
 
@@ -87,6 +91,10 @@ export function createReviewApp(
   };
 
   return {
+    async ownLogin() {
+      const { slug } = await call('app', '/app', appJwt(config.appId, key, now()), appSchema);
+      return `${slug.toLowerCase()}[bot]`;
+    },
     async postReview(ref, body, held) {
       const pull = pullEndpoint(ref.repo, ref.prNumber);
       const jwt = appJwt(config.appId, key, now());

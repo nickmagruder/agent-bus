@@ -156,10 +156,8 @@ export class ReviewPoster {
       if (this.uncertain.has(key)) return no('an earlier post may still show up on GitHub');
       const changed = await this.changed(ref);
       if (changed) return no(changed);
-      // Our own app's login isn't known here, so some trusted app must be able to count.
-      const canCount = (login: string) => login.endsWith('[bot]');
-      if (this.checksOpener && !(await countingReviewers(ref, this.source)).some(canCount))
-        return no("no trusted app's review would count, given who opened the pull request");
+      const wontCount = this.checksOpener && (await this.wontCount(ref));
+      if (wontCount) return no(wontCount);
       if (!held()) return no('the review was taken back');
     } catch {
       return no('GitHub could not be asked about the pull request');
@@ -182,9 +180,24 @@ export class ReviewPoster {
   }
 
   /**
+   * Why a review by our own app wouldn't count, if it wouldn't (#337): it opened
+   * the PR, opens agents' PRs or isn't trusted. An unreadable login is a reason too.
+   */
+  private async wontCount(ref: ReviewRef): Promise<string | undefined> {
+    let own: string;
+    try {
+      own = await this.app.ownLogin();
+    } catch (error) {
+      const why = error instanceof ReviewPostError ? ` (${error.message})` : '';
+      return `agent-bus could not read its own app's login${why}`;
+    }
+    if ((await countingReviewers(ref, this.source)).includes(own)) return undefined;
+    return "a review by agent-bus's own app would not count, given who opened the pull request and whose reviews are trusted";
+  }
+
+  /**
    * Whether a review that was sent counts. With a PR author app set, only
-   * GitHub's list settles that: our own app may be the one that opened the PR
-   * (#337). It isn't sent again either way.
+   * GitHub's list settles that (#337). It isn't sent again either way.
    */
   private async counted(task: TaskRecord, url: string): Promise<ReviewPosting> {
     if (!this.checksOpener) return { posted: true, url };

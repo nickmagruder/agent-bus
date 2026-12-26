@@ -143,7 +143,7 @@ beforeEach(() => {
     realpath: (p) => p,
     reviews: new ReviewPoster(
       github,
-      { postReview },
+      { ownLogin: () => Promise.resolve('octocat'), postReview },
       { authors: ['octocat'], prAuthorApp: undefined, tasks: records },
     ),
   };
@@ -925,7 +925,7 @@ describe('the broker', () => {
           listPullRequestReviews: listReviews,
           getReviewMaterial: getMaterial,
         },
-        reviewApp: { postReview },
+        reviewApp: { ownLogin: () => Promise.resolve('my-app[bot]'), postReview },
         workerFactory: () => {
           const adapter = new FakeAdapter({ prompt: 'hang' });
           adapters.push(adapter);
