@@ -69,9 +69,9 @@ spikes (issues #171 and #174):
   1. **Blocking tool call:** `ask_human` / `wait_for_reply` hold until I answer
      (or return `pending` before the app's tool timeout). Works on all four.
   2. **Stop-hook inbox check:** when a session is about to stop, its `Stop`
-     hook asks the broker for unread messages and, if there are any, hands
-     them to the agent as the reason to keep going (Claude Code, Codex and
-     Antigravity).
+     hook asks the broker for my unread replies, its fixed task notices and
+     expired-question notices and, if there are any, hands them to the agent
+     as the reason to keep going (Claude Code, Codex and Antigravity).
   3. **Inbox polling:** the agent calls `check_inbox` at natural checkpoints.
      Works everywhere, least reliable.
 - **Remote approvals** use the `PermissionRequest` hook (Claude Code and Codex
@@ -180,7 +180,8 @@ Enforced in the broker, not left to agent instructions:
   approvals on, a `PermissionRequest` hook returns allow only for my Slack
   Approve of its own approval and deny for my Deny; a timeout, error or any
   other outcome returns nothing (A6). Every path is tested. Since Phase 2, `Stop` may block to
-  hand the agent my Slack replies, within a per-session hourly cap.
+  hand the agent my Slack replies, agent-bus's fixed task notices or its
+  expired-question notices, within a per-session hourly cap.
 - **Minimal hook data:** prompts, transcripts and full tool input stay on the
   machine; only the fields in `src/shared/hook-protocol.ts` are sent.
 - **Escaping:** agent text can't trigger `@channel` or disguise links.
