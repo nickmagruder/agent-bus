@@ -958,10 +958,7 @@ describe('tool-scoped cancellation and stale plain DM cleanup (#262)', () => {
           expect(pingStates()).toEqual(['cancelled', 'held']);
         });
 
-        it.each([
-          ['an ID on the completion only', 'call_codex_12'],
-          ['no ID on either side', undefined],
-        ])('keeps a waiting approval open until Stop: %s', (_name, toolUseId) => {
+        function enableCodexApprovals(): void {
           service.useApprovals(
             new Approvals({
               store,
@@ -971,6 +968,26 @@ describe('tool-scoped cancellation and stale plain DM cleanup (#262)', () => {
               humanUserId: USER_ID,
             }),
           );
+        }
+
+        it('closes a waiting approval when both events carry the same ID', () => {
+          enableCodexApprovals();
+          const { approvalId = '' } = hook(
+            payload('PermissionRequest', 'call_codex_13', asked),
+            'codex',
+          );
+          expect(store.getApproval(approvalId)?.state).toBe('waiting');
+
+          hook(payload('PostToolUse', 'call_codex_13', input), 'codex');
+          expect(pingStates()).toEqual(['cancelled']);
+          expect(store.getApproval(approvalId)?.state).toBe('cancelled');
+        });
+
+        it.each([
+          ['an ID on the completion only', 'call_codex_12'],
+          ['no ID on either side', undefined],
+        ])('keeps a waiting approval open until Stop: %s', (_name, toolUseId) => {
+          enableCodexApprovals();
           const { approvalId = '' } = hook(payload('PermissionRequest', undefined, asked), 'codex');
           expect(store.getApproval(approvalId)?.state).toBe('waiting');
 
