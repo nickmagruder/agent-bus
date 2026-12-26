@@ -8,7 +8,7 @@ import type { Platform } from '../shared/platform.ts';
 import { startHttpServer, type RunningHttpServer } from './http.ts';
 import { createAgyLimitsReader } from './agy-limits.ts';
 import { Budget } from './budget.ts';
-import { BudgetPoller, type BudgetReader } from './budget-poller.ts';
+import { BudgetPoller, type BudgetReader, type RefreshOutcome } from './budget-poller.ts';
 import { createCodexLimitsReader, type CodexLimitsReader } from './codex-limits.ts';
 import { createCopilotBillingReader } from './copilot-billing.ts';
 import { Digest } from './digest.ts';
@@ -214,6 +214,9 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     target === 'claude'
       ? Promise.resolve(false)
       : (pollers[target]?.refresh() ?? Promise.resolve(false));
+  const refreshOutcome = (target: Platform): Promise<RefreshOutcome> =>
+    (target === 'claude' ? undefined : pollers[target]?.refreshOutcome()) ??
+    Promise.resolve('not_polled');
   const turnEnded = (target: Platform): void => {
     // Claude Code has no source to read: its sessions report their own.
     if (target !== 'claude') pollers[target]?.turnEnded();
@@ -360,7 +363,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
       taskInbox,
       leases,
       budget,
-      refreshBudget,
+      refreshBudget: refreshOutcome,
       turnEnded,
       holdMs,
       heartbeatMs: deps.heartbeatMs,
