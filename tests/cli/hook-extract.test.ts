@@ -438,6 +438,41 @@ describe('extractHookRequest', () => {
     expect(a?.toolInputHash).not.toBe(b?.toolInputHash);
   });
 
+  describe('toolInputHash of a Codex shell call (#262)', () => {
+    const hash = (
+      tool_input: unknown,
+      platform: 'claude' | 'codex' = 'codex',
+      tool_name = 'Bash',
+    ): string | undefined =>
+      extractHookRequest(
+        { hook_event_name: 'PermissionRequest', session_id: 's', tool_name, tool_input },
+        { platform },
+      )?.toolInputHash;
+    const command = 'npm run build';
+    const asked = { command, description: 'Why', sandbox_permissions: 'require_escalated' };
+
+    it('covers the command alone, so the request and its completion agree', () => {
+      expect(hash(asked)).toMatch(/^[0-9a-f]{64}$/);
+      expect(hash(asked)).toBe(hash({ command }));
+      expect(hash(asked)).not.toBe(hash({ ...asked, command: 'npm run lint' }));
+    });
+
+    it('covers the whole input when there is no usable command', () => {
+      for (const unusable of [undefined, '', 7, ['npm', 'test']]) {
+        const input = { description: 'Why', command: unusable };
+        expect(hash(input)).toMatch(/^[0-9a-f]{64}$/);
+        expect(hash(input)).not.toBe(hash({ ...input, description: 'Other' }));
+      }
+    });
+
+    it("covers the whole input for Codex's other tools and for Claude", () => {
+      expect(hash(asked, 'codex', 'mcp__x__run')).not.toBe(
+        hash({ command }, 'codex', 'mcp__x__run'),
+      );
+      expect(hash(asked, 'claude')).not.toBe(hash({ command }, 'claude'));
+    });
+  });
+
   it('discards over-long or key-shaped toolCallId and bounds deeply nested tool_input (#262)', () => {
     const overLong = extractHookRequest({
       hook_event_name: 'PermissionRequest',

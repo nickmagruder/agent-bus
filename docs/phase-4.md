@@ -149,6 +149,11 @@ A `PostToolBatch` cannot tie an ID-less prompt to a completed batch and does
 not clear approvals. See [#278](https://github.com/nickmagruder/agent-bus/issues/278)
 and the approval-time signal research in
 [#281](https://github.com/nickmagruder/agent-bus/issues/281).
+Codex's `PermissionRequest` has no invocation ID either, but its plain DMs may
+match on the tool name and input hash. For shell calls that hash covers only
+the command, because `PostToolUse` leaves out the approval fields that
+`PermissionRequest` carries
+([#262](https://github.com/nickmagruder/agent-bus/issues/262)).
 The independent plan review on 2026-12-16 found two blockers. The updated
 plan covers legacy fieldless events and verifies the ID-less prompt after
 the DM is sent.
