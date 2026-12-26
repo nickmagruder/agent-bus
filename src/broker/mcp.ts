@@ -65,7 +65,7 @@ import { TASK_LIMITS, type TaskService, type TaskTarget, type TaskUsageResult } 
 import type { TokenUsage } from './task-attribution.ts';
 import { WORKER_HIBERNATE_TEXT } from './workers/supervisor.ts';
 
-export const SERVER_INFO = { name: 'agent-bus', version: '0.45.4' } as const;
+export const SERVER_INFO = { name: 'agent-bus', version: '0.45.6' } as const;
 
 export interface McpDeps {
   service: BusService;
@@ -334,22 +334,28 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
             : refresh === true
               ? [...targets]
               : targets.filter((p) => budget.needsRefresh(p));
+        const readAt = (quotas: readonly PlatformQuota[], p: Platform): string | null =>
+          quotas.find((entry) => entry.platform === p)?.windows[0]?.observedAt ?? null;
         const outcomes = await Promise.all(
           toRefresh.map(async (p) => {
             const asked = deps.refreshBudget?.(p) ?? Promise.resolve('not_polled' as const);
-            return { platform: p, reason: await asked.catch(() => 'failed' as const) };
+            const reason = await asked.catch(() => 'failed' as const);
+            return { platform: p, reason, settledAt: readAt(budget.allQuota([p]), p) };
           }),
         );
         const refreshed: Platform[] = [];
         const snapshot = budget.snapshot(targets);
         const { platforms } = snapshot;
         const notRefreshed: NotRefreshed[] = [];
-        for (const { platform: p, reason } of outcomes) {
-          if (reason === 'refreshed') refreshed.push(p);
+        for (const { platform: p, reason, settledAt } of outcomes) {
+          const observedAt = readAt(platforms, p);
+          // Another read can land while a slower platform is awaited; the
+          // figures are then new, whatever this one's outcome was (#391).
+          const readSince = reason !== 'not_polled' && observedAt !== settledAt;
+          if (reason === 'refreshed' || readSince) refreshed.push(p);
           // No poller is news only to a caller who asked for a refresh.
           else if (reason !== 'not_polled' || refresh === true) {
-            const read = platforms.find((entry) => entry.platform === p)?.windows[0];
-            notRefreshed.push({ platform: p, reason, observedAt: read?.observedAt ?? null });
+            notRefreshed.push({ platform: p, reason, observedAt });
           }
         }
         const { rows, table } = quotaReport(snapshot);
