@@ -180,7 +180,8 @@ Enforced in the broker, not left to agent instructions:
   approvals on, a `PermissionRequest` hook returns allow only for my Slack
   Approve of its own approval and deny for my Deny; a timeout, error or any
   other outcome returns nothing (A6). Every path is tested. Since Phase 2, `Stop` may block to
-  hand the agent my Slack replies, within a per-session hourly cap.
+  hand the agent my Slack replies, agent-bus's fixed task notices or its
+  expired-question notices, within a per-session hourly cap.
 - **Minimal hook data:** prompts, transcripts and full tool input stay on the
   machine; only the fields in `src/shared/hook-protocol.ts` are sent.
 - **Escaping:** agent text can't trigger `@channel` or disguise links.
