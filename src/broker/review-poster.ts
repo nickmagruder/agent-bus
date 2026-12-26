@@ -184,8 +184,13 @@ export class ReviewPoster {
    * the PR, opens agents' PRs or isn't trusted. An unreadable login is a reason too.
    */
   private async wontCount(ref: ReviewRef): Promise<string | undefined> {
-    const own = await this.app.ownLogin().catch(() => undefined);
-    if (own === undefined) return "agent-bus could not read its own app's login";
+    let own: string;
+    try {
+      own = await this.app.ownLogin();
+    } catch (error) {
+      const why = error instanceof ReviewPostError ? ` (${error.message})` : '';
+      return `agent-bus could not read its own app's login${why}`;
+    }
     if ((await countingReviewers(ref, this.source)).includes(own)) return undefined;
     return "a review by agent-bus's own app would not count, given who opened the pull request and whose reviews are trusted";
   }

@@ -254,12 +254,15 @@ describe('ReviewPoster.post', () => {
       expect(postReview).not.toHaveBeenCalled();
     });
 
-    it('posts nothing while its own login cannot be read, then posts', async () => {
+    it.each([
+      [new ReviewPostError('GitHub app: 401'), ' (GitHub app: 401)'],
+      [new Error('something private'), ''],
+    ])('posts nothing while its own login cannot be read, then posts', async (error, why) => {
       showAs('my-app[bot]');
-      ownLogin.mockRejectedValueOnce(new ReviewPostError('GitHub app: no answer', true));
+      ownLogin.mockRejectedValueOnce(error);
       await expect(post()).resolves.toEqual({
         posted: false,
-        reason: "agent-bus could not read its own app's login",
+        reason: `agent-bus could not read its own app's login${why}`,
       });
       expect(postReview).not.toHaveBeenCalled();
       await expect(post()).resolves.toEqual({ posted: true, url: URL });
