@@ -1,10 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RunningHttpServer } from '../../src/broker/http.ts';
 import { Notifier } from '../../src/broker/questions.ts';
 import { BusError, BusService, LIMITS, WORKER_TOOLS } from '../../src/broker/service.ts';
 import { Store } from '../../src/broker/store.ts';
 import { ACTOR, TaskStore, type TaskRecord } from '../../src/broker/task-store.ts';
-import { TaskService } from '../../src/broker/tasks.ts';
+import { TASK_LIMITS, TaskService } from '../../src/broker/tasks.ts';
 import { WORKER_HIBERNATE_TEXT } from '../../src/broker/workers/supervisor.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { hashSessionKey, SESSION_KEY_PATTERN } from '../../src/shared/session-key.ts';
@@ -264,6 +264,153 @@ describe('worker tool policy', () => {
     }
     expect(store.getSession(w.id)?.lastSeenAt).toBe(seen);
     expect(used()).toBe(usedBefore);
+  });
+
+  describe("a refused call leaves the worker's activity as it was (#389)", () => {
+    const PRIVATE = 'private-value';
+    const TOKEN = `ghp_${'a1B2'.repeat(9)}`;
+
+    /** A worker on its own task, and a check that `call` is refused without counting. */
+    function setUp() {
+      const codex = agent('codex');
+      const mine = poolTask(codex, 'Mine');
+      const hidden = tasks.createTask({
+        platform: 'codex',
+        session: codex.id,
+        key: codex.key,
+        title: 'Hidden',
+        brief: 'Not approved yet.',
+        to: { platform: 'claude', project: 'agent-bus' },
+      });
+      const w = worker(mine.id);
+      holdFor(mine, w);
+      service.setWorkerTextGuard((sessionId, value) => sessionId === w.id && value === PRIVATE);
+      const as = { platform: w.platform, session: w.id, key: w.key };
+      const activity = () => ({
+        seen: store.getSession(w.id)?.lastSeenAt,
+        used: store.countEvents({ kind: 'session.used', sessionId: w.id, since: new Date(0) }),
+      });
+      const before = activity();
+      now = new Date(now.getTime() + 60_000);
+      return { mine, hidden, w, as, activity, before };
+    }
+
+    it.each(['hidden', 'missing'])('for a %s task, with the same answer', async (which) => {
+      const { hidden, as, activity, before } = setUp();
+      const task = which === 'hidden' ? hidden.id : 't-ffffff';
+      const unknown = { code: 'unknown_task', message: `Unknown task "${task}".` };
+      expect(() => tasks.updateTask({ ...as, task, note: 'x' })).toThrow(
+        expect.objectContaining(unknown),
+      );
+      await expect(tasks.updateTaskChecked({ ...as, task, note: 'x' })).rejects.toMatchObject(
+        unknown,
+      );
+      expect(() => tasks.sendMessage({ ...as, task, body: 'x' })).toThrow(
+        expect.objectContaining(unknown),
+      );
+      expect(activity()).toEqual(before);
+      expect(denials()).toEqual([
+        { reason: 'unknown_task', action: 'update_task' },
+        { reason: 'unknown_task', action: 'update_task' },
+        { reason: 'unknown_task', action: 'send_message' },
+      ]);
+    });
+
+    it.each([
+      ['its private values', PRIVATE],
+      ['a token', TOKEN],
+    ])('for text holding %s', async (_what, secret) => {
+      const { mine, as, activity, before } = setUp();
+      const task = mine.id;
+      const result = { text: secret, links: [] };
+      expectBusError(() => tasks.updateTask({ ...as, task, note: secret }), 'secret_in_text');
+      expectBusError(
+        () => tasks.updateTask({ ...as, task, state: 'completed', result }),
+        'secret_in_text',
+      );
+      for (const update of [{ note: secret }, { state: 'completed' as const, result }]) {
+        await expect(tasks.updateTaskChecked({ ...as, task, ...update })).rejects.toMatchObject({
+          code: 'secret_in_text',
+        });
+      }
+      expectBusError(() => tasks.sendMessage({ ...as, task, body: secret }), 'secret_in_text');
+      expect(activity()).toEqual(before);
+      expect(denials()).toEqual([
+        ...Array.from({ length: 4 }, () => ({ reason: 'secret_in_text', action: 'update_task' })),
+        { reason: 'secret_in_text', action: 'send_message' },
+      ]);
+      expect(records.getTask(task)).toMatchObject({ state: 'working', result: null });
+    });
+
+    it.each([
+      ['its private values', PRIVATE],
+      ['a token', TOKEN],
+    ])('for a review text holding %s', async (_what, secret) => {
+      const { mine, as, activity, before } = setUp();
+      store.db.prepare('UPDATE tasks SET auto_approved = 1 WHERE id = ?').run(mine.id);
+      const post = vi.fn();
+      tasks.setPostReview(post);
+      const review = { ...as, task: mine.id, state: 'completed' as const };
+      await expect(
+        tasks.updateTaskChecked({ ...review, result: { text: secret, links: [] } }),
+      ).rejects.toMatchObject({ code: 'secret_in_text' });
+      await expect(
+        tasks.updateTaskChecked({ ...review, note: secret, result: { text: 'Fine', links: [] } }),
+      ).rejects.toMatchObject({ code: 'secret_in_text' });
+      expect(post).not.toHaveBeenCalled();
+      expect(activity()).toEqual(before);
+      expect(denials()).toHaveLength(2);
+    });
+
+    it('for an over-long text or a bad result', async () => {
+      const { mine, as, activity, before } = setUp();
+      const task = mine.id;
+      const long = 'x'.repeat(TASK_LIMITS.textMax + 1);
+      const badResult = { text: 'Done', links: ['not a link'] };
+      expectBusError(() => tasks.updateTask({ ...as, task, note: long }), 'too_long');
+      expectBusError(() => tasks.sendMessage({ ...as, task, body: long }), 'too_long');
+      expectBusError(
+        () => tasks.updateTask({ ...as, task, state: 'completed', result: badResult }),
+        'bad_result',
+      );
+      store.db.prepare('UPDATE tasks SET auto_approved = 1 WHERE id = ?').run(task);
+      const post = vi.fn();
+      tasks.setPostReview(post);
+      const review = { ...as, task, state: 'completed' as const };
+      await expect(
+        tasks.updateTaskChecked({ ...review, note: long, result: { text: 'Fine', links: [] } }),
+      ).rejects.toMatchObject({ code: 'too_long' });
+      await expect(
+        tasks.updateTaskChecked({
+          ...review,
+          result: { text: 'Fine', links: ['https://example.com/x'] },
+        }),
+      ).rejects.toMatchObject({ code: 'bad_result' });
+      expect(post).not.toHaveBeenCalled();
+      expect(activity()).toEqual(before);
+      expect(denials()).toHaveLength(5);
+    });
+
+    it('while its accepted calls still count', () => {
+      const { mine, as, activity, before } = setUp();
+      tasks.updateTask({ ...as, task: mine.id, note: 'Reading' });
+      const noted = activity();
+      expect(noted.seen).not.toBe(before.seen);
+      expect(noted.used).toBeGreaterThan(before.used);
+      now = new Date(now.getTime() + 60_000);
+      tasks.sendMessage({ ...as, task: mine.id, body: 'Done soon' });
+      expect(activity().seen).not.toBe(noted.seen);
+    });
+
+    it("while any other session's refused call still counts", () => {
+      const { hidden } = setUp();
+      const other = agent('claude', 'elsewhere');
+      const as = { platform: other.platform, session: other.id, key: other.key };
+      const before = store.getSession(other.id)?.lastSeenAt;
+      now = new Date(now.getTime() + 60_000);
+      expectBusError(() => tasks.updateTask({ ...as, task: hidden.id, note: 'x' }), 'unknown_task');
+      expect(store.getSession(other.id)?.lastSeenAt).not.toBe(before);
+    });
   });
 
   it("a worker's notify_human reaches its session thread", () => {
