@@ -157,6 +157,17 @@ approval DM keeps a **Cancel** until someone claims the task, and after 24
 hours unclaimed I get a DM that can also re-route it to another platform's
 pool, which needs my approval again (#202).
 
+**One kind of task can skip my approval:** a typed, read-only review of an open
+PR, at its current head commit, in a repo listed in `AGENT_BUS_REVIEW_REPOS`,
+by another platform than the one asking (#200). The broker writes the title and
+brief. It then chooses the reviewer by quota and open tasks, and passes the
+review on when nobody claims or finishes it in time. A review that fails one of
+the auto-approval rules waits for my approval like any other task; one sent to
+the asking platform itself is refused. The rules, limits and fallback are in
+[phase-5.md](phase-5.md#typed-review-auto-approval-200). They have tests, but
+the live check hasn't been done
+([#316](https://github.com/nickmagruder/agent-bus/issues/316)).
+
 ## Safety rules
 
 Enforced in the broker, not left to agent instructions:

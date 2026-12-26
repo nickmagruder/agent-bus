@@ -381,6 +381,7 @@ User environment variables, never files:
 | `AGENT_BUS_GITHUB_TOKEN`           | Optional; read-only token (fine-grained: Pull requests: read, plus Issues: read for review workers) for private repos. Public repos need none                                                                                                                                                                              |
 | `AGENT_BUS_GITHUB_APP_ID`          | Optional; Client ID or App ID of the GitHub App that posts review workers' reviews. Set it together with the key, or neither. Unset: no review workers start                                                                                                                                                               |
 | `AGENT_BUS_GITHUB_APP_PRIVATE_KEY` | Optional; that app's `.pem` file as one line of base64                                                                                                                                                                                                                                                                     |
+| `AGENT_BUS_REVIEW_REPOS`           | Optional; comma-separated GitHub repos (`owner/name`) whose typed PR reviews may open without your approval ([rules](docs/phase-5.md#typed-review-auto-approval-200)). The PR lookup uses `AGENT_BUS_GITHUB_TOKEN` when it's set. Unset: every typed review waits for your approval                                        |
 | `AGENT_BUS_REVIEW_AUTHORS`         | Optional; comma-separated GitHub logins whose marked reviews may complete an auto-approved review task, e.g. `<your login>,<app name>[bot]`. Being the repo's owner or a collaborator isn't enough. Unset: nobody's                                                                                                        |
 | `AGENT_BUS_PR_AUTHOR_APP`          | Optional; the login of the GitHub App that opens agents' pull requests, `<app name>[bot]`. agent-bus then never takes that app's reviews as a pull request's AI review; attended reviewers are only told not to post as it. Unset: pull requests come from your login, and nothing extra is checked                        |
 | `AGENT_BUS_COPILOT_BILLING_TOKEN`  | Optional; fine-grained token with only Account permissions → Plan: read. Shows Copilot's quota left from GitHub's billing API. Unset: Copilot shows as unknown                                                                                                                                                             |
@@ -1037,6 +1038,11 @@ are made.
   ([#275](https://github.com/nickmagruder/agent-bus/issues/275)), and brought the Copilot review instructions and the
   Antigravity plan's Task 1 checkboxes up to date
   ([#169](https://github.com/nickmagruder/agent-bus/issues/169)).
+- Docs only: the settings table lists `AGENT_BUS_REVIEW_REPOS`, and
+  [docs/phase-5.md](docs/phase-5.md#typed-review-auto-approval-200) and
+  `docs/design.md` describe when a typed review skips my approval and how it
+  falls back (part of [#316](https://github.com/nickmagruder/agent-bus/issues/316)).
+  The live check is still to do.
 
 ### 0.45.0 (2026-12-25)
 
