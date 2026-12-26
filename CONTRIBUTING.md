@@ -81,7 +81,8 @@ below, and [`AGENTS.md`](AGENTS.md) holds the agent-facing version.
   implementation details.
 - Use the fakes in `tests/broker/fakes.ts` and an in-memory store
   (`new Store(':memory:', { now })`) with an injected clock rather than real
-  Slack or real time.
+  Slack or real time. To call MCP tools over HTTP, use `startMcpServer` and
+  `connectMcp` in `tests/broker/mcp-harness.ts`.
 - Cover edge cases: empty and oversized input, retries and duplicates,
   restarts mid-operation, and callers that don't own the session.
 - Two local suites sit outside `npm run check` and CI, which runs on

@@ -1,8 +1,6 @@
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Digest, DIGEST } from '../../src/broker/digest.ts';
-import { startHttpServer, type RunningHttpServer } from '../../src/broker/http.ts';
+import type { RunningHttpServer } from '../../src/broker/http.ts';
 import { Inbox, REACTION, type InboundMessage } from '../../src/broker/inbox.ts';
 import { silentLogger } from '../../src/broker/log.ts';
 import { Notifier, Questions } from '../../src/broker/questions.ts';
@@ -13,7 +11,8 @@ import { TaskInbox } from '../../src/broker/task-inbox.ts';
 import { ACTOR, TaskStore, type TaskRecord } from '../../src/broker/task-store.ts';
 import { TaskService, type TaskTarget } from '../../src/broker/tasks.ts';
 import type { Platform } from '../../src/shared/platform.ts';
-import { countWaiting, TOKENS, USER_ID } from './fakes.ts';
+import { countWaiting, USER_ID } from './fakes.ts';
+import { connectMcp, startMcpServer } from './mcp-harness.ts';
 
 /** #61 part 2: my replies in a task's Slack thread reach both sides, labelled as mine. */
 
@@ -384,18 +383,15 @@ describe('over MCP', () => {
   let http: RunningHttpServer;
 
   beforeEach(async () => {
-    http = await startHttpServer({
-      port: 0,
-      tokens: TOKENS,
-      service,
+    http = await startMcpServer({
       store,
+      service,
       inbox,
       questions,
       notifier,
       tasks,
       taskInbox,
       holdMs: 2_000,
-      log: silentLogger,
     });
   });
 
@@ -403,15 +399,7 @@ describe('over MCP', () => {
     await http.close();
   });
 
-  async function connect(platform: Platform): Promise<Client> {
-    const client = new Client({ name: `vitest-${platform}`, version: '0.0.0' });
-    await client.connect(
-      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${http.port}/mcp`), {
-        requestInit: { headers: { authorization: `Bearer ${TOKENS[platform]}` } },
-      }),
-    );
-    return client;
-  }
+  const connect = (platform: Platform) => connectMcp(http.port, platform);
 
   it("check_inbox returns my reply with my messages, verified-human, not in the agents' list", async () => {
     const claude = agent('claude');

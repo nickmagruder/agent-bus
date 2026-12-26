@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.45.0 · [MIT license](LICENSE)
+**Version:** 0.45.2 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -952,6 +952,13 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.45.2 (2026-12-26)
+
+- **The MCP-over-HTTP tests share one setup**
+  ([#286](https://github.com/nickmagruder/agent-bus/issues/286)):
+  `tests/broker/mcp-harness.ts` starts the endpoint and connects a client, in
+  place of a copy in each of 14 test files. Tests only; the broker is unchanged.
 
 ### 0.45.0 (2026-12-25)
 
