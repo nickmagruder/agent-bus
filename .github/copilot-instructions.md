@@ -2,7 +2,7 @@
 
 agent-bus is a local broker (Node 24, TypeScript run directly by Node) that
 connects AI coding agents to Slack and relays my answers back to them. It can
-relay answers and, later, approvals, so treat it as security-critical.
+relay answers and approvals, so treat it as security-critical.
 
 Project context: `AGENTS.md`. Coding standards: `CONTRIBUTING.md`. Design:
 `docs/design.md`.
@@ -43,8 +43,11 @@ markdownlint already catch. If nothing significant turns up, say so.
   dropped and audited without their text.
 - Hooks never decide permissions on their own: `src/cli/hook.ts` prints
   allow only for an `approved` `/approval` answer to its own approval ID and
-  deny only for `denied` (Phase 4, A6), nothing otherwise, and always exits 0. Only `Stop` may print `decision: block`, when the
-  broker hands over my Slack replies (loop guard: a per-session hourly cap).
+  deny only for `denied` (Phase 4, A6), nothing otherwise, and always
+  exits 0. Only `Stop` may print `decision: block` (`decision: continue` on
+  Antigravity), when the broker hands over my Slack replies, its fixed task
+  notices or its expired-question notices (loop guard: a per-session hourly
+  cap).
 - Hook payloads hold prompts and tool input: only the fields in
   `src/shared/hook-protocol.ts` leave the machine.
 - Tokens and Slack IDs come from `process.env` (validated with zod in

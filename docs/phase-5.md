@@ -126,13 +126,16 @@ Reported broker events and database observations from disposable trials on
 | Attended peer routing | Remains fallback while the open checks and resume issues are unresolved.                                                                                                                                                                                                                                                                                     | Evidence applies to the tested non-daemon launch. Peer routing remains gated.                                                                      |
 
 The supplied report did not explicitly correlate MCP registration with each
-hook-verified trial session. Surface-marker and Desktop-default fixtures are
-separate from these live observations.
+hook-verified trial session. The
+[later trials](#later-trials-2026-12-24-and-2026-12-25) matched MCP use to it
+(`register` on Desktop, `check_inbox` on CLI). Surface-marker and
+Desktop-default fixtures are separate from these live observations.
 
 ##### Matrix after the fixes (2026-12-16)
 
 The closed follow-ups update the table above; no new live trial was run for
-this update.
+this update. The [later trials](#later-trials-2026-12-24-and-2026-12-25) below
+closed some of its open cells.
 
 - **Surface label:** Desktop `desktop` for an app launch. CLI `cli` for the
   launcher only; the plain shared-daemon launch registers `desktop` and stays
@@ -147,20 +150,49 @@ this update.
 - **Lease release:** Desktop sent no `SessionEnd`, so the lease expires after
   2 hours idle and another session then acquires it (the safe path). CLI sent
   `SessionEnd` on Ctrl-C and released the lease.
-- **Still untested:** Desktop, a second claimant against a Desktop-held task
-  and a long-idle `check_inbox` recovery. CLI, the pool brief's trust label
-  and a long-idle `check_inbox` recovery. Both surfaces, the MCP
-  registration of each hook-verified trial session matched to its broker
-  events (pass criterion 1).
+
+##### Later trials (2026-12-24 and 2026-12-25)
+
+One CLI session (Codex CLI 0.177.4 through the Windows launcher, agent-bus
+0.42.0) on 2026-12-24, with no pool task, and two Desktop sessions in
+different projects (agent-bus 0.45.0, Codex Desktop version not recorded) on
+2026-12-25, using test tasks with no real work. The evidence is in the
+comments on [#275](https://github.com/nickmagruder/agent-bus/issues/275).
+
+| Check                                             | Desktop, 2026-12-25                                                      | CLI, 2026-12-24                                                |
+| ------------------------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------- |
+| MCP use matched to the same hook-verified session | Passed. `register` used the session the `SessionStart` hook had created. | Passed. `check_inbox` used the ID and key the hook had issued. |
+| `untrusted` label on a pool brief                 | Passed. The session reported the label on the title and the brief.       | Untested.                                                      |
+| Claim and progress note                           | Passed.                                                                  | Not run in this trial.                                         |
+| Second claimant against a task this surface holds | Passed. Refused with `task_taken`.                                       | Not run in this trial.                                         |
+| Stop message                                      | Passed. Sent to the session's Slack thread.                              | Not run in this trial.                                         |
+| `check_inbox` after a long idle                   | Untested.                                                                | Untested.                                                      |
+| Completion                                        | Untested in this trial.                                                  | Not run in this trial.                                         |
+| `ask_human`                                       | Untested.                                                                | Not run in this trial.                                         |
+| Session end                                       | Lease release untested in this trial.                                    | Passed. Ctrl-C logged `SessionEnd`.                            |
+
+- **`PostToolUse`:** both surfaces send it
+  ([#262](https://github.com/nickmagruder/agent-bus/issues/262)).
+  The CLI session logged one after an agent-bus MCP call. One Desktop session
+  logged six in a turn of agent-bus MCP calls and one harmless shell command.
+  No approval was held in that turn, so it is still untested that a held
+  approval ping clears when the approved tool completes, and what happens to
+  the alert after a stopped turn.
+- **Still untested:** Desktop, a long-idle `check_inbox`, completion,
+  `ask_human` and lease release at session end. CLI, the pool brief's
+  `untrusted` label and a long-idle `check_inbox`. The 2026-12-13 trial did
+  record a Desktop completion, and a Desktop quit that sent no `SessionEnd`;
+  neither was repeated.
 
 **Verified attended paths:** the launches, lease lifecycle, resume and
-human-reply delivery above, for Desktop (app launch) and CLI (launcher with
-`--no-daemon`), each under the existing `codex` identity and the surface
-evidence rule. The untested items are gaps in pass criteria 1 and 2.
+human-reply delivery above, plus the checks marked passed in the later
+trials, for Desktop (app launch) and CLI (launcher with `--no-daemon`), each
+under the existing `codex` identity and the surface evidence rule. The
+untested items are gaps in the pass criteria.
 They did not reproduce as a failure in `hooks`, `tasks` or `leases` tests, so
 no test was added; they need an attended trial and are tracked in
-[#275](https://github.com/nickmagruder/agent-bus/issues/275), and until one runs they are unverified, not passed. Shared-daemon and
-unknown launches remain excluded. Whether peer routing switches on, and for
+[#275](https://github.com/nickmagruder/agent-bus/issues/275), and until one
+runs they are unverified, not passed. Shared-daemon and unknown launches remain excluded. Whether peer routing switches on, and for
 which surface, is a routing-policy change in its own rules PR, not this repo.
 
 #### Surface evidence and routing exclusion
