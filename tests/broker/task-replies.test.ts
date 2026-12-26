@@ -12,7 +12,7 @@ import { ACTOR, TaskStore, type TaskRecord } from '../../src/broker/task-store.t
 import { TaskService, type TaskTarget } from '../../src/broker/tasks.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { countWaiting, USER_ID } from './fakes.ts';
-import { connectMcp, startMcpServer } from './mcp-harness.ts';
+import { connectMcp, startMcpServer, textOf } from './mcp-harness.ts';
 
 /** #61 part 2: my replies in a task's Slack thread reach both sides, labelled as mine. */
 
@@ -412,7 +412,7 @@ describe('over MCP', () => {
       name: 'check_inbox',
       arguments: { session: codex.id, key: codex.key },
     });
-    const text = (result.content as { text: string }[]).map((c) => c.text).join('\n');
+    const text = textOf(result);
     expect(text).toContain('1 message from Nick, sent from his own Slack account');
     expect(text).toContain(`in the thread of task ${t.id}\nShip it`);
     expect(text).not.toContain('From other agents');

@@ -14,7 +14,9 @@ import { TOKENS, USER_ID } from './fakes.ts';
 /**
  * The MCP endpoint over real HTTP on a free port, around the test's own store
  * and service. Pass any other part the test checks or shares; the rest get
- * defaults that send nothing to Slack. Close it in `afterEach`.
+ * defaults that send nothing to Slack. Pass `notifier` along with any
+ * `questions`, `inbox` or `tasks` built on it, or an answer won't wake a held
+ * call. Close it in `afterEach`.
  */
 export function startMcpServer(
   options: Pick<HttpOptions, 'store' | 'service'> & Partial<HttpOptions>,
