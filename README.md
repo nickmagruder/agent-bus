@@ -966,6 +966,14 @@ are made.
   when that session's Stop hook had taken one and puts it back after the
   re-route. **Restart the broker after updating.**
 
+### 2026-12-26
+
+- Docs: recorded the 2026-12-24 Codex CLI and 2026-12-25 Codex Desktop trials
+  in [docs/phase-5.md](docs/phase-5.md#later-trials-2026-12-24-and-2026-12-25)
+  ([#275](https://github.com/nickmagruder/agent-bus/issues/275)), and brought the Copilot review instructions and the
+  Antigravity plan's Task 1 checkboxes up to date
+  ([#169](https://github.com/nickmagruder/agent-bus/issues/169)).
+
 ### 0.45.0 (2026-12-25)
 
 - **A task for a platform that is nearly out of quota comes with a warning**
