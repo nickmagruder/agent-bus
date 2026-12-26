@@ -522,6 +522,31 @@ describe('BudgetPoller (Codex)', () => {
     expect(source.calls).toBe(1);
   });
 
+  it('gives callers who share a read the same outcome (#286)', async () => {
+    const source = reader([[windowOf('30-day', 24)], new Error('boom')]);
+    const poller = codexPoller({ budget, reader: source, log: silentLogger, now: () => now });
+    for (const outcome of ['refreshed', 'failed']) {
+      const shared = await Promise.all([poller.refreshOutcome(), poller.refreshOutcome()]);
+      expect(shared).toEqual([outcome, outcome]);
+      now = new Date(now.getTime() + BUDGET_POLL.minGapMs);
+    }
+    expect(source.calls).toBe(2);
+  });
+
+  it('reports a read ended by stop as failed, not as a cooldown (#286)', async () => {
+    const pending = Promise.withResolvers<BudgetWindow[]>();
+    const poller = codexPoller({
+      budget,
+      reader: { read: () => pending.promise },
+      log: silentLogger,
+      now: () => now,
+    });
+    const outcome = poller.refreshOutcome();
+    poller.stop();
+    pending.reject(new Error('stopped'));
+    await expect(outcome).resolves.toBe('failed');
+  });
+
   it('logs a failure once until a read works again, and keeps the last reading', async () => {
     const { lines, log } = logs();
     const source = reader([
