@@ -78,22 +78,27 @@ export class ReviewPoster {
   /**
    * The PR as text for the worker, which can't fetch it: a read-only worker's
    * `gh` and web calls are refused. Rejects, with a
-   * message safe to log, when the PR moved on or doesn't fit.
+   * message safe to log, when the PR moved on or doesn't fit, or when a review
+   * of it by our own app wouldn't count: no worker is started for it (#337).
    */
   async material(task: TaskRecord): Promise<string> {
     const ref = refOf(task);
-    const read = async () => ({
-      pr: await this.github.getReviewMaterial(ref.repo, ref.prNumber),
-      // Read after the diff, so a push in between shows.
-      changed: await this.changed(ref),
-    });
-    const { pr, changed } = await read().catch((error: unknown) => {
+    const read = async () => {
+      const pr = await this.github.getReviewMaterial(ref.repo, ref.prNumber);
+      // Read after the diff, so a push in between shows. Together, to stay within `hookMs`.
+      const [changed, wontCount] = await Promise.all([
+        this.changed(ref),
+        this.checksOpener ? this.wontCount(ref) : undefined,
+      ]);
+      return { pr, refused: changed ?? wontCount };
+    };
+    const { pr, refused } = await read().catch((error: unknown) => {
       // A status is safe to record; a fetch error can quote a header.
       const message = error instanceof Error ? error.message : '';
       const known = message.startsWith('GitHub answered ');
       throw new Error(known ? message : 'GitHub could not supply the pull request');
     });
-    if (changed) throw new Error(changed);
+    if (refused) throw new Error(refused);
     const text = [
       `Pull request title: ${pr.title}`,
       `Pull request description:\n${pr.body || '(empty)'}`,
