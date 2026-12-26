@@ -1,12 +1,11 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Logger } from '../../src/broker/log.ts';
 import { startBroker, type Broker } from '../../src/broker/main.ts';
 import { FakeSlack, TOKENS, USER_ID } from './fakes.ts';
+import { connectMcp } from './mcp-harness.ts';
 
 /** `AGENT_BUS_HOLD_SECONDS` reaches the MCP tools (#68). */
 const cleanups: (() => Promise<void>)[] = [];
@@ -36,12 +35,7 @@ async function start(holdSeconds: number | undefined) {
       tickMs: 60_000,
     },
   );
-  const client = new Client({ name: 'vitest-hold', version: '0.0.0' });
-  await client.connect(
-    new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${broker.port}/mcp`), {
-      requestInit: { headers: { authorization: `Bearer ${TOKENS.claude}` } },
-    }),
-  );
+  const client = await connectMcp(broker.port, 'claude');
   cleanups.push(async () => {
     await client.close();
     await broker.stop();

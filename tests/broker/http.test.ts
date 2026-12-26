@@ -3,24 +3,21 @@ import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseAgyUsage } from '../../src/broker/agy-limits.ts';
 import { BUDGET } from '../../src/broker/budget.ts';
 import { BUDGET_POLL } from '../../src/broker/budget-poller.ts';
 import { parseRateLimits } from '../../src/broker/codex-limits.ts';
-import { startHttpServer } from '../../src/broker/http.ts';
-import { Inbox } from '../../src/broker/inbox.ts';
 import { silentLogger } from '../../src/broker/log.ts';
 import { startBroker, type Broker } from '../../src/broker/main.ts';
-import { Notifier, Questions } from '../../src/broker/questions.ts';
 import { BusService } from '../../src/broker/service.ts';
 import { Store } from '../../src/broker/store.ts';
 import { TaskStore } from '../../src/broker/task-store.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import type { UsageEstimate } from '../../src/shared/task-usage.ts';
 import { FakeSlack, TOKENS, USER_ID } from './fakes.ts';
+import { connectMcp, startMcpServer, textOf as text } from './mcp-harness.ts';
 
 let dir: string;
 let broker: Broker;
@@ -76,19 +73,7 @@ function raw(
   });
 }
 
-async function connect(platform: Platform): Promise<Client> {
-  const client = new Client({ name: `vitest-${platform}`, version: '0.0.0' });
-  const transport = new StreamableHTTPClientTransport(
-    new URL(`http://127.0.0.1:${broker.port}/mcp`),
-    { requestInit: { headers: { authorization: `Bearer ${TOKENS[platform]}` } } },
-  );
-  await client.connect(transport);
-  return client;
-}
-
-function text(result: Awaited<ReturnType<Client['callTool']>>): string {
-  return (result.content as { type: string; text: string }[]).map((c) => c.text).join('\n');
-}
+const connect = (platform: Platform) => connectMcp(broker.port, platform);
 
 describe('HTTP hardening', () => {
   const host = () => `127.0.0.1:${broker.port}`;
@@ -962,15 +947,7 @@ describe('list_quota over MCP (#265)', () => {
   let failCodex = false;
   let codexCalls = 0;
 
-  async function connectQuota(platform: Platform, port = quotaBroker.port): Promise<Client> {
-    const client = new Client({ name: `vitest-quota-${platform}`, version: '0.0.0' });
-    await client.connect(
-      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
-        requestInit: { headers: { authorization: `Bearer ${TOKENS[platform]}` } },
-      }),
-    );
-    return client;
-  }
+  const connectQuota = (platform: Platform, port = quotaBroker.port) => connectMcp(port, platform);
 
   const agyFixture = JSON.stringify({
     command: {
@@ -1207,34 +1184,8 @@ describe('list_quota over MCP (#265)', () => {
 
   it('refuses list_quota when budget tracking is off on the HTTP server', async () => {
     const store = new Store(':memory:');
-    const queue = { kick: () => undefined };
-    const notifier = new Notifier();
-    const questions = new Questions({
-      store,
-      queue,
-      notifier,
-      editor: { update: () => undefined },
-      humanUserId: USER_ID,
-      log: silentLogger,
-    });
-    const inbox = new Inbox({
-      store,
-      queue,
-      notifier,
-      questions,
-      humanUserId: USER_ID,
-      reactions: { add: () => undefined },
-    });
-    const http = await startHttpServer({
-      port: 0,
-      tokens: TOKENS,
-      service: new BusService(store, queue),
-      store,
-      inbox,
-      questions,
-      notifier,
-      log: silentLogger,
-    });
+    const service = new BusService(store, { kick: () => undefined });
+    const http = await startMcpServer({ store, service });
     const client = await connectQuota('claude', http.port);
     try {
       const reg = await client.callTool({ name: 'register', arguments: { purpose: 'No budget' } });
@@ -1269,15 +1220,7 @@ describe('list_task_usage over MCP (#359)', () => {
     note: string;
   }
 
-  async function connectTo(platform: Platform): Promise<Client> {
-    const client = new Client({ name: `vitest-usage-${platform}`, version: '0.0.0' });
-    await client.connect(
-      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${usageBroker.port}/mcp`), {
-        requestInit: { headers: { authorization: `Bearer ${TOKENS[platform]}` } },
-      }),
-    );
-    return client;
-  }
+  const connectTo = (platform: Platform) => connectMcp(usageBroker.port, platform);
 
   async function join(client: Client): Promise<{ session: string; key: string }> {
     const result = await client.callTool({ name: 'register', arguments: { purpose: 'Usage' } });

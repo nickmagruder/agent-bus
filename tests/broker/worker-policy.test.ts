@@ -1,10 +1,6 @@
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { startHttpServer, type RunningHttpServer } from '../../src/broker/http.ts';
-import { Inbox } from '../../src/broker/inbox.ts';
-import { silentLogger } from '../../src/broker/log.ts';
-import { Notifier, Questions } from '../../src/broker/questions.ts';
+import type { RunningHttpServer } from '../../src/broker/http.ts';
+import { Notifier } from '../../src/broker/questions.ts';
 import { BusError, BusService, LIMITS, WORKER_TOOLS } from '../../src/broker/service.ts';
 import { Store } from '../../src/broker/store.ts';
 import { ACTOR, TaskStore, type TaskRecord } from '../../src/broker/task-store.ts';
@@ -12,7 +8,7 @@ import { TaskService } from '../../src/broker/tasks.ts';
 import { WORKER_HIBERNATE_TEXT } from '../../src/broker/workers/supervisor.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { hashSessionKey, SESSION_KEY_PATTERN } from '../../src/shared/session-key.ts';
-import { TOKENS, USER_ID } from './fakes.ts';
+import { connectMcp, startMcpServer, textOf as text } from './mcp-harness.ts';
 
 // #177 Task 3b (D-N): a worker's bus session, its tool policy and its key's revocation.
 
@@ -358,51 +354,15 @@ describe('worker tool policy over MCP', () => {
   let notifier: Notifier;
 
   beforeEach(async () => {
-    const queue = { kick: () => undefined };
     notifier = new Notifier();
-    const questions = new Questions({
-      store,
-      queue,
-      notifier,
-      editor: { update: () => undefined },
-      humanUserId: USER_ID,
-      log: silentLogger,
-    });
-    const inbox = new Inbox({
-      store,
-      queue,
-      notifier,
-      questions,
-      humanUserId: USER_ID,
-      reactions: { add: () => undefined },
-    });
-    http = await startHttpServer({
-      port: 0,
-      tokens: TOKENS,
-      service,
-      store,
-      inbox,
-      questions,
-      notifier,
-      tasks,
-      log: silentLogger,
-      holdMs: 50,
-    });
+    http = await startMcpServer({ store, service, notifier, tasks, holdMs: 50 });
   });
 
   afterEach(async () => {
     await http.close();
   });
 
-  async function connect(platform: Platform): Promise<Client> {
-    const client = new Client({ name: `vitest-${platform}`, version: '0.0.0' });
-    await client.connect(
-      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${http.port}/mcp`), {
-        requestInit: { headers: { authorization: `Bearer ${TOKENS[platform]}` } },
-      }),
-    );
-    return client;
-  }
+  const connect = (platform: Platform) => connectMcp(http.port, platform);
 
   /** Valid arguments for every tool outside WORKER_TOOLS, beyond session and key. */
   const REFUSED: Record<string, Record<string, unknown>> = {
@@ -509,10 +469,6 @@ describe('worker tool policy over MCP', () => {
         return true;
       });
     });
-
-    function text(result: Awaited<ReturnType<Client['callTool']>>): string {
-      return (result.content as { text: string }[]).map((item) => item.text).join('\n');
-    }
 
     const ASK = { question: 'Which file first?', default_action: 'Start with service.ts' };
 
