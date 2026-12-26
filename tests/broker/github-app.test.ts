@@ -50,6 +50,25 @@ describe('createReviewApp', () => {
     expect(calls.every(({ init }) => init.redirect === 'error')).toBe(true);
   });
 
+  it('reads its own login with the app JWT, in one GET (#337)', async () => {
+    const { app, calls } = setup(Response.json({ slug: 'My-App' }));
+    await expect(app.ownLogin()).resolves.toBe('my-app[bot]');
+    expect(calls.map(({ url, init }) => [init.method, new URL(url).pathname])).toEqual([
+      ['GET', '/app'],
+    ]);
+    expect(bearer(calls[0]?.init).split('.')).toHaveLength(3);
+  });
+
+  it.each([
+    ['refused', new Response(TOKEN, { status: 401 }), '401'],
+    ['no answer', undefined, 'no answer'],
+    ['no slug', Response.json({ name: 'My App' }), '200'],
+    ['not a slug', Response.json({ slug: 'my-app[bot]' }), '200'],
+  ])('rejects when its login cannot be read (%s)', async (_what, answer, status) => {
+    const { app } = setup(answer);
+    await expect(app.ownLogin()).rejects.toMatchObject({ message: `GitHub app: ${status}` });
+  });
+
   it('signs a short-lived JWT with the app key', async () => {
     const { app, calls } = setup(found(), token(), Response.json({ id: 7 }));
     await app.postReview(ref, 'Body', () => true);

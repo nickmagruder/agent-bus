@@ -37,12 +37,13 @@ const getPullRequest = vi.fn<GitHubApi['getPullRequest']>();
 const listPullRequestReviews = vi.fn<GitHubApi['listPullRequestReviews']>();
 const getReviewMaterial = vi.fn<GitHubApi['getReviewMaterial']>();
 const postReview = vi.fn<ReviewApp['postReview']>();
+const ownLogin = vi.fn<ReviewApp['ownLogin']>();
 let poster: ReviewPoster;
 /** As the broker makes it at each start. */
 const newPoster = (authors: string[] = ['my-app[bot]'], prAuthorApp?: string) =>
   new ReviewPoster(
     { getPullRequest, listPullRequestReviews, getReviewMaterial },
-    { postReview },
+    { ownLogin, postReview },
     { authors, prAuthorApp, tasks: new TaskStore(new Store(':memory:')) },
   );
 
@@ -51,6 +52,7 @@ beforeEach(() => {
   listPullRequestReviews.mockReset().mockResolvedValue([]);
   getReviewMaterial.mockReset();
   postReview.mockReset().mockResolvedValue(URL);
+  ownLogin.mockReset().mockResolvedValue('my-app[bot]');
   poster = newPoster();
 });
 const post = (text = 'No findings.', model?: string, held = () => true) =>
@@ -178,6 +180,13 @@ describe('ReviewPoster.post', () => {
     expect(postReview).toHaveBeenCalledOnce();
   });
 
+  it('asks nothing about its own app without a PR author app (#337)', async () => {
+    ownLogin.mockRejectedValue(new ReviewPostError('GitHub app: 401'));
+    getPullRequest.mockResolvedValue({ ...pr, author: 'my-app[bot]' });
+    await expect(post()).resolves.toEqual({ posted: true, url: URL });
+    expect(ownLogin).not.toHaveBeenCalled();
+  });
+
   describe('with a PR author app set (#337)', () => {
     const PR_APP = 'pr-app[bot]';
     /** GitHub shows the review once it was posted, by `reviewer`. */
@@ -230,11 +239,30 @@ describe('ReviewPoster.post', () => {
       ['the PR has no known author', ['my-app[bot]'], null],
       ['only the author app is trusted', [PR_APP], PR_APP],
       ['the only trusted app opened the PR', ['octocat', 'my-app[bot]'], 'my-app[bot]'],
+      ['its own app opened it, with another trusted', ['my-app[bot]', 'b[bot]'], 'My-App[bot]'],
+      ['its own app is not trusted', ['b[bot]'], PR_APP],
     ])('posts nothing when %s', async (_what, authors, author) => {
       getPullRequest.mockResolvedValue({ ...pr, author });
       poster = newPoster(authors, PR_APP);
       await expect(post()).resolves.toMatchObject({ posted: false });
       expect(postReview).not.toHaveBeenCalled();
+    });
+
+    it('posts nothing when it is the PR author app itself', async () => {
+      ownLogin.mockResolvedValue(PR_APP);
+      await expect(post()).resolves.toMatchObject({ posted: false });
+      expect(postReview).not.toHaveBeenCalled();
+    });
+
+    it('posts nothing while its own login cannot be read, then posts', async () => {
+      showAs('my-app[bot]');
+      ownLogin.mockRejectedValueOnce(new ReviewPostError('GitHub app: no answer', true));
+      await expect(post()).resolves.toEqual({
+        posted: false,
+        reason: "agent-bus could not read its own app's login",
+      });
+      expect(postReview).not.toHaveBeenCalled();
+      await expect(post()).resolves.toEqual({ posted: true, url: URL });
     });
   });
 

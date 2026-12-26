@@ -953,6 +953,16 @@ are made.
 
 ## Changelog
 
+### 0.45.1 (2026-12-26)
+
+- **agent-bus no longer posts a review that can't count**
+  ([#337](https://github.com/nickmagruder/agent-bus/issues/337)). With
+  `AGENT_BUS_PR_AUTHOR_APP` set, the broker asks GitHub which app it is before
+  it posts a worker's review. It posts nothing on a pull request that same app
+  opened, when its app isn't in `AGENT_BUS_REVIEW_AUTHORS`, or when GitHub
+  can't say which app it is. Before, such a review was posted and then refused.
+  Without the setting nothing changes. **Restart the broker after updating.**
+
 ### 0.45.0 (2026-12-25)
 
 - **A task for a platform that is nearly out of quota comes with a warning**
