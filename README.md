@@ -960,8 +960,8 @@ are made.
   ([#391](https://github.com/nickmagruder/agent-bus/issues/391)). A platform
   read again while a slower one was still being read was named in
   `notRefreshed` beside its new figures; it now counts as refreshed. After the
-  computer's clock is set back, a read no longer waits for the clock to catch
-  up with the last one. **Restart the broker after updating.**
+  computer's clock is set back, a requested refresh (`refresh: true`) no
+  longer waits for the clock to catch up with the last read. **Restart the broker after updating.**
 
 ### 0.45.4 (2026-12-26)
 

@@ -1238,6 +1238,10 @@ describe('list_quota over MCP (#265)', () => {
           await new Promise((resolve) => setImmediate(resolve));
           at = new Date(at.getTime() + 60_000);
           record('codex', 42);
+          // Claude has no poller: its own report isn't a refresh.
+          budget.record('claude', 'self-reported', [
+            { window: 'weekly', usedPercent: 5, windowMinutes: 10_080, resetsAt: null },
+          ]);
           return 'refreshed';
         },
       });
@@ -1252,7 +1256,7 @@ describe('list_quota over MCP (#265)', () => {
         expect(res.structuredContent).toMatchObject({
           refreshed: ['codex', 'copilot'],
           notRefreshed: [
-            { platform: 'claude', reason: 'not_polled', observedAt: null },
+            { platform: 'claude', reason: 'not_polled', observedAt: at.toISOString() },
             { platform: 'antigravity', reason: outcome, observedAt: old },
           ],
           platforms: expect.arrayContaining([
