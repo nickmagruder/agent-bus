@@ -72,7 +72,7 @@ export interface BatchClickResult {
 }
 
 export type TaskClickOutcome =
-  'approved' | 'canceled' | 'closed' | 'stale' | 'not_human' | 'unknown';
+  'approved' | 'canceled' | 'closed' | 'stale' | 'unrecorded' | 'not_human' | 'unknown';
 export type TaskClickAction = 'approve' | 'spawn_ro' | 'cancel';
 type SpawnClickOutcome =
   | TaskClickOutcome
@@ -95,6 +95,7 @@ export type FlagClickOutcome =
   | 'not_offered'
   | 'unflagged'
   | 'stale'
+  | 'unrecorded'
   | 'not_human'
   | 'unknown';
 
@@ -417,7 +418,7 @@ export class TaskSlack implements TaskEvents {
       return 'not_human';
     }
     if (!task) return 'unknown';
-    if (on && !this.isPost(task.approvalPostId, on)) return 'stale';
+    if (on && !this.isPost(task.approvalPostId, on)) return this.wrongPost(task.approvalPostId);
     if (action === 'spawn_ro') return this.spawnByButton(task);
     if (action === 'cancel' && cancelableByNick(task)) return this.cancelUnclaimed(task);
     const decided = this.applyDecision(task, action);
@@ -441,6 +442,17 @@ export class TaskSlack implements TaskEvents {
   private isPost(postId: number | null, on: ClickedMessage): boolean {
     const post = postId === null ? undefined : this.store.getPost(postId);
     return post?.slackChannelId === on.channel && post.slackTs === on.ts;
+  }
+
+  /**
+   * Why a click on any message but `postId` is refused. When that post failed,
+   * the queue won't send it again: it never reached Slack, or it did and
+   * recording it failed. No message can decide the task then, so the reply
+   * mustn't point to a newer one (#382).
+   */
+  private wrongPost(postId: number | null): 'stale' | 'unrecorded' {
+    const post = postId === null ? undefined : this.store.getPost(postId);
+    return post?.state === 'failed' ? 'unrecorded' : 'stale';
   }
 
   private isPending(task: TaskRecord): boolean {
@@ -682,7 +694,7 @@ export class TaskSlack implements TaskEvents {
     }
     if (!task) return 'unknown';
     const flag = activeFlag(task);
-    if (flag && on && !this.isPost(task.flagPostId, on)) return 'stale';
+    if (flag && on && !this.isPost(task.flagPostId, on)) return this.wrongPost(task.flagPostId);
     const platform = PLATFORMS.find((candidate) => action === `reroute_${candidate}`);
     const releasable = flag === 'stuck' && task.targetSession === null;
     if (
@@ -1607,12 +1619,18 @@ function flagOutcome(task: TaskRecord): string {
   }
 }
 
+/** The reply when the task's newest DM isn't on record, so no button on it can work (#382). */
+const UNRECORDED_REPLY =
+  "agent-bus has no record of its newest message about this task, so buttons can't decide it. " +
+  'Ask the agent that created the task to cancel it and create it again. Nothing changed.';
+
 /** Feedback for a click that didn't decide anything, shown only to the clicker. */
 export const TASK_CLICK_REPLIES: Partial<
   Record<TaskClickOutcome | `spawn_refused:${SpawnRefusal}`, string>
 > = {
   closed: 'This task was already decided or claimed, or has expired.',
   stale: 'This message is out of date: use the newest one about this task. Nothing changed.',
+  unrecorded: UNRECORDED_REPLY,
   not_human: 'Only Nick can approve or cancel agent tasks.',
   unknown: 'agent-bus no longer knows this task.',
   'spawn_refused:not_verified':
@@ -1645,6 +1663,7 @@ export function batchClickReply(result: BatchClickResult): string {
 export const FLAG_CLICK_REPLIES: Partial<Record<FlagClickOutcome, string>> = {
   unflagged: 'This task no longer needs you: it was claimed, closed, or its holder came back.',
   stale: 'This message is out of date: use the newest one about this task. Nothing changed.',
+  unrecorded: UNRECORDED_REPLY,
   not_offered: "That task can't be re-routed there. The task is unchanged.",
   not_human: 'Only Nick can cancel, release or re-route agent tasks.',
   unknown: 'agent-bus no longer knows this task.',
