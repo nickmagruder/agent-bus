@@ -25,6 +25,8 @@ export interface HookDialect {
   isSubagent(payload: Payload): boolean;
   toolName(payload: Payload): string | undefined;
   toolInput(payload: Payload): unknown;
+  /** The part of a tool's input that is the same on every event of one call; `toolInputHash` covers it. */
+  invocationInput(toolName: string | undefined, input: unknown): unknown;
   extractStopActive(payload: Payload): boolean | undefined;
   /** Stdout for added context on `event`, or '' when the event can't take any. */
   renderContext(event: string, context: string): string;
@@ -70,6 +72,18 @@ const claudeStyleToolName = (payload: Payload): string | undefined =>
 
 const claudeStyleToolInput = (payload: Payload): unknown =>
   payload.tool_input ?? toolCallOf(payload)?.args;
+
+const wholeInput = (_toolName: string | undefined, input: unknown): unknown => input;
+
+/**
+ * Codex adds approval fields (`description`, `sandbox_permissions`) to a shell
+ * call's PermissionRequest, while its PostToolUse has only `{ command }`, so
+ * the command alone identifies the call (#262).
+ */
+function codexInvocationInput(toolName: string | undefined, input: unknown): unknown {
+  const command = toolName === 'Bash' && isRecord(input) ? str(input.command) : undefined;
+  return command === undefined ? input : { command };
+}
 
 const snakeStopActive = (payload: Payload): boolean | undefined =>
   typeof payload.stop_hook_active === 'boolean' ? payload.stop_hook_active : undefined;
@@ -153,6 +167,7 @@ const CLAUDE_STYLE = {
   isSubagent: never,
   toolName: claudeStyleToolName,
   toolInput: claudeStyleToolInput,
+  invocationInput: wholeInput,
   extractStopActive: snakeStopActive,
   renderContext: claudeContext,
   renderStopBlock: blockDecision,
@@ -161,7 +176,7 @@ const CLAUDE_STYLE = {
 
 export const HOOK_DIALECTS: Readonly<Record<Platform, HookDialect>> = {
   claude: { platform: 'claude', ...CLAUDE_STYLE },
-  codex: { platform: 'codex', ...CLAUDE_STYLE },
+  codex: { platform: 'codex', ...CLAUDE_STYLE, invocationInput: codexInvocationInput },
   antigravity: {
     platform: 'antigravity',
     sessionIdKeys: ['conversationId', 'session_id', 'sessionId'],
@@ -171,6 +186,7 @@ export const HOOK_DIALECTS: Readonly<Record<Platform, HookDialect>> = {
     isSubagent: antigravitySubagent,
     toolName: claudeStyleToolName,
     toolInput: claudeStyleToolInput,
+    invocationInput: wholeInput,
     extractStopActive: antigravityStopActive,
     renderContext: (event, context) =>
       event === 'SessionStart' || event === 'PreInvocation'
@@ -191,6 +207,7 @@ export const HOOK_DIALECTS: Readonly<Record<Platform, HookDialect>> = {
     // `toolArgs` (a record, or a JSON string); `toolInput` on permissionRequest.
     toolInput: (payload) =>
       parseMcpArguments(payload.toolArgs) ?? payload.toolInput ?? payload.tool_input,
+    invocationInput: wholeInput,
     // `stop_hook_active` stays snake_case in the camelCase payloads (S1.2).
     extractStopActive: (payload) =>
       snakeStopActive(payload) ??

@@ -76,7 +76,7 @@ export function extractHookRequest(
     toolSummary: clip(summarizeToolInput(toolInput), HOOK_LIMITS.text),
     toolCallId,
     toolIdRejected,
-    toolInputHash: hashToolInvocation(toolName, toolInput),
+    toolInputHash: hashToolInvocation(toolName, dialect.invocationInput(toolName, toolInput)),
     toolAction: computerAction(toolName, toolInput),
     lastMessage: clipMiddle(str(payload.last_assistant_message), HOOK_LIMITS.text),
     stopHookActive: dialect.extractStopActive(payload),
@@ -135,7 +135,8 @@ function extractToolCallId(payload: Payload): { id?: string; rejected?: true } {
 }
 
 /**
- * Deterministic SHA-256 hex digest of `(toolName, toolInput)` so the broker
+ * Deterministic SHA-256 hex digest of the tool name and the input the dialect
+ * says identifies the call (`invocationInput`), so the broker
  * can correlate `PermissionRequest` and `PostToolUse` without forwarding raw
  * tool input or relying on clipped display summaries (#262). Bounded and
  * contained so deeply nested JSON never throws or suppresses the hook.

@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.45.7 · [MIT license](LICENSE)
+**Version:** 0.45.8 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -584,7 +584,10 @@ review and trust the hooks once (Settings › Hooks). Add an `Interrupt` hook to
 with the same command and a 3 s timeout (Codex's maximum), so stopping a turn
 clears its approval DM; checked live on 2026-12-24
 ([#369](https://github.com/nickmagruder/agent-bus/issues/369)). You can also wire the
-optional Codex `PreToolUse` hook with the same command and a 5 s timeout.
+optional Codex `PreToolUse` and `PostToolUse` hooks with the same command and a
+5 s timeout. `PostToolUse` clears an approval DM when Codex reports the approved
+command finished, instead of at the end of the turn
+([#262](https://github.com/nickmagruder/agent-bus/issues/262)).
 
 For a new attended Codex CLI session on Windows, run the launcher from the
 project directory. Use the same hook JSON as Desktop.
@@ -954,6 +957,20 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.45.8 (2026-12-26)
+
+- **A Codex approval alert clears when the approved shell command finishes**
+  (part of [#262](https://github.com/nickmagruder/agent-bus/issues/262)).
+  Codex sends the command with extra approval fields when it asks, and the
+  command alone when it finishes, so the two never matched and the alert
+  waited for the end of the turn. For Codex shell calls the hook now compares
+  only the command. A different command that finishes first still leaves the
+  alert alone. The alert clears when Codex reports the command finished, not
+  when it is approved, so an approved command that runs past the 60-second
+  grace period can still send one. A completion with no call ID no longer
+  closes a Codex approval that is waiting for an answer from Slack.
+  **Restart the broker after updating.**
 
 ### 0.45.7 (2026-12-26)
 

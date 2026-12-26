@@ -50,7 +50,7 @@ export const hookRequestSchema = z.strictObject({
   toolCallId: text(HOOK_LIMITS.id),
   /** The event supplied an invocation ID the hook had to discard (over-long or key-shaped); nonsecret (#262). */
   toolIdRejected: z.boolean().optional(),
-  /** SHA-256 hex digest of canonical `(toolName, toolInput)` when input is non-empty (#262). */
+  /** SHA-256 hex digest of the tool name and the dialect's `invocationInput`, when non-empty (#262). */
   toolInputHash: z
     .string()
     .regex(/^[0-9a-f]{64}$/)
