@@ -45,7 +45,8 @@ into tracked files.
   for my Deny; anything else prints nothing (A6). The other exception
   to "hooks only notify": `Stop` may block to hand the agent my Slack
   replies, the fixed broker task notices and the expired-question notices
-  (never agent text, D3), capped per session per hour
+  (never another agent's text, D3; an expired-question notice repeats the
+  session's own question and default), capped per session per hour
   (`LIMITS.stopBlocksPerSession`), on Claude Code, Codex and Antigravity. Any change to a blocking or approval path needs
   tests for every path.
 - **Planned for Phase 5, not built yet** (#173, #179; see
