@@ -1138,11 +1138,25 @@ describe('list_quota over MCP (#265)', () => {
       ).refreshed,
     ).toEqual([]);
     expect(codexCalls).toBe(callsBefore);
+    // It says so, with the reading's time, before the figures (#286).
+    const cooling = await call({ platform: 'codex', refresh: true });
+    expect(cooling.structuredContent).toMatchObject({
+      notRefreshed: [{ platform: 'codex', reason: 'cooldown', observedAt: t0 }],
+    });
+    expect(text(cooling)).toMatch(
+      /^Not refreshed: Codex \(.*5 minutes.*\), last read 2026-12-14T18/,
+    );
+    // Claude Code has no poller; only an explicit request says so.
+    expect((await call({ platform: 'claude', refresh: true })).structuredContent).toMatchObject({
+      notRefreshed: [{ platform: 'claude', reason: 'not_polled' }],
+    });
+    expect((initial.structuredContent as { notRefreshed: unknown[] }).notRefreshed).toEqual([]);
 
     codexUsed = 42;
     now = new Date(now.getTime() + BUDGET_POLL.minGapMs);
     expect((await call({ platform: 'codex', refresh: true })).structuredContent).toMatchObject({
       refreshed: ['codex'],
+      notRefreshed: [],
       platforms: [
         {
           platform: 'codex',
@@ -1152,6 +1166,22 @@ describe('list_quota over MCP (#265)', () => {
         },
       ],
     });
+
+    // The 2026-12-17 case: a failed read 18 minutes on leaves a reading too young to be stale (#286).
+    const read42 = now.toISOString();
+    failCodex = true;
+    now = new Date(now.getTime() + 18 * 60_000);
+    // The second call is inside the cooldown, but the reason is still the failure.
+    for (let i = 0; i < 2; i += 1) {
+      const failed = await call({ platform: 'codex', refresh: true });
+      expect(failed.structuredContent).toMatchObject({
+        refreshed: [],
+        notRefreshed: [{ platform: 'codex', reason: 'failed', observedAt: read42 }],
+        platforms: [{ headroom: { stale: false } }],
+      });
+      expect(text(failed)).toMatch(/^Not refreshed: Codex \(.*failed.*\), last read 2026-12-14T18/);
+    }
+    failCodex = false;
 
     // refresh: false skips stale polling; failing poller preserves cached rows while siblings refresh.
     now = new Date(now.getTime() + BUDGET.staleMs['codex-app-server'] + 1);
@@ -1170,6 +1200,7 @@ describe('list_quota over MCP (#265)', () => {
     expect(recovered.isError).toBeFalsy();
     expect(recovered.structuredContent).toMatchObject({
       refreshed: expect.arrayContaining(['copilot', 'antigravity']) as string[],
+      notRefreshed: [{ platform: 'codex', reason: 'failed', observedAt: read42 }],
       platforms: expect.arrayContaining([
         expect.objectContaining({
           platform: 'codex',

@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.45.3 · [MIT license](LICENSE)
+**Version:** 0.45.4 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -80,7 +80,7 @@ and decisions) is in [docs/design.md](docs/design.md).
 | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `register(purpose, project?, branch?, session?, key?, scope?)`                    | Announces a session in `#proj-<project>` (or `#agents`) and returns its ID (`platform/project/xxxx`) and a new secret session key. With `session` it needs that session's current `key`, and swaps it for a new one. Warns on a project no session has used before. `scope: "all"` puts the session in its platform's pool in every project, `"project"` turns that off, and leaving it out changes nothing (#301) |
 | `list_agents(session, key, project?, platform?)`                                  | Cards (platform, project, branch, purpose, last seen, scope, the projects of its open tasks, and the quota its platform has left) of other sessions seen in the last 2 hours, on every platform, most recent first (Phase 3); `project` also finds sessions with scope `all` (#301)                                                                                                                                |
-| `list_quota(session, key, platform?, refresh?)`                                   | The finished quota report, as rows and a ready-to-paste Markdown table (quota left, time left, balance, status color, reset, estimated exhaustion), plus the stored windows behind it, for Claude Code, Codex, Copilot and Antigravity (both pools), even with no live sessions; refreshes stale polled platforms first                                                                                            |
+| `list_quota(session, key, platform?, refresh?)`                                   | The finished quota report, as rows and a ready-to-paste Markdown table (quota left, time left, balance, status color, reset, estimated exhaustion), plus the stored windows behind it, for Claude Code, Codex, Copilot and Antigravity (both pools), even with no live sessions; refreshes stale polled platforms first, and names any it could not refresh                                                        |
 | `list_task_usage(session, key, platform?, days?)`                                 | What recent tasks used of each quota window, to help estimate the next one: groups by platform, model, effort, type and tier, plus the newest 20 attempts on tasks the session can already see. Each window, and the session's own tokens (#360), is observed, shared (everyone's total, never split) or unknown with a reason. Looks back 30 days, 90 at most (#273)                                              |
 | `report_usage(session, key, windows)`                                             | Claude Code only: a session passes its plan windows (label, percent used, reset) from the desktop app's `get_usage`, so cards and approval DMs show Claude Code's quota left, marked self-reported. Plain-text labels, at most 6 windows, 12 reports per session per hour (Phase 3)                                                                                                                                |
 | `create_task(session, key, title, brief, to_session or to_platform + to_project)` | Hands a task to another platform's session, or to any session of a platform in a project (Copilot only this way). Waits for my approval; hop, loop, cap, size and secret checks (Phase 3). Optional `work_type`, `tier`, `issue` and `estimate` describe the work for usage statistics (#273)                                                                                                                      |
@@ -952,6 +952,16 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.45.4 (2026-12-26)
+
+- **`list_quota` says when a refresh got no new reading**
+  (part of [#286](https://github.com/nickmagruder/agent-bus/issues/286)). A
+  failed read used to look like a fresh one until the figures were 2 hours old.
+  Each platform that wasn't refreshed is now named above the figures and in
+  `notRefreshed`, with the reason (the read failed, it was read under 5 minutes
+  ago, or the broker can't read it) and when its figures were read. How often
+  the broker reads quota is unchanged. **Restart the broker after updating.**
 
 ### 0.45.3 (2026-12-26)
 

@@ -18,6 +18,13 @@ export const BUDGET_POLL = {
 } as const;
 
 /**
+ * What came of asking for a new reading (#286). `cooldown`: the last read
+ * worked and began under `minGapMs` ago. `failed`: the last read, this one or
+ * one in the cooldown, didn't work. `not_polled`: the broker has no reader.
+ */
+export type RefreshOutcome = 'refreshed' | 'cooldown' | 'failed' | 'not_polled';
+
+/**
  * Reads one platform's quota every 30 minutes and on demand (a task for
  * that platform waits for approval, `list_quota` asks, or a session's turn
  * ends), and records it. A failed read, or one with no windows, is logged once
@@ -86,6 +93,12 @@ export class BudgetPoller {
       return Promise.resolve(false);
     }
     return this.read();
+  }
+
+  /** `refresh`, with the reason when no new reading was recorded (#286). */
+  async refreshOutcome(): Promise<RefreshOutcome> {
+    if (await this.refresh()) return 'refreshed';
+    return this.failing || this.stopping.signal.aborted ? 'failed' : 'cooldown';
   }
 
   /**
