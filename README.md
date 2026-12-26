@@ -963,6 +963,16 @@ are made.
   computer's clock is set back, a requested refresh (`refresh: true`) no
   longer waits for the clock to catch up with the last read. **Restart the broker after updating.**
 
+### 0.45.5 (2026-12-26)
+
+- **A worker's refused call no longer counts as activity**
+  ([#389](https://github.com/nickmagruder/agent-bus/issues/389)). An
+  `update_task` or `send_message` refused because the worker can't see the
+  task, or because of its text (such as a secret in it), used to update when
+  the worker was last seen, so a worker that only made refused calls looked
+  busy. The refusals and their audit entries are unchanged, and any other
+  session's refused call still counts. **Restart the broker after updating.**
+
 ### 0.45.4 (2026-12-26)
 
 - **`list_quota` says when a refresh got no new reading**

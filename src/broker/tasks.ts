@@ -794,11 +794,9 @@ export class TaskService {
   claimTask(input: ClaimTaskInput): TaskRecord {
     // An approved task aimed at the caller stays visible to claim_task once
     // claimed, so a session that lost the race hears who won (T13).
-    const { caller, task } = this.visibleTask(
-      input,
-      'claim_task',
-      (found, who) => found.approval === 'approved' && aimedAt(found, who),
-    );
+    const { caller, task } = this.visibleTask(input, 'claim_task', {
+      also: (found, who) => found.approval === 'approved' && aimedAt(found, who),
+    });
     const refuse = this.refuser(caller, 'claim_task');
     if (!aimedAt(task, caller)) refuse('not_allowed', `${task.id} isn't for you to claim.`);
     if (task.approval !== 'approved') {
@@ -961,25 +959,21 @@ export class TaskService {
    * everything else, as the task may have changed meanwhile.
    */
   async updateTaskChecked(input: UpdateTaskInput): Promise<TaskRecord> {
-    const { caller, task } = this.visibleTask(input, 'update_task');
-    const { result, note } = input;
-    if (
-      input.state !== 'completed' ||
-      !result ||
-      caller.surface !== 'worker' ||
-      !task.autoApproved ||
-      task.holder !== caller.id ||
-      task.state !== 'working'
-    ) {
-      return this.applyUpdate(input, false);
-    }
+    const { result } = input;
+    const isReview = (who: SessionRecord, on: TaskRecord): boolean =>
+      input.state === 'completed' &&
+      who.surface === 'worker' &&
+      on.autoApproved &&
+      on.holder === who.id &&
+      on.state === 'working';
+    const { caller, task } = this.visibleTask(input, 'update_task', {
+      workerText: (who, on) => {
+        if (result && isReview(who, on)) this.checkReviewText(who, input.note, result);
+        else this.checkUpdateText(who, input);
+      },
+    });
+    if (!result || !isReview(caller, task)) return this.applyUpdate(input, false);
     const refuse = this.refuser(caller, 'update_task');
-    if (note !== undefined) this.checkText(note, refuse);
-    this.checkText(result.text, refuse, REVIEW_MAX);
-    if (result.links.length > 0) {
-      return refuse('bad_result', "Put the review's links in its text, not in links.");
-    }
-    this.service.checkWorkerText(caller, 'update_task', [note, result.text]);
     const held = () => {
       const now = this.tasks.getTask(task.id);
       return now?.state === 'working' && now.holder === caller.id;
@@ -1008,20 +1002,12 @@ export class TaskService {
 
   /** `reviewPosted`: this worker's auto-approved review is on GitHub. */
   private applyUpdate(input: UpdateTaskInput, reviewPosted: boolean): TaskRecord {
-    const { caller, task } = this.visibleTask(input, 'update_task');
+    const { caller, task } = this.visibleTask(input, 'update_task', {
+      workerText: (who) => this.checkUpdateText(who, input),
+    });
     const refuse = this.refuser(caller, 'update_task');
     const note = input.note;
-    if (note !== undefined) this.checkText(note, refuse);
-    if (input.result && input.state !== 'completed') {
-      return refuse('bad_result', 'A result goes only with state completed.');
-    }
-    const result = input.result ? this.checkResult(input.result, refuse) : undefined;
-    this.service.checkWorkerText(caller, 'update_task', [
-      note,
-      result?.text,
-      ...(input.result?.links ?? []),
-      ...(result?.links ?? []),
-    ]);
+    const result = this.checkUpdateText(caller, input);
     const isHolder = task.holder === caller.id;
     const notHolder = (): never =>
       refuse('not_allowed', `Only the session working on ${task.id} can do that.`);
@@ -1164,10 +1150,13 @@ export class TaskService {
     task: string;
     body: string;
   }): TaskMessageRecord {
-    const { caller, task } = this.visibleTask(input, 'send_message');
+    const checkBody = (who: SessionRecord): void => {
+      this.checkText(input.body, this.refuser(who, 'send_message'));
+      this.service.checkWorkerText(who, 'send_message', [input.body]);
+    };
+    const { caller, task } = this.visibleTask(input, 'send_message', { workerText: checkBody });
+    checkBody(caller);
     const refuse = this.refuser(caller, 'send_message');
-    this.checkText(input.body, refuse);
-    this.service.checkWorkerText(caller, 'send_message', [input.body]);
     const isCreator = task.createdBy === caller.id;
     if (!isCreator && task.holder !== caller.id) {
       return refuse(
@@ -1226,30 +1215,41 @@ export class TaskService {
     return undefined;
   }
 
-  /** The keyed caller and a task it can see; anything else is `unknown_task` (T7). */
+  /**
+   * The keyed caller and a task it can see; anything else is `unknown_task`
+   * (T7). For a worker, that refusal, one for a task it doesn't hold and any
+   * from `workerText` come before the call counts as its activity, so a
+   * refused call doesn't look like progress to the stuck-task flags (#389).
+   * Any other session's keyed call is a sign of life, refused or not (Q8), so
+   * a caller of this runs its own text checks for those afterwards.
+   */
   private visibleTask(
     input: { platform: Platform; session: string; key: string | undefined; task: string },
     action: string,
-    also: (task: TaskRecord, caller: SessionRecord) => boolean = () => false,
+    {
+      also = () => false,
+      workerText,
+    }: {
+      also?: (task: TaskRecord, caller: SessionRecord) => boolean;
+      workerText?: (caller: SessionRecord, task: TaskRecord) => void;
+    } = {},
   ): { caller: SessionRecord; task: TaskRecord } {
-    const task = this.tasks.getTask(input.task);
+    const found = this.tasks.getTask(input.task);
+    const seenBy = (who: SessionRecord): TaskRecord => {
+      if (found && (canSee(found, who) || also(found, who))) return found;
+      this.deny(who, 'unknown_task', action);
+      throw new BusError('unknown_task', `Unknown task "${input.task.slice(0, 20)}".`);
+    };
     const caller = this.service.requireKeyedSession(
       input.platform,
       input.session,
       input.key,
       action,
-      // A read-only worker updates and messages only on the task it holds
-      // (#177, D-N). Checked before the call counts as the worker's activity,
-      // so a refused call doesn't look like progress to the stuck-task flags.
-      // A task it can't see falls through to unknown_task below (T7).
       (who) => {
-        if (
-          who.surface === 'worker' &&
-          (action === 'update_task' || action === 'send_message') &&
-          task &&
-          (canSee(task, who) || also(task, who)) &&
-          task.holder !== who.id
-        ) {
+        if (who.surface !== 'worker') return;
+        const task = seenBy(who);
+        // A read-only worker updates and messages only on the task it holds (#177, D-N).
+        if ((action === 'update_task' || action === 'send_message') && task.holder !== who.id) {
           this.service.refuseWorker(
             who,
             action,
@@ -1257,13 +1257,42 @@ export class TaskService {
               `only the task it holds, not ${task.id}.`,
           );
         }
+        workerText?.(who, task);
       },
     );
-    if (!task || !(canSee(task, caller) || also(task, caller))) {
-      this.deny(caller, 'unknown_task', action);
-      throw new BusError('unknown_task', `Unknown task "${input.task.slice(0, 20)}".`);
+    return { caller, task: seenBy(caller) };
+  }
+
+  /** The text checks for a review a worker gives to be posted (#326). */
+  private checkReviewText(
+    caller: SessionRecord,
+    note: string | undefined,
+    result: TaskResult,
+  ): void {
+    const refuse = this.refuser(caller, 'update_task');
+    if (note !== undefined) this.checkText(note, refuse);
+    this.checkText(result.text, refuse, REVIEW_MAX);
+    if (result.links.length > 0) {
+      refuse('bad_result', "Put the review's links in its text, not in links.");
     }
-    return { caller, task };
+    this.service.checkWorkerText(caller, 'update_task', [note, result.text]);
+  }
+
+  /** The text checks for any other update, returning its result as `checkResult` does. */
+  private checkUpdateText(caller: SessionRecord, input: UpdateTaskInput): TaskResult | undefined {
+    const refuse = this.refuser(caller, 'update_task');
+    if (input.note !== undefined) this.checkText(input.note, refuse);
+    if (input.result && input.state !== 'completed') {
+      return refuse('bad_result', 'A result goes only with state completed.');
+    }
+    const result = input.result ? this.checkResult(input.result, refuse) : undefined;
+    this.service.checkWorkerText(caller, 'update_task', [
+      input.note,
+      result?.text,
+      ...(input.result?.links ?? []),
+      ...(result?.links ?? []),
+    ]);
+    return result;
   }
 
   /**
