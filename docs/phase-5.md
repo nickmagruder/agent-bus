@@ -90,7 +90,8 @@ An auto-approved review sends no approval DM. It gets a thread in `#agents`, a `
 
 - **Unclaimed after 2 minutes:** the broker first tries a read-only worker on that platform ([below](#workers-for-auto-approved-reviews-315-2026-12-21)). If none starts, the review goes to the next platform's pool.
 - **Claimed but not completed after 15 minutes:** the broker completes the task if a review that counts is on GitHub at that commit ([whose does](#whose-review-counts-and-for-which-task-321-2026-12-22)). If not, it takes the task back and passes it on. If GitHub can't be asked, it keeps asking until 30 minutes after the claim.
-- **A late review still counts:** if an earlier reviewer posts after losing the task, it completes when the current claim window ends unclaimed.
+- **A late review still counts:** if an earlier reviewer posts after losing the task, its review completes the task at the next check: when the current claim window ends unclaimed, or at the current holder's deadline (or when its worker ends).
+- **A reviewer can end the task itself:** a session that holds the review can set it to `failed`, and a session it was sent to by name can reject it before it's claimed. Either closes the task, with no fallback. A broker-run worker can't set `failed`.
 - **One turn each:** a platform that let the claim window or deadline pass, or whose worker failed, isn't tried again. One only skipped for quota or open tasks can be chosen later.
 - **Recorded:** the task keeps every attempt and its outcome. Each move to another platform adds a `task.review_fallback` event, a line in the task's thread and a digest line.
 - **Nobody left:** the task fails; one that no platform had room for at the start opens already `failed`. The task's thread and the creator's session thread say so, and the creator's session hears through the tool result or a notice. Nick gets no DM; the daily digest lists it as a failed task. The author has to get the review another way.
