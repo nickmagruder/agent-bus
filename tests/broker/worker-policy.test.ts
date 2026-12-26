@@ -4,7 +4,7 @@ import { Notifier } from '../../src/broker/questions.ts';
 import { BusError, BusService, LIMITS, WORKER_TOOLS } from '../../src/broker/service.ts';
 import { Store } from '../../src/broker/store.ts';
 import { ACTOR, TaskStore, type TaskRecord } from '../../src/broker/task-store.ts';
-import { TaskService } from '../../src/broker/tasks.ts';
+import { TASK_LIMITS, TaskService } from '../../src/broker/tasks.ts';
 import { WORKER_HIBERNATE_TEXT } from '../../src/broker/workers/supervisor.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { hashSessionKey, SESSION_KEY_PATTERN } from '../../src/shared/session-key.ts';
@@ -360,6 +360,35 @@ describe('worker tool policy', () => {
       expect(post).not.toHaveBeenCalled();
       expect(activity()).toEqual(before);
       expect(denials()).toHaveLength(2);
+    });
+
+    it('for an over-long text or a bad result', async () => {
+      const { mine, as, activity, before } = setUp();
+      const task = mine.id;
+      const long = 'x'.repeat(TASK_LIMITS.textMax + 1);
+      const badResult = { text: 'Done', links: ['not a link'] };
+      expectBusError(() => tasks.updateTask({ ...as, task, note: long }), 'too_long');
+      expectBusError(() => tasks.sendMessage({ ...as, task, body: long }), 'too_long');
+      expectBusError(
+        () => tasks.updateTask({ ...as, task, state: 'completed', result: badResult }),
+        'bad_result',
+      );
+      store.db.prepare('UPDATE tasks SET auto_approved = 1 WHERE id = ?').run(task);
+      const post = vi.fn();
+      tasks.setPostReview(post);
+      const review = { ...as, task, state: 'completed' as const };
+      await expect(
+        tasks.updateTaskChecked({ ...review, note: long, result: { text: 'Fine', links: [] } }),
+      ).rejects.toMatchObject({ code: 'too_long' });
+      await expect(
+        tasks.updateTaskChecked({
+          ...review,
+          result: { text: 'Fine', links: ['https://example.com/x'] },
+        }),
+      ).rejects.toMatchObject({ code: 'bad_result' });
+      expect(post).not.toHaveBeenCalled();
+      expect(activity()).toEqual(before);
+      expect(denials()).toHaveLength(5);
     });
 
     it('while its accepted calls still count', () => {
