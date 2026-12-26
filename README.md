@@ -985,6 +985,10 @@ are made.
 
 ### 2026-12-26
 
+- Docs only: `docs/claude-approval-signal-research.md` looks at how agent-bus
+  could learn of an in-app Claude Code approval before the command finishes
+  ([#281](https://github.com/nickmagruder/agent-bus/issues/281)). No settings
+  hook reports it. A mod's `tool.run` event does, but wasn't tested.
 - Docs: recorded the 2026-12-24 Codex CLI and 2026-12-25 Codex Desktop trials
   in [docs/phase-5.md](docs/phase-5.md#later-trials-2026-12-24-and-2026-12-25)
   ([#275](https://github.com/nickmagruder/agent-bus/issues/275)), and brought the Copilot review instructions and the
