@@ -953,6 +953,13 @@ are made.
 
 ## Changelog
 
+### 2026-12-26
+
+- Docs only: `docs/claude-approval-signal-research.md` looks at how agent-bus
+  could learn of an in-app Claude Code approval before the command finishes
+  ([#281](https://github.com/nickmagruder/agent-bus/issues/281)). No settings
+  hook reports it. A mod's `tool.run` event does, but wasn't tested.
+
 ### 0.45.0 (2026-12-25)
 
 - **A task for a platform that is nearly out of quota comes with a warning**
