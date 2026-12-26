@@ -647,9 +647,11 @@ Built in [`src/broker/task-slack.ts`](../src/broker/task-slack.ts) (the
   latest approval or flag DM, matched by Slack's channel and message
   timestamp. An old DM whose edit never reached Slack still shows Approve, and
   it must not approve the task for a target it doesn't name. When the latest
-  DM failed to send, or Slack took it but recording it failed, no message
-  counts: the reply says to have the task's creator cancel it and create it
-  again (#382).
+  DM failed to send, or Slack took it but recording it failed, no button
+  matched to that DM counts, and the reply says what to do instead: have the
+  task's creator cancel it and create it again, or, for a flag, use **Cancel**
+  on the approval DM (#382). **Approve all** goes by the batch, not by the
+  clicked message, so it still works.
 - **Cancel before the flag (#202):** the approval DM keeps a **Cancel** from
   approval until someone claims the task, and again after a release. It asks
   first, since it appears where Approve was. An

@@ -959,8 +959,9 @@ are made.
   ([#382](https://github.com/nickmagruder/agent-bus/issues/382)). When
   agent-bus has no record of a task's newest approval or flag DM (Slack took it
   but saving that failed, or it was never sent), the click is still refused, and
-  the reply now says to have the agent that created the task cancel it and
-  create it again.
+  the reply now says what to do instead: have the agent that created the task
+  cancel it and create it again, or, for a flag, use **Cancel** on the approval
+  DM. A click on a task that is already closed or claimed says so.
 - **A re-routed task's messages stay hidden from the session it left**, also
   when that session's Stop hook had taken one and puts it back after the
   re-route. **Restart the broker after updating.**

@@ -368,7 +368,8 @@ export class TaskInbox {
     if ([task.createdBy, task.holder, task.targetSession].includes(sessionId)) return false;
     const row = this.store.db
       .prepare(
-        `SELECT 1 FROM events WHERE kind = 'task.rerouted' AND at >= ?
+        // The event has no platform; saying so lets the query use an index.
+        `SELECT 1 FROM events WHERE platform IS NULL AND kind = 'task.rerouted' AND at >= ?
            AND json_extract(data, '$.task') = ?`,
       )
       .get(at, task.id);
@@ -398,8 +399,11 @@ export class TaskInbox {
     ) {
       return undefined;
     }
-    // A message put back after its task was re-routed (#382).
+    // A message put back after its task was re-routed (#382). The pointer goes,
+    // as the re-route's unread ones did: left as a Stop-hook delivery nobody
+    // confirms, it would hold back the reply's ✅ for good.
     if (kind === 'message' && this.reroutedAway(task, session.id, String(row.created_at))) {
+      this.store.db.prepare('DELETE FROM task_inbox WHERE id = ?').run(Number(row.id));
       return undefined;
     }
     const base = { id: Number(row.id), kind, task, createdAt: String(row.created_at) };

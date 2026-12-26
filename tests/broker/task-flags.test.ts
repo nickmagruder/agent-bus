@@ -592,8 +592,14 @@ describe('re-routing a waiting task (#202)', () => {
     later(1000);
     slackTasks.flagByButton(task.id, 'reroute_copilot', USER_ID);
     inbox.untakeIds(session, ids, 'stop_hook');
+    // Dropped on a Stop hook, where nothing would confirm the delivery.
+    expect(inbox.take(session, 'stop_hook', { stopSafe: true }).items).toEqual([]);
     expect(offers(named)).toEqual([]);
-    expect(offers(claude)).toContain(`message ${task.id}`);
+    const creator = store.getSession(claude.id);
+    if (!creator) throw new Error('no session');
+    const { items } = inbox.take(creator, 'check_inbox');
+    expect(items.map((item) => item.kind)).toEqual(['message']);
+    expect(inbox.fullyDeliveredReplies(items)).toMatchObject([{ body: 'Any news?' }]);
   });
 
   it('shows a put-back message again while the task still waits for that session', () => {
@@ -669,6 +675,36 @@ describe('re-routing a waiting task (#202)', () => {
       expect(replies.unrecorded).not.toContain('newest one');
     }
   });
+
+  it.each(['canceled', 'claimed'] as const)(
+    'says a %s task is closed on an approval DM that was never recorded (#382)',
+    async (how) => {
+      const claude = agent('claude');
+      const codex = agent('codex');
+      const task = tasks.createTask({
+        platform: 'claude',
+        session: claude.id,
+        key: claude.key,
+        title: 't',
+        brief: 'b',
+        to: { session: codex.id },
+      });
+      const on = { channel: 'D_NICK', ts: '9.9' };
+      await sendUnrecorded(approvalDm(task).id);
+      expect(slackTasks.decideByButton(task.id, 'approve', USER_ID, on)).toBe('unrecorded');
+
+      slackTasks.decideByButton(task.id, how === 'canceled' ? 'cancel' : 'approve', USER_ID);
+      if (how === 'claimed') {
+        expect(slackTasks.decideByButton(task.id, 'cancel', USER_ID, on)).toBe('unrecorded');
+        tasks.claimTask({ platform: 'codex', session: codex.id, key: codex.key, task: task.id });
+      }
+      const before = fresh(task);
+      for (const action of ['approve', 'cancel', 'spawn_ro'] as const) {
+        expect(slackTasks.decideByButton(task.id, action, USER_ID, on)).toBe('closed');
+      }
+      expect(fresh(task)).toEqual(before);
+    },
+  );
 
   it('leaves the rest of a batch on the old approval DM', () => {
     const claude = agent('claude');
