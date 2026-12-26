@@ -1,13 +1,13 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { UNDO_WINDOW_MS } from '../../src/broker/held-calls.ts';
 import { silentLogger } from '../../src/broker/log.ts';
 import { startBroker, type Broker } from '../../src/broker/main.ts';
 import { FakeSlack, TOKENS, USER_ID } from './fakes.ts';
+import { connectMcp } from './mcp-harness.ts';
 
 /** Long enough that a held call is still waiting when the test acts on it. */
 const HOLD_MS = 30_000;
@@ -53,12 +53,7 @@ async function stop(broker: Broker): Promise<void> {
 }
 
 async function connect(broker: Broker): Promise<Client> {
-  const client = new Client({ name: 'vitest-held', version: '0.0.0' });
-  const transport = new StreamableHTTPClientTransport(
-    new URL(`http://127.0.0.1:${broker.port}/mcp`),
-    { requestInit: { headers: { authorization: `Bearer ${TOKENS.claude}` } } },
-  );
-  await client.connect(transport);
+  const client = await connectMcp(broker.port, 'claude');
   clients.push(client);
   return client;
 }

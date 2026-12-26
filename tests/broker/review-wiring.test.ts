@@ -1,5 +1,4 @@
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -21,6 +20,7 @@ import {
 import { TASK_LIMITS, TaskService, type CreateReviewTaskInput } from '../../src/broker/tasks.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { FakeSlack, TOKENS, USER_ID } from './fakes.ts';
+import { connectMcp, textOf } from './mcp-harness.ts';
 
 // These start a real broker (one restarts it on disk twice, one drives two MCP clients through
 // about 25 HTTP calls): 0.3 to 1.7 s here. A test in this file exceeded the 5 s default on a busy
@@ -823,16 +823,6 @@ describe('MCP & broker wiring for typed reviews', () => {
     broker = undefined;
   });
 
-  async function connect(port: number, platform: Platform): Promise<Client> {
-    const client = new Client({ name: 'test', version: '1.0.0' });
-    await client.connect(
-      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
-        requestInit: { headers: { Authorization: `Bearer ${TOKENS[platform]}` } },
-      }),
-    );
-    return client;
-  }
-
   it(
     'auto-approves with AGENT_BUS_REVIEW_REPOS and empty AGENT_BUS_DIGEST_REPOS and sends honest notices',
     { timeout: BROKER_TIMEOUT_MS },
@@ -871,8 +861,8 @@ describe('MCP & broker wiring for typed reviews', () => {
           digest: { fetch: fakeFetch as unknown as typeof fetch },
         },
       );
-      const claude = await connect(broker.port, 'claude');
-      const agy = await connect(broker.port, 'antigravity');
+      const claude = await connectMcp(broker.port, 'claude');
+      const agy = await connectMcp(broker.port, 'antigravity');
       try {
         const regC = (
           await claude.callTool({
@@ -912,7 +902,7 @@ describe('MCP & broker wiring for typed reviews', () => {
           name: 'check_inbox',
           arguments: { session: regA.session, key: regA.key },
         });
-        const text = (checked.content as { text: string }[]).map((c) => c.text).join('\n');
+        const text = textOf(checked);
         expect(text).toContain('agent-bus auto-approved');
         expect(text).not.toContain('Nick approved');
         const notices = (checked.structuredContent as { taskNotices: { text: string }[] })
@@ -934,7 +924,7 @@ describe('MCP & broker wiring for typed reviews', () => {
           name: 'wait_for_reply',
           arguments: { session: regA.session, key: regA.key, timeout_seconds: 1 },
         });
-        const waitText = (waited.content as { text: string }[]).map((c) => c.text).join('\n');
+        const waitText = textOf(waited);
         expect(waitText).toContain('agent-bus auto-approved');
         expect(waitText).not.toContain('Nick approved');
 
@@ -956,7 +946,7 @@ describe('MCP & broker wiring for typed reviews', () => {
         };
         expect((await reportQuota(claude, regC.session, regC.key, 80.4)).isError).toBeFalsy();
         const rerouted = await agy.callTool(agyReview);
-        const reroutedText = (rerouted.content as { text: string }[]).map((c) => c.text).join('\n');
+        const reroutedText = textOf(rerouted);
         expect(reroutedText).toContain('for any codex session');
         expect(reroutedText).toContain('Skipped: claude (over 80% of its quota used)');
         expect(rerouted.structuredContent).toMatchObject({
@@ -972,7 +962,7 @@ describe('MCP & broker wiring for typed reviews', () => {
           const res = await agy.callTool(agyReview);
           results.push({
             state: (res.structuredContent as { state?: string }).state,
-            text: (res.content as { text: string }[]).map((c) => c.text).join('\n'),
+            text: textOf(res),
           });
         }
         expect(results.slice(0, -1).every((r) => r.state === 'submitted')).toBe(true);

@@ -1,15 +1,11 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { digestText } from '../../src/broker/digest.ts';
-import { startHttpServer, type RunningHttpServer } from '../../src/broker/http.ts';
-import { Inbox } from '../../src/broker/inbox.ts';
+import type { RunningHttpServer } from '../../src/broker/http.ts';
 import { LEASES, Leases } from '../../src/broker/leases.ts';
 import { silentLogger } from '../../src/broker/log.ts';
-import { Notifier, Questions } from '../../src/broker/questions.ts';
 import { BusService } from '../../src/broker/service.ts';
 import { toBreakClick } from '../../src/broker/slack/inbound.ts';
 import { DM_TARGET, Store, type OutboxRecord } from '../../src/broker/store.ts';
@@ -18,6 +14,7 @@ import { TaskService } from '../../src/broker/tasks.ts';
 import { loadBrokerConfig } from '../../src/shared/config.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { TOKENS, USER_ID } from './fakes.ts';
+import { connectMcp, startMcpServer } from './mcp-harness.ts';
 
 /** #31: repo leases (D6, Q7, Q22). */
 
@@ -653,49 +650,14 @@ describe('the lease tools over MCP', () => {
   let http: RunningHttpServer;
 
   beforeEach(async () => {
-    const notifier = new Notifier();
-    const questions = new Questions({
-      store,
-      queue: { kick: () => undefined },
-      notifier,
-      editor: { update: () => undefined },
-      humanUserId: USER_ID,
-      log: silentLogger,
-    });
-    const inbox = new Inbox({
-      store,
-      queue: { kick: () => undefined },
-      notifier,
-      questions,
-      humanUserId: USER_ID,
-      reactions: { add: () => undefined },
-    });
-    http = await startHttpServer({
-      port: 0,
-      tokens: TOKENS,
-      service,
-      store,
-      inbox,
-      questions,
-      notifier,
-      leases,
-      log: silentLogger,
-    });
+    http = await startMcpServer({ store, service, leases });
   });
 
   afterEach(async () => {
     await http.close();
   });
 
-  async function connect(platform: Platform): Promise<Client> {
-    const client = new Client({ name: `vitest-${platform}`, version: '0.0.0' });
-    await client.connect(
-      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${http.port}/mcp`), {
-        requestInit: { headers: { authorization: `Bearer ${TOKENS[platform]}` } },
-      }),
-    );
-    return client;
-  }
+  const connect = (platform: Platform) => connectMcp(http.port, platform);
 
   it('lets Copilot claim and release, needs the key, and refuses a repo that isn’t leased', async () => {
     const registered = service.register({

@@ -1,8 +1,6 @@
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Budget } from '../../src/broker/budget.ts';
 import type { GitHubApi, PullRequestReviewSummary } from '../../src/broker/github.ts';
@@ -28,6 +26,7 @@ import { WorkerSupervisor } from '../../src/broker/workers/supervisor.ts';
 import { WORKER_CAPS, WorkerFailure } from '../../src/broker/workers/types.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { APP_KEY, FakeSlack, TOKENS, USER_ID } from './fakes.ts';
+import { connectMcp } from './mcp-harness.ts';
 import { FakeAdapter, type FakeScript } from './workers/fake-adapter.ts';
 
 // #200 Task 5 (#315): read-only workers for auto-approved reviews nobody claims.
@@ -143,7 +142,7 @@ beforeEach(() => {
     realpath: (p) => p,
     reviews: new ReviewPoster(
       github,
-      { postReview },
+      { ownLogin: () => Promise.resolve('octocat'), postReview },
       { authors: ['octocat'], prAuthorApp: undefined, tasks: records },
     ),
   };
@@ -925,7 +924,7 @@ describe('the broker', () => {
           listPullRequestReviews: listReviews,
           getReviewMaterial: getMaterial,
         },
-        reviewApp: { postReview },
+        reviewApp: { ownLogin: () => Promise.resolve('my-app[bot]'), postReview },
         workerFactory: () => {
           const adapter = new FakeAdapter({ prompt: 'hang' });
           adapters.push(adapter);
@@ -962,12 +961,7 @@ describe('the broker', () => {
       await vi.waitFor(() => expect(adapters[0]?.calls).toContain('prompt'), 4000);
       const env = adapters[0]?.startOptions?.mcpServers[0]?.env ?? [];
       const value = (name: string) => env.find((entry) => entry.name === name)?.value;
-      const worker = new Client({ name: 'worker', version: '0' });
-      await worker.connect(
-        new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${broker.port}/mcp`), {
-          requestInit: { headers: { authorization: `Bearer ${TOKENS.claude}` } },
-        }),
-      );
+      const worker = await connectMcp(broker.port, 'claude');
       const complete = () =>
         worker.callTool({
           name: 'update_task',

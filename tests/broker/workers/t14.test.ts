@@ -1,8 +1,7 @@
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createLogger } from '../../../src/broker/log.ts';
 import { startBroker, type Broker } from '../../../src/broker/main.ts';
@@ -13,6 +12,7 @@ import { WORKER_HIBERNATE_TEXT } from '../../../src/broker/workers/supervisor.ts
 import { WorkerFailure, type WorkerTurnResult } from '../../../src/broker/workers/types.ts';
 import type { Platform } from '../../../src/shared/platform.ts';
 import { FakeSlack, TOKENS, USER_ID } from '../fakes.ts';
+import { connectMcp } from '../mcp-harness.ts';
 import { FakeAdapter, type FakeScript } from './fake-adapter.ts';
 
 // #177 Task 9 (T14, D-S): a worker's CLI session ID never leaves
@@ -110,13 +110,7 @@ async function call(who: Caller, name: string, args: Args = {}): Promise<ToolRes
 async function connected(platform: Platform): Promise<Client> {
   const open = clients.get(platform);
   if (open) return open;
-  const client = new Client({ name: 'test', version: '1.0.0' });
-  const url = new URL(`http://127.0.0.1:${broker.port}/mcp`);
-  await client.connect(
-    new StreamableHTTPClientTransport(url, {
-      requestInit: { headers: { authorization: `Bearer ${TOKENS[platform]}` } },
-    }),
-  );
+  const client = await connectMcp(broker.port, platform);
   clients.set(platform, client);
   return client;
 }

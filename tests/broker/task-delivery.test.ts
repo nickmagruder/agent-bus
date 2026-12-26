@@ -1,7 +1,5 @@
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { startHttpServer, type RunningHttpServer } from '../../src/broker/http.ts';
+import type { RunningHttpServer } from '../../src/broker/http.ts';
 import { Inbox } from '../../src/broker/inbox.ts';
 import { silentLogger } from '../../src/broker/log.ts';
 import { Notifier, Questions } from '../../src/broker/questions.ts';
@@ -13,7 +11,8 @@ import { ACTOR, TaskStore, type TaskRecord } from '../../src/broker/task-store.t
 import { TaskSlack } from '../../src/broker/task-slack.ts';
 import { TASK_LIMITS, TaskService, type TaskTarget } from '../../src/broker/tasks.ts';
 import type { Platform } from '../../src/shared/platform.ts';
-import { countWaiting, TOKENS, USER_ID } from './fakes.ts';
+import { countWaiting, USER_ID } from './fakes.ts';
+import { connectMcp, startMcpServer, textOf } from './mcp-harness.ts';
 
 let store: Store;
 let service: BusService;
@@ -495,26 +494,14 @@ describe('over MCP', () => {
   let http: RunningHttpServer;
 
   beforeEach(async () => {
-    const questions = new Questions({
+    http = await startMcpServer({
       store,
-      queue: { kick: () => undefined },
-      notifier,
-      editor: { update: () => undefined },
-      humanUserId: USER_ID,
-      log: silentLogger,
-    });
-    http = await startHttpServer({
-      port: 0,
-      tokens: TOKENS,
       service,
-      store,
       inbox,
-      questions,
       notifier,
       tasks,
       taskInbox,
       holdMs: 2_000,
-      log: silentLogger,
     });
   });
 
@@ -522,19 +509,7 @@ describe('over MCP', () => {
     await http.close();
   });
 
-  async function connect(platform: Platform): Promise<Client> {
-    const client = new Client({ name: `vitest-${platform}`, version: '0.0.0' });
-    await client.connect(
-      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${http.port}/mcp`), {
-        requestInit: { headers: { authorization: `Bearer ${TOKENS[platform]}` } },
-      }),
-    );
-    return client;
-  }
-
-  function textOf(result: Awaited<ReturnType<Client['callTool']>>): string {
-    return (result.content as { text: string }[]).map((c) => c.text).join('\n');
-  }
+  const connect = (platform: Platform) => connectMcp(http.port, platform);
 
   it('keeps agent items apart from Nick’s, labelled untrusted, and never as his (T1, T2)', async () => {
     const claude = agent('claude');
