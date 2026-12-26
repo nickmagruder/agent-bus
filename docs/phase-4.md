@@ -152,7 +152,8 @@ and the approval-time signal research in
 Codex's `PermissionRequest` has no invocation ID either, but its plain DMs may
 match on the tool name and input hash. For shell calls that hash covers only
 the command, because `PostToolUse` leaves out the approval fields that
-`PermissionRequest` carries
+`PermissionRequest` carries. A `waiting` Codex approval never closes on that
+hash alone; it stays open until `Stop` or another session-level signal
 ([#262](https://github.com/nickmagruder/agent-bus/issues/262)).
 The independent plan review on 2026-12-16 found two blockers. The updated
 plan covers legacy fieldless events and verifies the ID-less prompt after

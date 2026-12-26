@@ -957,6 +957,36 @@ describe('tool-scoped cancellation and stale plain DM cleanup (#262)', () => {
           hook(payload('PostToolUse', 'call_codex_11', input), 'codex');
           expect(pingStates()).toEqual(['cancelled', 'held']);
         });
+
+        it.each([
+          ['an ID on the completion only', 'call_codex_12'],
+          ['no ID on either side', undefined],
+        ])('keeps a waiting approval open until Stop: %s', (_name, toolUseId) => {
+          service.useApprovals(
+            new Approvals({
+              store,
+              clock: () => now,
+              enabled: new Set(['codex']),
+              queue: { kick: () => undefined },
+              humanUserId: USER_ID,
+            }),
+          );
+          const { approvalId = '' } = hook(payload('PermissionRequest', undefined, asked), 'codex');
+          expect(store.getApproval(approvalId)?.state).toBe('waiting');
+
+          hook(payload('PostToolUse', toolUseId, input), 'codex');
+          expect(pingStates()).toEqual(['held']);
+          expect(store.getApproval(approvalId)?.state).toBe('waiting');
+
+          expect(elapse()).toBe(1);
+          markLatestDmSent('D_USER', '1700000000.000263');
+          hook(payload('PostToolUse', toolUseId, input), 'codex');
+          expect(store.getApproval(approvalId)?.state).toBe('waiting');
+          expect(queuedEdits()).toEqual([]);
+
+          hook({ event: 'Stop' }, 'codex');
+          expect(store.getApproval(approvalId)?.state).toBe('cancelled');
+        });
       });
 
       it("does not let another call's PreToolUse with identical arguments close it", () => {

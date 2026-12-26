@@ -1354,8 +1354,12 @@ export class BusService {
     // with identical arguments says nothing about this one (#262).
     const codexCompletion = session.platform === 'codex' && reason === 'PostToolUse';
     const fingerprintOk = !(session.platform === 'codex' && reason === 'PreToolUse');
+    // A command hash alone can't say which call finished, so a Codex completion
+    // without an ID leaves a waiting approval open.
     const matchesStrict = (ping: HeldPingRecord): boolean =>
-      toolScope === undefined || matchesToolScope(ping, toolScope, false, siblings, fingerprintOk);
+      toolScope === undefined ||
+      (!(codexCompletion && toolCallId === null) &&
+        matchesToolScope(ping, toolScope, false, siblings, fingerprintOk));
     const matchesPlain = (ping: HeldPingRecord): boolean =>
       toolScope === undefined ||
       matchesToolScope(ping, toolScope, codexCompletion, siblings, fingerprintOk);

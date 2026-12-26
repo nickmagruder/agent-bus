@@ -585,8 +585,8 @@ with the same command and a 3 s timeout (Codex's maximum), so stopping a turn
 clears its approval DM; checked live on 2026-12-24
 ([#369](https://github.com/nickmagruder/agent-bus/issues/369)). You can also wire the
 optional Codex `PreToolUse` and `PostToolUse` hooks with the same command and a
-5 s timeout. `PostToolUse` clears an approval DM when the approved command
-finishes, instead of at the end of the turn
+5 s timeout. `PostToolUse` clears an approval DM when Codex reports the approved
+command finished, instead of at the end of the turn
 ([#262](https://github.com/nickmagruder/agent-bus/issues/262)).
 
 For a new attended Codex CLI session on Windows, run the launcher from the
@@ -966,10 +966,11 @@ are made.
   command alone when it finishes, so the two never matched and the alert
   waited for the end of the turn. For Codex shell calls the hook now compares
   only the command. A different command that finishes first still leaves the
-  alert alone. The alert clears when the command finishes, not when it is
-  approved, so an approved command that runs past the 60-second grace period
-  can still send one. The change is in the hook, which runs from the checkout,
-  so no broker restart is needed for it.
+  alert alone. The alert clears when Codex reports the command finished, not
+  when it is approved, so an approved command that runs past the 60-second
+  grace period can still send one. A completion with no call ID no longer
+  closes a Codex approval that is waiting for an answer from Slack.
+  **Restart the broker after updating.**
 
 ### 0.45.7 (2026-12-26)
 
