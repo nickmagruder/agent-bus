@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.45.1 · [MIT license](LICENSE)
+**Version:** 0.45.2 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -953,7 +953,7 @@ are made.
 
 ## Changelog
 
-### 0.45.1 (2026-12-26)
+### 0.45.2 (2026-12-26)
 
 - **agent-bus no longer posts a review that can't count**
   ([#337](https://github.com/nickmagruder/agent-bus/issues/337)). With
@@ -962,6 +962,9 @@ are made.
   opened, when its app isn't in `AGENT_BUS_REVIEW_AUTHORS`, or when GitHub
   can't say which app it is. Before, such a review was posted and then refused.
   Without the setting nothing changes. **Restart the broker after updating.**
+
+### 0.45.1 (2026-12-26)
+
 - **A button click no longer points to a newer message that doesn't exist**
   ([#382](https://github.com/nickmagruder/agent-bus/issues/382)). When
   agent-bus has no record of a task's newest approval or flag DM (Slack took it
