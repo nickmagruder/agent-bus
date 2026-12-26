@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.45.6 · [MIT license](LICENSE)
+**Version:** 0.45.7 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -954,6 +954,16 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.45.7 (2026-12-26)
+
+- **No headless review starts when it could never count**
+  (part of [#337](https://github.com/nickmagruder/agent-bus/issues/337)). With
+  `AGENT_BUS_PR_AUTHOR_APP` set, the broker checked whether its own app's review
+  would count only just before posting it, after a worker had spent quota
+  writing it. It now also checks before starting the worker. If the review
+  wouldn't count, it records why and gives the review to the next platform.
+  **Restart the broker after updating.**
 
 ### 0.45.6 (2026-12-26)
 

@@ -295,6 +295,47 @@ describe('ReviewPoster.material', () => {
     await expect(material()).rejects.toThrow('closed');
   });
 
+  describe('with a PR author app set (#337)', () => {
+    const PR_APP = 'pr-app[bot]';
+
+    beforeEach(() => {
+      getPullRequest.mockResolvedValue({ ...pr, author: PR_APP });
+      poster = newPoster(['my-app[bot]'], PR_APP);
+    });
+
+    it('is supplied when our own app may review the PR', async () => {
+      await expect(material()).resolves.toContain('Diff:\nD');
+    });
+
+    it.each([
+      ['the PR has no known author', ['my-app[bot]'], null],
+      ['its own app opened the PR', ['my-app[bot]', 'b[bot]'], 'My-App[bot]'],
+      ['its own app is not trusted', ['b[bot]'], PR_APP],
+    ])('is refused when %s', async (_what, authors, author) => {
+      getPullRequest.mockResolvedValue({ ...pr, author });
+      poster = newPoster(authors, PR_APP);
+      await expect(material()).rejects.toThrow('would not count');
+    });
+
+    it('is refused while its own login cannot be read', async () => {
+      ownLogin.mockRejectedValue(new ReviewPostError('GitHub app: 401'));
+      await expect(material()).rejects.toThrow(
+        "agent-bus could not read its own app's login (GitHub app: 401)",
+      );
+    });
+
+    it('says first that the PR changed', async () => {
+      getPullRequest.mockResolvedValue({ ...pr, author: 'my-app[bot]', state: 'closed' });
+      await expect(material()).rejects.toThrow('closed');
+    });
+  });
+
+  it('asks nothing about its own app without a PR author app (#337)', async () => {
+    getPullRequest.mockResolvedValue({ ...pr, author: 'my-app[bot]' });
+    await expect(material()).resolves.toContain('Diff:\nD');
+    expect(ownLogin).not.toHaveBeenCalled();
+  });
+
   it("keeps GitHub's status, but no other error text", async () => {
     getReviewMaterial.mockRejectedValue(new Error('GitHub answered 406 for octo/agent-bus'));
     await expect(poster.material(task)).rejects.toThrow('406');
