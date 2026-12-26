@@ -509,6 +509,19 @@ describe('BudgetPoller (Codex)', () => {
     expect(source.calls).toBe(2);
   });
 
+  it('reads on demand after the clock is set back, then cools down from the new time (#391)', async () => {
+    const source = reader([[windowOf('30-day', 24)]]);
+    const poller = codexPoller({ budget, reader: source, log: silentLogger, now: () => now });
+    await expect(poller.refreshOutcome()).resolves.toBe('refreshed');
+    now = new Date(now.getTime() - 60 * 60_000);
+    await expect(poller.refreshOutcome()).resolves.toBe('refreshed');
+    expect(source.calls).toBe(2);
+    await expect(poller.refreshOutcome()).resolves.toBe('cooldown');
+    now = new Date(now.getTime() + BUDGET_POLL.minGapMs - 1);
+    await expect(poller.refreshOutcome()).resolves.toBe('cooldown');
+    expect(source.calls).toBe(2);
+  });
+
   it('shares a read in flight', async () => {
     const source = reader([[windowOf('30-day', 24)]]);
     const poller = codexPoller({
