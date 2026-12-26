@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.45.0 · [MIT license](LICENSE)
+**Version:** 0.45.1 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -952,6 +952,19 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.45.1 (2026-12-26)
+
+- **A button click no longer points to a newer message that doesn't exist**
+  ([#382](https://github.com/nickmagruder/agent-bus/issues/382)). When
+  agent-bus has no record of a task's newest approval or flag DM (Slack took it
+  but saving that failed, or it was never sent), the click is still refused, and
+  the reply now says what to do instead: have the agent that created the task
+  cancel it and create it again, or, for a flag, use **Cancel** on the approval
+  DM. A click on a task that is already closed or claimed says so.
+- **A re-routed task's messages stay hidden from the session it left**, also
+  when that session's Stop hook had taken one and puts it back after the
+  re-route. **Restart the broker after updating.**
 
 ### 2026-12-26
 

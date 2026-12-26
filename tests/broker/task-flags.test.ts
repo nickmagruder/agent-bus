@@ -2,14 +2,21 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { digestText } from '../../src/broker/digest.ts';
 import { silentLogger } from '../../src/broker/log.ts';
 import { BusError, BusService } from '../../src/broker/service.ts';
+import { ChannelDirectory } from '../../src/broker/slack/directory.ts';
 import { toFlagClick } from '../../src/broker/slack/inbound.ts';
+import { PostQueue } from '../../src/broker/slack/queue.ts';
 import { DM_TARGET, Store, type OutboxRecord } from '../../src/broker/store.ts';
 import { TaskInbox } from '../../src/broker/task-inbox.ts';
-import { TASK_SLACK, TaskSlack } from '../../src/broker/task-slack.ts';
+import {
+  FLAG_CLICK_REPLIES,
+  TASK_CLICK_REPLIES,
+  TASK_SLACK,
+  TaskSlack,
+} from '../../src/broker/task-slack.ts';
 import { TaskStore, type TaskRecord } from '../../src/broker/task-store.ts';
 import { TASK_LIMITS, TaskService, type TaskTarget } from '../../src/broker/tasks.ts';
 import type { Platform } from '../../src/shared/platform.ts';
-import { USER_ID } from './fakes.ts';
+import { FakeSlack, USER_ID } from './fakes.ts';
 
 /** #61 part 2b: stuck (Q8) and unclaimed (Q23) flags, with Cancel and Release on a DM. */
 
@@ -558,6 +565,146 @@ describe('re-routing a waiting task (#202)', () => {
     expect(offers(named)).toEqual([]);
     expect(offers(claude)).toContain(`message ${task.id}`);
   });
+
+  /** A task sent to `named`, flagged as waiting, with a reply of mine it took on its Stop hook. */
+  function replyTakenByStop(claude: Agent, named: Agent) {
+    const task = waiting(claude, { session: named.id });
+    store.linkTaskThread(task.threadPostId ?? -1, 'C_AGENTS', '2.1');
+    const inbox = new TaskInbox(store, () => now);
+    inbox.routeNickReply({
+      slackChannelId: 'C_AGENTS',
+      threadTs: '2.1',
+      slackTs: '2.2',
+      slackUser: USER_ID,
+      body: 'Any news?',
+    });
+    const session = store.getSession(named.id);
+    if (!session) throw new Error('no session');
+    const { items } = inbox.take(session, 'stop_hook', { stopSafe: true });
+    expect(items.map((item) => item.kind)).toEqual(['notice', 'message']);
+    return { task, inbox, session, ids: items.map((item) => item.id) };
+  }
+
+  it('never shows the old target a message its Stop hook puts back after the re-route (#382)', () => {
+    const claude = agent('claude');
+    const named = agent('codex');
+    const { task, inbox, session, ids } = replyTakenByStop(claude, named);
+    later(1000);
+    slackTasks.flagByButton(task.id, 'reroute_copilot', USER_ID);
+    inbox.untakeIds(session, ids, 'stop_hook');
+    // Dropped on a Stop hook, where nothing would confirm the delivery.
+    expect(inbox.take(session, 'stop_hook', { stopSafe: true }).items).toEqual([]);
+    expect(offers(named)).toEqual([]);
+    const creator = store.getSession(claude.id);
+    if (!creator) throw new Error('no session');
+    const { items } = inbox.take(creator, 'check_inbox');
+    expect(items.map((item) => item.kind)).toEqual(['message']);
+    expect(inbox.fullyDeliveredReplies(items)).toMatchObject([{ body: 'Any news?' }]);
+  });
+
+  it('shows a put-back message again while the task still waits for that session', () => {
+    const claude = agent('claude');
+    const named = agent('codex');
+    const { task, inbox, session, ids } = replyTakenByStop(claude, named);
+    inbox.untakeIds(session, ids, 'stop_hook');
+    expect(offers(named)).toContain(`message ${task.id}`);
+  });
+
+  it('shows the old target its messages once it holds the task again', () => {
+    const claude = agent('claude');
+    const named = agent('codex');
+    const { task, inbox, session, ids } = replyTakenByStop(claude, named);
+    later(1000);
+    slackTasks.flagByButton(task.id, 'reroute_codex', USER_ID);
+    slackTasks.decideByButton(task.id, 'approve', USER_ID);
+    tasks.claimTask({ platform: 'codex', session: named.id, key: named.key, task: task.id });
+    inbox.untakeIds(session, ids, 'stop_hook');
+    expect(offers(named)).toContain(`message ${task.id}`);
+  });
+
+  it('keeps a message the old target already took, so its ✅ waits for the Stop hook (#382)', () => {
+    const claude = agent('claude');
+    const named = agent('codex');
+    const { task, inbox, ids } = replyTakenByStop(claude, named);
+    slackTasks.flagByButton(task.id, 'reroute_copilot', USER_ID);
+    const creator = store.getSession(claude.id);
+    if (!creator) throw new Error('no session');
+    const { items } = inbox.take(creator, 'check_inbox');
+    expect(items.map((item) => item.kind)).toEqual(['message']);
+    expect(inbox.fullyDeliveredReplies(items)).toEqual([]);
+    inbox.confirmStop(ids);
+    expect(inbox.fullyDeliveredRepliesByPointer(ids)).toMatchObject([{ body: 'Any news?' }]);
+  });
+
+  /** Sends a post for real, with the write that records it failing. */
+  async function sendUnrecorded(postId: number): Promise<void> {
+    const slack = new FakeSlack();
+    const markSent = store.markSent.bind(store);
+    store.markSent = (id, channel, ts) => {
+      if (id === postId) throw new Error('SQLITE_BUSY');
+      return markSent(id, channel, ts);
+    };
+    const queue = new PostQueue(store, slack, new ChannelDirectory(slack, USER_ID), {
+      log: silentLogger,
+      now: () => now.getTime(),
+      minIntervalMs: 0,
+    });
+    queue.kick();
+    await queue.idle();
+    store.markSent = markSent;
+    expect(store.getPost(postId)).toMatchObject({ state: 'failed', slackTs: null });
+  }
+
+  it('says what to do when Slack has the newest DM but recording it failed (#382)', async () => {
+    const task = waiting(agent('claude'), pool('copilot'));
+    const on = { channel: 'D_NICK', ts: '9.9' };
+    await sendUnrecorded(task.flagPostId ?? -1);
+    for (const action of ['cancel', 'reroute_codex'] as const) {
+      expect(slackTasks.flagByButton(task.id, action, USER_ID, on)).toBe('unrecorded');
+    }
+    expect(fresh(task)).toMatchObject({ flagKind: 'waiting', state: 'submitted' });
+
+    slackTasks.flagByButton(task.id, 'reroute_codex', USER_ID);
+    await sendUnrecorded(approvalDm(task).id);
+    for (const action of ['approve', 'cancel', 'spawn_ro'] as const) {
+      expect(slackTasks.decideByButton(task.id, action, USER_ID, on)).toBe('unrecorded');
+    }
+    expect(fresh(task)).toMatchObject({ approval: 'pending', state: 'submitted' });
+    for (const replies of [TASK_CLICK_REPLIES, FLAG_CLICK_REPLIES]) {
+      expect(replies.unrecorded).toContain('cancel it');
+      expect(replies.unrecorded).not.toContain('newest one');
+    }
+  });
+
+  it.each(['canceled', 'claimed'] as const)(
+    'says a %s task is closed on an approval DM that was never recorded (#382)',
+    async (how) => {
+      const claude = agent('claude');
+      const codex = agent('codex');
+      const task = tasks.createTask({
+        platform: 'claude',
+        session: claude.id,
+        key: claude.key,
+        title: 't',
+        brief: 'b',
+        to: { session: codex.id },
+      });
+      const on = { channel: 'D_NICK', ts: '9.9' };
+      await sendUnrecorded(approvalDm(task).id);
+      expect(slackTasks.decideByButton(task.id, 'approve', USER_ID, on)).toBe('unrecorded');
+
+      slackTasks.decideByButton(task.id, how === 'canceled' ? 'cancel' : 'approve', USER_ID);
+      if (how === 'claimed') {
+        expect(slackTasks.decideByButton(task.id, 'cancel', USER_ID, on)).toBe('unrecorded');
+        tasks.claimTask({ platform: 'codex', session: codex.id, key: codex.key, task: task.id });
+      }
+      const before = fresh(task);
+      for (const action of ['approve', 'cancel', 'spawn_ro'] as const) {
+        expect(slackTasks.decideByButton(task.id, action, USER_ID, on)).toBe('closed');
+      }
+      expect(fresh(task)).toEqual(before);
+    },
+  );
 
   it('leaves the rest of a batch on the old approval DM', () => {
     const claude = agent('claude');

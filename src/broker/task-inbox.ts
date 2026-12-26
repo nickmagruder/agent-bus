@@ -360,6 +360,23 @@ export class TaskInbox {
   }
 
   /**
+   * Whether a re-route since `at` took the task from this session (#202). It
+   * dropped the session's unread messages, but one a Stop hook or a held call
+   * had taken can be put back later.
+   */
+  private reroutedAway(task: TaskRecord, sessionId: string, at: string): boolean {
+    if ([task.createdBy, task.holder, task.targetSession].includes(sessionId)) return false;
+    const row = this.store.db
+      .prepare(
+        // The event has no platform; saying so lets the query use an index.
+        `SELECT 1 FROM events WHERE platform IS NULL AND kind = 'task.rerouted' AND at >= ?
+           AND json_extract(data, '$.task') = ?`,
+      )
+      .get(at, task.id);
+    return row !== undefined;
+  }
+
+  /**
    * A pointer as an item, or undefined when there's nothing to hand over. An
    * offer is re-checked when it's handed over, not only when it was made: a
    * pool task claimed or canceled meanwhile is no longer open (T7).
@@ -380,6 +397,13 @@ export class TaskInbox {
       row.notice === 'approved' &&
       (task.targetSession !== session.id || (task.autoApproved && task.state !== 'submitted'))
     ) {
+      return undefined;
+    }
+    // A message put back after its task was re-routed (#382). The pointer goes,
+    // as the re-route's unread ones did: left as a Stop-hook delivery nobody
+    // confirms, it would hold back the reply's ✅ for good.
+    if (kind === 'message' && this.reroutedAway(task, session.id, String(row.created_at))) {
+      this.store.db.prepare('DELETE FROM task_inbox WHERE id = ?').run(Number(row.id));
       return undefined;
     }
     const base = { id: Number(row.id), kind, task, createdAt: String(row.created_at) };

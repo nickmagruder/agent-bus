@@ -639,13 +639,19 @@ Built in [`src/broker/task-slack.ts`](../src/broker/task-slack.ts) (the
   sees it until I approve it. The ID and thread stay. Model, effort and
   estimate are dropped when the platform changes. The per-target and
   awaiting-approval caps don't stop a re-route, since the click is mine.
-  The old session's unread messages about the task are dropped. An approval DM
+  The old session's unread messages about the task are dropped, and so is one
+  its Stop hook or a cancelled call puts back later (#382). An approval DM
   that held only this task says where it went; one shared with other tasks
   just loses its row, and the flag DM, the new DM and the thread say it.
 - **Only the current DM decides (#202):** a click counts only on the task's
   latest approval or flag DM, matched by Slack's channel and message
   timestamp. An old DM whose edit never reached Slack still shows Approve, and
-  it must not approve the task for a target it doesn't name.
+  it must not approve the task for a target it doesn't name. When the latest
+  DM failed to send, or Slack took it but recording it failed, no button
+  matched to that DM counts, and the reply says what to do instead: have the
+  task's creator cancel it and create it again, or, for a flag, use **Cancel**
+  on the approval DM (#382). **Approve all** goes by the batch, not by the
+  clicked message, so it still works.
 - **Cancel before the flag (#202):** the approval DM keeps a **Cancel** from
   approval until someone claims the task, and again after a release. It asks
   first, since it appears where Approve was. An
