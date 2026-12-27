@@ -667,11 +667,44 @@ describe('worktreeRoot boundaries', () => {
     const toHome = (p: string): string => (p === posixWt ? home : p.replace(posixWt, home));
     expect(isRepoEdit(`${posixWt}/src/a.ts`, posixMain, toHome, posixWt)).toBe(false);
     expect(isRepoEdit(`${home}/src/a.ts`, posixMain, identity, home)).toBe(false);
-    // Clipped worktreeRoot.
-    expect(isRepoEdit(`${posixWt}/src/a.ts`, posixMain, identity, `${posixWt}…`)).toBe(false);
-    expect(isRepoEdit('/a/src/b.ts', posixMain, identity, `/${'a'.repeat(SHOWN_CHARS)}`)).toBe(
-      false,
-    );
+    // Clipped worktreeRoot: filePath is inside the clipped root, so only isClipped(worktreeRoot) rejects it.
+    expect(isRepoEdit(`${posixWt}…/src/a.ts`, posixMain, identity, `${posixWt}…`)).toBe(false);
+    expect(
+      isRepoEdit(
+        `/${'a'.repeat(SHOWN_CHARS)}/src/b.ts`,
+        posixMain,
+        identity,
+        `/${'a'.repeat(SHOWN_CHARS)}`,
+      ),
+    ).toBe(false);
+    // Control: the same paths one character shorter are accepted.
+    expect(
+      isRepoEdit(
+        `/${'a'.repeat(SHOWN_CHARS - 1)}/src/b.ts`,
+        posixMain,
+        identity,
+        `/${'a'.repeat(SHOWN_CHARS - 1)}`,
+      ),
+    ).toBe(true);
+  });
+
+  it('refuses a worktreeRoot that itself contains a .. segment', () => {
+    for (const [file, root, main] of [
+      ['/data/worktrees/../wt/src/a.ts', '/data/worktrees/../wt', posixMain],
+      ['/data/worktrees/app/t-1/../t-1/src/a.ts', '/data/worktrees/app/t-1/..', posixMain],
+      ['C:\\data\\..\\wt\\src\\a.ts', 'C:\\data\\..\\wt', winMain],
+    ] as const) {
+      expect(isRepoEdit(file, main, identity, root), root).toBe(false);
+    }
+    // Control: dotted names that are not segments stay allowed.
+    expect(isRepoEdit('/data/wt..x/src/a.ts', posixMain, identity, '/data/wt..x')).toBe(true);
+  });
+
+  it('refuses a too-wide resolved root even when worktreeRoot is omitted (Phase 4 path)', () => {
+    const home = homedir();
+    const toHome = (p: string): string => p.replace(posixMain, home);
+    expect(isRepoEdit(`${posixMain}/src/a.ts`, posixMain, toHome)).toBe(false);
+    expect(isRepoEdit(`${posixMain}/src/a.ts`, posixMain, identity)).toBe(true);
   });
 
   it('roots classifyApproval strictly at worktreeRoot when passed, preserving Phase 4 when omitted', () => {
@@ -918,6 +951,39 @@ describe('ACP tool maps and classifyAcpApproval', () => {
     }
   });
 
+  it('fails closed on forged platforms and malformed toolCall shapes', () => {
+    const good = { name: 'Bash', kind: 'execute', rawInput: { command: 'git status' } };
+    expect(classifyAcpApproval('claude', good)).toBe('approvable');
+    for (const platform of ['toString', 'constructor', '__proto__', 'hasOwnProperty']) {
+      expect(classifyAcpApproval(platform as Platform, good), platform).toBe('deny_only');
+    }
+    for (const bad of [null, undefined, [], [good], 'Bash', 42, true]) {
+      expect(classifyAcpApproval('claude', bad), JSON.stringify(bad)).toBe('deny_only');
+    }
+    for (const name of [undefined, null, 7, ['Bash'], {}]) {
+      expect(classifyAcpApproval('claude', { ...good, name }), String(name)).toBe('deny_only');
+    }
+    for (const rawInput of [undefined, null, [], ['git status'], 'git status', 5]) {
+      expect(classifyAcpApproval('claude', { ...good, rawInput }), String(rawInput)).toBe(
+        'deny_only',
+      );
+    }
+  });
+
+  it('denies Write with an empty file_path even when a path alias is present', () => {
+    const opts = { worktreeRoot: wt, realpath: identity };
+    expect(
+      classifyAcpApproval(
+        'claude',
+        { name: 'Write', kind: 'edit', rawInput: { file_path: '', path: `${wt}\\src\\a.ts` } },
+        opts,
+      ),
+    ).toBe('deny_only');
+    expect(
+      classifyAcpApproval('claude', { name: 'Write', kind: 'edit', rawInput: { path: '' } }, opts),
+    ).toBe('deny_only');
+  });
+
   it('classifies Claude agent-bus MCP tools strictly via _meta.claudeCode', () => {
     for (const tool of [
       'register',
@@ -947,6 +1013,8 @@ describe('ACP tool maps and classifyAcpApproval', () => {
       'claim_lease',
       'release_lease',
       'list_task_usage',
+      'create_tasks',
+      'claim_task',
     ]) {
       expect(classifyAcpApproval('claude', { name: 'agent-bus', _meta: busMeta(tool) }), tool).toBe(
         'deny_only',
@@ -1064,7 +1132,11 @@ describe('bypass-flag ban', () => {
           ownToken: 'abk_test-token',
           secrets: ['abk_test-token'],
         }),
-      ).rejects.toThrow(/banned bypass flag/i);
+      ).rejects.toMatchObject({
+        name: 'WorkerFailure',
+        reason: 'refused',
+        message: expect.stringMatching(/banned bypass flag/i) as unknown,
+      });
       expect(spawned).toBe(false);
     }
   });

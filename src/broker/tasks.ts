@@ -213,7 +213,7 @@ function checkSettings(
  * What a creator said about the work (#273), checked and in its stored form.
  * No refusal echoes a value: it may be anything the agent sent.
  */
-function checkedWork(
+export function checkedWork(
   work: TaskWorkInput = {},
   refuse: (code: BusErrorCode, message: string) => never,
 ): TaskWork {
