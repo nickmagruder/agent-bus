@@ -28,7 +28,7 @@ export const REVIEW_THRESHOLDS = {
   claimWindowMs: 2 * 60_000,
   /** How long a claimed review may take, from the claim. */
   reviewDeadlineMs: 15 * 60_000,
-  /** How long `onClaimTimeout` may take: over the policy check's 30 s plus 40 s of GitHub reads. */
+  /** How long `onClaimTimeout` may take: over the policy check's 30 s plus 50 s of GitHub reads. */
   hookMs: 90_000,
   tickMs: 30_000,
 } as const;
@@ -170,10 +170,27 @@ function isAnothersReview(
 }
 
 /**
- * The logins whose reviews count on this PR (#337). With a PR author app set,
- * that app's never do, nor any app's on a PR it opened; when GitHub doesn't
- * say who opened the PR, nobody's do. A person's login may still review its
- * own PR: agents of both sides post through it. Rejects when GitHub can't be asked.
+ * The logins whose reviews count on a PR opened by `opener` (#337). With a PR
+ * author app set, that app's never do, nor any app's on a PR it opened; with
+ * no known opener, nobody's do. A person's login may still review its own PR:
+ * agents of both sides post through it.
+ */
+export function countingReviewersForOpener(
+  opener: string | null | undefined,
+  authors: readonly string[],
+  prAuthorApp: string | undefined,
+): readonly string[] {
+  if (prAuthorApp === undefined) return authors;
+  const login = opener?.toLowerCase();
+  if (!login) return [];
+  return authors.filter(
+    (author) => author !== prAuthorApp && !(author === login && author.endsWith('[bot]')),
+  );
+}
+
+/**
+ * The logins whose reviews count on this PR (#337). Rejects when GitHub can't
+ * be asked.
  */
 export async function countingReviewers(
   { repo, prNumber }: Pick<ReviewRef, 'repo' | 'prNumber'>,
@@ -181,11 +198,8 @@ export async function countingReviewers(
 ): Promise<readonly string[]> {
   if (prAuthorApp === undefined) return authors;
   if (!github) throw new Error('no GitHub client');
-  const opener = (await github.getPullRequest(repo, prNumber))?.author?.toLowerCase();
-  if (!opener) return [];
-  return authors.filter(
-    (login) => login !== prAuthorApp && !(login === opener && login.endsWith('[bot]')),
-  );
+  const pr = await github.getPullRequest(repo, prNumber);
+  return countingReviewersForOpener(pr?.author, authors, prAuthorApp);
 }
 
 /**

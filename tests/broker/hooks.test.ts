@@ -900,6 +900,194 @@ describe('tool-scoped cancellation and stale plain DM cleanup (#262)', () => {
         expect(queuedEdits()[0]).toMatchObject({ target: 'D_USER', edit_ts: '1700000000.000201' });
       });
 
+      describe('when only the request carries the approval fields', () => {
+        // Codex adds these to the PermissionRequest; its PostToolUse has the command alone.
+        const asked = {
+          ...input,
+          description: 'Build needs network access',
+          sandbox_permissions: 'require_escalated',
+        };
+
+        it('drops the held DM on completion within the grace period', () => {
+          hook(payload('PermissionRequest', undefined, asked), 'codex');
+          advance(5000);
+          hook(payload('PostToolUse', 'call_codex_6', input), 'codex');
+          expect(pingStates()).toEqual(['cancelled']);
+          expect(elapse()).toBe(0);
+          expect(queued(DM_TARGET)).toEqual([]);
+        });
+
+        it('edits a sent DM to "Answered in the app", and Stop does not edit it again', () => {
+          hook(payload('PermissionRequest', undefined, asked), 'codex');
+          expect(elapse()).toBe(1);
+          markLatestDmSent('D_USER', '1700000000.000262');
+
+          hook(payload('PostToolUse', 'call_codex_7', input), 'codex');
+          hook({ event: 'Stop' }, 'codex');
+          expect(queuedEdits()).toHaveLength(1);
+          expect(queuedEdits()[0]).toMatchObject({
+            edit_ts: '1700000000.000262',
+            text: expect.stringContaining('Answered in the app'),
+          });
+        });
+
+        it('keeps one timely DM when a different command finishes first', () => {
+          hook(payload('PermissionRequest', undefined, asked), 'codex');
+          hook(payload('PostToolUse', 'call_codex_8', { command: 'npm run lint' }), 'codex');
+          hook(payload('PostToolUse', 'call_codex_9', { command: 'npm run build ' }), 'codex');
+          expect(pingStates()).toEqual(['held']);
+          expect(elapse()).toBe(1);
+          expect(queued(DM_TARGET)).toEqual([expect.stringContaining('npm run build')]);
+        });
+
+        it('keeps the DM when the completion has a rejected ID or no input', () => {
+          hook(payload('PermissionRequest', undefined, asked), 'codex');
+          hook(payload('PostToolUse', lossyA, input), 'codex');
+          hook(payload('PostToolUse', 'call_codex_10', undefined), 'codex');
+          expect(pingStates()).toEqual(['held']);
+          expect(elapse()).toBe(1);
+        });
+
+        it('keeps the DM when two requests differ only in their description', () => {
+          hook(payload('PermissionRequest', undefined, asked), 'codex');
+          hook(
+            payload('PermissionRequest', undefined, { ...asked, description: 'Try again' }),
+            'codex',
+          );
+          hook(payload('PostToolUse', 'call_codex_11', input), 'codex');
+          expect(pingStates()).toEqual(['cancelled', 'held']);
+        });
+
+        it.each(['Stop', 'UserPromptSubmit', 'mcp'] as const)(
+          'keeps the DM when an earlier run was cancelled by %s and then finishes (#398)',
+          (cancelBy) => {
+            const first = hook(payload('PermissionRequest', undefined, asked), 'codex');
+            advance(5000);
+            if (cancelBy === 'mcp') {
+              service.notify({
+                platform: 'codex',
+                session: first.session,
+                key: keyFor(first.session),
+                text: 'still working',
+                urgency: 'fyi',
+              });
+            } else {
+              hook({ event: cancelBy }, 'codex');
+            }
+            expect(pingStates()).toEqual(['cancelled']);
+
+            // Same command requested again while the first run may still be running.
+            hook(payload('PermissionRequest', undefined, asked), 'codex');
+            expect(pingStates()).toEqual(['cancelled', 'held']);
+
+            // First run finishes: must leave the second alert open.
+            hook(payload('PostToolUse', 'call_codex_14', input), 'codex');
+            expect(pingStates()).toEqual(['cancelled', 'held']);
+            expect(elapse()).toBe(1);
+            expect(queued(DM_TARGET)).toEqual([expect.stringContaining('npm run build')]);
+          },
+        );
+
+        it('keeps the DM when an earlier sent DM was cleared by Stop and then finishes (#398)', () => {
+          hook(payload('PermissionRequest', undefined, asked), 'codex');
+          expect(elapse()).toBe(1);
+          markLatestDmSent('D_USER', '1700000000.000398');
+
+          hook({ event: 'Stop' }, 'codex');
+          expect(queuedEdits()).toHaveLength(1);
+
+          hook(payload('PermissionRequest', undefined, asked), 'codex');
+          hook(payload('PostToolUse', 'call_codex_15', input), 'codex');
+          expect(pingStates()).toEqual(['sent', 'held']);
+          // Advance past the 2-minute permission throttle so the second DM can send.
+          advance(HOOK_THROTTLE_MS.permission);
+          expect(elapse()).toBe(1);
+        });
+
+        it('still clears a later run after an earlier run finished on PostToolUse (#398)', () => {
+          hook(payload('PermissionRequest', undefined, asked), 'codex');
+          hook(payload('PostToolUse', 'call_codex_16', input), 'codex');
+          expect(pingStates()).toEqual(['cancelled']);
+
+          hook(payload('PermissionRequest', undefined, asked), 'codex');
+          hook(payload('PostToolUse', 'call_codex_17', input), 'codex');
+          expect(pingStates()).toEqual(['cancelled', 'cancelled']);
+          expect(elapse()).toBe(0);
+        });
+
+        it('still clears a later run after an earlier sent DM was cleared by PostToolUse (#398)', () => {
+          hook(payload('PermissionRequest', undefined, asked), 'codex');
+          expect(elapse()).toBe(1);
+          markLatestDmSent('D_USER', '1700000000.000399');
+
+          hook(payload('PostToolUse', 'call_codex_18', input), 'codex');
+          expect(queuedEdits()).toHaveLength(1);
+
+          hook(payload('PermissionRequest', undefined, asked), 'codex');
+          hook(payload('PostToolUse', 'call_codex_19', input), 'codex');
+          expect(pingStates()).toEqual(['sent', 'cancelled']);
+          expect(elapse()).toBe(0);
+        });
+
+        it('stops counting a cancelled run as a sibling once staleMs has passed (#398)', () => {
+          hook(payload('PermissionRequest', undefined, asked), 'codex');
+          hook({ event: 'Stop' }, 'codex');
+          advance(APPROVAL.staleMs + 1000);
+
+          hook(payload('PermissionRequest', undefined, asked), 'codex');
+          hook(payload('PostToolUse', 'call_codex_20', input), 'codex');
+          expect(pingStates()).toEqual(['cancelled', 'cancelled']);
+          expect(elapse()).toBe(0);
+        });
+
+        function enableCodexApprovals(): void {
+          service.useApprovals(
+            new Approvals({
+              store,
+              clock: () => now,
+              enabled: new Set(['codex']),
+              queue: { kick: () => undefined },
+              humanUserId: USER_ID,
+            }),
+          );
+        }
+
+        it('closes a waiting approval when both events carry the same ID', () => {
+          enableCodexApprovals();
+          const { approvalId = '' } = hook(
+            payload('PermissionRequest', 'call_codex_13', asked),
+            'codex',
+          );
+          expect(store.getApproval(approvalId)?.state).toBe('waiting');
+
+          hook(payload('PostToolUse', 'call_codex_13', input), 'codex');
+          expect(pingStates()).toEqual(['cancelled']);
+          expect(store.getApproval(approvalId)?.state).toBe('cancelled');
+        });
+
+        it.each([
+          ['an ID on the completion only', 'call_codex_12'],
+          ['no ID on either side', undefined],
+        ])('keeps a waiting approval open until Stop: %s', (_name, toolUseId) => {
+          enableCodexApprovals();
+          const { approvalId = '' } = hook(payload('PermissionRequest', undefined, asked), 'codex');
+          expect(store.getApproval(approvalId)?.state).toBe('waiting');
+
+          hook(payload('PostToolUse', toolUseId, input), 'codex');
+          expect(pingStates()).toEqual(['held']);
+          expect(store.getApproval(approvalId)?.state).toBe('waiting');
+
+          expect(elapse()).toBe(1);
+          markLatestDmSent('D_USER', '1700000000.000263');
+          hook(payload('PostToolUse', toolUseId, input), 'codex');
+          expect(store.getApproval(approvalId)?.state).toBe('waiting');
+          expect(queuedEdits()).toEqual([]);
+
+          hook({ event: 'Stop' }, 'codex');
+          expect(store.getApproval(approvalId)?.state).toBe('cancelled');
+        });
+      });
+
       it("does not let another call's PreToolUse with identical arguments close it", () => {
         hook(payload('PermissionRequest', undefined, input), 'codex');
         hook(payload('PreToolUse', 'call_codex_2', input), 'codex');
@@ -965,6 +1153,22 @@ describe('tool-scoped cancellation and stale plain DM cleanup (#262)', () => {
           reason: 'superseded',
         });
         hook(payload('PostToolUse', undefined, input));
+        expect(store.getApproval(second.approvalId ?? '')?.state).toBe('waiting');
+      });
+
+      it('keeps a Phase 4 wait open when a flushed approval of the same call was cancelled by Stop (#398)', () => {
+        useApprovals();
+        const first = hook(payload('PermissionRequest', undefined, input));
+        expect(elapse()).toBe(1);
+        hook({ event: 'Stop' });
+        expect(store.getApproval(first.approvalId ?? '')).toMatchObject({
+          state: 'cancelled',
+          reason: 'Stop',
+        });
+        const second = hook(payload('PermissionRequest', undefined, input));
+        // PreToolUse without an ID uses fingerprint matching on Claude, so the
+        // earlier Stop-cancelled flushed approval must count as a sibling.
+        hook(payload('PreToolUse', undefined, input));
         expect(store.getApproval(second.approvalId ?? '')?.state).toBe('waiting');
       });
 

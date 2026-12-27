@@ -621,7 +621,8 @@ Built in [`src/broker/task-slack.ts`](../src/broker/task-slack.ts) (the
 
 - **Stuck (Q8):** a task in `working` or `input-required` whose holder has
   shown no life for 4 hours: neither `holder_seen_at` (claim, note) nor the
-  session's `last_seen_at` (tool calls, hooks) is newer. It gets
+  session's `last_seen_at` (tool calls, hooks) is newer. A worker's call
+  refused for its task or its text doesn't count (#389). It gets
   `stuck_at` (compare and swap, audited `task.flagged`), a DM to me with
   **Cancel** and **Release**, and a thread line. When the holder shows life
   again, the next tick clears the flag (`task.unflagged`) and edits the DM;

@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.45.4 · [MIT license](LICENSE)
+**Version:** 0.45.11 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -381,6 +381,7 @@ User environment variables, never files:
 | `AGENT_BUS_GITHUB_TOKEN`           | Optional; read-only token (fine-grained: Pull requests: read, plus Issues: read for review workers) for private repos. Public repos need none                                                                                                                                                                              |
 | `AGENT_BUS_GITHUB_APP_ID`          | Optional; Client ID or App ID of the GitHub App that posts review workers' reviews. Set it together with the key, or neither. Unset: no review workers start                                                                                                                                                               |
 | `AGENT_BUS_GITHUB_APP_PRIVATE_KEY` | Optional; that app's `.pem` file as one line of base64                                                                                                                                                                                                                                                                     |
+| `AGENT_BUS_REVIEW_REPOS`           | Optional; comma-separated GitHub repos (`owner/name`) whose typed PR reviews may open without your approval ([rules](docs/phase-5.md#typed-review-auto-approval-200)). The PR lookup uses `AGENT_BUS_GITHUB_TOKEN` when it's set. Unset: every typed review waits for your approval                                        |
 | `AGENT_BUS_REVIEW_AUTHORS`         | Optional; comma-separated GitHub logins whose marked reviews may complete an auto-approved review task, e.g. `<your login>,<app name>[bot]`. Being the repo's owner or a collaborator isn't enough. Unset: nobody's                                                                                                        |
 | `AGENT_BUS_PR_AUTHOR_APP`          | Optional; the login of the GitHub App that opens agents' pull requests, `<app name>[bot]`. agent-bus then never takes that app's reviews as a pull request's AI review; attended reviewers are only told not to post as it. Unset: pull requests come from your login, and nothing extra is checked                        |
 | `AGENT_BUS_COPILOT_BILLING_TOKEN`  | Optional; fine-grained token with only Account permissions → Plan: read. Shows Copilot's quota left from GitHub's billing API. Unset: Copilot shows as unknown                                                                                                                                                             |
@@ -583,7 +584,10 @@ review and trust the hooks once (Settings › Hooks). Add an `Interrupt` hook to
 with the same command and a 3 s timeout (Codex's maximum), so stopping a turn
 clears its approval DM; checked live on 2026-12-24
 ([#369](https://github.com/nickmagruder/agent-bus/issues/369)). You can also wire the
-optional Codex `PreToolUse` hook with the same command and a 5 s timeout.
+optional Codex `PreToolUse` and `PostToolUse` hooks with the same command and a
+5 s timeout. `PostToolUse` clears an approval DM when Codex reports the approved
+command finished, instead of at the end of the turn
+([#262](https://github.com/nickmagruder/agent-bus/issues/262)).
 
 For a new attended Codex CLI session on Windows, run the launcher from the
 project directory. Use the same hook JSON as Desktop.
@@ -954,6 +958,81 @@ are made.
 
 ## Changelog
 
+### 0.45.11 (2026-12-26)
+
+- **Avoided a duplicate GitHub PR read in `ReviewPoster.material` and treated
+  future-dated quota readings as stale**
+  ([#402](https://github.com/nickmagruder/agent-bus/issues/402)). With
+  `AGENT_BUS_PR_AUTHOR_APP` set, `ReviewPoster` now reads the PR head once
+  instead of twice in parallel when checking state/SHA and who opened the PR.
+  Quota readings whose `observedAt` is in the future (for instance after the
+  system clock is set back) are now marked stale, so `list_quota` without
+  `refresh: true` refreshes them instead of treating them as fresh. **Restart
+  the broker after updating.**
+
+### 0.45.10 (2026-12-26)
+
+- **Fixed a flaky restart race in `tests/broker/review-wiring.test.ts`**
+  ([#400](https://github.com/nickmagruder/agent-bus/issues/400)). The `#321`
+  restart test now waits for the second review task to advance to `copilot`
+  before stopping the broker, instead of stopping as soon as one task
+  completed while the other was still on `antigravity`. Tests only; the broker
+  is unchanged.
+
+### 0.45.9 (2026-12-26)
+
+- **An earlier Codex run of the same command no longer clears a later approval alert**
+  ([#398](https://github.com/nickmagruder/agent-bus/issues/398)). When a
+  session-wide event (`Stop`, a new prompt or an agent-bus call) cancelled an
+  earlier alert while its command was still running, that command finishing
+  could clear the alert for a later request of the same command. Alerts
+  cancelled or cleared without a matching tool completion now stay counted as
+  siblings for the stale window, so an ambiguous completion leaves the later
+  alert open. **Restart the broker after updating.**
+
+### 0.45.8 (2026-12-26)
+
+- **A Codex approval alert clears when the approved shell command finishes**
+  (part of [#262](https://github.com/nickmagruder/agent-bus/issues/262)).
+  Codex sends the command with extra approval fields when it asks, and the
+  command alone when it finishes, so the two never matched and the alert
+  waited for the end of the turn. For Codex shell calls the hook now compares
+  only the command. A different command that finishes first still leaves the
+  alert alone. The alert clears when Codex reports the command finished, not
+  when it is approved, so an approved command that runs past the 60-second
+  grace period can still send one. A completion with no call ID no longer
+  closes a Codex approval that is waiting for an answer from Slack.
+  **Restart the broker after updating.**
+
+### 0.45.7 (2026-12-26)
+
+- **No headless review starts when it could never count**
+  (part of [#337](https://github.com/nickmagruder/agent-bus/issues/337)). With
+  `AGENT_BUS_PR_AUTHOR_APP` set, the broker checked whether its own app's review
+  would count only just before posting it, after a worker had spent quota
+  writing it. It now also checks before starting the worker. If the review
+  wouldn't count, it records why and gives the review to the next platform.
+  **Restart the broker after updating.**
+
+### 0.45.6 (2026-12-26)
+
+- **`list_quota` no longer gives a wrong reason for not refreshing**
+  ([#391](https://github.com/nickmagruder/agent-bus/issues/391)). A platform
+  read again while a slower one was still being read was named in
+  `notRefreshed` beside its new figures; it now counts as refreshed. After the
+  computer's clock is set back, a requested refresh (`refresh: true`) no
+  longer waits for the clock to catch up with the last read. **Restart the broker after updating.**
+
+### 0.45.5 (2026-12-26)
+
+- **A worker's refused call no longer counts as activity**
+  ([#389](https://github.com/nickmagruder/agent-bus/issues/389)). An
+  `update_task` or `send_message` refused because the worker can't see the
+  task, or because of its text (such as a secret in it), used to update when
+  the worker was last seen, so a worker that only made refused calls looked
+  busy. The refusals and their audit entries are unchanged, and any other
+  session's refused call still counts. **Restart the broker after updating.**
+
 ### 0.45.4 (2026-12-26)
 
 - **`list_quota` says when a refresh got no new reading**
@@ -1012,6 +1091,11 @@ are made.
   ([#275](https://github.com/nickmagruder/agent-bus/issues/275)), and brought the Copilot review instructions and the
   Antigravity plan's Task 1 checkboxes up to date
   ([#169](https://github.com/nickmagruder/agent-bus/issues/169)).
+- Docs only: the settings table lists `AGENT_BUS_REVIEW_REPOS`, and
+  [docs/phase-5.md](docs/phase-5.md#typed-review-auto-approval-200) and
+  `docs/design.md` describe when a typed review skips my approval and how it
+  falls back (part of [#316](https://github.com/nickmagruder/agent-bus/issues/316)).
+  The live check is still to do.
 
 ### 0.45.0 (2026-12-25)
 

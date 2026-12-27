@@ -6,7 +6,7 @@ import path from 'node:path';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseAgyUsage } from '../../src/broker/agy-limits.ts';
-import { BUDGET } from '../../src/broker/budget.ts';
+import { Budget, BUDGET } from '../../src/broker/budget.ts';
 import { BUDGET_POLL } from '../../src/broker/budget-poller.ts';
 import { parseRateLimits } from '../../src/broker/codex-limits.ts';
 import { silentLogger } from '../../src/broker/log.ts';
@@ -1211,6 +1211,137 @@ describe('list_quota over MCP (#265)', () => {
       ]),
     });
     await claude.close();
+  });
+
+  it.each(['failed', 'cooldown'] as const)(
+    'counts a platform as refreshed when a newer read lands after its %s outcome (#391)',
+    async (outcome) => {
+      let at = new Date('2026-12-26T18:00:00Z');
+      const store = new Store(':memory:', { now: () => at });
+      const service = new BusService(store, { kick: () => undefined }, () => at);
+      const budget = new Budget(store, () => at);
+      const record = (platform: 'codex' | 'antigravity', usedPercent: number): void =>
+        budget.record(platform, platform === 'codex' ? 'codex-app-server' : 'agy-usage', [
+          { window: 'weekly', usedPercent, windowMinutes: 10_080, resetsAt: null },
+        ]);
+      record('codex', 10);
+      record('antigravity', 10);
+      const old = at.toISOString();
+      const http = await startMcpServer({
+        store,
+        service,
+        budget,
+        refreshBudget: async (platform) => {
+          if (platform === 'claude') return 'not_polled';
+          if (platform !== 'copilot') return outcome;
+          // Copilot is slow: the others have settled when Codex is read again.
+          await new Promise((resolve) => setImmediate(resolve));
+          at = new Date(at.getTime() + 60_000);
+          record('codex', 42);
+          // Claude has no poller: its own report isn't a refresh.
+          budget.record('claude', 'self-reported', [
+            { window: 'weekly', usedPercent: 5, windowMinutes: 10_080, resetsAt: null },
+          ]);
+          return 'refreshed';
+        },
+      });
+      const client = await connectQuota('claude', http.port);
+      try {
+        const reg = await client.callTool({ name: 'register', arguments: { purpose: 'Quota' } });
+        const { session, key } = reg.structuredContent as { session: string; key: string };
+        const res = await client.callTool({
+          name: 'list_quota',
+          arguments: { session, key, refresh: true },
+        });
+        expect(res.structuredContent).toMatchObject({
+          refreshed: ['codex', 'copilot'],
+          notRefreshed: [
+            { platform: 'claude', reason: 'not_polled', observedAt: at.toISOString() },
+            { platform: 'antigravity', reason: outcome, observedAt: old },
+          ],
+          platforms: expect.arrayContaining([
+            expect.objectContaining({
+              platform: 'codex',
+              windows: [expect.objectContaining({ usedPercent: 42, observedAt: at.toISOString() })],
+            }),
+          ]) as unknown[],
+        });
+        expect(text(res)).not.toContain('Not refreshed: Codex');
+      } finally {
+        await client.close();
+        await http.close();
+        store.close();
+      }
+    },
+  );
+
+  it('refreshes future-dated readings on list_quota without refresh: true (#402)', async () => {
+    let at = new Date('2026-12-26T18:00:00Z');
+    const store = new Store(':memory:', { now: () => at });
+    const service = new BusService(store, { kick: () => undefined }, () => at);
+    const budget = new Budget(store, () => at);
+    budget.record('codex', 'codex-app-server', [
+      { window: 'weekly', usedPercent: 10, windowMinutes: 10_080, resetsAt: null },
+    ]);
+    // Clock set back 10 minutes: stored reading is now dated in the future.
+    at = new Date(at.getTime() - 10 * 60_000);
+    const refreshBudget = vi.fn((platform: string) => {
+      if (platform !== 'codex') return Promise.resolve('not_polled' as const);
+      budget.record('codex', 'codex-app-server', [
+        { window: 'weekly', usedPercent: 25, windowMinutes: 10_080, resetsAt: null },
+      ]);
+      return Promise.resolve('refreshed' as const);
+    });
+    const http = await startMcpServer({ store, service, budget, refreshBudget });
+    const client = await connectQuota('claude', http.port);
+    try {
+      const reg = await client.callTool({ name: 'register', arguments: { purpose: 'Quota' } });
+      const { session, key } = reg.structuredContent as { session: string; key: string };
+      // refresh: false leaves it marked stale.
+      const skipped = await client.callTool({
+        name: 'list_quota',
+        arguments: { session, key, platform: 'codex', refresh: false },
+      });
+      expect(skipped.structuredContent).toMatchObject({
+        refreshed: [],
+        platforms: [
+          {
+            platform: 'codex',
+            headroom: { stale: true },
+            windows: [expect.objectContaining({ usedPercent: 10, stale: true })],
+          },
+        ],
+      });
+      expect(refreshBudget).not.toHaveBeenCalled();
+
+      // Default list_quota (no refresh arg) treats the future reading as stale and refreshes it.
+      const updated = await client.callTool({
+        name: 'list_quota',
+        arguments: { session, key, platform: 'codex' },
+      });
+      expect(refreshBudget).toHaveBeenCalledExactlyOnceWith('codex');
+      expect(updated.structuredContent).toMatchObject({
+        refreshed: ['codex'],
+        notRefreshed: [],
+        platforms: [
+          {
+            platform: 'codex',
+            headroom: { stale: false },
+            windows: [
+              expect.objectContaining({
+                usedPercent: 25,
+                observedAt: at.toISOString(),
+                stale: false,
+              }),
+            ],
+          },
+        ],
+      });
+    } finally {
+      await client.close();
+      await http.close();
+      store.close();
+    }
   });
 
   it('refuses list_quota when budget tracking is off on the HTTP server', async () => {

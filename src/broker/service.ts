@@ -1329,16 +1329,18 @@ export class BusService {
           }
         : undefined;
     const staleSince = new Date(this.now().getTime() - APPROVAL.staleMs);
-    // Every held, sent, superseded, throttled or flushed-approval DM of the session: a fingerprint (name
-    // plus hash or summary) only identifies one invocation when exactly one of
-    // them has it. A superseded one may still be running with no row left.
+    // Every held, sent, recently cancelled (without a matching completion),
+    // throttled or flushed-approval DM of the session: a fingerprint (name plus
+    // hash or summary) only identifies one invocation when exactly one of them
+    // has it. A cancelled or superseded one may still be running with no row
+    // left (#262, #398).
     const candidates = new Map<number, HeldPingRecord>();
     if (toolScope !== undefined) {
       for (const ping of this.store.heldPings(session.id)) candidates.set(ping.id, ping);
       for (const ping of this.store.sentHeldPingsWithPost(session.id, staleSince)) {
         candidates.set(ping.id, ping);
       }
-      for (const ping of this.store.supersededPings(session.id, staleSince)) {
+      for (const ping of this.store.cancelledInFlightPings(session.id, staleSince)) {
         candidates.set(ping.id, ping);
       }
       for (const ping of this.store.inFlightPings(session.id, staleSince)) {
@@ -1354,8 +1356,12 @@ export class BusService {
     // with identical arguments says nothing about this one (#262).
     const codexCompletion = session.platform === 'codex' && reason === 'PostToolUse';
     const fingerprintOk = !(session.platform === 'codex' && reason === 'PreToolUse');
+    // A command hash alone can't say which call finished, so a Codex completion
+    // without an ID leaves a waiting approval open.
     const matchesStrict = (ping: HeldPingRecord): boolean =>
-      toolScope === undefined || matchesToolScope(ping, toolScope, false, siblings, fingerprintOk);
+      toolScope === undefined ||
+      (!(codexCompletion && toolCallId === null) &&
+        matchesToolScope(ping, toolScope, false, siblings, fingerprintOk));
     const matchesPlain = (ping: HeldPingRecord): boolean =>
       toolScope === undefined ||
       matchesToolScope(ping, toolScope, codexCompletion, siblings, fingerprintOk);
@@ -1403,18 +1409,18 @@ export class BusService {
     if (ping.postId === null) return false;
     const post = this.store.getPost(ping.postId);
     if (!post || post.state === 'failed') {
-      this.store.setHeldPingPost(ping.id, null);
+      this.recordClearedPing(ping, reason);
       return false;
     }
     const updated = resolvedPermissionText(post.text, movedOnLine(reason));
     if (this.store.updateQueuedPost(post.id, updated, post.blocks)) {
-      this.store.setHeldPingPost(ping.id, null);
+      this.recordClearedPing(ping, reason);
       return false;
     }
     if (post.state === 'sent' && post.slackChannelId && post.slackTs) {
       if (this.editor) {
         this.editor.update(post.slackChannelId, post.slackTs, updated, post.blocks);
-        this.store.setHeldPingPost(ping.id, null);
+        this.recordClearedPing(ping, reason);
         return false;
       }
       this.store.enqueueEdit({
@@ -1423,10 +1429,19 @@ export class BusService {
         text: updated,
         blocks: post.blocks,
       });
-      this.store.setHeldPingPost(ping.id, null);
+      this.recordClearedPing(ping, reason);
       return true;
     }
     return false;
+  }
+
+  private recordClearedPing(ping: HeldPingRecord, reason: string): void {
+    this.store.setHeldPingPost(ping.id, null);
+    this.store.appendEvent({
+      kind: 'ping.cleared',
+      sessionId: ping.sessionId,
+      data: { pingId: ping.id, kind: ping.kind, reason },
+    });
   }
 
   /**

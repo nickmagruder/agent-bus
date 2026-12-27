@@ -782,14 +782,16 @@ describe('MCP & broker wiring for typed reviews', () => {
         const first = add(broker);
         const second = add(broker);
         now = new Date(now.getTime() + REVIEW_THRESHOLDS.claimWindowMs + 1);
-        await vi.waitFor(
-          () =>
-            expect([read(first)?.state, read(second)?.state].sort()).toEqual([
-              'completed',
-              'submitted',
-            ]),
-          ROUTER_WAIT,
-        );
+        // Wait for the loser to advance to copilot before restarting; on the
+        // first tick both tasks see review #7, so the loser hits reviewTaken
+        // and moves on only on the next tick (#400).
+        await vi.waitFor(() => {
+          const tasks = [read(first), read(second)];
+          const completed = tasks.find((task) => task?.state === 'completed');
+          const remaining = tasks.find((task) => task?.id !== completed?.id);
+          expect(completed?.state).toBe('completed');
+          expect(remaining).toMatchObject({ state: 'submitted', targetPlatform: 'copilot' });
+        }, ROUTER_WAIT);
         const other = read(first)?.state === 'completed' ? second : first;
         await broker.stop();
         broker = await start(['octocat']);

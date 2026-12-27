@@ -52,6 +52,50 @@ From the [#175 plan](plans/2026-12-10-phase-5-wave-2-worker-adapter.md) "Decisio
 - **D-E Protocol violations fail closed.** A non-JSON or over-long stdout line, output over the cap, a response to an unknown id, a wrong `sessionId` or an ACP version other than 1 ends the run: pending requests reject and the tree is killed.
 - **D-F The worker's own bus token is never in the worker's environment.** It reaches only the agent-bus MCP server, as the `env` entry of its `mcpServers` item. Verified live by Task 7b (below).
 
+### Typed review auto-approval (#200)
+
+As built, in `src/broker/review-tasks.ts` (rules), `src/broker/tasks.ts` (`createReviewTask`) and `src/broker/review-router.ts` (choice and fallback). **Not checked live:** the live check in [#316](https://github.com/nickmagruder/agent-bus/issues/316) hasn't been done, so this describes the code and its tests, not an observed run.
+
+`create_task` with `kind: "review"` and `review: { repo, pr_number, head_sha }` opens without Nick's approval only when all of these hold:
+
+- the caller gives no title or brief, so the broker writes both;
+- the mode is `read_only` (the default);
+- the target project is the repo's name as a project slug;
+- the repo is in `AGENT_BUS_REVIEW_REPOS` (unset: none is);
+- GitHub answers, and the PR exists and is open;
+- `head_sha` is the PR's current head commit.
+
+Below, the author is the session that asked for the review and its platform: the auto-approval rules don't check who opened the PR.
+
+**What happens otherwise:**
+
+- **A failed rule waits for Nick:** the task opens pending with the usual approval DM. It is never rerouted by quota and has no claim window or review deadline. As for any task, a target that already has 3 open tasks from the author's platform is refused.
+- **The author's own platform is refused outright** (`same_platform`), as for every task: nothing is created and Nick isn't asked. So are a malformed repo, PR number or SHA (`bad_option`; the SHA must be 40 lowercase hex characters), and `kind: "review"` in `create_tasks`.
+
+An auto-approved review sends no approval DM. It gets a thread in `#agents`, a `task.auto_approved` event and a digest line.
+
+**Limits** (`REVIEW_THRESHOLDS` and `TASK_LIMITS.openPerTarget`):
+
+| Limit             | Value                                                                                         |
+| ----------------- | --------------------------------------------------------------------------------------------- |
+| Quota             | A platform with any current window over 80% used is skipped; exactly 80% still fits           |
+| Open tasks        | A target that already has 3 open tasks from the author's platform is skipped                  |
+| Claim window      | 2 minutes from when the review opened to that platform                                        |
+| Review deadline   | 15 minutes from the claim; progress notes don't extend it                                     |
+| How often checked | Every 30 seconds and when the broker starts, so a review can move on slightly after its limit |
+
+**Choosing the reviewer:** the requested target is kept when it has room, even if its quota is unknown. Otherwise the review goes to the pool, for the same project, of the platform with the most left in its tightest window. Unknown or stale quota ranks after every known fit, and ties go Antigravity, Codex, Claude, Copilot. The author's platform is never chosen, nor one whose pool would hand the work back up the task chain (`skipped_unavailable`).
+
+**Fallback:**
+
+- **Unclaimed after 2 minutes:** the broker first tries a read-only worker on that platform ([below](#workers-for-auto-approved-reviews-315-2026-12-21)). If none starts, the review goes to the next platform's pool.
+- **Claimed but not completed after 15 minutes:** the broker completes the task if a review that counts is on GitHub at that commit ([whose does](#whose-review-counts-and-for-which-task-321-2026-12-22)). If not, it takes the task back and passes it on. If GitHub can't be asked, it keeps asking until 30 minutes after the claim.
+- **A late review still counts:** if an earlier reviewer posts after losing the task, its review completes the task at the next check: when the current claim window ends unclaimed, or at the current holder's deadline (or when its worker ends).
+- **A reviewer can end the task itself:** a session that holds the review can set it to `failed`, and a session it was sent to by name can reject it before it's claimed. Either closes the task, with no fallback. A broker-run worker can't set `failed`.
+- **One turn each:** a platform that let the claim window or deadline pass, or whose worker failed, isn't tried again. One only skipped for quota or open tasks can be chosen later.
+- **Recorded:** the task keeps every attempt and its outcome. Each move to another platform adds a `task.review_fallback` event, a line in the task's thread and a digest line.
+- **Nobody left:** the task fails; one that no platform had room for at the start opens already `failed`. The task's thread and the creator's session thread say so, and the creator's session hears through the tool result or a notice. Nick gets no DM; the daily digest lists it as a failed task. The author has to get the review another way.
+
 ### Workers for auto-approved reviews (#315, 2026-12-21)
 
 The one exception to P5-7's click: a typed review that the broker approved itself (#200) and nobody claimed for 2 minutes gets a read-only worker without one.
@@ -78,7 +122,7 @@ A worker can't post: `AcpWorkerAdapter` rejects every permission request except 
 ### Whose review counts, and for which task (#321, 2026-12-22)
 
 - **Trusted authors:** `findPostedReview` takes a marked review only from a login in `AGENT_BUS_REVIEW_AUTHORS`, compared without case. `author_association` is read but never enough. Unset trusts nobody. An app's login is `<app name>[bot]`.
-- **A PR opened by an app (#337):** with `AGENT_BUS_PR_AUTHOR_APP` set, `countingReviewers` reads who opened the PR and drops that app from the trusted logins, and any app that opened the PR itself. A person's login still counts on its own PR, since agents of both sides post through it. If the PR or its opener can't be identified, no review counts; if GitHub can't be asked, the check runs again as for any GitHub error. Before a post the broker asks GitHub for its own app's login (`GET /app`, with the app's JWT) and posts only if that login could count here: not on a PR the same app opened, and not if the login can't be read. Afterwards it takes the post as done only once `findPostedReview` finds it. Unset: no extra read, nothing changes.
+- **A PR opened by an app (#337):** with `AGENT_BUS_PR_AUTHOR_APP` set, `countingReviewers` reads who opened the PR and drops that app from the trusted logins, and any app that opened the PR itself. A person's login still counts on its own PR, since agents of both sides post through it. If the PR or its opener can't be identified, no review counts; if GitHub can't be asked, the check runs again as for any GitHub error. Before a post the broker asks GitHub for its own app's login (`GET /app`, with the app's JWT) and posts only if that login could count here: not on a PR the same app opened, and not if the login can't be read. The same check runs before a worker starts for an auto-approved review: if the login couldn't count, or GitHub can't be asked, no worker starts, the reason is recorded and the review passes on as `worker_failed`. After a post, the broker takes it as done only once `findPostedReview` finds it. Unset: no extra read, nothing changes.
 - **One review, one task:** a review is skipped when its last line names another task, when another completed task's result names it, or when another task for that commit completed without naming a review and this one was posted while it was open. All of that is in GitHub or the `tasks` table, so it holds after a restart. The router checks again inside its transaction.
 - **Attended reviewers** still complete their task by reporting; the broker doesn't look up that review or its author. With a PR author app set, their brief tells them not to post as that app, and to say so if that blocks them (#337): an instruction, not a check. Their brief asks them to end the review with the same task line. The broker refuses a result whose review completed another task, and says to remove a link that is only a citation. Links count before text, so next to its own link a text may cite an earlier review that completed another task, but no other. A review approved by hand that a worker does is different: its result is the worker's text, whatever that cites, from `update_task` as at the turn end. A review it cites isn't taken: both checks (`reviewTaken` and the router's) leave that task out (#333). A review without the line can still be taken for another open task of that commit; it then counts for that one only.
 - **An untrusted app never posts twice:** the broker remembers each post while it runs, as `findPostedReview` would not see it. That is per worker: after a refused post the next platform's worker may post its own (#337).

@@ -613,6 +613,29 @@ describe('a worker that is refused', () => {
     expect(runs.forTask(task.id)).toEqual([]);
   });
 
+  it('(no review could count, #337) passes the review on and records why', async () => {
+    const github = {
+      listPullRequestReviews: listReviews,
+      getReviewMaterial: getMaterial,
+      getPullRequest,
+    };
+    const app = { ownLogin: () => Promise.resolve('my-app[bot]'), postReview };
+    const trust = { authors: ['octocat'], prAuthorApp: 'pr-app[bot]', tasks: records };
+    await supervisor.stopAll();
+    supervisor = new WorkerSupervisor({ ...deps, reviews: new ReviewPoster(github, app, trust) });
+    const task = review();
+    pass(claimWindowMs + 1);
+    await router.tick();
+    expect(adapters).toEqual([]);
+    expect(runs.forTask(task.id)).toEqual([]);
+    expect(get(task)).toMatchObject({ state: 'submitted', targetPlatform: 'codex' });
+    expect(attempts(task)?.at(-1)).toEqual(['claude', 'worker', 'worker_failed']);
+    expect(store.latestEventOfKind('worker.review_refused')?.data).toEqual({
+      taskId: task.id,
+      reason: expect.stringContaining('would not count') as string,
+    });
+  });
+
   it('changes nothing about the task when the spawn itself refuses', () => {
     const named = service.register({ platform: 'claude', purpose: 'x', project: 'agent-bus' });
     const task = review({ targetSession: named.session.id });

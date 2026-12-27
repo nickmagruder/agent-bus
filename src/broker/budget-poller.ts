@@ -89,7 +89,9 @@ export class BudgetPoller {
    */
   refresh(): Promise<boolean> {
     if (this.inFlight) return this.inFlight;
-    if (this.now().getTime() - this.lastAttempt < BUDGET_POLL.minGapMs) {
+    // A clock set back puts the last read in the future: that's no cooldown (#391).
+    const sinceLastMs = this.now().getTime() - this.lastAttempt;
+    if (sinceLastMs >= 0 && sinceLastMs < BUDGET_POLL.minGapMs) {
       return Promise.resolve(false);
     }
     return this.read();
