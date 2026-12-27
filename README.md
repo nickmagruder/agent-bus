@@ -1075,7 +1075,7 @@ are made.
 
 ### 2026-12-26
 
-- Docs only: `docs/dispatcher.md` proposes a dispatcher that queues the
+- Docs only: `docs/dispatcher.md` is the design for a dispatcher that queues the
   Orchestrator's work, picks a platform by quota and follows up unclaimed tasks
   ([#189](https://github.com/nickmagruder/agent-bus/issues/189)). Nothing is built,
   and every task still needs my approval.

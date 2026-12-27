@@ -226,4 +226,4 @@ into tracked files.
 - `docs/antigravity.md`: Google Antigravity integration spec, decisions (AG1–AG8), spike and live-check checklists (#138)
 - `docs/task-usage.md`: design for per-task usage stats: fields and sources, attribution, privacy, storage, summary, build order, questions for Nick (#273)
 - `docs/cross-project-sessions.md`: design for one session that claims pool tasks from every project: design choices, security, migration, build order, decisions (#301)
-- `docs/dispatcher.md`: proposed design for the dispatcher: queue, assignment by quota, timeouts, Orchestrator lock, security, build order, questions for Nick (#189)
+- `docs/dispatcher.md`: design for the dispatcher (not built): queue, assignment by quota, timeouts, Orchestrator lock, security, build order, Nick's decisions (#189)
