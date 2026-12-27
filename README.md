@@ -969,6 +969,14 @@ are made.
   system clock is set back) are now marked stale, so `list_quota` without
   `refresh: true` refreshes them instead of treating them as fresh. **Restart
   the broker after updating.**
+- **An earlier Codex run of the same command no longer clears a later approval alert**
+  ([#398](https://github.com/nickmagruder/agent-bus/issues/398)). When a
+  session-wide event (`Stop`, a new prompt or an agent-bus call) cancelled an
+  earlier alert while its command was still running, that command finishing
+  could clear the alert for a later request of the same command. Alerts
+  cancelled or cleared without a matching tool completion now stay counted as
+  siblings for the stale window, so an ambiguous completion leaves the later
+  alert open. **Restart the broker after updating.**
 
 ### 0.45.8 (2026-12-26)
 
