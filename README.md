@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.50.0 · [MIT license](LICENSE)
+**Version:** 0.51.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1059,9 +1059,23 @@ are made.
 
 ## Changelog
 
-### 0.50.0 (2026-12-27)
+### 0.51.0 (2026-12-27)
 
 - **Added standalone dispatcher claim-window and retry follow-up engine (Part 1 of [#410](https://github.com/nickmagruder/agent-bus/issues/410))**. `src/broker/dispatch-followup.ts` tracks active broker-online claim time (excluding offline and crash gaps), emits a one-time notice at 15 minutes, withdraws at 45 minutes only when another eligible route fits (otherwise holding the item with its task open for a late claim), resolves claim-vs-withdrawal races with an injected CAS primitive, resets the full window on give-back, retries failed `read_only` tasks at most once, holds failed `workspace_edit` tasks, and treats Nick's cancel as final `held`. Not yet wired into SQLite or the live broker.
+
+### 0.50.0 (2026-12-27)
+
+- **Added standalone Approve-with-fallbacks policy engine** (Part 1 of
+  [#412](https://github.com/nickmagruder/agent-bus/issues/412)):
+  `src/broker/dispatch-fallback-approval.ts` validates and stores SHA-256
+  brief-bound fallback approval grants (exact project slug, 1–4 unique
+  `(platform, model?, effort?)` routes, 8-hour TTL cap, single claim and
+  single retry, and `allowWorkerStart: false` enforced on every path). Any
+  brief or project edit revokes the grant immediately; unlisted routes and
+  `start_worker` intents are refused fail-closed. Includes
+  `formatFallbackRoutesSummary` for sanitized, bounded Slack DM previews
+  (512-char cap covering four max-length routes without dropping overflow
+  counts). No SQLite migration or Slack button wiring yet (ships in Part 2).
 
 ### 0.49.0 (2026-12-27)
 
