@@ -7,9 +7,11 @@ import {
   BusError,
   APPROVAL,
   BusService,
+  COPILOT_CLI,
   HOOK_THROTTLE_MS,
   LIMITS,
   stopText,
+  type CopilotCliCapabilities,
   type HookInput,
   type StopInboxCheck,
   type StopOffers,
@@ -2023,6 +2025,116 @@ describe('Antigravity PreInvocation (AG5)', () => {
         invocationNum: 0,
       }).action,
     ).toBe('ignored');
+  });
+});
+
+describe('Copilot CLI capabilities (#173, P5-3)', () => {
+  const FAST = 20;
+  const CLI = { appSessionId: 'cp-cli', surface: 'cli' } as const;
+  const DESKTOP = { appSessionId: 'cp-desk' };
+
+  function withCopilotCli(copilotCli: CopilotCliCapabilities): void {
+    service = new BusService(store, { kick: () => undefined }, () => now, undefined, {
+      copilotCli,
+    });
+  }
+  const deliveries = () =>
+    store.countEvents({ kind: 'hook.context_delivered', since: new Date(0) });
+
+  it('has both capabilities on by default (S1.2)', () => {
+    expect(COPILOT_CLI).toEqual({ context: true, stopBlocks: true });
+    expect(hook({ event: 'SessionStart', ...CLI }, 'copilot').context).toContain('Its secret key');
+    expect(hook({ event: 'Stop', ...CLI }, 'copilot', fakeInbox(['reply']))).toMatchObject({
+      action: 'blocked',
+      reason: 'reply',
+    });
+  });
+
+  it.each([true, false])('hands a CLI session its key only when context is %s', (context) => {
+    withCopilotCli({ context, stopBlocks: false });
+    const cli = hook({ event: 'SessionStart', ...CLI }, 'copilot');
+    expect(cli.action).toBe(context ? 'context' : 'ignored');
+    expect(Boolean(cli.context)).toBe(context);
+    service.markContextDelivered('copilot', cli.session, 'SessionStart', FAST);
+    expect(deliveries()).toBe(context ? 1 : 0);
+  });
+
+  it('hands a Desktop hook nothing, and keeps the key the session has', () => {
+    const { session, ...rest } = hook({ event: 'SessionStart', ...DESKTOP }, 'copilot');
+    expect(rest).toEqual({ action: 'ignored' });
+    const key = keyFor(session);
+    hook({ event: 'SessionStart', ...DESKTOP }, 'copilot');
+    hook({ event: 'UserPromptSubmit', ...DESKTOP }, 'copilot');
+    expect(store.sessionKeyHash(session)).toBe(hashSessionKey(key));
+    service.markContextDelivered('copilot', session, 'SessionStart', FAST);
+    service.markContextDelivered('copilot', 'copilot/none/0000', 'SessionStart', FAST);
+    expect(deliveries()).toBe(0);
+  });
+
+  it("never replaces a CLI session's key on a prompt, whose output Copilot drops", () => {
+    // No delivery is recorded, which makes other platforms re-send on the prompt.
+    const { session } = hook({ event: 'SessionStart', ...CLI }, 'copilot');
+    const before = store.sessionKeyHash(session);
+    expect(hook({ event: 'UserPromptSubmit', ...CLI }, 'copilot')).toEqual({
+      session,
+      action: 'ignored',
+    });
+    expect(store.sessionKeyHash(session)).toBe(before);
+  });
+
+  it.each([
+    [true, 'blocked', ['putBack', 'confirm']],
+    [false, 'sent', []],
+  ] as const)(
+    'blocks a CLI Stop and settles its offer when stopBlocks is %s',
+    (stopBlocks, action, settled) => {
+      withCopilotCli({ context: true, stopBlocks });
+      const calls: string[] = [];
+      const offers: StopOffers = {
+        confirm: () => calls.push('confirm'),
+        putBack: () => calls.push('putBack'),
+      };
+      hook({ event: 'SessionStart', ...CLI }, 'copilot');
+      const inbox = fakeInbox(['From Nick: use plan B']);
+      expect(hook({ event: 'Stop', ...CLI }, 'copilot', inbox, offers).action).toBe(action);
+      hook({ event: 'Stop', ...CLI, stopHookActive: true }, 'copilot', undefined, offers);
+      expect(calls).toEqual(settled);
+      expect(inbox.calls).toBe(stopBlocks ? 1 : 0);
+    },
+  );
+
+  it('caps CLI Stop blocks per hour, like every platform', () => {
+    hook({ event: 'SessionStart', ...CLI }, 'copilot');
+    const inbox = fakeInbox(Array.from({ length: LIMITS.stopBlocksPerSession + 1 }, () => 'more'));
+    for (let i = 0; i < LIMITS.stopBlocksPerSession; i++) {
+      expect(hook({ event: 'Stop', ...CLI, stopHookActive: i > 0 }, 'copilot', inbox).action).toBe(
+        'blocked',
+      );
+    }
+    hook({ event: 'Stop', ...CLI, stopHookActive: true }, 'copilot', inbox);
+    expect(inbox.calls).toBe(LIMITS.stopBlocksPerSession);
+  });
+
+  it('never blocks a Desktop Stop, next to a CLI session on the same broker', () => {
+    hook({ event: 'SessionStart', ...DESKTOP }, 'copilot');
+    hook({ event: 'SessionStart', ...CLI }, 'copilot');
+    const inbox = fakeInbox(['reply']);
+    expect(hook({ event: 'Stop', ...DESKTOP }, 'copilot', inbox).action).toBe('sent');
+    expect(inbox.calls).toBe(0);
+    expect(hook({ event: 'Stop', ...CLI }, 'copilot', inbox).action).toBe('blocked');
+  });
+
+  it('gives an agy CLI session the same context and Stop replies as the Antigravity app', () => {
+    for (const surface of ['desktop', 'cli'] as const) {
+      const agy = { appSessionId: `agy-${surface}`, surface };
+      const start = hook({ event: 'SessionStart', ...agy }, 'antigravity');
+      expect(start.context).toContain(start.session);
+      expect(store.getSession(start.session)).toMatchObject({ surface, hookVerified: true });
+      expect(hook({ event: 'Stop', ...agy }, 'antigravity', fakeInbox(['reply']))).toMatchObject({
+        action: 'blocked',
+        reason: 'reply',
+      });
+    }
   });
 });
 

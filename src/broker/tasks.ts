@@ -1394,7 +1394,8 @@ export class TaskService {
 
   /**
    * Checks a target against D1 (cross-platform only) and Q13 (Copilot only
-   * as a pool), returning it with the platform and project filled in.
+   * as a pool, unless it's a verified CLI session that has used its ID, P5-3),
+   * returning it with the platform and project filled in.
    */
   private resolveTarget(
     caller: SessionRecord,
@@ -1412,7 +1413,7 @@ export class TaskService {
           'Tasks go to another platform only; use your own app to work with sessions on yours.',
         );
       }
-      if (target.platform === 'copilot') {
+      if (target.platform === 'copilot' && !this.service.isNamedCopilotTarget(target)) {
         return refuse(
           'invalid_target',
           "Copilot session IDs change when it restarts, so send it to Copilot's pool: " +

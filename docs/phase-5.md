@@ -384,7 +384,7 @@ Every CLI surface admitted to `agent-bus` must clear the cumulative bar below (t
 - **Wave 1 (Passive CLI parity & coexistence):**
   1. Spikes S1.1 (`agy` parity) & S1.2/S1.3 (Copilot CLI hooks/MCP/resume & Desktop coexistence): [#171](https://github.com/nickmagruder/agent-bus/issues/171)
   2. Declarative `HookDialect`, `AGENT_BUS_WORKER_HOOK_SKIP`, and migration v14 (`surface`, `hook_verified`): [#172](https://github.com/nickmagruder/agent-bus/issues/172)
-  3. Surface-gated Copilot CLI graduation, `SessionEnd` lease release, CLI setup docs, and Wave 1 live check: [#173](https://github.com/nickmagruder/agent-bus/issues/173)
+  3. Surface-gated Copilot CLI graduation, `SessionEnd` lease release, CLI setup docs, and Wave 1 live check: [#173](https://github.com/nickmagruder/agent-bus/issues/173). **Built (2026-12-26); the live check is still to do**, because Copilot was out of credits.
 - **Wave 2 (Read-only ACP workers & hibernation):**
   1. Vet `@agentclientprotocol/claude-agent-acp` and run ACP + Windows tree/env spikes (S2.1, S2.2): [#174](https://github.com/nickmagruder/agent-bus/issues/174)
   2. Generalized `childEnv()`, Windows `.exe` resolver, `AcpWorkerAdapter`, and process-tree teardown: [#175](https://github.com/nickmagruder/agent-bus/issues/175). **Built and live-checked for Claude (2026-12-12)** in #208, #210–#215, #217–#221, #223, #224 and #226 (Tasks 1–7a; #221 and #224 are fixes found along the way) and Task 7b; `agy` and `copilot` stay refused as unverified.

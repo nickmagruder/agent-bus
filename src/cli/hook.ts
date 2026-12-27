@@ -1,5 +1,5 @@
 /**
- * Hook command for Claude Code, Codex and Antigravity (Copilot desktop hooks don't run yet).
+ * Hook command for Claude Code, Codex, Antigravity and Copilot CLI (Copilot Desktop's hooks don't run).
  *
  *   node <repo>/src/cli/hook.ts claude|codex|copilot|antigravity [--event NAME] [--surface desktop|cli]
  *

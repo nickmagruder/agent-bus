@@ -238,8 +238,8 @@ Enforced in the broker, not left to agent instructions:
   until it calls a tool or a hook fires (Phase 5 headless workers hibernate at
   turn end and auto-resume instead).
 - **Copilot desktop vs. CLI split:** Copilot desktop has no hooks and unstable
-  session IDs (pool-only, D7); Phase 5 Wave 1 tracks `sessions.surface` and
-  `hook_verified` so only hook-verified Copilot CLI sessions graduate to named
+  session IDs (pool-only, D7); the broker tracks `sessions.surface` and
+  `hook_verified` so only hook-verified Copilot CLI sessions get named
   tasks, automatic leases, and `Stop` delivery.
 - **Antigravity has no `PermissionRequest` or `SessionEnd` hooks**, so
   interactive Antigravity sessions stay out of Phase 4 hook approvals and rely

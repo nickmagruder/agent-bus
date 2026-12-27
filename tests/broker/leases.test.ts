@@ -1290,3 +1290,64 @@ describe('the digest and config', () => {
     }
   });
 });
+
+describe('Copilot CLI sessions (#173)', () => {
+  const cli = (event: string) =>
+    service.hook('copilot', {
+      event,
+      appSessionId: 'cp-cli',
+      project: 'code-notes',
+      surface: 'cli',
+    });
+
+  it('claims the lease at SessionStart and releases it at SessionEnd', () => {
+    const started = cli('SessionStart');
+    expect(started.context).toContain('you hold the lease on code-notes');
+    expect(leases.current('code-notes')?.holder).toBe(started.session);
+    expect(cli('SessionEnd')).toEqual({ session: started.session, action: 'released' });
+    expect(leases.current('code-notes')).toBeUndefined();
+    // `--resume` keeps the app session ID and starts again, which claims again.
+    expect(cli('SessionStart').context).toContain('you hold the lease on code-notes');
+  });
+
+  it('keeps the broken-lease notice past a prompt, whose output Copilot drops', () => {
+    const started = cli('SessionStart');
+    expect(leases.breakByButton(`code-notes|${started.session}`, USER_ID)).toBe('broken');
+    expect(cli('UserPromptSubmit').context).toBeUndefined();
+    expect(leases.takeBrokenNotice(sessionOf(started.session))).toContain('broke your lease');
+    expect(leases.takeBrokenNotice(sessionOf(started.session))).toBeUndefined();
+  });
+});
+
+describe('Copilot Desktop hook sessions (#173, P5-3)', () => {
+  // No `surface`: a Copilot hook without `--surface cli` stays `desktop`.
+  const desktop = (event: string) =>
+    service.hook('copilot', { event, appSessionId: 'cp-desktop', project: 'code-notes' });
+
+  it('never claims a lease from its hooks, so a CLI session gets it', () => {
+    expect(desktop('SessionStart').context).toBeUndefined();
+    expect(desktop('UserPromptSubmit').context).toBeUndefined();
+    expect(leases.current('code-notes')).toBeUndefined();
+    const cli = start('copilot', 'cp-cli-2', 'code-notes', { surface: 'cli' });
+    expect(leases.current('code-notes')?.holder).toBe(cli.id);
+  });
+
+  it('keeps a lease claimed by hand through SessionEnd, and its broken notice past a prompt', () => {
+    const { session } = desktop('SessionStart');
+    expect(leases.claim(sessionOf(session), 'code-notes', 'tool').held).toBe(true);
+    expect(desktop('SessionEnd')).toEqual({ session, action: 'ignored' });
+    expect(leases.current('code-notes')?.holder).toBe(session);
+    expect(leases.breakByButton(`code-notes|${session}`, USER_ID)).toBe('broken');
+    expect(desktop('UserPromptSubmit').context).toBeUndefined();
+    expect(leases.takeBrokenNotice(sessionOf(session))).toContain('broke your lease');
+  });
+});
+
+describe('Antigravity CLI sessions (#173)', () => {
+  it('claims at SessionStart like the app, and warns the app session that comes second', () => {
+    const cli = start('antigravity', 'agy-cli', 'code-notes', { surface: 'cli' });
+    const app = start('antigravity', 'agy-app');
+    expect(cli.context).toContain('you hold the lease on code-notes');
+    expect(app.context).toContain(`code-notes is leased to another session, ${cli.id}`);
+  });
+});
