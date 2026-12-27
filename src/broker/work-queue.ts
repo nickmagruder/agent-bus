@@ -63,7 +63,12 @@ export type WorkItemReasonCode =
   | 'claimed_late'
   | 'released_by_orchestrator'
   | 'accepted_by_orchestrator'
-  | 'canceled_by_orchestrator';
+  | 'canceled_by_orchestrator'
+  | 'route_selected'
+  | 'no_eligible_route'
+  | 'malformed_item'
+  | 'evaluation_error'
+  | 'internal_error';
 
 export type WorkQueueErrorCode =
   | 'not_lock_holder'
