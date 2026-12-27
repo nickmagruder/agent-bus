@@ -1223,6 +1223,14 @@ are made.
 
 ### 2026-12-26
 
+- Docs only: recorded live `claude-agent-acp` `0.117.0` / Claude Code `2.1.337`
+  Wave 3 ACP permission payload and Windows sandbox results (S3.1) in
+  `docs/phase-5.md` (part of [#178](https://github.com/nickmagruder/agent-bus/issues/178)):
+  exact tool names and unclipped `rawInput` shapes (`_meta` omitted on non-MCP
+  built-ins, required on `mcp__agent-bus__*`), `classifyApproval()` extraction
+  rules, permission-mode bypasses (`acceptEdits`/`auto`; `dontAsk` unavailable
+  in ACP), `--restricted` removing shells and blocking outside-`cwd` writes,
+  and the Windows sandbox being feature-gated off on this host.
 - Docs only: recorded live `agy acp` 1.6.4 Wave 2 spike results (S2.1/S2.2) in
   `docs/phase-5.md` (part of [#174](https://github.com/nickmagruder/agent-bus/issues/174),
   refs [#228](https://github.com/nickmagruder/agent-bus/issues/228)): lifecycle,
