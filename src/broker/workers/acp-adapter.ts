@@ -13,7 +13,13 @@ import { MATERIAL_MAX } from '../review-tasks.ts';
 import { TASK_LIMITS, holdsSecret } from '../tasks.ts';
 import { RpcConnection, RpcError, RpcFatalError } from './jsonrpc.ts';
 import { ManagedPolicyError } from './managed-policy.ts';
-import { HELPER_EXIT, TEARDOWN, type SpawnWorker, type WorkerProcess } from './spawn.ts';
+import {
+  assertNoBypassFlags,
+  HELPER_EXIT,
+  TEARDOWN,
+  type SpawnWorker,
+  type WorkerProcess,
+} from './spawn.ts';
 import {
   AGENT_BUS_MCP_NAME,
   type AcpMcpServer,
@@ -756,6 +762,11 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
   /** The start checks: nothing is spawned unless all pass. Returns the real cwd. */
   private checkStart(o: WorkerStartOptions): string {
     if (o.mode !== 'read_only') throw new WorkerFailure('refused', 'worker mode must be read_only');
+    try {
+      assertNoBypassFlags([this.command.file, ...this.command.args]);
+    } catch (e) {
+      throw new WorkerFailure('refused', errorMessage(e));
+    }
     if (typeof o.cwd !== 'string' || !path.isAbsolute(o.cwd)) {
       throw new WorkerFailure('refused', 'worker cwd is not an absolute path');
     }

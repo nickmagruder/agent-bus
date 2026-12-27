@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.49.0 · [MIT license](LICENSE)
+**Version:** 0.53.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1059,7 +1059,7 @@ are made.
 
 ## Changelog
 
-### 0.49.0 (2026-12-27)
+### 0.53.0 (2026-12-27)
 
 - **Added the fail-closed Wave 3 Spawn Edit Worker button and click validator**
   (part of [#179](https://github.com/nickmagruder/agent-bus/issues/179)). The
@@ -1072,6 +1072,46 @@ are made.
   clicks refuse cleanly and audit `worker.spawn_edit_refused` (or
   `inbound.dropped` for non-human clicks). No SQLite migration or unverified
   profile changes.
+
+### 0.52.0 (2026-12-27)
+
+- **Added verified Claude ACP tool maps, strict `worktreeRoot` bounds and a hard bypass-flag ban**
+  (part of [#179](https://github.com/nickmagruder/agent-bus/issues/179)). `src/broker/approval-tier.ts`
+  adds `ACP_EDIT_TOOLS`, `ACP_SHELL_TOOLS`, `ACP_OWN_APPROVABLE_TOOLS` and `classifyAcpApproval`
+  from the `#178` `claude-agent-acp` payload captures (`Write`, `Edit`, `Bash`, `PowerShell` and
+  `_meta.claudeCode`-verified `agent-bus` tools; `MultiEdit`, `NotebookEdit`, unverified CLIs and
+  `_meta`-bearing non-bus tools stay `deny_only`). `isRepoEdit` and `classifyApproval` now accept
+  an optional `worktreeRoot` that rejects paths outside it (including `..` segments, prefix tricks,
+  links into the main checkout and too-wide roots) and also refuse a symlinked `repoRoot` resolving
+  to a too-wide root when omitted. `src/broker/workers/spawn.ts` and `AcpWorkerAdapter` reject
+  `--yolo`, `--dangerously-skip-permissions`, `--allow-all` and `--auto-approve` at runtime, backed
+  by a test scanning `src/`. No SQLite migration or Slack handler changes yet.
+
+### 0.51.0 (2026-12-27)
+
+- **Added T14-safe Wave 3 worktree takeover inspection to `scripts/resume-worker.ts`**
+  ([#179](https://github.com/nickmagruder/agent-bus/issues/179)): `--takeover <taskId>` (or automatic
+  detection of a dirty worktree under `AGENT_BUS_DATA_DIR/worktrees/<project>/<taskId>`) validates
+  the path fail-closed (no traversal, symlink/junction, or repo overlap), prints a redacted summary
+  with branch, status, and safe manual commands, and never pushes or mutates git remotes.
+
+### 0.50.0 (2026-12-27)
+
+- **Added standalone Approve-with-fallbacks policy engine** (Part 1 of
+  [#412](https://github.com/nickmagruder/agent-bus/issues/412)):
+  `src/broker/dispatch-fallback-approval.ts` validates and stores SHA-256
+  brief-bound fallback approval grants (exact project slug, 1–4 unique
+  `(platform, model?, effort?)` routes, 8-hour TTL cap, single claim and
+  single retry, and `allowWorkerStart: false` enforced on every path). Any
+  brief or project edit revokes the grant immediately; unlisted routes and
+  `start_worker` intents are refused fail-closed. Includes
+  `formatFallbackRoutesSummary` for sanitized, bounded Slack DM previews
+  (512-char cap covering four max-length routes without dropping overflow
+  counts). No SQLite migration or Slack button wiring yet (ships in Part 2).
+
+### 0.49.0 (2026-12-27)
+
+- Added the standalone worktree manager for Wave 3 edit workers (Part of [#179](https://github.com/nickmagruder/agent-bus/issues/179)): `src/broker/workers/worktree.ts` creates, inspects and removes worktrees only under `<dataDir>/worktrees/<project>/<taskId>`. `git` runs with `childEnv()`, `dataDir` is checked against the repo before any directory is made, and a redirected `node_modules` link is refused or kept as dirty. No migration or wiring yet.
 
 ### 0.48.0 (2026-12-27)
 
