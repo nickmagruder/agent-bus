@@ -140,8 +140,8 @@ function buildV23Database(file: string): void {
 describe('v24 edit-worker schema migration', () => {
   it('creates worktree_locks and worker_approvals aligned with docs/phase-5.md', () => {
     const store = memoryStore();
-    expect(SCHEMA_VERSION).toBe(24);
-    expect(store.schemaVersion).toBe(24);
+    expect(SCHEMA_VERSION).toBe(25);
+    expect(store.schemaVersion).toBe(25);
     const cols = (t: string) =>
       (store.db.prepare(`PRAGMA table_info(${t})`).all() as { name: string; pk: number }[]).map(
         (c) => [c.name, c.pk],
@@ -201,7 +201,7 @@ describe('v24 edit-worker schema migration', () => {
       buildV23Database(file);
       const store = new Store(file);
       try {
-        expect(store.schemaVersion).toBe(24);
+        expect(store.schemaVersion).toBe(25);
         expect(store.getSession('claude/app/0001')).toBeDefined();
         expect(store.db.prepare('SELECT id FROM tasks').all()).toEqual([{ id: 't-111111' }]);
         expect(store.db.prepare('SELECT id, state FROM worker_runs').all()).toEqual([
