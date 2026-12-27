@@ -525,7 +525,8 @@ describe('the Stop hook (D3, T6)', () => {
     expect(result.action).toBe('blocked');
     expect(result.reason).toContain('Keep going');
     expect(result.reason).not.toContain(finished.id);
-    expect(result.reason).not.toContain('input-required');
+    expect(result.reason).not.toContain('needs your input');
+    expect(result.reason).not.toContain('Task updates from agent-bus');
 
     // Confirm Nick's reply so only the two skipped notices remain; Stop does not block.
     service.hook(

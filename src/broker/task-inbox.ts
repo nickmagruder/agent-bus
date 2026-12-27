@@ -89,8 +89,11 @@ export class TaskInbox {
    * approved and unclaimed tasks in its pool (`inPool`; D7, Q13):
    * a pool has no session to address until one checks in. `stopSafe` limits
    * what's taken to what may ride the Stop hook (notices and my replies,
-   * never agent text, D3); `task` limits it to
-   * one task (wait_for_reply's `task`), and `messagesOnly` to messages.
+   * never agent text, D3), skipping all notices when the session has no
+   * active key and skipping terminal notices older than
+   * `AGENT_CARDS.seenWithinMs` (#286; skipped rows stay undelivered for
+   * `check_inbox`); `task` limits it to one task (wait_for_reply's `task`),
+   * and `messagesOnly` to messages.
    */
   take(
     caller: SessionRecord,
@@ -121,7 +124,7 @@ export class TaskInbox {
           const terminal = [...TERMINAL_TASK_STATES];
           const placeholders = terminal.map(() => '?').join(', ');
           where.push(
-            `((kind = 'notice' AND (notice IS NULL OR notice NOT IN (${placeholders}) OR created_at >= ?))
+            `((kind = 'notice' AND (notice NOT IN (${placeholders}) OR created_at >= ?))
               OR ${humanReplySql})`,
           );
           values.push(...terminal, cutoff);

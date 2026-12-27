@@ -622,6 +622,93 @@ describe('runMcpBridge', () => {
     s.stdin.end();
     expect(await run).toBe(0);
   });
+
+  it('cancels retry backoff cleanly on AbortSignal or stdin EOF without a follow-up fetch (#286)', async () => {
+    const req =
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 140,
+        method: 'tools/call',
+        params: { name: 'list_tasks' },
+      }) + '\n';
+
+    const s1 = createStreams();
+    const controller = new AbortController();
+    let attempts1 = 0;
+    const resetFetch1: typeof fetch = () => {
+      attempts1 += 1;
+      const socketErr = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+      return Promise.reject(new TypeError('fetch failed', { cause: socketErr }));
+    };
+    const run1 = runMcpBridge({
+      argv: ['antigravity'],
+      env: { AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity, AGENT_BUS_PORT: '47100' },
+      stdin: s1.stdin,
+      stdout: s1.stdout,
+      stderr: s1.stderr,
+      fetch: resetFetch1,
+      signal: controller.signal,
+    });
+    s1.stdin.write(req);
+    await vi.waitFor(() => expect(attempts1).toBe(1));
+    controller.abort();
+    expect(await run1).toBe(0);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(attempts1).toBe(1);
+
+    const s2 = createStreams();
+    let attempts2 = 0;
+    const resetFetch2: typeof fetch = () => {
+      attempts2 += 1;
+      const socketErr = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+      return Promise.reject(new TypeError('fetch failed', { cause: socketErr }));
+    };
+    const run2 = runMcpBridge({
+      argv: ['antigravity'],
+      env: { AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity, AGENT_BUS_PORT: '47100' },
+      stdin: s2.stdin,
+      stdout: s2.stdout,
+      stderr: s2.stderr,
+      fetch: resetFetch2,
+    });
+    s2.stdin.write(req);
+    await vi.waitFor(() => expect(attempts2).toBe(1));
+    s2.stdin.end();
+    expect(await run2).toBe(0);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(attempts2).toBe(1);
+  });
+
+  it.each([
+    ['tools/list notification', { jsonrpc: '2.0', method: 'tools/list', params: {} }],
+    [
+      'tools/call list_tasks notification',
+      { jsonrpc: '2.0', method: 'tools/call', params: { name: 'list_tasks' } },
+    ],
+  ])('never retries %s without an id (#286)', async (_label, note) => {
+    const s = createStreams();
+    let attempts = 0;
+    const resetFetch: typeof fetch = () => {
+      attempts += 1;
+      const socketErr = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+      return Promise.reject(new TypeError('fetch failed', { cause: socketErr }));
+    };
+    const run = runMcpBridge({
+      argv: ['antigravity'],
+      env: { AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity, AGENT_BUS_PORT: '47100' },
+      stdin: s.stdin,
+      stdout: s.stdout,
+      stderr: s.stderr,
+      fetch: resetFetch,
+    });
+    s.stdin.write(JSON.stringify(note) + '\n');
+    await vi.waitFor(() => expect(attempts).toBe(1));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(attempts).toBe(1);
+    expect(s.messages()).toEqual([]);
+    s.stdin.end();
+    expect(await run).toBe(0);
+  });
 });
 
 // --- Worker mode (#177 D-H) ---------------------------------------------------

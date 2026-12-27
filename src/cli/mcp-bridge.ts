@@ -312,9 +312,6 @@ export async function runMcpBridge(options: McpBridgeOptions): Promise<number> {
   // disconnect or premature EOF still returns JSON-RPC -32000 instead of hanging.
   const observingFetch: FetchLike = async (input, init) => {
     const canRetry = init?.method?.toUpperCase() === 'POST' && isIdempotentRequestBody(init.body);
-    const retrySignal = init?.signal
-      ? AbortSignal.any([init.signal, bridgeAbort.signal])
-      : bridgeAbort.signal;
     let response: Response;
     for (let attempt = 0; ; attempt += 1) {
       try {
@@ -325,11 +322,15 @@ export async function runMcpBridge(options: McpBridgeOptions): Promise<number> {
           !canRetry ||
           attempt >= MAX_TRANSIENT_RETRIES ||
           closing ||
-          retrySignal.aborted ||
+          bridgeAbort.signal.aborted ||
+          init?.signal?.aborted ||
           !isTransientSocketError(error)
         ) {
           throw error;
         }
+        const retrySignal = init?.signal
+          ? AbortSignal.any([init.signal, bridgeAbort.signal])
+          : bridgeAbort.signal;
         const delayMs = Math.floor(RETRY_BASE_MS * 2 ** attempt * (1 + Math.random()));
         await sleepWithAbort(delayMs, retrySignal);
         if (closing || retrySignal.aborted) throw error;
