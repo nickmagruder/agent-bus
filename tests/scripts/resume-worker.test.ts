@@ -1,11 +1,17 @@
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildResumeCommand,
+  formatTakeoverSummary,
+  parsePorcelainStatus,
+  parseResumeArgs,
   resumeWorker,
   runInteractive,
+  sanitizeTakeoverText,
   USAGE,
   type ResumeCommand,
 } from '../../scripts/resume-worker.ts';
@@ -290,5 +296,301 @@ describe('a read-only store', () => {
     expect(() => new Store(file, { readOnly: true })).toThrow(/doesn't match this checkout/);
     expect(old.schemaVersion).toBe(current - 1);
     old.close();
+  });
+});
+
+// #179 Part 4: Wave 3 T14-safe worktree takeover inspection & automatic detection.
+
+const execFileAsync = promisify(execFile);
+
+async function gitIn(cwd: string, ...args: string[]): Promise<string> {
+  const { stdout } = await execFileAsync('git', args, {
+    cwd,
+    windowsHide: true,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+    },
+  });
+  return stdout.trim();
+}
+
+async function initRepoWithWorktree(
+  options: { project?: string; branch?: string; id?: string; withRemote?: boolean } = {},
+): Promise<{ worktreePath: string; branch: string; originDir?: string }> {
+  const project = options.project ?? 'example';
+  const id = options.id ?? taskId;
+  const branch = options.branch ?? `worker/${id}`;
+  await gitIn(repo, 'init', '-b', 'main');
+  await writeFile(path.join(repo, 'README.md'), 'hello\n', 'utf8');
+  await gitIn(repo, 'add', 'README.md');
+  await gitIn(repo, 'commit', '-m', 'init');
+
+  let originDir: string | undefined;
+  if (options.withRemote) {
+    originDir = path.join(dir, 'origin.git');
+    await mkdir(originDir);
+    await gitIn(originDir, 'init', '--bare', '-b', 'main');
+    await gitIn(repo, 'remote', 'add', 'origin', originDir);
+    await gitIn(repo, 'push', '-u', 'origin', 'main');
+  }
+
+  const worktreePath = path.join(dir, 'worktrees', project, id);
+  await mkdir(path.dirname(worktreePath), { recursive: true });
+  await gitIn(repo, 'worktree', 'add', '-b', branch, worktreePath, 'main');
+  return {
+    worktreePath: await realpath(worktreePath),
+    branch,
+    ...(originDir ? { originDir } : {}),
+  };
+}
+
+function setWorktreePath(value: string | null): void {
+  store.db.prepare('UPDATE worker_runs SET worktree_path = ? WHERE task_id = ?').run(value, taskId);
+}
+
+describe('parseResumeArgs', () => {
+  it.each([
+    [['t-3f2a1b'], { takeover: false, taskId: 't-3f2a1b' }],
+    [['--takeover', 't-3f2a1b'], { takeover: true, taskId: 't-3f2a1b' }],
+    [['t-3f2a1b', '--takeover'], { takeover: true, taskId: 't-3f2a1b' }],
+  ])('parses valid argv %j', (argv, expected) => {
+    expect(parseResumeArgs(argv)).toEqual(expected);
+  });
+
+  it.each([
+    [[]],
+    [['--takeover']],
+    [['--takeover', '--takeover', 't-3f2a1b']],
+    [['--unknown', 't-3f2a1b']],
+    [['--takeover', '../t-3f2a1b']],
+    [['--takeover', 't-3f2a1b/../../etc']],
+    [['--takeover', 't-3f2a1b', 'extra']],
+  ])('rejects invalid argv %j', (argv) => {
+    expect(parseResumeArgs(argv)).toBeUndefined();
+  });
+});
+
+describe('parsePorcelainStatus and sanitizeTakeoverText', () => {
+  it('counts staged, unstaged, untracked, and renames accurately', () => {
+    const raw = [
+      'M  staged.ts',
+      ' M unstaged.ts',
+      'MM both.ts',
+      'R  new name.ts',
+      'old name.ts',
+      '?? untracked file.txt',
+      '?? node_modules',
+      '',
+    ].join('\0');
+    const summary = parsePorcelainStatus(raw, { skipNodeModulesSymlink: true });
+    expect(summary).toEqual({
+      staged: 3,
+      unstaged: 2,
+      untracked: 1,
+      isDirty: true,
+      totalFiles: 5,
+      files: [
+        'M  staged.ts',
+        ' M unstaged.ts',
+        'MM both.ts',
+        'R  new name.ts',
+        '?? untracked file.txt',
+      ],
+    });
+  });
+
+  it('redacts secrets, session keys, Bearer tokens, cliSessionId, and control chars', () => {
+    const fakeKey = `abk_${'k'.repeat(24)}`;
+    const fakeToken = `sk-ant-${'a'.repeat(24)}`;
+    expect(sanitizeTakeoverText(`id=${CLI_ID}\r\n\u001b[31m`, CLI_ID)).toEqual({
+      text: 'id=[cli session][31m',
+      redacted: true,
+    });
+    expect(sanitizeTakeoverText(`key=${fakeKey}`).text).toBe('key=abk_[hidden]');
+    expect(sanitizeTakeoverText('Authorization: Bearer secret-value').text).toBe(
+      'Authorization: Bearer [hidden]',
+    );
+    expect(sanitizeTakeoverText(fakeToken)).toEqual({ text: '[redacted]', redacted: true });
+  });
+
+  it('omits a redacted branch from the suggested git push command', () => {
+    const fakeGhToken = `ghp_${'A'.repeat(36)}`;
+    const text = formatTakeoverSummary('t-3f2a1b', {
+      worktreePath: path.join(dir, 'worktrees', 'example', 't-3f2a1b'),
+      branch: fakeGhToken,
+      detached: false,
+      status: { staged: 0, unstaged: 0, untracked: 0, isDirty: false, files: [], totalFiles: 0 },
+    });
+    expect(text).toContain('Branch:   [redacted]');
+    expect(text).toContain('git push -u origin HEAD:<your-branch>');
+    expect(text).not.toContain(fakeGhToken.slice(0, 14));
+  });
+});
+
+describe('Wave 3 worktree takeover', () => {
+  it('inspects a clean worktree with --takeover without launching Claude', async () => {
+    const { worktreePath, branch } = await initRepoWithWorktree();
+    addRun(['failed']);
+    const result = await resume(['--takeover', taskId]);
+    expect(result.exitCode).toBe(0);
+    expect(result.output).toContain(`Worktree: ${worktreePath}`);
+    expect(result.output).toContain(`Branch:   ${branch}`);
+    expect(result.output).toContain('Status:   clean');
+    expect(result.output).toContain('git diff');
+    expect(result.output).toContain('git push -u origin');
+    expect(result.output).toContain('gh pr create');
+    expect(result.output).not.toContain(CLI_ID);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('reports dirty changes and never pushes or mutates git remotes', async () => {
+    const { worktreePath, branch, originDir } = await initRepoWithWorktree({ withRemote: true });
+    if (!originDir) throw new Error('expected originDir');
+    await writeFile(path.join(worktreePath, 'README.md'), 'changed\n', 'utf8');
+    await writeFile(path.join(worktreePath, 'staged.ts'), 'export const a = 1;\n', 'utf8');
+    await gitIn(worktreePath, 'add', 'staged.ts');
+    await writeFile(path.join(worktreePath, 'note with spaces.txt'), 'hi\n', 'utf8');
+
+    const beforeRefs = await gitIn(originDir, 'for-each-ref');
+    const beforeRemotes = await gitIn(worktreePath, 'remote', '-v');
+    const result = await resume(['--takeover', taskId]);
+    const afterRefs = await gitIn(originDir, 'for-each-ref');
+    const afterRemotes = await gitIn(worktreePath, 'remote', '-v');
+
+    expect(result.exitCode).toBe(0);
+    expect(result.output).toContain(`Branch:   ${branch}`);
+    expect(result.output).toContain('Status:   dirty (1 staged, 1 unstaged, 1 untracked)');
+    expect(result.output).toContain('A  staged.ts');
+    expect(result.output).toContain(' M README.md');
+    expect(result.output).toContain('?? note with spaces.txt');
+    expect(afterRefs).toBe(beforeRefs);
+    expect(afterRemotes).toBe(beforeRemotes);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('reports detached HEAD safely', async () => {
+    const { worktreePath } = await initRepoWithWorktree();
+    await gitIn(worktreePath, 'checkout', '--detach', 'HEAD');
+    const result = await resume([taskId, '--takeover']);
+    expect(result.exitCode).toBe(0);
+    expect(result.output).toContain('Branch:   detached (');
+    expect(result.output).toContain('git push -u origin HEAD:<your-branch>');
+  });
+
+  it('automatically detects a dirty worktree and launches Claude in worktreePath', async () => {
+    const { worktreePath } = await initRepoWithWorktree();
+    await writeFile(path.join(worktreePath, 'dirty.txt'), 'wip\n', 'utf8');
+    addRun(['running', 'completed']);
+    const onTakeoverSummary = vi.fn<(summary: string) => void>();
+    const result = await resumeWorker({
+      argv: [taskId],
+      env: { AGENT_BUS_DATA_DIR: dir, AGENT_BUS_WORKER_HOOK_SKIP: '1' },
+      claudeExe: () => Promise.resolve(EXE),
+      run,
+      onTakeoverSummary,
+    });
+    expect(result.exitCode).toBe(0);
+    expect(result.output).toContain('Status:   dirty (0 staged, 0 unstaged, 1 untracked)');
+    expect(result.output).toContain('?? dirty.txt');
+    expect(onTakeoverSummary).toHaveBeenCalledExactlyOnceWith(result.output);
+    expect(run).toHaveBeenCalledExactlyOnceWith({
+      file: EXE,
+      args: ['--resume', CLI_ID],
+      cwd: worktreePath,
+      env: { AGENT_BUS_DATA_DIR: dir },
+    });
+  });
+
+  it('keeps Wave 2 repoRoot cwd when only a clean unrecorded worktree exists', async () => {
+    await initRepoWithWorktree();
+    addRun(['failed']);
+    const result = await resume([taskId]);
+    expect(result).toEqual({ output: '', exitCode: 0 });
+    expect(run.mock.calls[0]?.[0].cwd).toBe(repo);
+  });
+
+  it('warns on non-ended runs in --takeover mode without leaking cliSessionId', async () => {
+    await initRepoWithWorktree();
+    addRun(['running', 'hibernating', 'hibernated']);
+    const result = await resume(['--takeover', taskId]);
+    expect(result.exitCode).toBe(0);
+    expect(result.output).toContain('Warning:  worker run hibernated');
+    expect(result.output).not.toContain(CLI_ID);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('never leaks raw untrusted prompt text or secrets from DB or filenames', async () => {
+    const secretPrompt = 'UNTRUSTED_PROMPT_CANARY_do_not_print';
+    const briefKey = `abk_${'b'.repeat(24)}`;
+    const fileKey = `abk_${'f'.repeat(24)}`;
+    const creator = service.register({ platform: 'codex', purpose: 'Check', project: 'example' });
+    const secretTask = new TaskStore(store).insertTask({
+      createdBy: creator.session.id,
+      title: secretPrompt,
+      brief: `${secretPrompt} ${briefKey}`,
+      targetSession: null,
+      targetPlatform: 'claude',
+      targetProject: 'example',
+      approvalExpiresAt: new Date(Date.now() + 60_000),
+    }).id;
+    const { worktreePath } = await initRepoWithWorktree({ id: secretTask });
+    await writeFile(path.join(worktreePath, `${fileKey}.txt`), 'secret file name\n', 'utf8');
+    const result = await resume(['--takeover', secretTask]);
+    expect(result.exitCode).toBe(0);
+    expect(result.output).not.toContain(secretPrompt);
+    expect(result.output).not.toContain(fileKey.slice(0, 14));
+    expect(result.output).toContain('abk_[hidden]');
+  });
+
+  it('fails closed when run.worktree_path escapes AGENT_BUS_DATA_DIR/worktrees/', async () => {
+    await mkdir(path.join(dir, 'worktrees'), { recursive: true });
+    const evilSibling = path.join(dir, 'worktrees-evil', 'example', taskId);
+    await mkdir(evilSibling, { recursive: true });
+    addRun(['failed']);
+    setWorktreePath(evilSibling);
+
+    const takeover = await resume(['--takeover', taskId]);
+    expect(takeover.exitCode).toBe(2);
+    expect(takeover.output).toContain('escapes');
+
+    const normal = await resume([taskId]);
+    expect(normal.exitCode).toBe(2);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('fails closed on symlink or junction escapes under worktrees/', async () => {
+    const outside = path.join(dir, 'outside-target');
+    await mkdir(outside);
+    const projectDir = path.join(dir, 'worktrees', 'example');
+    await mkdir(projectDir, { recursive: true });
+    const linkPath = path.join(projectDir, taskId);
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    await symlink(outside, linkPath, linkType);
+
+    const result = await resume(['--takeover', taskId]);
+    expect(result.exitCode).toBe(2);
+    expect(result.output).toContain('real directory');
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when no worktree exists, when ambiguous, or when not a git repo', async () => {
+    expect((await resume(['--takeover', taskId])).exitCode).toBe(2);
+
+    const stray = path.join(dir, 'worktrees', 'example', taskId);
+    await mkdir(stray, { recursive: true });
+    const notGit = await resume(['--takeover', taskId]);
+    expect(notGit.exitCode).toBe(2);
+    expect(notGit.output).toContain('not a git worktree');
+
+    const second = path.join(dir, 'worktrees', 'other', taskId);
+    await mkdir(second, { recursive: true });
+    const ambiguous = await resume(['--takeover', taskId]);
+    expect(ambiguous.exitCode).toBe(2);
+    expect(ambiguous.output).toContain('Multiple worktrees');
   });
 });
