@@ -214,12 +214,12 @@ const noSecret = (f: string, v: string | undefined) => {
 const refuseWork = (c: BusErrorCode, m: string): never => {
   throw bad(c === 'secret_in_text' ? 'secret_in_text' : 'invalid_input', m);
 };
-const set = (
+const transitionItem = (
   i: WorkItem,
   state: WorkItemState,
   reasonCode: WorkItemReasonCode,
   reason: string,
-  outsideWork = false,
+  outsideWork: boolean,
 ) => Object.assign(i, { state, reasonCode, reason, outsideWork });
 const blockedBy = (s: WorkQueueStore, i: WorkItem) =>
   i.dependsOn.filter((d) => s.getById(d)?.state !== 'accepted');
@@ -248,7 +248,7 @@ export class InMemoryWorkQueueStore implements WorkQueueStore {
   }
   update(item: WorkItem) {
     const prev = this.items.get(item.id);
-    if (!prev) throw bad('not_found', `Unknown item ${item.id}.`);
+    if (!prev) throw bad('not_found', 'Unknown work item.');
     if (prev.requestId !== item.requestId) throw bad('invalid_input', 'request_id is immutable.');
     this.items.set(item.id, structuredClone(item));
   }
@@ -256,8 +256,7 @@ export class InMemoryWorkQueueStore implements WorkQueueStore {
     return structuredClone(this.links.get(id) ?? []);
   }
   addTaskLink(link: WorkItemTask) {
-    if (!this.items.has(link.workItemId))
-      throw bad('not_found', `Unknown item ${link.workItemId}.`);
+    if (!this.items.has(link.workItemId)) throw bad('not_found', 'Unknown work item.');
     this.links.set(link.workItemId, [
       ...(this.links.get(link.workItemId) ?? []),
       structuredClone(link),
@@ -311,15 +310,16 @@ function checkRoutes(routes: readonly WorkRoute[]): WorkRoute[] {
 function checkDeps(store: WorkQueueStore, id: string, deps: readonly string[]): string[] {
   const seen = new Set<string>();
   for (const dep of deps) {
+    noSecret('dependency', dep);
     if (dep === id) throw bad('cycle', 'Self-dependency is not allowed.');
-    if (seen.has(dep)) throw bad('invalid_input', `Duplicate dep ${dep}.`);
-    if (!store.getById(dep)) throw bad('not_found', `Unknown dep ${dep}.`);
+    if (seen.has(dep)) throw bad('invalid_input', 'Duplicate dependency.');
+    if (!store.getById(dep)) throw bad('not_found', 'Unknown dependency.');
     const stack = [dep];
     const visited = new Set<string>();
     while (stack.length > 0) {
       const cur = stack.pop();
       if (cur === undefined || visited.has(cur)) continue;
-      if (cur === id) throw bad('cycle', `Dependency on ${dep} creates a cycle.`);
+      if (cur === id) throw bad('cycle', 'Dependency creates a cycle.');
       visited.add(cur);
       for (const next of store.getById(cur)?.dependsOn ?? []) stack.push(next);
     }
@@ -334,12 +334,14 @@ export class WorkQueue {
   private readonly tasks: WorkTaskGateway | undefined;
   private readonly now: () => Date;
   private readonly idGen: () => string;
+  private readonly customIdGen: boolean;
 
   constructor(opts: WorkQueueOptions) {
     this.store = opts.store;
     this.lock = opts.lock;
     this.tasks = opts.tasks;
     this.now = opts.now ?? (() => new Date());
+    this.customIdGen = opts.idGenerator !== undefined;
     this.idGen = opts.idGenerator ?? newWorkItemId;
   }
   private holderOf(caller: LockCaller) {
@@ -358,8 +360,9 @@ export class WorkQueue {
   private owns = (i: WorkItem, h: LockHolder) =>
     i.createdBy === h.session && i.lockEpoch === h.epoch;
   private itemOrThrow(id: string) {
+    noSecret('id', id);
     const i = this.store.getById(id);
-    if (!i) throw bad('not_found', `Unknown work item ${id}.`);
+    if (!i) throw bad('not_found', 'Unknown work item.');
     return i;
   }
   private hasOpenTask(id: string) {
@@ -398,23 +401,23 @@ export class WorkQueue {
   queueWork(caller: LockCaller, input: QueueWorkInput): WorkItemView {
     return this.store.transaction(() => {
       const holder = this.needLock(caller);
-      noSecret('request_id', input.requestId);
       this.must(
         input.requestId.length <= WORK_QUEUE_LIMITS.requestIdMax,
         'too_long',
         'request_id too long.',
       );
+      noSecret('request_id', input.requestId);
       this.must(REQUEST_ID_RE.test(input.requestId), 'invalid_input', 'Invalid request_id.');
+      this.must(
+        input.title.length <= TASK_LIMITS.titleMax && input.brief.length <= TASK_LIMITS.textMax,
+        'too_long',
+        'title or brief too long.',
+      );
       noSecret('title', input.title);
       noSecret('brief', input.brief);
       const title = input.title.trim();
       const brief = input.brief.trim();
       this.must(Boolean(title && brief), 'invalid_input', 'title and brief required.');
-      this.must(
-        title.length <= TASK_LIMITS.titleMax && brief.length <= TASK_LIMITS.textMax,
-        'too_long',
-        'title or brief too long.',
-      );
       const project = checkProject(input.project);
       const mode = input.mode ?? 'read_only';
       this.must(TASK_MODES.includes(mode), 'invalid_input', 'Invalid mode.');
@@ -432,7 +435,10 @@ export class WorkQueue {
       }
       const existing = this.store.getByRequestId(input.requestId);
       if (existing) return this.view(existing, holder);
-      const id = this.idGen();
+      let id = this.idGen();
+      if (!this.customIdGen) {
+        while (this.store.getById(id) !== undefined) id = this.idGen();
+      }
       const dependsOn = checkDeps(this.store, id, input.dependsOn ?? []);
       const stamp = this.now().toISOString();
       const wait = dependsOn.some((d) => this.store.getById(d)?.state !== 'accepted');
@@ -469,16 +475,27 @@ export class WorkQueue {
       const h = this.needLock(caller);
       const i = this.itemOrThrow(input.id);
       if (input.action === 'accept' && i.state === 'reported')
-        set(i, 'accepted', 'accepted_by_orchestrator', 'Accepted.');
+        transitionItem(i, 'accepted', 'accepted_by_orchestrator', 'Accepted.', false);
       else if (input.action === 'reject' && i.state === 'reported')
-        set(i, 'held', 'rejected_by_orchestrator', 'Rejected.');
+        transitionItem(i, 'held', 'rejected_by_orchestrator', 'Rejected.', false);
       else if (input.action === 'cancel' && canMoveWorkItem(i.state, 'canceled'))
-        set(i, 'canceled', 'canceled_by_orchestrator', 'Canceled.');
+        transitionItem(i, 'canceled', 'canceled_by_orchestrator', 'Canceled.', false);
       else if (input.action === 'report_outside_done' && i.state === 'dispatched' && i.outsideWork)
-        set(i, 'reported', 'outside_work_finished', 'Outside work finished.');
+        transitionItem(i, 'reported', 'outside_work_finished', 'Outside work finished.', false);
       else if (input.action === 'hold' && i.state === 'queued') {
         const c = input.reasonCode ?? 'held_by_orchestrator';
-        set(i, 'held', c, c === 'own_platform' ? 'Own platform scored highest.' : 'Held.');
+        this.must(
+          c === 'own_platform' || c === 'held_by_orchestrator',
+          'invalid_input',
+          'Invalid hold reason.',
+        );
+        transitionItem(
+          i,
+          'held',
+          c,
+          c === 'own_platform' ? 'Own platform scored highest.' : 'Held.',
+          false,
+        );
       } else if (input.action === 'release') conflict = this.release(i, h);
       else if (input.action === 'mark_outside') {
         this.must(
@@ -494,7 +511,7 @@ export class WorkQueue {
         this.must(!this.hasOpenTask(i.id), 'bad_state', 'Item has an open task.');
         this.assertReady(i);
         Object.assign(i, { createdBy: h.session, lockEpoch: h.epoch });
-        set(i, 'dispatched', 'outside_work', 'Being done outside the bus.', true);
+        transitionItem(i, 'dispatched', 'outside_work', 'Being done outside the bus.', true);
       } else if (input.action === 'update') {
         this.must(
           i.state === 'queued' || i.state === 'held' || i.state === 'dispatched',
@@ -523,13 +540,15 @@ export class WorkQueue {
   }
 
   private release(i: WorkItem, h: LockHolder): boolean {
+    const waiting = blockedBy(this.store, i).length > 0;
     if (i.state === 'queued' || i.state === 'dispatched') {
       this.must(!this.owns(i, h), 'bad_state', `Already owned in ${i.state}.`);
       Object.assign(i, {
         createdBy: h.session,
         lockEpoch: h.epoch,
-        reasonCode: 'released_by_orchestrator',
-        reason: 'Taken over.',
+        reasonCode:
+          i.state === 'queued' && waiting ? 'waiting_dependency' : 'released_by_orchestrator',
+        reason: i.state === 'queued' && waiting ? 'Waiting for dependencies.' : 'Taken over.',
       });
       return false;
     }
@@ -543,11 +562,17 @@ export class WorkQueue {
     const open = links.filter((l) => this.tasks?.isOpen(l.taskId) === true);
     this.must(open.length <= 1, 'bad_state', 'Multiple open tasks found.');
     if (open[0] && this.tasks?.withdrawUnclaimed(open[0].taskId) === 'claimed') {
-      set(i, 'dispatched', 'claimed_late', 'Task claimed before release.');
+      transitionItem(i, 'dispatched', 'claimed_late', 'Task claimed before release.', false);
       return true;
     }
     Object.assign(i, { createdBy: h.session, lockEpoch: h.epoch });
-    set(i, 'queued', 'released_by_orchestrator', 'Released.');
+    transitionItem(
+      i,
+      'queued',
+      waiting ? 'waiting_dependency' : 'released_by_orchestrator',
+      waiting ? 'Waiting for dependencies.' : 'Released.',
+      false,
+    );
     return false;
   }
 
@@ -587,6 +612,11 @@ export class WorkQueue {
   recordDecision(itemId: string, decision: WorkItemDecision): WorkItem {
     return this.store.transaction(() => {
       const i = this.itemOrThrow(itemId);
+      this.must(
+        WORK_ITEM_OPEN_STATES.has(i.state),
+        'bad_state',
+        'Cannot record decision on closed item.',
+      );
       i.lastDecision = structuredClone(decision);
       if (i.state === 'queued')
         Object.assign(i, { reasonCode: decision.reasonCode, reason: decision.reason });
@@ -621,7 +651,7 @@ export class WorkQueue {
         scores: input.scores == null ? null : structuredClone(input.scores),
         createdAt: stamp,
       });
-      set(i, 'dispatched', 'dispatched_task', 'Dispatched.');
+      transitionItem(i, 'dispatched', 'dispatched_task', 'Dispatched.', false);
       return this.touch(i);
     });
   }
@@ -633,11 +663,12 @@ export class WorkQueue {
   ): WorkItem {
     return this.store.transaction(() => {
       const i = this.itemOrThrow(itemId);
+      this.must(!i.outsideWork, 'bad_state', 'Cannot record task outcome on outside work.');
       if (kind === 'completed' && i.state === 'dispatched')
-        set(i, 'reported', 'task_completed', 'Task completed.');
+        transitionItem(i, 'reported', 'task_completed', 'Task completed.', false);
       else if (kind === 'claimed_late' && i.state === 'held') {
-        this.assertReady(i);
-        set(i, 'dispatched', 'claimed_late', 'Task claimed late.');
+        this.must(this.hasOpenTask(i.id), 'bad_state', 'No open task to claim.');
+        transitionItem(i, 'dispatched', 'claimed_late', 'Task claimed late.', false);
       } else if (kind === 'requeue') {
         const h = this.lock.current();
         this.must(h !== null && this.owns(i, h), 'not_lock_holder', 'Requeue needs owning term.');
@@ -646,16 +677,17 @@ export class WorkQueue {
           'bad_state',
           'Cannot requeue now.',
         );
-        set(i, 'queued', 'requeued', 'Requeued.');
+        transitionItem(i, 'queued', 'requeued', 'Requeued.', false);
       } else if (
         (kind === 'failed' || kind === 'refused' || kind === 'unclaimed') &&
         i.state === 'dispatched'
       ) {
-        set(
+        transitionItem(
           i,
           'held',
           kind === 'failed' ? 'task_failed' : kind === 'refused' ? 'task_refused' : 'unclaimed',
           `Task ${kind}.`,
+          false,
         );
       } else throw bad('bad_state', `Cannot record ${kind} while ${i.state}.`);
       return this.touch(i);

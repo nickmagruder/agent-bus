@@ -156,6 +156,17 @@ describe('work-queue', () => {
     }
     setLock(null);
     expectCode(() => upd({ id: first.id, action: 'cancel' }, holder), 'not_lock_holder');
+    expectCode(() => add({ requestId: 'x' }, holder), 'not_lock_holder');
+    // Unchecked `id` and `dependsOn` values must never echo in error messages.
+    setLock(holder);
+    expect(() => upd({ id: key, action: 'hold' }, holder)).toThrow(/secret/i);
+    expect(() => upd({ id: key, action: 'hold' }, holder)).not.toThrow(key);
+    expect(() => add({ requestId: 'sec-dep', dependsOn: [key] }, holder)).not.toThrow(key);
+    expect(() => upd({ id: 'w-missing', action: 'hold' }, holder)).not.toThrow('w-missing');
+    expectCode(
+      () => upd({ id: first.id, action: 'hold', reasonCode: 'bogus' as 'own_platform' }, holder),
+      'invalid_input',
+    );
   });
 
   it('enforces accepted-only dependencies and rejects self-dep/cycles', () => {
@@ -188,6 +199,12 @@ describe('work-queue', () => {
     expectCode(() => env.disp(b.id, 'tb'), 'bad_state');
     env.upd({ id: a.id, action: 'accept' });
     expect(env.disp(b.id, 'tb').state).toBe('dispatched');
+    // `claimed_late` succeeds even if an unaccepted dep was added while held.
+    const extra = env.add({ requestId: 'extra' });
+    env.openTasks.add('tb');
+    env.out(b.id, 'unclaimed');
+    env.upd({ id: b.id, action: 'update', dependsOn: [a.id, extra.id] });
+    expect(env.out(b.id, 'claimed_late').state).toBe('dispatched');
   });
 
   it('validates transitions, shadow gate, release race, and terminal locks', () => {
@@ -211,10 +228,26 @@ describe('work-queue', () => {
     expectCode(() => env.disp(q, 'tx', 'claude'), 'invalid_input');
     env.queue.recordDecision(q, dec);
     expect(env.upd({ id: q, action: 'mark_outside' }).outsideWork).toBe(true);
+    for (const k of ['completed', 'requeue', 'failed'] as const)
+      expectCode(() => env.out(q, k), 'bad_state');
+    expect(env.upd({ id: q, action: 'report_outside_done' }).state).toBe('reported');
+    expectCode(() => env.upd({ id: q, action: 'update', priority: 1 }), 'bad_state');
+    expect(env.upd({ id: q, action: 'reject' }).state).toBe('held');
+    expectCode(() => env.out(q, 'claimed_late'), 'bad_state');
+    expect(env.upd({ id: q, action: 'mark_outside' }).outsideWork).toBe(true);
     expect(env.upd({ id: q, action: 'report_outside_done' }).state).toBe('reported');
     expect(env.upd({ id: q, action: 'reject' }).state).toBe('held');
     expect(env.upd({ id: q, action: 'release' }).state).toBe('queued');
     const d = make('dispatched');
+    expect(env.queue.recordDecision(d, dec).reasonCode).toBe('dispatched_task');
+    expect(env.upd({ id: d, action: 'update', priority: 1 }).priority).toBe(1);
+    expectCode(
+      () => env.upd({ id: d, action: 'update', routes: [{ platform: 'claude' }] }),
+      'bad_state',
+    );
+    expectCode(() => env.upd({ id: d, action: 'update', dependsOn: [] }), 'bad_state');
+    expectCode(() => env.upd({ id: d, action: 'mark_outside' }), 'bad_state');
+    expectCode(() => env.upd({ id: d, action: 'release' }), 'bad_state');
     expectCode(() => env.disp(d, 'tdup'), 'bad_state');
     expectCode(() => env.out(d, 'requeue'), 'bad_state');
     env.setLock(null);
@@ -243,6 +276,7 @@ describe('work-queue', () => {
     for (const id of [make('accepted'), make('canceled')]) {
       for (const action of blocked) expectCode(() => env.upd({ id, action }), 'bad_state');
       expectCode(() => env.upd({ id, action: 'update', priority: 1 }), 'bad_state');
+      expectCode(() => env.queue.recordDecision(id, dec), 'bad_state');
     }
     for (const action of ['accept', 'reject', 'release'] as const) {
       expectCode(() => env.upd({ id: q, action }), 'bad_state');
@@ -273,10 +307,15 @@ describe('work-queue', () => {
     expect(env.queue.listWork(oldH, { state: 'queued', limit: 1 })).toHaveLength(1);
     expect(env.queue.listWork(oldH)[0]?.id).toBe(d.id);
     for (const item of env.queue.listWork(other)) expect('brief' in item).toBe(false);
+    expect(env.queue.listWork(oldH, { state: ['queued', 'held'] })).toHaveLength(2);
+    expectCode(() => env.queue.listWork(other, { state: 'bogus' as 'queued' }), 'invalid_input');
+    expectCode(() => env.queue.listWork(other, { project: 'BAD PROJECT' }), 'invalid_input');
     expectCode(() => env.queue.listWork(other, { limit: 0 }), 'invalid_input');
     env.setLock(newH);
     for (const item of env.queue.listWork(oldH)) expect('brief' in item).toBe(false);
     expectCode(() => env.upd({ id: q.id, action: 'hold' }, oldH), 'not_lock_holder');
+    expectCode(() => env.upd({ id: q.id, action: 'mark_outside' }, newH), 'bad_state');
+    expect('brief' in env.add({ requestId: 'ha' }, newH)).toBe(false);
     const seen = new Map(env.queue.listWork(newH).map((item) => [item.id, item]));
     for (const id of [q.id, d.id, r.id, h.id]) expect(seen.get(id)?.brief).toBe('Private brief.');
     for (const id of [acc.id, can.id]) expect('brief' in (seen.get(id) ?? {})).toBe(false);
@@ -288,5 +327,12 @@ describe('work-queue', () => {
     expect(env.out(d.id, 'requeue').state).toBe('queued');
     expect(env.upd({ id: r.id, action: 'accept' }).state).toBe('accepted');
     expect(env.upd({ id: h.id, action: 'release' }).state).toBe('queued');
+    // Handover release preserves waiting_dependency when blocked, and requires gateway for linked tasks.
+    const dep = env.add({ requestId: 'h-dep', dependsOn: [q.id] }, newH);
+    env.upd({ id: dep.id, action: 'hold' }, newH);
+    expect(env.upd({ id: dep.id, action: 'release' }, newH).reasonCode).toBe('waiting_dependency');
+    const noGw = new WorkQueue({ store: env.store, lock: { current: env.current } });
+    env.upd({ id: d.id, action: 'hold' }, newH);
+    expectCode(() => noGw.updateWork(newH, { id: d.id, action: 'release' }), 'bad_state');
   });
 });
