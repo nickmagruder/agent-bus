@@ -518,6 +518,15 @@ describe('worker tool policy over MCP', () => {
     list_quota: {},
     list_task_usage: {},
     orchestrator_lock: { action: 'take' },
+    queue_work: {
+      request_id: 'req-worker',
+      title: 'Nope',
+      brief: 'No.',
+      project: 'agent-bus',
+      routes: [{ platform: 'codex' }],
+    },
+    update_work: { id: 'w-000000', action: 'hold' },
+    list_work: {},
     report_usage: { windows: [{ label: '5-hour limit', percent_used: 10 }] },
     create_task: {
       title: 'Write code',

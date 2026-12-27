@@ -508,6 +508,52 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX worker_approvals_by_run ON worker_approvals (worker_run_id, state);
   CREATE INDEX worker_approvals_by_session ON worker_approvals (session_id, state);
   `,
+  // v25 (Dispatcher Step 3, #407, docs/dispatcher.md): persistent work queue
+  // items and links to tasks. Task state stays in `tasks` and is never copied.
+  `
+  CREATE TABLE work_items (
+    id TEXT PRIMARY KEY,
+    request_id TEXT NOT NULL UNIQUE,
+    created_by TEXT NOT NULL REFERENCES sessions (id),
+    lock_epoch INTEGER NOT NULL CHECK (lock_epoch >= 1),
+    title TEXT NOT NULL,
+    brief TEXT NOT NULL,
+    project TEXT NOT NULL,
+    mode TEXT NOT NULL CHECK (mode IN ('read_only', 'workspace_edit')),
+    work_type TEXT,
+    work_tier TEXT CHECK (work_tier IN ('trivial', 'standard', 'hard')),
+    issue_ref TEXT,
+    estimate_json TEXT CHECK (estimate_json IS NULL OR json_valid(estimate_json)),
+    routes_json TEXT NOT NULL CHECK (json_valid(routes_json)),
+    priority INTEGER NOT NULL CHECK (priority IN (1, 2, 3)),
+    depends_on_json TEXT NOT NULL CHECK (json_valid(depends_on_json)),
+    pr_repo TEXT,
+    pr_number INTEGER CHECK (pr_number IS NULL OR pr_number >= 1),
+    state TEXT NOT NULL CHECK (state IN ('queued', 'dispatched', 'reported', 'accepted', 'held', 'canceled')),
+    reason TEXT,
+    reason_code TEXT,
+    outside_work INTEGER NOT NULL DEFAULT 0 CHECK (outside_work IN (0, 1)),
+    last_decision_json TEXT CHECK (last_decision_json IS NULL OR json_valid(last_decision_json)),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    CHECK ((pr_repo IS NULL) = (pr_number IS NULL))
+  );
+  CREATE INDEX work_items_by_state ON work_items (state, priority, created_at, id);
+  CREATE INDEX work_items_by_project ON work_items (project, state);
+  CREATE INDEX work_items_by_creator ON work_items (created_by, state);
+
+  CREATE TABLE work_item_tasks (
+    work_item_id TEXT NOT NULL REFERENCES work_items (id),
+    task_id TEXT NOT NULL UNIQUE REFERENCES tasks (id),
+    platform TEXT NOT NULL,
+    model TEXT,
+    effort TEXT,
+    scores_json TEXT CHECK (scores_json IS NULL OR json_valid(scores_json)),
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (work_item_id, task_id)
+  );
+  CREATE INDEX work_item_tasks_by_item ON work_item_tasks (work_item_id, created_at, task_id);
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
