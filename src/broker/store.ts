@@ -1396,18 +1396,19 @@ export class Store {
   }
 
   /**
-   * Pings of a session superseded by a later permission prompt since `since`.
+   * Pings of a session cancelled or cleared since `since` without a matching
+   * tool completion (superseded, Stop, a new prompt, an agent-bus call, etc.).
    * Their tool call may still be running even though no alert row is left for
-   * it, so their fingerprints still count as other invocations (#262).
+   * it, so their fingerprints still count as other invocations (#262, #398).
    */
-  supersededPings(sessionId: string, since: Date): HeldPingRecord[] {
+  cancelledInFlightPings(sessionId: string, since: Date): HeldPingRecord[] {
     const rows = this.db
       .prepare(
         `SELECT hp.* FROM held_pings hp
          WHERE hp.session_id = ? AND hp.id IN (
            SELECT json_extract(e.data, '$.pingId') FROM events e
-           WHERE e.session_id = ? AND e.kind = 'ping.cancelled' AND e.at >= ?
-             AND json_extract(e.data, '$.reason') = 'superseded')
+           WHERE e.session_id = ? AND e.kind IN ('ping.cancelled', 'ping.cleared') AND e.at >= ?
+             AND json_extract(e.data, '$.reason') IS NOT 'PostToolUse')
          ORDER BY hp.id`,
       )
       .all(sessionId, sessionId, since.toISOString()) as Row[];
@@ -1419,7 +1420,7 @@ export class Store {
    * editable alert row is left for it: a plain DM throttled or rate limited
    * (never sent), and a flushed Phase 4 approval (`post_id` unset) whose
    * approval still waits, was approved in Slack, expired into the app prompt or
-   * was superseded by a later prompt (#262).
+   * was cancelled without a matching tool completion (#262, #398).
    */
   inFlightPings(sessionId: string, since: Date): HeldPingRecord[] {
     const rows = this.db
@@ -1431,7 +1432,7 @@ export class Store {
              SELECT 1 FROM approvals a
              WHERE a.held_ping_id = hp.id AND (
                a.state IN ('waiting', 'approved', 'expired')
-               OR (a.state = 'cancelled' AND a.reason = 'superseded'))))
+               OR (a.state = 'cancelled' AND a.reason IS NOT 'PostToolUse'))))
          )
          ORDER BY hp.id`,
       )
