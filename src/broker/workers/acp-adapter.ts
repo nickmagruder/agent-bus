@@ -30,6 +30,7 @@ import {
   type WorkerBrief,
   WorkerFailure,
   type WorkerInput,
+  type WorkerPermissionHandler,
   type WorkerProfile,
   type WorkerStartOptions,
   type WorkerTurnResult,
@@ -426,6 +427,8 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
   private ready = false;
   /** The run's secrets, the own token included: no brief may carry one. */
   private secrets: readonly string[] = [];
+  /** Permission gate callback for `workspace_edit` mode (#179); undefined in `read_only`. */
+  private onPermission: WorkerPermissionHandler | undefined;
   private turn: Turn | undefined;
   private wallTimer: NodeJS.Timeout | undefined;
 
@@ -488,6 +491,7 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
     if (this.proc || this.closing) throw new Error('worker adapter already used');
     // From here to the spawn runs synchronously, on the env just checked.
     const cwd = this.checkStart(o);
+    this.onPermission = o.mode === 'workspace_edit' ? o.onPermission : undefined;
     try {
       this.proc = this.spawnWorker(this.command, {
         cwd,
@@ -717,16 +721,31 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
         return Promise.resolve({ outcome: { outcome: 'selected', optionId: allow.optionId } });
       }
     }
-    if (this.turn) {
-      this.emit(this.turn, {
-        kind: 'denied',
-        title: (toolCall?.title ?? 'tool').slice(0, TITLE_MAX),
-      });
+    const deny = (): unknown => {
+      if (this.turn) {
+        this.emit(this.turn, {
+          kind: 'denied',
+          title: (toolCall?.title ?? 'tool').slice(0, TITLE_MAX),
+        });
+      }
+      const reject = only('reject_once');
+      return reject ? { outcome: { outcome: 'selected', optionId: reject.optionId } } : CANCELLED;
+    };
+    if (this.onPermission && this.turn && !this.turn.cancelling) {
+      return this.onPermission({ toolCall, options }).then(
+        (decision) => {
+          if (decision === 'allow_once' && this.turn && !this.turn.cancelling) {
+            const allow = only('allow_once');
+            if (allow) {
+              return { outcome: { outcome: 'selected', optionId: allow.optionId } };
+            }
+          }
+          return deny();
+        },
+        () => deny(),
+      );
     }
-    const reject = only('reject_once');
-    return Promise.resolve(
-      reject ? { outcome: { outcome: 'selected', optionId: reject.optionId } } : CANCELLED,
-    );
+    return Promise.resolve(deny());
   }
 
   /** The parts of an update the broker keeps: text up to the cap, counts and tool titles. */
@@ -761,7 +780,13 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
 
   /** The start checks: nothing is spawned unless all pass. Returns the real cwd. */
   private checkStart(o: WorkerStartOptions): string {
-    if (o.mode !== 'read_only') throw new WorkerFailure('refused', 'worker mode must be read_only');
+    if (o.mode === 'workspace_edit') {
+      if (typeof o.onPermission !== 'function') {
+        throw new WorkerFailure('refused', 'workspace_edit mode requires onPermission');
+      }
+    } else if (o.mode !== 'read_only') {
+      throw new WorkerFailure('refused', 'worker mode must be read_only');
+    }
     try {
       assertNoBypassFlags([this.command.file, ...this.command.args]);
     } catch (e) {
