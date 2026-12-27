@@ -1,4 +1,5 @@
 import type { App } from '@slack/bolt';
+import type { OrchestratorLock } from '../orchestrator-lock.ts';
 import { escapeSlackText } from '../../shared/slack-text.ts';
 import { APPROVAL_ACTION, APPROVAL_REPLIES, type Approvals } from '../approvals.ts';
 import { IDLE_ACTION, IDLE_REPLIES, type IdleAlerts, type IdleChoice } from '../idle-alerts.ts';
@@ -380,6 +381,30 @@ export function registerLeaseActions(app: App, leases: Leases, log: Logger): voi
         replace_original: false,
         text: 'Something went wrong; the lease is unchanged. Try again, or see the broker log.',
       }).catch(() => undefined);
+    }
+  });
+}
+
+export function registerOrchestratorActions(
+  app: App,
+  lock: OrchestratorLock,
+  owner: string,
+  log: Logger,
+): void {
+  app.action(/^agentbus_orchestrator_(break|allow)$/, async ({ ack, body, action, respond }) => {
+    await ack();
+    if (
+      action.type !== 'button' ||
+      !('block_id' in action) ||
+      !action.block_id ||
+      action.value !== action.block_id
+    )
+      return;
+    try {
+      const text = lock.click(action.action_id, action.block_id, body.user.id, owner);
+      await respond({ response_type: 'ephemeral', replace_original: false, text });
+    } catch (error) {
+      log('error', 'Orchestrator button handling failed', { error: errorMessage(error) });
     }
   });
 }

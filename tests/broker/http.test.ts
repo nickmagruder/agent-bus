@@ -160,6 +160,7 @@ describe('MCP tools end to end', () => {
       'list_task_usage',
       'list_tasks',
       'notify_human',
+      'orchestrator_lock',
       'register',
       'release_lease',
       'report_usage',
@@ -183,6 +184,31 @@ describe('MCP tools end to end', () => {
     keys.set(session, key);
     return session;
   }
+
+  it('authenticates lock calls and reports the holder independently of the card filter', async () => {
+    const client = await connect('claude');
+    try {
+      const session = await registered(client);
+      const args = { session, key: keyOf(session) };
+      const name = 'orchestrator_lock';
+      expect(
+        (await client.callTool({ name, arguments: { session, action: 'take' } })).isError,
+      ).toBe(true);
+      const result = await client.callTool({ name, arguments: { ...args, action: 'take' } });
+      expect(result.structuredContent).toMatchObject({ holder: session, status: 'held' });
+      const cards = await client.callTool({ name: 'list_agents', arguments: args });
+      expect(cards.structuredContent).toMatchObject({ orchestrator: { holder: session } });
+      expect(text(cards)).toContain(session);
+      const epoch = (result.structuredContent as { epoch: number }).epoch;
+      const released = await client.callTool({
+        name,
+        arguments: { ...args, action: 'release', epoch },
+      });
+      expect(released.structuredContent).toMatchObject({ holder: null, status: 'released' });
+    } finally {
+      await client.close();
+    }
+  });
 
   // Answers the session's open question once ask_human is holding for it,
   // instead of after a fixed delay that a loaded run can overtake (#96).
