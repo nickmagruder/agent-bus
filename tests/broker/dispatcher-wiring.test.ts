@@ -115,6 +115,7 @@ const makeQueue = (store: Store, lock: OrchestratorLock, now: () => Date) => {
   const taskStore = new TaskStore(store, now);
   return {
     taskStore,
+    budget: new Budget(store, now),
     wqStore: new SqliteWorkQueueStore(store),
     wq: createWorkQueue(store, lock, createWorkTaskGateway(store, taskStore), now),
   };
@@ -196,7 +197,7 @@ describe('startBroker shadow dispatcher wiring', () => {
     cleanup.push(closeSetup);
     const setupLock = new OrchestratorLock(setup, NOOP_QUEUE, now);
     const caller = seedLock(setup, setupLock);
-    const setupBudget = new Budget(setup, now);
+    const { budget: setupBudget, wq: setupWq } = makeQueue(setup, setupLock, now);
     const resetSoon = new Date(BASE_TIME + 4 * 60 * 60_000).toISOString();
     const resetLater = new Date(BASE_TIME + 20 * 60 * 60_000).toISOString();
     setupBudget.record('codex', 'codex-app-server', [
@@ -212,8 +213,6 @@ describe('startBroker shadow dispatcher wiring', () => {
       { window: '5-hour', usedPercent: 10, windowMinutes: 300, resetsAt: resetSoon },
     ]);
     addSession(setup, 'codex/agent-bus/live', 'codex');
-
-    const { wq: setupWq } = makeQueue(setup, setupLock, now);
     const wouldDispatch = addWork(setupWq, caller, 'req-dispatch', {
       title: TITLE_SECRET,
       brief: BRIEF_SECRET,
@@ -232,16 +231,22 @@ describe('startBroker shadow dispatcher wiring', () => {
       priority: 3,
       dependsOn: [wouldDispatch.id],
     });
-    setup.db
-      .prepare(
-        `INSERT INTO work_items
-           (id, request_id, created_by, lock_epoch, title, brief, project, mode,
-            routes_json, priority, depends_on_json, state, reason, reason_code,
-            outside_work, created_at, updated_at)
-         VALUES ('w-bad', 'req-bad', ?, ?, 'Bad row', 'Bad brief', 'agent-bus', 'read_only',
-                 '[]', 1, '[]', 'queued', 'Queued', 'waiting_quota', 0, ?, ?)`,
-      )
-      .run(caller.session, caller.epoch, now().toISOString(), now().toISOString());
+    const ts = now().toISOString();
+    const badSql = `INSERT INTO work_items
+      (id, request_id, created_by, lock_epoch, title, brief, project, mode,
+       routes_json, priority, depends_on_json, state, reason, reason_code,
+       outside_work, created_at, updated_at)
+      VALUES (?, ?, ?, ?, 'Bad row', 'Bad brief', 'agent-bus', 'read_only',
+              ?, 1, ?, 'queued', 'Queued', 'waiting_quota', 0, ?, ?)`;
+    for (const [id, rJson, dJson] of [
+      ['w-bad', '[]', '[]'],
+      ['w-bad-deps', '[{"platform":"codex"}]', '{}'],
+      ['w-bad-null', '[{"platform":"codex"}]', 'null'],
+    ] as const) {
+      setup.db
+        .prepare(badSql)
+        .run(id, `req-${id}`, caller.session, caller.epoch, rJson, dJson, ts, ts);
+    }
     closeSetup();
     cleanup.pop();
 
@@ -277,10 +282,12 @@ describe('startBroker shadow dispatcher wiring', () => {
       reasonCode: 'no_eligible_route',
     });
     expect(wqStore.getById(blockedByDep.id)?.lastDecision).toBeNull();
-    expect(wqStore.getById('w-bad')?.lastDecision).toMatchObject({
-      selectedPlatform: null,
-      reasonCode: 'malformed_item',
-    });
+    for (const id of ['w-bad', 'w-bad-deps', 'w-bad-null']) {
+      expect(wqStore.getById(id)?.lastDecision).toMatchObject({
+        selectedPlatform: null,
+        reasonCode: 'malformed_item',
+      });
+    }
 
     nowMs += DISPATCH_DEFAULTS.tickMs;
     await broker.dispatcher.tickOnce();
@@ -345,8 +352,7 @@ describe('startBroker shadow dispatcher wiring', () => {
     cleanup.push(() => store.close());
     const lock = new OrchestratorLock(store, NOOP_QUEUE, now);
     const caller = seedLock(store, lock, 'claude');
-    const budget = new Budget(store, now);
-    const { taskStore, wqStore, wq } = makeQueue(store, lock, now);
+    const { taskStore, budget, wqStore, wq } = makeQueue(store, lock, now);
     const resetsAt = new Date(BASE_TIME + 4 * 60 * 60_000).toISOString();
     addSession(store, 'codex/agent-bus/worker', 'codex');
     addSession(store, 'copilot/agent-bus/worker', 'copilot');

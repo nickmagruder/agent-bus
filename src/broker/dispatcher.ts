@@ -27,6 +27,7 @@ const itemSchema = z.object({
   project: nonEmpty,
   priority: z.number().finite(),
   creatorPlatform: platformSchema.optional(),
+  dependsOn: z.array(z.string()).optional(),
   routes: z.array(routeSchema).min(1),
 });
 const scoreResultSchema = z.object({

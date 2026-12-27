@@ -150,6 +150,9 @@ function toQueuedWorkItem(item: WorkItem, store: Store): QueuedWorkItem {
     project: item.project,
     priority: item.priority,
     ...(creatorPlatform !== undefined && { creatorPlatform }),
+    ...(item.dependsOn !== undefined && {
+      dependsOn: item.dependsOn as unknown as QueuedWorkItem['dependsOn'],
+    }),
     routes,
   };
 }
@@ -341,6 +344,7 @@ export function createShadowDispatcher(deps: ShadowDispatcherDeps): Dispatcher {
           recentSessions[route.platform] = ctx.recentSessions.some(
             (s) =>
               s.id !== workItem.createdBy &&
+              s.surface !== 'worker' &&
               s.platform === route.platform &&
               (s.project === workItem.project || s.crossProject),
           );
