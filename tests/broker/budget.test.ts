@@ -132,6 +132,22 @@ describe('Budget', () => {
     expect(budget.headroom('claude')).toMatchObject({ stale: true });
   });
 
+  it('treats a reading dated in the future as stale and needing refresh (#402)', () => {
+    budget.record('codex', 'codex-app-server', [windowOf('weekly', 10, 30 * 86_400_000)]);
+    budget.record('claude', 'self-reported', [windowOf('weekly', 20, 30 * 86_400_000)]);
+    expect(budget.needsRefresh('codex')).toBe(false);
+    expect(budget.needsRefresh('claude')).toBe(false);
+
+    // Clock set back puts observedAt in the future.
+    now = new Date(now.getTime() - 1000);
+    expect(budget.needsRefresh('codex')).toBe(true);
+    expect(budget.needsRefresh('claude')).toBe(true);
+    expect(budget.headroom('codex')).toMatchObject({ stale: true });
+    expect(budget.headroom('claude')).toMatchObject({ stale: true });
+    expect(budget.quota('codex').windows[0]?.stale).toBe(true);
+    expect(budget.quota('claude').windows[0]?.stale).toBe(true);
+  });
+
   it('keeps the more used of two windows with the same name, instead of failing', () => {
     budget.record('codex', 'codex-app-server', [
       windowOf('weekly', 20),
