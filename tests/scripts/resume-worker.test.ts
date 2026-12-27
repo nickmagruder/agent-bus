@@ -11,6 +11,7 @@ import {
   parseResumeArgs,
   resumeWorker,
   runInteractive,
+  runResumeCli,
   sanitizeTakeoverText,
   USAGE,
   type ResumeCommand,
@@ -421,13 +422,22 @@ describe('parsePorcelainStatus and sanitizeTakeoverText', () => {
   it('omits a redacted branch from the suggested git push command', () => {
     const fakeGhToken = `ghp_${'A'.repeat(36)}`;
     const text = formatTakeoverSummary('t-3f2a1b', {
-      worktreePath: path.join(dir, 'worktrees', 'example', 't-3f2a1b'),
+      worktreePath: path.join(dir, 'worktrees', 'example', `wt-${fakeGhToken}`),
       branch: fakeGhToken,
       detached: false,
-      status: { staged: 0, unstaged: 0, untracked: 0, isDirty: false, files: [], totalFiles: 0 },
+      status: {
+        staged: 0,
+        unstaged: 0,
+        untracked: 12,
+        isDirty: true,
+        files: Array.from({ length: 10 }, (_, i) => `?? f${i}.txt`),
+        totalFiles: 12,
+      },
     });
     expect(text).toContain('Branch:   [redacted]');
-    expect(text).toContain('git push -u origin HEAD:<your-branch>');
+    expect(text).toContain('cd <worktree-path>');
+    expect(text).toContain('... and 2 more');
+    expect(text).toContain('git push -u origin -- HEAD:<your-branch>');
     expect(text).not.toContain(fakeGhToken.slice(0, 14));
   });
 });
@@ -479,7 +489,7 @@ describe('Wave 3 worktree takeover', () => {
     const result = await resume([taskId, '--takeover']);
     expect(result.exitCode).toBe(0);
     expect(result.output).toContain('Branch:   detached (');
-    expect(result.output).toContain('git push -u origin HEAD:<your-branch>');
+    expect(result.output).toContain('git push -u origin -- HEAD:<your-branch>');
   });
 
   it('automatically detects a dirty worktree and launches Claude in worktreePath', async () => {
@@ -519,7 +529,7 @@ describe('Wave 3 worktree takeover', () => {
     addRun(['running', 'hibernating', 'hibernated']);
     const result = await resume(['--takeover', taskId]);
     expect(result.exitCode).toBe(0);
-    expect(result.output).toContain('Warning:  worker run hibernated');
+    expect(result.output).toContain('Warning:  worker run hibernated — hibernated,');
     expect(result.output).not.toContain(CLI_ID);
     expect(run).not.toHaveBeenCalled();
   });
@@ -592,5 +602,112 @@ describe('Wave 3 worktree takeover', () => {
     const ambiguous = await resume(['--takeover', taskId]);
     expect(ambiguous.exitCode).toBe(2);
     expect(ambiguous.output).toContain('Multiple worktrees');
+  });
+
+  it('rejects repo_root overlap directly and through a symlink or junction', async () => {
+    const { worktreePath } = await initRepoWithWorktree();
+    addRun(['failed'], CLI_ID, { repoRoot: worktreePath });
+    expect((await resume(['--takeover', taskId])).output).toContain('overlaps');
+    expect((await resume([taskId])).exitCode).toBe(2);
+
+    const linkRoot = path.join(dir, 'repo-link');
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    await symlink(path.dirname(worktreePath), linkRoot, linkType);
+    addRun(['failed'], CLI_ID, { repoRoot: linkRoot });
+    expect((await resume(['--takeover', taskId])).output).toContain('overlaps');
+    expect((await resume([taskId])).exitCode).toBe(2);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('rejects relative AGENT_BUS_DATA_DIR, traversal in worktree_path, and symlinked parents', async () => {
+    expect((await resume(['--takeover', taskId], { AGENT_BUS_DATA_DIR: 'rel/dir' })).exitCode).toBe(
+      2,
+    );
+    expect((await resume([taskId], { AGENT_BUS_DATA_DIR: 'rel/dir' })).exitCode).toBe(2);
+    const { worktreePath } = await initRepoWithWorktree();
+    addRun(['failed']);
+    setWorktreePath(
+      `${path.join(dir, 'worktrees', 'example')}${path.sep}..${path.sep}example${path.sep}${taskId}`,
+    );
+    expect((await resume([taskId])).exitCode).toBe(2);
+
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    const alt = path.join(dir, 'alt-data');
+    await mkdir(alt);
+    await symlink(path.join(dir, 'worktrees'), path.join(alt, 'worktrees'), linkType);
+    expect((await resume(['--takeover', taskId], { AGENT_BUS_DATA_DIR: alt })).output).toContain(
+      'real directory',
+    );
+    setWorktreePath(null);
+    const projLink = path.join(dir, 'worktrees', 'linked-proj');
+    await symlink(path.dirname(worktreePath), projLink, linkType);
+    expect((await resume(['--takeover', taskId])).output).toContain('real directory');
+  });
+
+  it('handles clean explicit worktree_path, no bus.db, GIT_* overrides, and top-level mismatch', async () => {
+    const { worktreePath, branch } = await initRepoWithWorktree();
+    addRun(['failed']);
+    setWorktreePath(worktreePath);
+    const normal = await resume([taskId]);
+    expect(normal.exitCode).toBe(0);
+    expect(run.mock.calls[0]?.[0].cwd).toBe(worktreePath);
+    expect(normal.output).toContain('Status:   clean');
+
+    const envRes = await resume(['--takeover', taskId], { GIT_DIR: repo, GIT_WORK_TREE: repo });
+    expect(envRes.exitCode).toBe(0);
+    expect(envRes.output).toContain(`Branch:   ${branch}`);
+
+    const noDb = path.join(dir, 'no-db');
+    const wt = path.join(noDb, 'worktrees', 'example', taskId);
+    await mkdir(wt, { recursive: true });
+    await gitIn(wt, 'init', '-b', 'main');
+    expect((await resume(['--takeover', taskId], { AGENT_BUS_DATA_DIR: noDb })).exitCode).toBe(0);
+
+    await mkdir(path.join(noDb, 'worktrees', 'other'), { recursive: true });
+    await gitIn(path.join(noDb, 'worktrees', 'other'), 'init', '-b', 'main');
+    await mkdir(path.join(noDb, 'worktrees', 'other', taskId));
+    await rm(wt, { recursive: true, force: true });
+    expect((await resume(['--takeover', taskId], { AGENT_BUS_DATA_DIR: noDb })).output).toContain(
+      'does not match',
+    );
+  });
+
+  it('prints spawn errors after the takeover summary without duplicating non-zero exits', async () => {
+    const { worktreePath } = await initRepoWithWorktree();
+    await writeFile(path.join(worktreePath, 'dirty.txt'), 'wip\n', 'utf8');
+    addRun(['failed']);
+    const out: string[] = [];
+    const err: string[] = [];
+    const io = { stdout: (t: string) => out.push(t), stderr: (t: string) => err.push(t) };
+
+    run.mockRejectedValueOnce(new Error('could not start Claude (ENOENT)'));
+    const failCode = await runResumeCli(
+      {
+        argv: [taskId],
+        env: { AGENT_BUS_DATA_DIR: dir },
+        claudeExe: () => Promise.resolve(EXE),
+        run,
+      },
+      io,
+    );
+    expect(failCode).toBe(1);
+    expect(out.join('')).toContain('Takeover summary');
+    expect(err.join('')).toContain('ENOENT');
+
+    out.length = 0;
+    err.length = 0;
+    run.mockResolvedValueOnce(7);
+    const exitCode = await runResumeCli(
+      {
+        argv: [taskId],
+        env: { AGENT_BUS_DATA_DIR: dir },
+        claudeExe: () => Promise.resolve(EXE),
+        run,
+      },
+      io,
+    );
+    expect(exitCode).toBe(7);
+    expect(out).toHaveLength(1);
+    expect(err).toEqual([]);
   });
 });

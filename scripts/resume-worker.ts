@@ -16,7 +16,10 @@
  * `AGENT_BUS_DATA_DIR/worktrees/<project>/<taskId>`), it validates the
  * worktree strictly inside that root and prints a T14-safe read-only summary
  * with manual commands (`cd`, `git diff`, `git push`, `gh pr create`). It
- * never runs `git push`, `gh pr create`, or mutates git remotes.
+ * never runs `git push`, `gh pr create`, or mutates git remotes. `--takeover`
+ * never reads `cli_session_id` from SQLite, so DB reads cannot leak it — the
+ * trade-off is that it cannot scrub that ID if a path, branch, or filename
+ * already contains it (unlike normal `<taskId>` mode).
  *
  * Exit codes: 2 refused, 1 couldn't start, else Claude's own (0 for --takeover).
  */
@@ -254,7 +257,7 @@ export function formatTakeoverSummary(
     const warning = REFUSALS[options.runState];
     lines.push(
       warning !== null
-        ? `  Warning:  worker run ${options.runState} — ${warning}`
+        ? `  Warning:  worker run ${options.runState} — ${warning.replace(/^is /, '')}`
         : `  Run:      ${options.runState}`,
     );
   }
@@ -276,7 +279,7 @@ export function formatTakeoverSummary(
     `    cd ${cdTarget}`,
     '    git status',
     '    git diff',
-    `    git push -u origin ${pushTarget}`,
+    `    git push -u origin -- ${pushTarget}`,
     '    gh pr create',
     '  Note: read-only summary; no git push, gh pr create, or remote change was run.',
   );
@@ -297,7 +300,7 @@ function isSameOrWithin(base: string, candidate: string): boolean {
 }
 
 function assertNoRepoOverlap(worktreePath: string, repoRoot: string | undefined): string | null {
-  if (!repoRoot || !lstatSync(repoRoot, { throwIfNoEntry: false })?.isDirectory()) return null;
+  if (!repoRoot || !isFolder(repoRoot)) return null;
   const realRepo = realpathSync(repoRoot);
   return isSameOrWithin(realRepo, worktreePath) || isSameOrWithin(worktreePath, realRepo)
     ? 'Worktree path overlaps the repository root.'
@@ -309,9 +312,6 @@ type WorktreesRootResult =
 type WorktreeLookup = { worktreePath: string | null } | { refusal: string };
 
 function resolveWorktreesRoot(dataDir: string): WorktreesRootResult {
-  if (!dataDir || !isAbsoluteRepoPath(dataDir)) {
-    return { refusal: 'AGENT_BUS_DATA_DIR must be an absolute path.' };
-  }
   if (!existsSync(dataDir) || !isFolder(dataDir)) return { exists: false };
   const candidate = path.join(realpathSync(dataDir), 'worktrees');
   const rootStat = lstatSync(candidate, { throwIfNoEntry: false });
@@ -329,10 +329,13 @@ function validateSlotDir(
   project: string,
   taskId: string,
   repoRoot?: string,
+  discovery = false,
 ): WorktreeLookup {
   const projectDir = path.join(realRoot, project);
   const projectStat = lstatSync(projectDir, { throwIfNoEntry: false });
-  if (!projectStat) return { worktreePath: null };
+  if (!projectStat || (discovery && !projectStat.isSymbolicLink() && !projectStat.isDirectory())) {
+    return { worktreePath: null };
+  }
   if (!isRealDir(projectStat))
     return {
       refusal: `Worktree for ${taskId} must use a real directory inside ${WORKTREES_LABEL}.`,
@@ -362,7 +365,11 @@ function findTaskWorktree(
   const root = resolveWorktreesRoot(dataDir);
   if ('refusal' in root) return root;
   if (explicitPath !== null) {
-    if (!root.exists || !isAbsoluteRepoPath(explicitPath)) {
+    if (
+      !root.exists ||
+      !isAbsoluteRepoPath(explicitPath) ||
+      explicitPath.split(/[\\/]/).includes('..')
+    ) {
       return { refusal: `Worktree path for ${taskId} is missing or outside ${WORKTREES_LABEL}.` };
     }
     const [project, slotTask, ...rest] = path
@@ -373,7 +380,7 @@ function findTaskWorktree(
       !project ||
       !slotTask ||
       !isProjectSlug(project) ||
-      slotTask.toLowerCase() !== taskId.toLowerCase()
+      slotTask !== taskId
     ) {
       return { refusal: `Worktree path for ${taskId} escapes ${WORKTREES_LABEL}.` };
     }
@@ -387,11 +394,7 @@ function findTaskWorktree(
   const matches: string[] = [];
   for (const entry of readdirSync(root.realRoot, { withFileTypes: true })) {
     if (!isProjectSlug(entry.name)) continue;
-    const projectStat = lstatSync(path.join(root.realRoot, entry.name), { throwIfNoEntry: false });
-    if (projectStat?.isSymbolicLink())
-      return { refusal: `Project folder inside ${WORKTREES_LABEL} must not be a symlink.` };
-    if (!projectStat?.isDirectory()) continue;
-    const checked = validateSlotDir(root.realRoot, entry.name, taskId, repoRoot);
+    const checked = validateSlotDir(root.realRoot, entry.name, taskId, repoRoot, true);
     if ('refusal' in checked) return checked;
     if (checked.worktreePath !== null) matches.push(checked.worktreePath);
   }
@@ -405,10 +408,10 @@ async function runGitReadOnly(
   args: string[],
   env: NodeJS.ProcessEnv,
 ): Promise<string> {
-  const { stdout } = await execFileAsync('git', args, {
+  const { stdout } = await execFileAsync('git', ['-c', 'core.fsmonitor=false', ...args], {
     ...GIT_OPTS,
     cwd: worktreePath,
-    env: { ...childEnv(env), LC_ALL: 'C' },
+    env: { ...childEnv(env), LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' },
   });
   return stdout;
 }
@@ -466,12 +469,12 @@ async function checkWorktree(
   env: NodeJS.ProcessEnv,
   cliSessionId?: string,
 ): Promise<{ inspection: WorktreeInspection } | { error: ResumeWorkerResult }> {
-  const scrub = (text: string) => (cliSessionId ? scrubCliId(text, cliSessionId) : text);
+  const clean = (text: string) => sanitizeTakeoverText(text, cliSessionId).text;
   try {
     const checked = await inspectGitWorktree(worktreePath, env);
-    return 'refusal' in checked ? { error: refused(scrub(checked.refusal)) } : checked;
+    return 'refusal' in checked ? { error: refused(clean(checked.refusal)) } : checked;
   } catch (error) {
-    return { error: failed(scrub(`can't inspect the worktree: ${errorMessage(error)}`)) };
+    return { error: failed(clean(`can't inspect the worktree: ${errorMessage(error)}`)) };
   }
 }
 
@@ -485,6 +488,9 @@ export async function resumeWorker(options: ResumeWorkerOptions): Promise<Resume
   if (!parsed) return refused(USAGE);
   const { takeover, taskId } = parsed;
   const dataDir = resolveDataDir(options.env);
+  if (!dataDir || !isAbsoluteRepoPath(dataDir)) {
+    return refused('AGENT_BUS_DATA_DIR must be an absolute path.');
+  }
 
   if (takeover) return inspectTakeover(taskId, dataDir, options.env);
 
@@ -623,19 +629,30 @@ function failed(problem: string): ResumeWorkerResult {
   return { output: `Couldn't open the worker's session: ${problem}`, exitCode: 1 };
 }
 
-if (import.meta.main) {
-  let printedSummary = false;
+export async function runResumeCli(
+  options: Omit<ResumeWorkerOptions, 'onTakeoverSummary'>,
+  streams: { stdout: (text: string) => void; stderr: (text: string) => void },
+): Promise<number> {
+  let printedSummary: string | undefined;
   const result = await resumeWorker({
-    argv: process.argv.slice(2),
-    env: process.env,
+    ...options,
     onTakeoverSummary: (summary) => {
-      printedSummary = true;
-      process.stdout.write(`${summary}\n`);
+      printedSummary = summary;
+      streams.stdout(`${summary}\n`);
     },
   });
-  if (result.output && !printedSummary) {
-    const stream = result.exitCode === 0 ? process.stdout : process.stderr;
-    stream.write(`${result.output}\n`);
+  if (result.output && result.output !== printedSummary) {
+    (result.exitCode === 0 ? streams.stdout : streams.stderr)(`${result.output}\n`);
   }
-  process.exitCode = result.exitCode;
+  return result.exitCode;
+}
+
+if (import.meta.main) {
+  process.exitCode = await runResumeCli(
+    { argv: process.argv.slice(2), env: process.env },
+    {
+      stdout: (text) => process.stdout.write(text),
+      stderr: (text) => process.stderr.write(text),
+    },
+  );
 }
