@@ -155,7 +155,9 @@ issues have shipped so far, where they are turned on: the spawn button on an
 approval DM, and unclaimed auto-approved reviews (#200). For the rest, the
 approval DM keeps a **Cancel** until someone claims the task, and after 24
 hours unclaimed I get a DM that can also re-route it to another platform's
-pool, which needs my approval again (#202).
+pool, which needs my approval again (#202). A dispatcher that would queue work,
+choose the platform by quota and re-route unclaimed tasks is designed, not built
+([design](dispatcher.md), [#189](https://github.com/nickmagruder/agent-bus/issues/189)).
 
 **One kind of task can skip my approval:** a typed, read-only review of an open
 PR, at its current head commit, in a repo listed in `AGENT_BUS_REVIEW_REPOS`,
