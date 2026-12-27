@@ -65,7 +65,7 @@ import { TASK_LIMITS, type TaskService, type TaskTarget, type TaskUsageResult } 
 import type { TokenUsage } from './task-attribution.ts';
 import { WORKER_HIBERNATE_TEXT } from './workers/supervisor.ts';
 
-export const SERVER_INFO = { name: 'agent-bus', version: '0.45.15' } as const;
+export const SERVER_INFO = { name: 'agent-bus', version: '0.48.0' } as const;
 
 export interface McpDeps {
   service: BusService;
@@ -259,7 +259,7 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
     {
       title: 'List agents you could hand work to',
       description:
-        'Cards of agent sessions seen in the last 2 hours on Claude Code, Codex, Copilot and Antigravity ' +
+        'Current Orchestrator lock holder and cards of agent sessions seen in the last 2 hours on Claude Code, Codex, Copilot and Antigravity ' +
         '(platform, project, branch, purpose, last seen, scope, the projects of the tasks it is ' +
         'working on, and the quota its platform has left), ' +
         'most recent first, never your own. ' +
@@ -284,9 +284,19 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
     async ({ session, key, project, platform: onPlatform }) =>
       run(() => {
         const agents = service.listAgents({ platform, session, key, project, onPlatform });
+        const orchestrator = service.orchestrator.current();
         return {
-          content: [{ type: 'text', text: agentsText(agents) }],
-          structuredContent: { agents, note: AGENTS_NOTE },
+          content: [
+            {
+              type: 'text',
+              text: 'Orchestrator: ' + (orchestrator.holder ?? 'none') + '\n' + agentsText(agents),
+            },
+          ],
+          structuredContent: {
+            agents,
+            orchestrator,
+            note: AGENTS_NOTE,
+          },
         };
       }),
   );
@@ -1055,6 +1065,39 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
           return inboxResult(both.nick, both.agents);
         }
         return pendingWait();
+      }),
+  );
+
+  server.registerTool(
+    'orchestrator_lock',
+    {
+      title: 'Take or release the Orchestrator lock',
+      description:
+        'Take the singleton lock or release your current epoch. After Break wait for approval and retry take. Keep the returned epoch for release.',
+      inputSchema: {
+        session: sessionArg,
+        key: keyArg.optional(),
+        action: z.enum(['take', 'release']),
+        epoch: z.number().int().positive().optional().describe('Required for release.'),
+      },
+    },
+    async ({ session, key, action, epoch }) =>
+      run(() => {
+        const caller = service.requireKeyedSession(platform, session, key, 'orchestrator_lock');
+        const lock = service.orchestrator;
+        const result =
+          action === 'take'
+            ? lock.take(caller.id)
+            : {
+                status:
+                  epoch !== undefined && lock.release(caller.id, epoch) ? 'released' : 'refused',
+                ...lock.current(),
+              };
+        const text = `Orchestrator: ${result.status}. Holder: ${result.holder ?? 'none'}. Epoch: ${result.epoch}.`;
+        return {
+          content: [{ type: 'text', text }],
+          structuredContent: { ...result, text, from: FROM.broker, trust: TRUST.broker },
+        };
       }),
   );
 
