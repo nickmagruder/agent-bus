@@ -1075,6 +1075,14 @@ are made.
 
 ### 2026-12-26
 
+- Docs only: recorded live `agy acp` 1.6.4 Wave 2 spike results (S2.1/S2.2) in
+  `docs/phase-5.md` (part of [#174](https://github.com/nickmagruder/agent-bus/issues/174),
+  refs [#228](https://github.com/nickmagruder/agent-bus/issues/228)): lifecycle,
+  cancel, `session/load`, stripped-env auth, and Windows teardown passed; four
+  lockdown blockers recorded for `#228` (`mcpServers[].env` persisted to
+  conversation SQLite, `write_file`/`edit_file` bypassing
+  `session/request_permission` without `(*)` deny globs, missing trusted MCP
+  `_meta`, and workspace `.agents/` loading under empty `--gemini-dir`).
 - Docs only: recorded live `agy` CLI 1.6.4 `Stop` and subagent hook payload
   observations in `docs/phase-5.md` and `docs/spikes/cli-orchestration.md`
   (part of [#191](https://github.com/nickmagruder/agent-bus/issues/191));
