@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.45.14 · [MIT license](LICENSE)
+**Version:** 0.45.15 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1056,6 +1056,15 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.45.15 (2026-12-27)
+
+- Add standalone headless worker approval gate (`src/broker/worker-approvals.ts`)
+  for Phase 5 Wave 3 edit workers (part of
+  [#179](https://github.com/nickmagruder/agent-bus/issues/179)): DI store/Slack
+  interfaces, immediate Approve/Deny (`allow_once`) DMs with 10 min fail-closed
+  deadline, `deny_only` auto-deny + `#agents` notice, owner-only click checks,
+  and T14-safe `formatWorkerTakeoverNotice`.
 
 ### 0.45.14 (2026-12-27)
 
