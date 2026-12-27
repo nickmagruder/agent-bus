@@ -167,7 +167,7 @@ function missing(platform: Platform, windows: readonly QuotaWindow[]): (string |
  * and Copilot give none). A month is the calendar month that ends at the
  * reset, and only when the reset is a UTC month's start, as in GitHub billing.
  */
-function windowLength(w: QuotaWindow): number | null {
+export function windowLength(w: QuotaWindow): number | null {
   if (w.windowMinutes !== null) return w.windowMinutes > 0 ? w.windowMinutes * 60_000 : null;
   const counted = /^([1-9]\d{0,2})[- ](hour|day)\b/i.exec(w.window);
   if (counted) return Number(counted[1]) * (counted[2]?.toLowerCase() === 'day' ? DAY_MS : HOUR_MS);
@@ -242,7 +242,7 @@ function msBetween(from: string, to: string): number {
 }
 
 /** Drops binary rounding noise, so 100 − 35 − 90 is exactly −25. */
-function withoutFloatNoise(value: number): number {
+export function withoutFloatNoise(value: number): number {
   return Number(value.toFixed(9));
 }
 
