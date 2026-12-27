@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.45.14 · [MIT license](LICENSE)
+**Version:** 0.45.15 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1056,6 +1056,20 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.45.15 (2026-12-27)
+
+- **Added standalone Approve-with-fallbacks policy engine** (Part 1 of
+  [#412](https://github.com/nickmagruder/agent-bus/issues/412)):
+  `src/broker/dispatch-fallback-approval.ts` validates and stores SHA-256
+  brief-bound fallback approval grants (exact project slug, 1–4 unique
+  `(platform, model?, effort?)` routes, 8-hour TTL cap, single claim and
+  single retry, and `allowWorkerStart: false` enforced on every path). Any
+  brief or project edit revokes the grant immediately; unlisted routes and
+  `start_worker` intents are refused fail-closed. Includes
+  `formatFallbackRoutesSummary` for sanitized, bounded Slack DM previews.
+  No SQLite migration or Slack button wiring yet (ships in Part 2 with the
+  minor version bump).
 
 ### 0.45.14 (2026-12-27)
 
