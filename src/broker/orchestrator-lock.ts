@@ -101,9 +101,17 @@ export class OrchestratorLock {
     );
   }
 
+  /** Only fixed reason codes go in the audit trail. */
+  rejectClick(reason: 'wrong_user' | 'invalid_button' | 'stale'): void {
+    this.store.appendEvent({ kind: 'orchestrator.rejected', data: { reason } });
+  }
+
   /** Bind each human decision to the exact term or request shown in the DM. */
   click(action: string, token: string, user: string, owner: string): string {
-    if (!owner || user !== owner) return 'Only the configured owner can change the lock.';
+    if (!owner || user !== owner) {
+      this.rejectClick('wrong_user');
+      return 'Only the configured owner can change the lock.';
+    }
     const changed = this.store.transaction(() => {
       const row = this.row();
       const now = this.now();
@@ -127,6 +135,7 @@ export class OrchestratorLock {
         this.acquire(row.candidate, row.epoch, now);
         return 'Approved. The new holder has the lock.';
       }
+      this.rejectClick('stale');
       return 'This button is stale.';
     });
     this.queue.kick();

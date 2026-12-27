@@ -393,14 +393,16 @@ export function registerOrchestratorActions(
 ): void {
   app.action(/^agentbus_orchestrator_(break|allow)$/, async ({ ack, body, action, respond }) => {
     await ack();
-    if (
-      action.type !== 'button' ||
-      !('block_id' in action) ||
-      !action.block_id ||
-      action.value !== action.block_id
-    )
-      return;
     try {
+      if (
+        action.type !== 'button' ||
+        !('block_id' in action) ||
+        !action.block_id ||
+        action.value !== action.block_id
+      ) {
+        lock.rejectClick('invalid_button');
+        return;
+      }
       const text = lock.click(action.action_id, action.block_id, body.user.id, owner);
       await respond({ response_type: 'ephemeral', replace_original: false, text });
     } catch (error) {

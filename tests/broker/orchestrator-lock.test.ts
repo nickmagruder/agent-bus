@@ -1,6 +1,9 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { App } from '@slack/bolt';
+import { registerOrchestratorActions } from '../../src/broker/slack/inbound.ts';
+import { silentLogger } from '../../src/broker/log.ts';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { OrchestratorLock } from '../../src/broker/orchestrator-lock.ts';
 import { LEASE_IDLE_MS, Store } from '../../src/broker/store.ts';
@@ -129,4 +132,60 @@ it('rolls back a take if the notification cannot be queued', () => {
   );
   expect(() => lock.take(a)).toThrow('offline');
   expect(lock.current()).toEqual({ holder: null, epoch: 0 });
+});
+
+it('checks both Slack buttons at the Bolt boundary and audits refusals without payloads', async () => {
+  type Handler = (args: object) => Promise<void>;
+  const handlers: Handler[] = [];
+  const app = { action: (_pattern: RegExp, handler: Handler) => handlers.push(handler) };
+  registerOrchestratorActions(app as unknown as App, lock, owner, silentLogger);
+  expect(handlers).toHaveLength(1);
+
+  async function press(post: number, user: string, override: Record<string, unknown> = {}) {
+    const block = store.getPost(post)?.blocks?.[1] as {
+      block_id: string;
+      elements: { action_id: string; value: string }[];
+    };
+    const ack = vi.fn().mockResolvedValue(undefined);
+    const handler = handlers[0];
+    if (!handler) throw new Error('No lock handler registered');
+    await handler({
+      ack,
+      body: { user: { id: user } },
+      action: { type: 'button', block_id: block.block_id, ...block.elements[0], ...override },
+      respond: vi.fn().mockResolvedValue(undefined),
+    });
+    expect(ack).toHaveBeenCalledOnce();
+  }
+
+  lock.take(a);
+  await press(1, 'outsider');
+  await press(1, owner, { type: 'select' });
+  await press(1, owner, { block_id: undefined });
+  await press(1, owner, { value: 'private-text' });
+  expect(lock.current().holder).toBe(a);
+  await press(1, owner);
+  expect(lock.take(b).status).toBe('approval_required');
+  await press(2, 'outsider');
+  await press(2, owner, { value: 'private-text' });
+  expect(lock.take(a).status).toBe('approval_required');
+  expect(lock.current().holder).toBeNull();
+  await press(2, owner);
+  expect(lock.current()).toEqual({ holder: b, epoch: 2 });
+  await press(1, owner);
+  expect(lock.current().holder).toBe(b);
+  const rows = store.db
+    .prepare("SELECT data FROM events WHERE kind = 'orchestrator.rejected' ORDER BY id")
+    .all();
+  expect(rows.map((row) => JSON.parse(String(row.data)) as unknown)).toEqual(
+    [
+      'wrong_user',
+      'invalid_button',
+      'invalid_button',
+      'invalid_button',
+      'wrong_user',
+      'invalid_button',
+      'stale',
+    ].map((reason) => ({ reason })),
+  );
 });
