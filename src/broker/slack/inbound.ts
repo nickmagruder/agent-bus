@@ -133,7 +133,7 @@ function clickedMessage(body: unknown): ClickedMessage | undefined {
   return channel && ts ? { channel, ts } : undefined;
 }
 
-/** Reads a task Approve, Spawn Read-Only or Cancel click from a `block_actions` payload. */
+/** Reads a task Approve, Spawn Read-Only, Spawn Edit Worker or Cancel click from a `block_actions` payload. */
 export function toTaskClick(body: unknown, action: unknown): TaskClick | undefined {
   if (typeof action !== 'object' || action === null) return undefined;
   const a = action as Record<string, unknown>;
@@ -145,7 +145,7 @@ export function toTaskClick(body: unknown, action: unknown): TaskClick | undefin
   if (!message) return undefined;
   return {
     taskId,
-    action: match[1] === 'spawn_ro' ? 'spawn_ro' : match[1] === 'approve' ? 'approve' : 'cancel',
+    action: match[1] as TaskClickAction,
     userId: user,
     message,
   };

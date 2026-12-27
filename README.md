@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.45.14 · [MIT license](LICENSE)
+**Version:** 0.45.15 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1056,6 +1056,20 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.45.15 (2026-12-27)
+
+- **Added the fail-closed Wave 3 Spawn Edit Worker button and click validator**
+  (part of [#179](https://github.com/nickmagruder/agent-bus/issues/179)). The
+  approval DM Block Kit builder now supports the 4-button D2 row (**Approve**,
+  **Spawn Read-Only**, **Spawn Edit Worker**, **Cancel**), gated on an explicit
+  `useSpawnEdit` opt-in, the `AGENT_BUS_WORKER_REPOS` allowlist, a verified
+  worker profile listed in `verifiedPlatforms` (`VERIFIED_EDIT_PLATFORMS` stays
+  empty until Wave 3 verification lands), a non-review pool task, and an
+  unexpired pending state. Unwired or unauthorized `agentbus_task_spawn_edit`
+  clicks refuse cleanly and audit `worker.spawn_edit_refused` (or
+  `inbound.dropped` for non-human clicks). No SQLite migration or unverified
+  profile changes.
 
 ### 0.45.14 (2026-12-27)
 

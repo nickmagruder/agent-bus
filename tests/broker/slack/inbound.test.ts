@@ -11,6 +11,7 @@ import {
 import {
   FLAG_ACTION,
   TASK_ACTION,
+  TASK_CLICK_REPLIES,
   WORKER_ACTION,
   WORKER_CLICK_REPLIES,
   type TaskSlack,
@@ -35,6 +36,81 @@ describe('Spawn Read-Only task click', () => {
       userId: 'U_TEST',
       message: { channel: 'D_TEST', ts: '1.1' },
     });
+  });
+});
+
+describe('Spawn Edit Worker task click', () => {
+  type Handler = (input: {
+    ack: () => Promise<void>;
+    body: { user: { id: string }; container: { channel_id: string; message_ts: string } };
+    action: { type: string; action_id: string; block_id: string };
+    respond: (message: unknown) => Promise<void>;
+  }) => Promise<void>;
+
+  it('reads spawn_edit from a Slack button payload', () => {
+    expect(
+      toTaskClick(
+        { user: { id: 'U_TEST' }, container: { channel_id: 'D_TEST', message_ts: '2.2' } },
+        {
+          type: 'button',
+          action_id: 'agentbus_task_spawn_edit',
+          block_id: 't-edit01',
+        },
+      ),
+    ).toEqual({
+      taskId: 't-edit01',
+      action: 'spawn_edit',
+      userId: 'U_TEST',
+      message: { channel: 'D_TEST', ts: '2.2' },
+    });
+  });
+
+  it.each([
+    'approved',
+    'not_human',
+    'unknown',
+    'spawn_edit_refused:disabled',
+    'spawn_edit_refused:not_verified',
+    'spawn_edit_refused:no_repo',
+  ] as const)('acks first and handles %s through registered Bolt action', async (outcome) => {
+    const action = vi.fn();
+    const order: string[] = [];
+    const decideByButton = vi.fn(() => {
+      order.push('decide');
+      return Promise.resolve(outcome);
+    });
+    const log = vi.fn<Logger>();
+    registerTaskActions(
+      { action } as unknown as App,
+      { decideByButton } as unknown as TaskSlack,
+      log,
+    );
+    const handler = action.mock.calls.find(([pattern]) => pattern === TASK_ACTION)?.[1] as Handler;
+    const respond = vi.fn(() => Promise.resolve());
+    await handler({
+      ack: () => {
+        order.push('ack');
+        return Promise.resolve();
+      },
+      body: { user: { id: 'U_TEST' }, container: { channel_id: 'D_TEST', message_ts: '2.2' } },
+      action: { type: 'button', action_id: 'agentbus_task_spawn_edit', block_id: 't-edit01' },
+      respond,
+    });
+    expect(order).toEqual(['ack', 'decide']);
+    expect(decideByButton).toHaveBeenCalledExactlyOnceWith('t-edit01', 'spawn_edit', 'U_TEST', {
+      channel: 'D_TEST',
+      ts: '2.2',
+    });
+    if (outcome === 'approved') {
+      expect(respond).not.toHaveBeenCalled();
+      expect(log).toHaveBeenCalledWith('info', 'task approved by button', { task: 't-edit01' });
+    } else {
+      expect(respond).toHaveBeenCalledExactlyOnceWith({
+        response_type: 'ephemeral',
+        replace_original: false,
+        text: TASK_CLICK_REPLIES[outcome],
+      });
+    }
   });
 });
 
