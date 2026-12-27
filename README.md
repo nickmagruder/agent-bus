@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.51.0 · [MIT license](LICENSE)
+**Version:** 0.52.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1059,7 +1059,7 @@ are made.
 
 ## Changelog
 
-### 0.51.0 (2026-12-27)
+### 0.52.0 (2026-12-27)
 
 - **Add standalone live-dispatch task planner and safety guard** (Part 1 of
   [#409](https://github.com/nickmagruder/agent-bus/issues/409),
@@ -1074,6 +1074,14 @@ are made.
   `auto_approved` or worker starts, and returns sanitized errors when checks,
   creator or store fail. Part 2 collapses creation and linking into one
   SQLite transaction behind the #408 / `clankers#295` / #312 gate.
+
+### 0.51.0 (2026-12-27)
+
+- **Added T14-safe Wave 3 worktree takeover inspection to `scripts/resume-worker.ts`**
+  ([#179](https://github.com/nickmagruder/agent-bus/issues/179)): `--takeover <taskId>` (or automatic
+  detection of a dirty worktree under `AGENT_BUS_DATA_DIR/worktrees/<project>/<taskId>`) validates
+  the path fail-closed (no traversal, symlink/junction, or repo overlap), prints a redacted summary
+  with branch, status, and safe manual commands, and never pushes or mutates git remotes.
 
 ### 0.50.0 (2026-12-27)
 
