@@ -3,7 +3,7 @@ import type { Platform } from '../shared/platform.ts';
 /**
  * Standalone claim-window and retry follow-up engine (Part 1 of #410,
  * `docs/dispatcher.md` "Timeouts and retries"). Pure policy over injected
- * store, clock, CAS, route, and lock interfaces; SQLite wiring follows #405.
+ * store, clock, CAS, route, and lock interfaces; SQLite wiring follows #409.
  */
 export const DISPATCH_FOLLOWUP_THRESHOLDS = {
   claimNoticeMs: 15 * 60_000,
@@ -24,7 +24,8 @@ type HoldReason =
   | 'approval_expired'
   | 'lock_missing';
 type ReasonCode = HoldReason | 'unclaimed' | 'task_completed' | 'claimed_late' | 'requeued';
-export type FollowupErrorCode = 'invalid_input' | 'not_found' | 'duplicate' | 'final_hold';
+export type FollowupErrorCode =
+  'invalid_input' | 'not_found' | 'duplicate' | 'final_hold' | 'conflict';
 export class DispatchFollowupError extends Error {
   readonly code: FollowupErrorCode;
   constructor(code: FollowupErrorCode, message: string) {
@@ -106,6 +107,14 @@ type FollowupEvent =
       workItemId: string;
       reason: ClaimOrWithdrawRejection;
     };
+type TaskOutcomeInput = {
+  taskId: string;
+  wasClaimed?: boolean | undefined;
+  atMs?: number | undefined;
+} & (
+  | { outcome: 'canceled'; canceledBy: 'nick' | 'creator' }
+  | { outcome: 'completed' | 'failed' | 'rejected' | 'approval_expired' }
+);
 type OutcomeResult =
   | { action: 'ignored'; reason: 'not_found' | 'stale_task' }
   | { action: 'report'; state: 'reported'; reasonCode: 'task_completed'; retryAllowed: false }
@@ -281,6 +290,8 @@ export class DispatchFollowup {
     const item = this.store.getItem(input.workItemId);
     if (!item) throw new DispatchFollowupError('not_found', `Missing ${input.workItemId}`);
     if (item.finalHold) throw new DispatchFollowupError('final_hold', 'Canceled by Nick');
+    if (item.state !== 'queued')
+      throw new DispatchFollowupError('invalid_input', `Item state is ${item.state}, not queued`);
     if (item.activeTaskId !== null)
       throw new DispatchFollowupError('invalid_input', 'Active task exists');
     const seg = this.brokerOnline ? Math.max(input.openSinceMs, this.brokerStartedAtMs) : null;
@@ -368,7 +379,7 @@ export class DispatchFollowup {
       const elapsedMs = elapsedAt(w, nowMs);
       const meta = {
         activeElapsedMs: elapsedMs,
-        segmentStartedAtMs: Math.max(w.openSinceMs, nowMs),
+        segmentStartedAtMs: Math.max(w.openSinceMs, w.segmentStartedAtMs ?? nowMs, nowMs),
       };
       if (!this.store.patchOpenWindowMetadata(w.taskId, w.version, meta)) continue;
       if (!w.noticeSent && elapsedMs >= DISPATCH_FOLLOWUP_THRESHOLDS.claimNoticeMs) {
@@ -385,14 +396,14 @@ export class DispatchFollowup {
     return { events };
   }
 
-  handleTaskOutcome(input: {
-    taskId: string;
-    outcome: 'completed' | 'failed' | 'rejected' | 'canceled' | 'approval_expired';
-    canceledBy?: 'nick' | 'creator' | undefined;
-    wasClaimed?: boolean | undefined;
-    atMs?: number | undefined;
-  }): OutcomeResult {
+  handleTaskOutcome(input: TaskOutcomeInput): OutcomeResult {
     reqText(input.taskId, 'taskId');
+    if (
+      input.outcome === 'canceled' &&
+      input.canceledBy !== 'nick' &&
+      input.canceledBy !== 'creator'
+    )
+      throw new DispatchFollowupError('invalid_input', 'canceledBy must be nick or creator');
     const atMs = input.atMs ?? this.clock();
     reqMs(atMs, 'atMs');
     const w = this.store.getWindow(input.taskId);
@@ -401,19 +412,27 @@ export class DispatchFollowup {
     if (!item || item.activeTaskId !== input.taskId)
       return { action: 'ignored', reason: 'stale_task' };
     const closed = this.closeWindowIfOpen(w, atMs);
+    if (!closed) return { action: 'ignored', reason: 'not_found' };
+    if (
+      closed.status === 'withdrawn' ||
+      item.state === 'canceled' ||
+      item.state === 'accepted' ||
+      item.state === 'reported'
+    )
+      return { action: 'ignored', reason: 'stale_task' };
     const claimed =
       input.wasClaimed === true ||
       w.status === 'claimed' ||
       w.claimedAtMs !== null ||
-      (closed !== undefined && closed.claimedAtMs !== null);
+      closed.claimedAtMs !== null;
     const tracked = claimed ? this.withClaimedTask(item, input.taskId) : item;
+    if (tracked.finalHold) return this.hold(tracked, 'canceled_by_nick', true);
     if (input.outcome === 'completed') return this.finish(tracked, 'reported', 'task_completed');
     if (input.outcome === 'canceled' && input.canceledBy === 'nick')
       return this.hold(tracked, 'canceled_by_nick', true);
     if (input.outcome === 'canceled' || input.outcome === 'rejected')
       return this.hold(tracked, 'task_refused');
     if (input.outcome === 'approval_expired') return this.hold(tracked, 'approval_expired');
-    if (tracked.finalHold) return this.hold(tracked, 'canceled_by_nick', true);
     if (tracked.mode === 'workspace_edit') return this.hold(tracked, 'task_failed');
     if (
       tracked.retryCount >= DISPATCH_FOLLOWUP_THRESHOLDS.maxReadOnlyRetries ||
@@ -524,6 +543,7 @@ export class DispatchFollowup {
       if (!latest) return undefined;
       cur = latest;
     }
-    return cur;
+    if (cur.status === 'closed' || cur.status === 'withdrawn') return cur;
+    throw new DispatchFollowupError('conflict', `Could not close window ${initial.taskId}`);
   }
 }

@@ -6,6 +6,7 @@ import {
   InMemoryFollowupStore,
   type ClaimOrWithdrawRequest,
   type ClaimOrWithdrawResult,
+  type ClaimWindowRecord,
   type FollowupItemRecord,
   type FollowupStore,
 } from '../../src/broker/dispatch-followup.ts';
@@ -50,40 +51,38 @@ function seed(
   eng.registerItem({ workItemId: id, mode, lockEpoch: 1, createdBy: 'claude/agent-bus/a' });
   return eng.openTask({ workItemId: id, taskId: tid, platform: 'codex', openSinceMs: openAt });
 }
-const claim = (
-  s: FollowupStore,
-  taskId: string,
-  expectedVersion: number,
-  claimer: string,
-  atMs: number,
-) => s.tryClaimOrWithdraw({ action: 'claim', taskId, expectedVersion, claimer, atMs });
-const withdraw = (s: FollowupStore, taskId: string, expectedVersion: number, atMs: number) =>
-  s.tryClaimOrWithdraw({ action: 'withdraw', taskId, expectedVersion, atMs });
-const open = (
-  eng: DispatchFollowup,
-  taskId: string,
-  platform: 'claude' | 'copilot',
-  openSinceMs: number,
-) => eng.openTask({ workItemId: 'w-1', taskId, platform, openSinceMs });
+const claim = (s: FollowupStore, id: string, v: number, claimer: string, atMs: number) =>
+  s.tryClaimOrWithdraw({ action: 'claim', taskId: id, expectedVersion: v, claimer, atMs });
+const withdraw = (s: FollowupStore, id: string, v: number, atMs: number) =>
+  s.tryClaimOrWithdraw({ action: 'withdraw', taskId: id, expectedVersion: v, atMs });
+const open = (eng: DispatchFollowup, id: string, platform: 'claude' | 'copilot', ms: number) =>
+  eng.openTask({ workItemId: 'w-1', taskId: id, platform, openSinceMs: ms });
 const outcome = (
   eng: DispatchFollowup,
-  taskId: string,
+  id: string,
   o: 'completed' | 'failed' | 'rejected' | 'canceled' | 'approval_expired',
-  canceledBy?: 'nick' | 'creator',
+  by?: 'nick' | 'creator',
   atMs?: number,
-) => eng.handleTaskOutcome({ taskId, outcome: o, canceledBy, atMs });
-const nEvt = (taskId: string, workItemId: string, elapsedMs: number) => ({
-  kind: 'claim_notice',
+) =>
+  eng.handleTaskOutcome(
+    o === 'canceled'
+      ? { taskId: id, outcome: o, canceledBy: by ?? 'creator', atMs }
+      : { taskId: id, outcome: o, atMs },
+  );
+const evt = (kind: string, taskId: string, workItemId: string, elapsedMs: number) => ({
+  kind,
   taskId,
   workItemId,
   elapsedMs,
 });
-const wEvt = (taskId: string, workItemId: string, elapsedMs: number) => ({
-  kind: 'withdrawn_for_reroute',
-  taskId,
-  workItemId,
-  elapsedMs,
-});
+const nEvt = (t: string, w: string, ms: number) => evt('claim_notice', t, w, ms);
+const wEvt = (t: string, w: string, ms: number) => evt('withdrawn_for_reroute', t, w, ms);
+const stale = { action: 'ignored', reason: 'stale_task' } as const;
+const patchItem = (store: FollowupStore, patch: Partial<FollowupItemRecord>) => {
+  const item = store.getItem('w-1');
+  if (!item) throw new Error('expected item');
+  store.saveItem({ ...item, ...patch });
+};
 
 describe('dispatch-followup', () => {
   it('defines the expected thresholds', () => {
@@ -344,5 +343,99 @@ describe('dispatch-followup', () => {
     expect(() => open(engine, 't-bad', 'claude', Number.NaN)).toThrow(DispatchFollowupError);
     tickAt(45 * M);
     expect(outcome(engine, 't-1', 'failed')).toEqual({ action: 'ignored', reason: 'stale_task' });
+  });
+
+  it('blocks backward segmentStartedAtMs and non-queued openTask', () => {
+    const pre = setup({ brokerStartedAtMs: 20 * M, startMs: 20 * M });
+    seed(pre.engine, 'w-p', 't-p', 'read_only', 0);
+    expect([pre.tickAt(5 * M), pre.store.getWindow('t-p')?.segmentStartedAtMs]).toEqual([
+      [],
+      20 * M,
+    ]);
+    expect([pre.tickAt(20 * M), pre.tickAt(35 * M)]).toEqual([[], [nEvt('t-p', 'w-p', 15 * M)]]);
+    const back = setup();
+    seed(back.engine);
+    expect([back.tickAt(10 * M), back.tickAt(5 * M), back.tickAt(10 * M)]).toEqual([[], [], []]);
+    expect(back.store.getWindow('t-1')).toMatchObject({
+      activeElapsedMs: 10 * M,
+      segmentStartedAtMs: 10 * M,
+    });
+    for (const state of ['held', 'reported', 'accepted', 'canceled'] as const) {
+      const { store, engine } = setup();
+      engine.registerItem({ workItemId: 'w-1', mode: 'read_only', lockEpoch: 1, createdBy: 'c/1' });
+      patchItem(store, { state, activeTaskId: null });
+      expect(() => open(engine, 't-2', 'claude', 0)).toThrow(DispatchFollowupError);
+    }
+  });
+
+  it('guards terminal outcomes, withdrawn windows, finalHold, missing canceledBy, and close CAS', () => {
+    for (const [state, o] of [
+      ['canceled', 'failed'],
+      ['canceled', 'completed'],
+      ['accepted', 'failed'],
+      ['reported', 'failed'],
+    ] as const) {
+      const { store, engine } = setup();
+      engine.attemptClaim('t-1', 'codex/1', seed(engine).version);
+      patchItem(store, { state });
+      expect(outcome(engine, 't-1', o)).toEqual(stale);
+      expect([store.getWindow('t-1')?.status, store.getItem('w-1')?.state]).toEqual([
+        'closed',
+        state,
+      ]);
+    }
+    const wd = setup();
+    withdraw(wd.store, 't-1', seed(wd.engine).version, 45 * M);
+    expect([outcome(wd.engine, 't-1', 'failed'), wd.store.getItem('w-1')?.retryCount]).toEqual([
+      stale,
+      0,
+    ]);
+    for (const o of ['completed', 'rejected', 'approval_expired', 'canceled'] as const) {
+      const { store, engine } = setup();
+      seed(engine);
+      patchItem(store, { state: 'held', reasonCode: 'canceled_by_nick', finalHold: true });
+      expect(outcome(engine, 't-1', o, 'creator')).toMatchObject({
+        action: 'hold',
+        reasonCode: 'canceled_by_nick',
+        final: true,
+      });
+      expect(store.getItem('w-1')).toMatchObject({
+        state: 'held',
+        finalHold: true,
+        activeTaskId: null,
+      });
+    }
+    const miss = setup();
+    seed(miss.engine);
+    const bad = { taskId: 't-1', outcome: 'canceled' } as unknown as Parameters<
+      DispatchFollowup['handleTaskOutcome']
+    >[0];
+    expect(() => miss.engine.handleTaskOutcome(bad)).toThrow(
+      expect.objectContaining({ code: 'invalid_input' }),
+    );
+    expect(miss.store.getItem('w-1')?.state).toBe('dispatched');
+    class ContendedStore extends InMemoryFollowupStore {
+      override compareAndSwapWindow = () => undefined;
+    }
+    const c = setup({ store: new ContendedStore() });
+    seed(c.engine);
+    expect(() => outcome(c.engine, 't-1', 'failed')).toThrow(
+      expect.objectContaining({ code: 'conflict' }),
+    );
+    expect(c.store.getItem('w-1')?.activeTaskId).toBe('t-1');
+    class RacingCloseStore extends InMemoryFollowupStore {
+      override compareAndSwapWindow(
+        id: string,
+        ver: number,
+        next: Omit<ClaimWindowRecord, 'version'>,
+      ) {
+        const cur = this.getWindow(id);
+        if (cur) super.compareAndSwapWindow(id, cur.version, { ...cur, status: 'withdrawn' });
+        return super.compareAndSwapWindow(id, ver, next);
+      }
+    }
+    const r = setup({ store: new RacingCloseStore() });
+    seed(r.engine);
+    expect(outcome(r.engine, 't-1', 'failed')).toEqual(stale);
   });
 });

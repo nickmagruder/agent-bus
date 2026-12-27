@@ -452,6 +452,19 @@ export const MIGRATIONS: readonly string[] = [
   `,
   // v22: whether a session takes pool tasks from every project (#301).
   `ALTER TABLE sessions ADD COLUMN cross_project INTEGER NOT NULL DEFAULT 0;`,
+  // v23: keep the term and human gate even when nobody holds the lock.
+  `CREATE TABLE orchestrator_lock (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    holder TEXT REFERENCES sessions(id),
+    epoch INTEGER NOT NULL DEFAULT 0,
+    taken_at TEXT,
+    last_active_at TEXT,
+    needs_click INTEGER NOT NULL DEFAULT 0,
+    candidate TEXT REFERENCES sessions(id),
+    request_id TEXT,
+    requested_at TEXT
+  );
+  INSERT INTO orchestrator_lock(singleton) VALUES (1);`,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
@@ -835,6 +848,11 @@ export class Store {
          last_seen_at = ? WHERE id = ?`,
       )
       .run(changes.purpose ?? null, changes.branch ?? null, at.toISOString(), id);
+    this.db
+      .prepare(
+        'UPDATE orchestrator_lock SET last_active_at = ? WHERE holder = ? AND last_active_at > ?',
+      )
+      .run(at.toISOString(), id, new Date(at.getTime() - LEASE_IDLE_MS).toISOString());
     // A session's activity keeps its leases (#31, Q22), but only ones still
     // live: a lapsed lease stays lapsed until it's claimed again.
     this.db
@@ -883,17 +901,25 @@ export class Store {
     return rows.map((row) => String(row.target_project));
   }
 
-  /**
-   * Replaces a session's key hash (#65). The hash stays out of SessionRecord
-   * so it can't travel with a session into a result, a post or a log line.
-   */
+  /** A button issued to an old session credential cannot grant the new one a term. */
+  private cancelCandidate(id: string): void {
+    this.db
+      .prepare(
+        'UPDATE orchestrator_lock SET candidate = NULL, request_id = NULL, requested_at = NULL WHERE candidate = ?',
+      )
+      .run(id);
+  }
+
+  /** Keep the hash out of SessionRecord so it cannot travel to a post or log (#65). */
   setSessionKeyHash(id: string, keyHash: string): void {
+    this.cancelCandidate(id);
     this.db
       .prepare('UPDATE sessions SET key_hash = ?, key_issued_at = ? WHERE id = ?')
       .run(keyHash, this.timestamp(), id);
   }
 
   clearSessionKey(id: string): void {
+    this.cancelCandidate(id);
     this.db
       .prepare('UPDATE sessions SET key_hash = NULL, key_issued_at = NULL WHERE id = ?')
       .run(id);
