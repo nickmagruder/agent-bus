@@ -1079,6 +1079,10 @@ are made.
   Orchestrator's work, picks a platform by quota and follows up unclaimed tasks
   ([#189](https://github.com/nickmagruder/agent-bus/issues/189)). Nothing is built,
   and every task still needs my approval.
+- Docs only: recorded live `agy` CLI 1.6.4 `Stop` and subagent hook payload
+  observations in `docs/phase-5.md` and `docs/spikes/cli-orchestration.md`
+  (part of [#191](https://github.com/nickmagruder/agent-bus/issues/191));
+  confirmed the existing Antigravity AG6/AG8 hook dialect needs no changes.
 - Docs only: the descriptions of what a `Stop` hook may block for now all name
   my Slack replies, the fixed task notices and the expired-question notices
   ([#169](https://github.com/nickmagruder/agent-bus/issues/169)).
