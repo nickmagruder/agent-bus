@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.50.0 · [MIT license](LICENSE)
+**Version:** 0.51.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1058,6 +1058,14 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.51.0 (2026-12-27)
+
+- **Added T14-safe Wave 3 worktree takeover inspection to `scripts/resume-worker.ts`**
+  ([#179](https://github.com/nickmagruder/agent-bus/issues/179)): `--takeover <taskId>` (or automatic
+  detection of a dirty worktree under `AGENT_BUS_DATA_DIR/worktrees/<project>/<taskId>`) validates
+  the path fail-closed (no traversal, symlink/junction, or repo overlap), prints a redacted summary
+  with branch, status, and safe manual commands, and never pushes or mutates git remotes.
 
 ### 0.50.0 (2026-12-27)
 
