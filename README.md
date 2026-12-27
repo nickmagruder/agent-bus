@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.49.0 · [MIT license](LICENSE)
+**Version:** 0.51.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1059,13 +1059,31 @@ are made.
 
 ## Changelog
 
-### 0.49.0 (2026-12-27)
+### 0.51.0 (2026-12-27)
 
 - **Added T14-safe Wave 3 worktree takeover inspection to `scripts/resume-worker.ts`**
   ([#179](https://github.com/nickmagruder/agent-bus/issues/179)): `--takeover <taskId>` (or automatic
   detection of a dirty worktree under `AGENT_BUS_DATA_DIR/worktrees/<project>/<taskId>`) validates
   the path fail-closed (no traversal, symlink/junction, or repo overlap), prints a redacted summary
   with branch, status, and safe manual commands, and never pushes or mutates git remotes.
+
+### 0.50.0 (2026-12-27)
+
+- **Added standalone Approve-with-fallbacks policy engine** (Part 1 of
+  [#412](https://github.com/nickmagruder/agent-bus/issues/412)):
+  `src/broker/dispatch-fallback-approval.ts` validates and stores SHA-256
+  brief-bound fallback approval grants (exact project slug, 1–4 unique
+  `(platform, model?, effort?)` routes, 8-hour TTL cap, single claim and
+  single retry, and `allowWorkerStart: false` enforced on every path). Any
+  brief or project edit revokes the grant immediately; unlisted routes and
+  `start_worker` intents are refused fail-closed. Includes
+  `formatFallbackRoutesSummary` for sanitized, bounded Slack DM previews
+  (512-char cap covering four max-length routes without dropping overflow
+  counts). No SQLite migration or Slack button wiring yet (ships in Part 2).
+
+### 0.49.0 (2026-12-27)
+
+- Added the standalone worktree manager for Wave 3 edit workers (Part of [#179](https://github.com/nickmagruder/agent-bus/issues/179)): `src/broker/workers/worktree.ts` creates, inspects and removes worktrees only under `<dataDir>/worktrees/<project>/<taskId>`. `git` runs with `childEnv()`, `dataDir` is checked against the repo before any directory is made, and a redirected `node_modules` link is refused or kept as dirty. No migration or wiring yet.
 
 ### 0.48.0 (2026-12-27)
 
