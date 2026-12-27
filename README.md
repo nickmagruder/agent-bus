@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.58.0 · [MIT license](LICENSE)
+**Version:** 0.59.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1061,6 +1061,23 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.59.0 (2026-12-27)
+
+- **Wired Wave 3 edit-worker worktree manager, v24 locks and headless approval gate into `WorkerSupervisor`**
+  (Part of [#179](https://github.com/nickmagruder/agent-bus/issues/179)). Adds
+  optional `worktreeManager`, `worktreeLocks`, `workerApprovals` and
+  `verifiedEditPlatforms` dependencies to `WorkerSupervisor`, `canSpawnEdit` /
+  `spawnEdit` with fail-closed verification, `AGENT_BUS_WORKER_REPOS` allowlist,
+  exclusive `worktree_locks` acquisition and `worktree.ts` isolation under
+  `<dataDir>/worktrees/<project>/<taskId>`, `workspace_edit` permission routing
+  through `classifyAcpApproval` (scoped to `worktreeRoot`) and
+  `WorkerApprovalGate`, clean worktree cleanup with lock release, and dirty /
+  hibernated worktree and lock preservation for local takeover.
+  `AcpWorkerAdapter` requires `onPermission` for `workspace_edit` mode and
+  continues to allow only a unique `allow_once` option. `WorkerRunStore.insert`
+  records `worktree_path`. `VERIFIED_EDIT_PLATFORMS` stays empty and no SQLite
+  migration or `read_only` behavior changes.
 
 ### 0.58.0 (2026-12-27)
 

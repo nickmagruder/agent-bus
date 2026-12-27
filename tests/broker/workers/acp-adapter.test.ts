@@ -23,6 +23,7 @@ import {
   type WorkerBrief,
   WorkerFailure,
   type WorkerInput,
+  type WorkerPermissionHandler,
   type WorkerProfile,
   type WorkerStartOptions,
   type WorkerUpdate,
@@ -1254,5 +1255,257 @@ describe('AcpWorkerAdapter turns', () => {
     expect(failure.reason).toBe('lockdown');
     expect(h.calls.sent.join('')).toContain('"method":"session/cancel"');
     expect(h.calls.killed).toBe(1);
+  });
+});
+
+function scriptedWorker(timings?: Partial<AdapterTimings>) {
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const answers: unknown[] = [];
+  const waiters: Array<(value: unknown) => void> = [];
+  const sent: string[] = [];
+  let promptId: string | number | undefined;
+  let seq = 0;
+  let buf = '';
+  let exitResolve!: (v: { code: number | null; signal: NodeJS.Signals | null }) => void;
+  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+    (r) => (exitResolve = r),
+  );
+  const send = (msg: object) => stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...msg })}\n`);
+  let autoCancel = true;
+  stdin.on('data', (chunk: Buffer | string) => {
+    buf += chunk.toString();
+    for (let nl = buf.indexOf('\n'); nl !== -1; nl = buf.indexOf('\n')) {
+      const line = buf.slice(0, nl);
+      buf = buf.slice(nl + 1);
+      if (!line) continue;
+      sent.push(line);
+      const m = JSON.parse(line) as Logged;
+      if (m.method === undefined) {
+        const res = m.result ?? m.error;
+        const w = waiters.shift();
+        if (w) w(res);
+        else answers.push(res);
+      } else if (m.method === 'initialize') {
+        send({
+          id: m.id,
+          result: { protocolVersion: 1, agentCapabilities: { loadSession: true } },
+        });
+      } else if (m.method === 'session/new') {
+        send({ id: m.id, result: { sessionId: 'sess-1', configOptions: [] } });
+      } else if (m.method === 'session/prompt') {
+        promptId = m.id;
+      } else if (m.method === 'session/cancel' && autoCancel && promptId !== undefined) {
+        const id = promptId;
+        promptId = undefined;
+        send({ id, result: { stopReason: 'cancelled' } });
+      }
+    }
+  });
+  const endProc = () => {
+    stdout.end();
+    exitResolve({ code: 0, signal: null });
+  };
+  stdin.on('finish', endProc);
+  const proc: WorkerProcess = {
+    pid: 4242,
+    stdin,
+    stdout,
+    stderrBytes: () => 0,
+    stderrTail: () => '',
+    exited,
+    killTree: () => (endProc(), Promise.resolve()),
+  };
+  const adapter = new AcpWorkerAdapter({
+    profile: unverifiedProfile('claude'),
+    command: COMMAND,
+    env: workerEnv('claude', { from: {} }),
+    spawn: () => proc,
+    ...(timings ? { timings } : {}),
+  });
+  const ask = (
+    permissionOptions: unknown,
+    toolCall: unknown = { toolCallId: 'tc-1', title: 'Write src/app.ts' },
+  ): Promise<unknown> => {
+    const p =
+      answers.length > 0
+        ? Promise.resolve(answers.shift())
+        : new Promise<unknown>((r) => waiters.push(r));
+    send({
+      id: `srv-${++seq}`,
+      method: 'session/request_permission',
+      params: { sessionId: 'sess-1', toolCall, options: permissionOptions },
+    });
+    return p;
+  };
+  const finishTurn = (stopReason = 'end_turn') => {
+    if (promptId === undefined) return;
+    const id = promptId;
+    promptId = undefined;
+    send({ id, result: { stopReason } });
+  };
+  return {
+    adapter,
+    ask,
+    finishTurn,
+    sent,
+    setAutoCancel: (v: boolean) => (autoCancel = v),
+    failProtocol: () => send({ method: 'session/update', params: 'bad' }),
+  };
+}
+
+const opt = (optionId: string, kind: string) => ({ optionId, name: optionId, kind });
+const STD_OPTS = [
+  opt('always', 'allow_always'),
+  opt('allow', 'allow_once'),
+  opt('reject', 'reject_once'),
+];
+
+describe('AcpWorkerAdapter workspace_edit permissions', () => {
+  it('selects unique allow_once, never allow_always, and falls back to deny on missing or duplicate optionId', async () => {
+    const w = scriptedWorker();
+    await w.adapter.start(
+      options({ mode: 'workspace_edit', onPermission: async () => 'allow_once' }),
+    );
+    const updates: WorkerUpdate[] = [];
+    const turn = w.adapter.prompt(BRIEF, (u) => updates.push(u));
+    await expect(w.ask(STD_OPTS)).resolves.toEqual({
+      outcome: { outcome: 'selected', optionId: 'allow' },
+    });
+    await expect(
+      w.ask([opt('always', 'allow_always'), opt('reject', 'reject_once')]),
+    ).resolves.toEqual({
+      outcome: { outcome: 'selected', optionId: 'reject' },
+    });
+    await expect(
+      w.ask([opt('dup', 'allow_once'), opt('dup', 'allow_always'), opt('reject', 'reject_once')]),
+    ).resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'reject' } });
+    await expect(w.ask([opt('dup', 'allow_once'), opt('dup', 'allow_always')])).resolves.toEqual({
+      outcome: { outcome: 'cancelled' },
+    });
+    expect(updates.filter((u) => u.kind === 'denied')).toHaveLength(3);
+    w.finishTurn();
+    await turn;
+    await w.adapter.close();
+  });
+
+  it('maps reject_once to reject_once or cancelled, and fails closed when onPermission throws or rejects', async () => {
+    const modes = ['reject', 'throw', 'async_reject'] as const;
+    let step = 0;
+    const onPermission: WorkerPermissionHandler = () => {
+      const m = modes[step++];
+      if (m === 'throw') throw new Error('sync boom');
+      if (m === 'async_reject') return Promise.reject(new Error('async boom'));
+      return Promise.resolve('reject_once');
+    };
+    const w = scriptedWorker();
+    await w.adapter.start(options({ mode: 'workspace_edit', onPermission }));
+    const updates: WorkerUpdate[] = [];
+    const turn = w.adapter.prompt(BRIEF, (u) => updates.push(u));
+    await expect(w.ask(STD_OPTS)).resolves.toEqual({
+      outcome: { outcome: 'selected', optionId: 'reject' },
+    });
+    await expect(w.ask(STD_OPTS)).resolves.toEqual({
+      outcome: { outcome: 'selected', optionId: 'reject' },
+    });
+    await expect(w.ask(STD_OPTS)).resolves.toEqual({
+      outcome: { outcome: 'selected', optionId: 'reject' },
+    });
+    step = 0;
+    await expect(
+      w.ask([opt('allow', 'allow_once'), opt('never', 'reject_always')]),
+    ).resolves.toEqual({
+      outcome: { outcome: 'cancelled' },
+    });
+    expect(updates.filter((u) => u.kind === 'denied')).toHaveLength(4);
+    w.finishTurn();
+    await turn;
+    await w.adapter.close();
+  });
+
+  it('fails closed when onPermission resolves allow_once after cancel, turn end, close, or fail', async () => {
+    // 1. After cancel()
+    let resolve1!: (d: 'allow_once') => void;
+    const w1 = scriptedWorker();
+    await w1.adapter.start(
+      options({ mode: 'workspace_edit', onPermission: () => new Promise((r) => (resolve1 = r)) }),
+    );
+    const u1: WorkerUpdate[] = [];
+    const t1 = w1.adapter.prompt(BRIEF, (u) => u1.push(u));
+    const p1 = w1.ask(STD_OPTS);
+    await new Promise((r) => setTimeout(r, 10));
+    await w1.adapter.cancel();
+    await t1;
+    resolve1('allow_once');
+    await expect(p1).resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'reject' } });
+    expect(u1).toContainEqual({ kind: 'denied', title: 'Write src/app.ts' });
+    await w1.adapter.close();
+
+    // 2. After turn end
+    let resolve2!: (d: 'allow_once') => void;
+    const w2 = scriptedWorker();
+    await w2.adapter.start(
+      options({ mode: 'workspace_edit', onPermission: () => new Promise((r) => (resolve2 = r)) }),
+    );
+    const u2: WorkerUpdate[] = [];
+    const t2 = w2.adapter.prompt(BRIEF, (u) => u2.push(u));
+    const p2 = w2.ask(STD_OPTS);
+    await new Promise((r) => setTimeout(r, 10));
+    w2.finishTurn();
+    await t2;
+    resolve2('allow_once');
+    await expect(p2).resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'reject' } });
+    expect(u2).toContainEqual({ kind: 'denied', title: 'Write src/app.ts' });
+    await w2.adapter.close();
+
+    // 3. After close() started (while cancel is still pending so conn is open)
+    let resolve3!: (d: 'allow_once') => void;
+    const w3 = scriptedWorker({ graceMs: 500, killWaitMs: 500 });
+    w3.setAutoCancel(false);
+    await w3.adapter.start(
+      options({ mode: 'workspace_edit', onPermission: () => new Promise((r) => (resolve3 = r)) }),
+    );
+    const u3: WorkerUpdate[] = [];
+    const t3 = w3.adapter.prompt(BRIEF, (u) => u3.push(u));
+    const p3 = w3.ask(STD_OPTS);
+    await new Promise((r) => setTimeout(r, 10));
+    const closing = w3.adapter.close();
+    resolve3('allow_once');
+    await expect(p3).resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'reject' } });
+    expect(u3).toContainEqual({ kind: 'denied', title: 'Write src/app.ts' });
+    w3.finishTurn('cancelled');
+    await Promise.all([t3, closing]);
+
+    // 4. After fail()
+    let resolve4!: (d: 'allow_once') => void;
+    const w4 = scriptedWorker();
+    await w4.adapter.start(
+      options({ mode: 'workspace_edit', onPermission: () => new Promise((r) => (resolve4 = r)) }),
+    );
+    const u4: WorkerUpdate[] = [];
+    const t4 = w4.adapter.prompt(BRIEF, (u) => u4.push(u)).catch(() => undefined);
+    void w4.ask(STD_OPTS);
+    await new Promise((r) => setTimeout(r, 10));
+    w4.failProtocol();
+    await t4;
+    resolve4('allow_once');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(u4).toContainEqual({ kind: 'denied', title: 'Write src/app.ts' });
+    expect(w4.sent.join('')).not.toContain('"allow"');
+    await w4.adapter.close();
+  });
+
+  it('read_only mode ignores a supplied onPermission and denies non-allowed calls', async () => {
+    const onPermission = vi.fn<WorkerPermissionHandler>().mockResolvedValue('allow_once');
+    const w = scriptedWorker();
+    await w.adapter.start(options({ mode: 'read_only', onPermission }));
+    const turn = w.adapter.prompt(BRIEF);
+    await expect(w.ask(STD_OPTS)).resolves.toEqual({
+      outcome: { outcome: 'selected', optionId: 'reject' },
+    });
+    expect(onPermission).not.toHaveBeenCalled();
+    w.finishTurn();
+    await turn;
+    await w.adapter.close();
   });
 });

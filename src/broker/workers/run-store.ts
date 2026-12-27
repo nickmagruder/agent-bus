@@ -88,6 +88,7 @@ export interface NewWorkerRun {
   model?: string | null;
   effort?: string | null;
   repoRoot: string;
+  worktreePath?: string | null;
 }
 
 /** Columns a move may set (undefined: unchanged), and the audit reason. */
@@ -141,8 +142,8 @@ export class WorkerRunStore {
       this.store.db
         .prepare(
           `INSERT INTO worker_runs
-             (id, task_id, session_id, platform, mode, model, effort, repo_root, state, started_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'starting', ?)`,
+             (id, task_id, session_id, platform, mode, model, effort, repo_root, worktree_path, state, started_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'starting', ?)`,
         )
         .run(
           id,
@@ -153,6 +154,7 @@ export class WorkerRunStore {
           run.model ?? null,
           run.effort ?? null,
           run.repoRoot,
+          run.worktreePath ?? null,
           this.timestamp(),
         );
       const record = found(this.get(id), id);

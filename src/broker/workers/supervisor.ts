@@ -1,22 +1,37 @@
 import { realpathSync } from 'node:fs';
+import path from 'node:path';
 import { brokerSecrets, type BrokerConfig } from '../../shared/config.ts';
-import type { WorkerPlatform } from '../../shared/platform.ts';
+import type { Platform, WorkerPlatform } from '../../shared/platform.ts';
+import { WINDOWS_DRIVE } from '../../shared/repo-root.ts';
+import { classifyAcpApproval } from '../approval-tier.ts';
 import type { Inbox, InboxTake } from '../inbox.ts';
 import { errorMessage, type Logger } from '../log.ts';
 import type { Notifier, Questions } from '../questions.ts';
 import type { BusService } from '../service.ts';
-import type { QuestionRecord, SessionRecord, Store } from '../store.ts';
+import type {
+  NewWorktreeLock,
+  QuestionRecord,
+  SessionRecord,
+  Store,
+  WorktreeLockRecord,
+} from '../store.ts';
 import type { TaskInbox, TaskInboxItem } from '../task-inbox.ts';
 import {
   agentText,
+  VERIFIED_EDIT_PLATFORMS,
   type TaskSlack,
   type WorkerExpiryAction,
   type WorkerExpiryOutcome,
 } from '../task-slack.ts';
 import type { ReviewPoster } from '../review-poster.ts';
 import { buildWorkerReviewBrief } from '../review-tasks.ts';
-import { TaskStore, type TaskRecord, type TaskResult } from '../task-store.ts';
+import { TaskStore, type TaskMode, type TaskRecord, type TaskResult } from '../task-store.ts';
 import { holdsSecret, TASK_LIMITS, type ReviewPosting, type TaskService } from '../tasks.ts';
+import {
+  formatWorkerTakeoverNotice,
+  type WorkerApprovalDecision,
+  type WorkerApprovalRequest,
+} from '../worker-approvals.ts';
 import { agentBusMcpServer } from './acp-adapter.ts';
 import { isVerifiedWorker, type AdapterFactory } from './factory.ts';
 import { ManagedPolicyError } from './managed-policy.ts';
@@ -34,9 +49,16 @@ import {
   WorkerFailure,
   type CliWorkerAdapter,
   type WorkerInput,
+  type WorkerPermissionRequest,
   type WorkerTurnResult,
   type WorkerUpdate,
 } from './types.ts';
+import {
+  ensureWorktree,
+  inspectWorktree,
+  removeWorktree,
+  resolveWorktreePath,
+} from './worktree.ts';
 
 /** Why a task can't get a worker now (D-J: a click spawns or refuses, never queues). */
 export type SpawnRefusal =
@@ -53,6 +75,33 @@ export type SpawnRefusal =
   | 'own_platform'
   | 'already_ran';
 
+/** Why a Wave 3 edit worker can't start now (fail-closed, #179). */
+export type EditSpawnRefusal = SpawnRefusal | 'read_only_only' | 'worktree_locked';
+/** Worktree operations injected for Wave 3 edit workers (#179). */
+export interface WorktreeManager {
+  resolvePath: typeof resolveWorktreePath;
+  ensure: typeof ensureWorktree;
+  remove: typeof removeWorktree;
+  inspect: typeof inspectWorktree;
+}
+/** v24 `worktree_locks` operations (satisfied directly by `Store`). */
+export interface WorktreeLockStore {
+  acquireWorktreeLock(lock: NewWorktreeLock): WorktreeLockRecord | undefined;
+  releaseWorktreeLock(worktreePath: string, workerRunId: string): boolean;
+  getActiveWorktreeLock(worktreePath: string): WorktreeLockRecord | undefined;
+}
+/** Headless approval gate (satisfied directly by `WorkerApprovals`). */
+export interface WorkerApprovalGate {
+  request(req: WorkerApprovalRequest): Promise<WorkerApprovalDecision>;
+  cancelForRun(workerRunId: string, reason?: string): number;
+}
+const DEFAULT_WORKTREE_MANAGER: WorktreeManager = {
+  resolvePath: resolveWorktreePath,
+  ensure: ensureWorktree,
+  remove: removeWorktree,
+  inspect: inspectWorktree,
+};
+
 /** What a worker's ask_human or input-required returns, at once (D-P). */
 export const WORKER_HIBERNATE_TEXT =
   "agent-bus: your question is with Nick. End your turn now: don't call wait_for_reply or keep " +
@@ -67,6 +116,16 @@ export class SpawnRefusedError extends Error {
   constructor(refusal: SpawnRefusal) {
     super(`The worker can't start: ${refusal}.`);
     this.name = 'SpawnRefusedError';
+    this.refusal = refusal;
+  }
+}
+
+export class EditSpawnRefusedError extends Error {
+  readonly refusal: EditSpawnRefusal;
+
+  constructor(refusal: EditSpawnRefusal) {
+    super(`The edit worker can't start: ${refusal}.`);
+    this.name = 'EditSpawnRefusedError';
     this.refusal = refusal;
   }
 }
@@ -97,6 +156,14 @@ export interface SupervisorDeps {
   reviews?: Pick<ReviewPoster, 'postedUrl' | 'material' | 'post'> | undefined;
   /** Resolves a repo root before each start (default: `realpathSync.native`); tests inject one. */
   realpath?: (p: string) => string;
+  /** Wave 3 worktree manager (#179). Defaults to `worktree.ts`. */
+  worktreeManager?: WorktreeManager;
+  /** Wave 3 v24 lock store (#179). Defaults to `deps.store`. */
+  worktreeLocks?: WorktreeLockStore;
+  /** Wave 3 headless approval gate (#179). Required before any `workspace_edit` worker starts. */
+  workerApprovals?: WorkerApprovalGate;
+  /** Test seam for edit verification; defaults to `VERIFIED_EDIT_PLATFORMS` (empty). */
+  verifiedEditPlatforms?: readonly Platform[];
 }
 
 /** Inputs taken for a worker's turn (`via: 'worker_resume'`), confirmed or untaken once (Task 7a). */
@@ -116,6 +183,11 @@ interface LiveRun {
   taskId: string;
   sessionId: string;
   platform: WorkerPlatform;
+  mode: TaskMode;
+  project: string;
+  repoRoot: string;
+  worktreePath: string | undefined;
+  branch: string | undefined;
   startedAt: number;
   turns: number;
   usage: { used: number; size: number } | undefined;
@@ -125,6 +197,7 @@ interface LiveRun {
   model: string | undefined;
   secrets: string[];
   adapter: CliWorkerAdapter | undefined;
+  permissionAborts: Set<AbortController>;
   /**
    * The run's one teardown, set by whatever ends it first; everything else
    * that ends it awaits the same promise. Once set, the run's own turn
@@ -157,6 +230,8 @@ export class WorkerSupervisor {
   private readonly orphans = new Map<string, string>();
   /** Runs that ended here but whose end the store refused: the tick ends them (#306, #329). */
   private readonly unended = new Map<string, Unended>();
+  /** Async worktree cleanups triggered by ending hibernated edit runs. */
+  private readonly cleanups = new Set<Promise<void>>();
   private stopping = false;
 
   constructor(deps: SupervisorDeps) {
@@ -206,6 +281,11 @@ export class WorkerSupervisor {
   /** Why `task` can't get a worker at click time (its approval still pending), if it can't. */
   canSpawn(task: TaskRecord): SpawnRefusal | undefined {
     return this.stopping ? 'unavailable' : this.refusal(task, 'pending');
+  }
+
+  /** Why `task` can't spawn a Wave 3 edit worker at click time (#179), if it can't. */
+  canSpawnEdit(task: TaskRecord): EditSpawnRefusal | undefined {
+    return this.editRefusal(task, 'pending');
   }
 
   /**
@@ -367,9 +447,76 @@ export class WorkerSupervisor {
       }
       return { run, key };
     });
-    const live = this.newLive(made.run.id, current.id, made.run.sessionId, platform, made.key);
+    const live = this.newLive(made.run.id, current.id, made.run.sessionId, platform, made.key, {
+      mode: 'read_only',
+      project: current.targetProject,
+      repoRoot: repo.root,
+    });
     this.run(live, current, repo.root, made.key, { kind: 'spawn', material });
     return { runId: made.run.id };
+  }
+
+  /**
+   * Starts a Wave 3 edit worker (#179) for an approved task: validates
+   * fail-closed edit prerequisites, registers the worker session, inserts the
+   * `workspace_edit` run, acquires the exclusive v24 `worktree_locks` row, and
+   * claims the task atomically before creating the worktree in `drive()`.
+   */
+  spawnEdit(task: TaskRecord): { runId: string; worktreePath: string; branch: string } {
+    if (this.stopping) throw new EditSpawnRefusedError('unavailable');
+    const branch = `worker/${task.id}`;
+    const made = this.deps.store.transaction(() => {
+      const fresh = this.records.getTask(task.id) ?? task;
+      const refusal = this.editRefusal(fresh, 'approved');
+      if (refusal) throw new EditSpawnRefusedError(refusal);
+      const platform = fresh.targetPlatform as WorkerPlatform;
+      const repo = this.deps.repos.forProject(fresh.targetProject) as WorkerRepo;
+      const worktreePath = this.worktreeSlot(fresh.targetProject, fresh.id);
+      if (!worktreePath) throw new EditSpawnRefusedError('unavailable');
+      const { session, key } = this.deps.service.registerWorker({
+        platform,
+        project: fresh.targetProject,
+        taskId: fresh.id,
+      });
+      const run = this.deps.runs.insert({
+        taskId: fresh.id,
+        sessionId: session.id,
+        platform,
+        mode: 'workspace_edit',
+        model: fresh.model ?? null,
+        effort: fresh.effort ?? null,
+        repoRoot: repo.root,
+        worktreePath,
+      });
+      const lock = this.locks().acquireWorktreeLock({
+        worktreePath,
+        repoRoot: repo.root,
+        taskId: fresh.id,
+        workerRunId: run.id,
+        branch,
+      });
+      if (!lock) throw new EditSpawnRefusedError('worktree_locked');
+      if (!this.deps.tasks.claimForWorker(fresh.id, session.id, { effort: fresh.effort })) {
+        throw new EditSpawnRefusedError('not_pending');
+      }
+      return { run, key, fresh, platform, repoRoot: repo.root, worktreePath };
+    });
+    const live = this.newLive(
+      made.run.id,
+      made.fresh.id,
+      made.run.sessionId,
+      made.platform,
+      made.key,
+      {
+        mode: 'workspace_edit',
+        project: made.fresh.targetProject,
+        repoRoot: made.repoRoot,
+        worktreePath: made.worktreePath,
+        branch,
+      },
+    );
+    this.run(live, made.fresh, made.worktreePath, made.key, { kind: 'spawn', material: undefined });
+    return { runId: made.run.id, worktreePath: made.worktreePath, branch };
   }
 
   private newLive(
@@ -378,12 +525,24 @@ export class WorkerSupervisor {
     sessionId: string,
     platform: WorkerPlatform,
     key: string,
+    opts: {
+      mode: TaskMode;
+      project: string;
+      repoRoot: string;
+      worktreePath?: string;
+      branch?: string;
+    },
   ): LiveRun {
     const live: LiveRun = {
       runId,
       taskId,
       sessionId,
       platform,
+      mode: opts.mode,
+      project: opts.project,
+      repoRoot: opts.repoRoot,
+      worktreePath: opts.worktreePath,
+      branch: opts.branch,
       startedAt: this.deps.now().getTime(),
       turns: 0,
       usage: undefined,
@@ -392,6 +551,7 @@ export class WorkerSupervisor {
       model: undefined,
       secrets: [...brokerSecrets(this.deps.config), key],
       adapter: undefined,
+      permissionAborts: new Set(),
       finishing: undefined,
       closed: undefined,
       taken: undefined,
@@ -442,7 +602,20 @@ export class WorkerSupervisor {
     if (!heldBy(task, sessionId)) return;
     const repo = this.deps.repos.forProject(task.targetProject);
     if (repo?.root.toLowerCase() !== run.repoRoot.toLowerCase()) {
-      return this.endHibernated(run, 'failed', 'worker repo not allowed');
+      return this.endHibernated(run, 'failed', 'worker repo not allowed', task.targetProject);
+    }
+    let branch: string | undefined;
+    if (run.mode === 'workspace_edit') {
+      if (!this.isEditAllowed(run.platform as WorkerPlatform)) {
+        return this.endHibernated(run, 'failed', 'edit workers not allowed', task.targetProject);
+      }
+      const lock = run.worktreePath
+        ? this.locks().getActiveWorktreeLock(run.worktreePath)
+        : undefined;
+      if (!run.worktreePath || lock?.workerRunId !== run.id) {
+        return this.endHibernated(run, 'failed', 'worktree lock lost', task.targetProject);
+      }
+      branch = lock.branch;
     }
     // A blocked resume takes nothing; the tick tries again (D-M).
     if (this.capRefusal(run.repoRoot)) return;
@@ -468,9 +641,15 @@ export class WorkerSupervisor {
     if (!made) return;
     this.showExpiry(run.id);
     const { taken, key } = made;
-    const live2 = this.newLive(run.id, task.id, sessionId, run.platform as WorkerPlatform, key);
+    const cwd = run.mode === 'workspace_edit' ? (run.worktreePath as string) : run.repoRoot;
+    const live2 = this.newLive(run.id, task.id, sessionId, run.platform as WorkerPlatform, key, {
+      mode: run.mode,
+      project: task.targetProject,
+      repoRoot: run.repoRoot,
+      ...(run.mode === 'workspace_edit' ? { worktreePath: cwd, branch } : {}),
+    });
     live2.taken = taken;
-    this.run(live2, task, run.repoRoot, key, {
+    this.run(live2, task, cwd, key, {
       kind: 'resume',
       cliSessionId: this.deps.runs.cliSessionId(run.id),
       resend: this.deps.runs.needsResend(run.id),
@@ -483,7 +662,12 @@ export class WorkerSupervisor {
    * stays `hibernated` and its next wake (at the latest the tick's) tries
    * again; its key is revoked now, and a resume would issue a new one.
    */
-  private endHibernated(run: WorkerRunRecord, to: 'canceled' | 'failed', reason: string): void {
+  private endHibernated(
+    run: WorkerRunRecord,
+    to: 'canceled' | 'failed',
+    reason: string,
+    project?: string,
+  ): void {
     const patch = {
       resumeTrigger: null,
       ...(to === 'failed' ? { lastError: reason } : {}),
@@ -495,7 +679,11 @@ export class WorkerSupervisor {
         const note = this.withUnfinished(run.sessionId, reason);
         this.deps.tasks.failForWorker(run.taskId, run.sessionId, note);
       });
-      if (ended) this.showExpiry(run.id);
+      if (ended) {
+        this.cancelApprovals(run.id, to);
+        this.showExpiry(run.id);
+        this.cleanupRunWorktree(run, to, project);
+      }
     } catch (error) {
       this.deps.log('error', 'worker end failed', { runId: run.id, error: nameOf(error) });
       this.revokeLostKey(run.id, run.sessionId);
@@ -554,11 +742,16 @@ export class WorkerSupervisor {
     for (const [runId, left] of this.unended) {
       try {
         const run = this.deps.runs.get(runId);
-        if (run && LIVE_STATES.has(run.state)) {
+        const ended =
+          run !== undefined &&
+          LIVE_STATES.has(run.state) &&
           this.endWhole(run, left.to, left.patch, left.closeTask);
-        }
         this.unended.delete(runId);
         this.showExpiry(runId);
+        if (ended && run) {
+          this.cancelApprovals(runId, left.to);
+          this.cleanupRunWorktree(run, left.to, left.project);
+        }
       } catch (error) {
         this.deps.log('error', 'worker end failed', { runId, error: nameOf(error) });
         this.revokeLostKey(runId, left.sessionId);
@@ -722,7 +915,7 @@ export class WorkerSupervisor {
       const woken = taskSlack.moveByNick(task, action === 'release' ? 'submitted' : 'canceled');
       // Can't happen inside this transaction; if it does, nothing changes.
       if (!ended || !woken) throw new Error('worker run changed while deciding its expiry');
-      return { sessionId: run.sessionId, woken };
+      return { sessionId: run.sessionId, woken, run, project: task.targetProject };
     });
     if (!decided) {
       this.showExpiry(runId);
@@ -730,7 +923,9 @@ export class WorkerSupervisor {
     }
     if (action !== 'resume') {
       for (const sessionId of decided.woken) this.deps.notifier.notify(sessionId);
+      this.cancelApprovals(runId, 'canceled');
       this.showExpiry(runId);
+      if (decided.run) this.cleanupRunWorktree(decided.run, 'canceled', decided.project);
       return action === 'release' ? 'released' : 'canceled';
     }
     try {
@@ -864,6 +1059,49 @@ export class WorkerSupervisor {
     await Promise.all(
       [...this.live.values()].map((live) => this.finish(live, 'failed', 'broker stopped', false)),
     );
+    await Promise.all([...this.cleanups]);
+  }
+
+  private worktrees(): WorktreeManager {
+    return this.deps.worktreeManager ?? DEFAULT_WORKTREE_MANAGER;
+  }
+  private locks(): WorktreeLockStore {
+    return this.deps.worktreeLocks ?? this.deps.store;
+  }
+  private isEditAllowed(platform: Platform): boolean {
+    if (!this.deps.workerApprovals || !isVerifiedWorker(platform)) return false;
+    return (this.deps.verifiedEditPlatforms ?? VERIFIED_EDIT_PLATFORMS).includes(platform);
+  }
+  private worktreeSlot(project: string, taskId: string): string | undefined {
+    try {
+      const resolve = this.deps.realpath ?? ((p: string) => realpathSync.native(p));
+      return this.worktrees().resolvePath(
+        resolveDataDirPrefix(this.deps.config.dataDir, resolve),
+        project,
+        taskId,
+      );
+    } catch {
+      return undefined;
+    }
+  }
+  private editRefusal(
+    task: TaskRecord,
+    approval: 'pending' | 'approved',
+  ): EditSpawnRefusal | undefined {
+    if (this.stopping || !this.deps.workerApprovals) return 'unavailable';
+    const allowed = this.deps.verifiedEditPlatforms ?? VERIFIED_EDIT_PLATFORMS;
+    if (!isVerifiedWorker(task.targetPlatform) || !allowed.includes(task.targetPlatform)) {
+      return 'not_verified';
+    }
+    if (task.kind === 'review') return 'read_only_only';
+    const base = this.refusal(task, approval);
+    if (base) return base;
+    if (approval === 'pending' && task.approvalExpiresAt <= this.deps.now().toISOString()) {
+      return 'not_pending';
+    }
+    const worktreePath = this.worktreeSlot(task.targetProject, task.id);
+    if (!worktreePath) return 'unavailable';
+    return this.locks().getActiveWorktreeLock(worktreePath) ? 'worktree_locked' : undefined;
   }
 
   private refusal(task: TaskRecord, approval: 'pending' | 'approved'): SpawnRefusal | undefined {
@@ -926,15 +1164,41 @@ export class WorkerSupervisor {
       // The folder must still resolve to the allowlisted root (D-I): a
       // junction swapped since broker start is refused.
       const resolve = this.deps.realpath ?? ((p: string) => realpathSync.native(p));
-      if (resolve(cwd).toLowerCase() !== cwd.toLowerCase()) {
+      if (resolve(live.repoRoot).toLowerCase() !== live.repoRoot.toLowerCase()) {
         throw new WorkerFailure('refused', 'The worker repo no longer resolves to its root.');
+      }
+      let startCwd = cwd;
+      let onPermission:
+        ((req: WorkerPermissionRequest) => Promise<'allow_once' | 'reject_once'>) | undefined;
+      if (live.mode === 'workspace_edit') {
+        if (!this.isEditAllowed(platform) || !live.worktreePath) {
+          throw new WorkerFailure('refused', 'Edit worker prerequisites are unavailable.');
+        }
+        const activeLock = this.locks().getActiveWorktreeLock(live.worktreePath);
+        if (activeLock?.workerRunId !== live.runId) {
+          throw new WorkerFailure('refused', 'The worker worktree lock is no longer held.');
+        }
+        const wt = await this.worktrees().ensure({
+          dataDir: this.deps.config.dataDir,
+          repoRoot: live.repoRoot,
+          project: live.project,
+          taskId: task.id,
+          ...(live.branch ? { branch: live.branch } : {}),
+        });
+        if (!samePath(wt.path, live.worktreePath)) {
+          throw new WorkerFailure('refused', 'The worker worktree path does not match its lock.');
+        }
+        if (this.stopped(live)) return;
+        startCwd = wt.path;
+        onPermission = (req) => this.handleEditPermission(live, wt.path, req);
       }
       adapter = await this.deps.factory(platform);
       live.adapter = adapter;
       if (this.stopped(live)) return await this.close(live);
       const { sessionId, model } = await adapter.start({
-        cwd,
-        mode: 'read_only',
+        cwd: startCwd,
+        mode: live.mode,
+        ...(onPermission ? { onPermission } : {}),
         mcpServers: [
           agentBusMcpServer(platform, ownToken, this.deps.bridgeEntry, this.deps.port, {
             session: live.sessionId,
@@ -1061,6 +1325,7 @@ export class WorkerSupervisor {
    * session, so its run fails instead.
    */
   private sleep(live: LiveRun): Promise<void> {
+    this.abortPermissions(live, 'hibernated');
     live.finishing ??= this.hibernateClosed(live).finally(() => {
       this.live.delete(live.runId);
       // Input that came meanwhile resumes it now (Review Focus 1); none, and nothing happens.
@@ -1155,6 +1420,7 @@ export class WorkerSupervisor {
 
   /** Drops a run the store no longer has in `starting` (its spawn rolled back): closed, forgotten. */
   private abandon(live: LiveRun): Promise<void> {
+    this.abortPermissions(live, 'abandoned');
     this.guard(live, 'input untake', () => this.untakeLive(live));
     live.finishing ??= this.close(live).finally(() => this.live.delete(live.runId));
     return live.finishing;
@@ -1210,6 +1476,7 @@ export class WorkerSupervisor {
     nextAttempts: number,
     hibernateExpiresAt: string | null,
   ): Promise<void> {
+    this.abortPermissions(live, 'retry');
     live.finishing ??= this.retryAndClose(
       live,
       from,
@@ -1316,6 +1583,7 @@ export class WorkerSupervisor {
     cancelTurn: boolean,
     opts: EndOptions = {},
   ): Promise<void> {
+    this.abortPermissions(live, to);
     // Only a task the worker still holds, so doing it again changes nothing.
     const closeTask = () => {
       if (to === 'completed') {
@@ -1340,6 +1608,7 @@ export class WorkerSupervisor {
       },
       closeTask,
       sessionId: live.sessionId,
+      project: live.project,
     });
     if (owned) {
       this.guard(live, 'usage audit', () => {
@@ -1368,6 +1637,135 @@ export class WorkerSupervisor {
       });
     }
     await this.close(live);
+    if (
+      owned &&
+      !this.unended.has(live.runId) &&
+      live.mode === 'workspace_edit' &&
+      live.worktreePath
+    ) {
+      await this.cleanupWorktree(
+        live.runId,
+        live.taskId,
+        live.project,
+        live.repoRoot,
+        live.worktreePath,
+        to,
+      );
+    }
+  }
+
+  private async handleEditPermission(
+    live: LiveRun,
+    worktreeRoot: string,
+    req: WorkerPermissionRequest,
+  ): Promise<'allow_once' | 'reject_once'> {
+    const gate = this.deps.workerApprovals;
+    if (!gate || live.finishing) return 'reject_once';
+    const tier = classifyAcpApproval(live.platform, req.toolCall, {
+      worktreeRoot,
+      ...(this.deps.realpath ? { realpath: this.deps.realpath } : {}),
+    });
+    const { toolName, summary } = describePermission(req.toolCall);
+    const controller = new AbortController();
+    live.permissionAborts.add(controller);
+    try {
+      const decision = await gate.request({
+        workerRunId: live.runId,
+        taskId: live.taskId,
+        sessionId: live.sessionId,
+        platform: live.platform,
+        toolName,
+        summary,
+        tier,
+        worktreePath: worktreeRoot,
+        signal: controller.signal,
+        secrets: live.secrets,
+      });
+      return !live.finishing && decision.outcome === 'allow_once' ? 'allow_once' : 'reject_once';
+    } catch (error) {
+      this.deps.log('warn', 'worker permission gate failed', {
+        runId: live.runId,
+        error: nameOf(error),
+      });
+      return 'reject_once';
+    } finally {
+      live.permissionAborts.delete(controller);
+    }
+  }
+  private abortPermissions(live: LiveRun, reason: string): void {
+    for (const controller of live.permissionAborts) controller.abort();
+    live.permissionAborts.clear();
+    this.cancelApprovals(live.runId, reason);
+  }
+  private cancelApprovals(runId: string, reason: string): void {
+    try {
+      this.deps.workerApprovals?.cancelForRun(runId, reason);
+    } catch (error) {
+      this.deps.log('warn', 'worker approval cancel failed', { runId, error: nameOf(error) });
+    }
+  }
+  private trackCleanup(promise: Promise<void>): void {
+    this.cleanups.add(promise);
+    void promise.finally(() => this.cleanups.delete(promise));
+  }
+  private cleanupRunWorktree(
+    run: Pick<WorkerRunRecord, 'id' | 'taskId' | 'mode' | 'repoRoot' | 'worktreePath'>,
+    outcome: FinalState,
+    project?: string | null,
+  ): void {
+    if (run.mode !== 'workspace_edit' || !run.worktreePath) return;
+    const targetProject = project ?? this.records.getTask(run.taskId)?.targetProject;
+    if (!targetProject) return;
+    this.trackCleanup(
+      this.cleanupWorktree(
+        run.id,
+        run.taskId,
+        targetProject,
+        run.repoRoot,
+        run.worktreePath,
+        outcome,
+      ),
+    );
+  }
+  private async cleanupWorktree(
+    runId: string,
+    taskId: string,
+    project: string,
+    repoRoot: string,
+    worktreePath: string,
+    outcome: FinalState,
+  ): Promise<void> {
+    const audit = (kind: string, reason: string): void => {
+      this.deps.store.appendEvent({ kind, data: { runId, taskId, outcome, reason } });
+    };
+    try {
+      const removed = await this.worktrees().remove({
+        dataDir: this.deps.config.dataDir,
+        repoRoot,
+        project,
+        taskId,
+        force: false,
+      });
+      if (removed.removed || removed.reason === 'missing') {
+        this.locks().releaseWorktreeLock(worktreePath, runId);
+        return audit('worker.worktree_removed', removed.reason);
+      }
+      audit('worker.worktree_preserved', 'dirty');
+      const task = this.records.getTask(taskId);
+      if (task) {
+        this.deps.taskSlack.workerLine(
+          task,
+          formatWorkerTakeoverNotice(taskId, removed.path, 'dirty worktree preserved'),
+        );
+      }
+    } catch (error) {
+      this.deps.log('warn', 'worker worktree cleanup failed', { runId, error: nameOf(error) });
+      try {
+        audit('worker.worktree_preserved', 'error');
+      } catch {
+        // Store may already be closed during teardown.
+      }
+    }
   }
 
   /**
@@ -1451,6 +1849,7 @@ interface Unended {
   patch: WorkerRunPatch;
   closeTask: () => void;
   sessionId: string;
+  project: string;
 }
 
 /** Run states with a process (or one being made) in this broker. */
@@ -1501,6 +1900,54 @@ function startFailureReason(error: unknown): string {
 
 function nameOf(error: unknown): string {
   return error instanceof Error ? error.name : 'unknown';
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function samePath(a: string, b: string): boolean {
+  return WINDOWS_DRIVE.test(a) || process.platform === 'win32'
+    ? a.toLowerCase() === b.toLowerCase()
+    : a === b;
+}
+
+function resolveDataDirPrefix(dataDir: string, resolve: (p: string) => string): string {
+  const mod = WINDOWS_DRIVE.test(dataDir) ? path.win32 : path.posix;
+  const rest: string[] = [];
+  let head = mod.resolve(dataDir);
+  for (;;) {
+    try {
+      return mod.join(resolve(head), ...rest);
+    } catch {
+      const parent = mod.dirname(head);
+      if (parent === head) return mod.resolve(dataDir);
+      rest.unshift(mod.basename(head));
+      head = parent;
+    }
+  }
+}
+
+function describePermission(toolCall: unknown): { toolName: string; summary: string } {
+  if (!isRecord(toolCall)) return { toolName: 'unknown_tool', summary: 'unknown_tool' };
+  const toolName =
+    typeof toolCall.name === 'string' && toolCall.name.length > 0 ? toolCall.name : 'unknown_tool';
+  const raw = isRecord(toolCall.rawInput) ? toolCall.rawInput : undefined;
+  if (!raw) return { toolName, summary: toolName };
+  if (Object.hasOwn(raw, 'file_path')) {
+    return {
+      toolName,
+      summary:
+        typeof raw.file_path === 'string' && raw.file_path.length > 0 ? raw.file_path : toolName,
+    };
+  }
+  if (toolName === 'Write' && typeof raw.path === 'string' && raw.path.length > 0) {
+    return { toolName, summary: raw.path };
+  }
+  if (typeof raw.command === 'string' && raw.command.length > 0) {
+    return { toolName, summary: raw.command };
+  }
+  return { toolName, summary: toolName };
 }
 
 /**

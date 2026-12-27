@@ -120,11 +120,24 @@ export interface WorkerProfile {
   busTool(toolCall: unknown): string | undefined;
 }
 
+/** Permission request handed to an edit worker's broker gate (#179). */
+export interface WorkerPermissionRequest {
+  toolCall: unknown;
+  options: readonly { optionId: string; kind: string }[];
+}
+
+/** Resolves one ACP permission prompt to `allow_once` or fail-closed `reject_once`. */
+export type WorkerPermissionHandler = (
+  request: WorkerPermissionRequest,
+) => Promise<'allow_once' | 'reject_once'>;
+
 /** What a worker run starts with. `ownToken` may appear only in the `agent-bus` item (D-F). */
 export interface WorkerStartOptions {
   /** An absolute path to an existing folder. */
   cwd: string;
-  mode: 'read_only';
+  mode: 'read_only' | 'workspace_edit';
+  /** Required in `workspace_edit` mode; refused if omitted. */
+  onPermission?: WorkerPermissionHandler;
   mcpServers: readonly AcpMcpServer[];
   model?: string;
   effort?: string;
