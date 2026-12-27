@@ -13,7 +13,7 @@ import {
 } from '../../src/broker/tasks.ts';
 import { TaskAttempts } from '../../src/broker/task-attempts.ts';
 import type { Platform } from '../../src/shared/platform.ts';
-import { mintSessionKey } from '../../src/shared/session-key.ts';
+import { hashSessionKey, mintSessionKey } from '../../src/shared/session-key.ts';
 import { MODEL_NAME, type UsageEstimate } from '../../src/shared/task-usage.ts';
 import { APP_KEY } from './fakes.ts';
 import { connectMcp, startMcpServer, textOf } from './mcp-harness.ts';
@@ -234,6 +234,94 @@ describe('create_task', () => {
     const error = expectBusError(() => create(claude, { session: copilot.id }), 'invalid_target');
     expect(error.message).toContain('to_platform "copilot"');
     expect(create(claude, { platform: 'copilot', project: 'clankers' }).targetSession).toBeNull();
+  });
+
+  describe('Copilot CLI sessions as named targets (#173, P5-3)', () => {
+    /** A hook-made session on `surface`, and the key its SessionStart handed the agent. */
+    function hooked(platform: Platform, appSessionId: string, surface?: 'cli') {
+      const start = service.hook(platform, {
+        event: 'SessionStart',
+        appSessionId,
+        project: 'clankers',
+        ...(surface ? { surface } : {}),
+      });
+      const key = /Its secret key is (abk_\S+):/.exec(start.context ?? '')?.[1] ?? '';
+      return { id: start.session, key, platform };
+    }
+    const use = (who: Agent) =>
+      service.listAgents({ platform: who.platform, session: who.id, key: who.key });
+
+    it('refuses a hook-made Copilot Desktop session, even once it has used its ID', () => {
+      const claude = agent('claude');
+      const desktop = hooked('copilot', 'cp-desktop');
+      // Its hook hands over no key, so give it one, as `register` would.
+      const key = mintSessionKey();
+      store.setSessionKeyHash(desktop.id, hashSessionKey(key));
+      use({ ...desktop, key });
+      const error = expectBusError(() => create(claude, { session: desktop.id }), 'invalid_target');
+      expect(error.message).toContain('to_platform "copilot"');
+    });
+
+    it('accepts a CLI session only once it has used its bus ID', () => {
+      const claude = agent('claude');
+      const cli = hooked('copilot', 'cp-cli', 'cli');
+      const error = expectBusError(() => create(claude, { session: cli.id }), 'invalid_target');
+      expect(error.message).toContain('once it has used its bus ID');
+      use(cli);
+      expect(create(claude, { session: cli.id }).targetSession).toBe(cli.id);
+    });
+
+    it('needs the ID used again after a new SessionStart (resume or /clear)', () => {
+      const claude = agent('claude');
+      const cli = hooked('copilot', 'cp-cli', 'cli');
+      use(cli);
+      const again = hooked('copilot', 'cp-cli', 'cli');
+      expect(again.id).toBe(cli.id);
+      expectBusError(() => create(claude, { session: cli.id }), 'invalid_target');
+      use(again);
+      expect(create(claude, { session: cli.id }).targetSession).toBe(cli.id);
+    });
+
+    it('refuses a cli session no hook has verified', () => {
+      const claude = agent('claude');
+      const cli = hooked('copilot', 'cp-cli', 'cli');
+      use(cli);
+      store.db.prepare('UPDATE sessions SET hook_verified = 0 WHERE id = ?').run(cli.id);
+      expectBusError(() => create(claude, { session: cli.id }), 'invalid_target');
+    });
+
+    it('serves Copilot Desktop and Copilot CLI side by side on one broker', () => {
+      const claude = agent('claude');
+      const desktop = agent('copilot');
+      const cli = hooked('copilot', 'cp-cli', 'cli');
+      use(cli);
+      expectBusError(() => create(claude, { session: desktop.id }), 'invalid_target');
+      const named = create(claude, { session: cli.id });
+      const pool = create(claude, { platform: 'copilot', project: 'clankers' });
+      approve(named);
+      approve(pool);
+      const claimBy = (who: Agent, task: TaskRecord) =>
+        tasks.claimTask({
+          platform: 'copilot',
+          session: who.id,
+          key: who.key,
+          task: task.id,
+          model: 'auto',
+          effort: 'medium',
+        });
+      // The named task is the CLI session's alone; Desktop still works the pool.
+      expect(() => claimBy(desktop, named)).toThrow(BusError);
+      expect(claimBy(desktop, pool).holder).toBe(desktop.id);
+      expect(claimBy(cli, named).holder).toBe(cli.id);
+    });
+
+    it('names an agy CLI session like the Antigravity app, with no use needed', () => {
+      const claude = agent('claude');
+      const app = hooked('antigravity', 'agy-app');
+      const cli = hooked('antigravity', 'agy-cli', 'cli');
+      expect(create(claude, { session: app.id }).targetSession).toBe(app.id);
+      expect(create(claude, { session: cli.id }).targetSession).toBe(cli.id);
+    });
   });
 
   it('refuses an unknown session or an unusable project', () => {

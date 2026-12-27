@@ -930,7 +930,9 @@ describe('renderHookOutput', () => {
     ['antigravity', 'PostToolUse'],
     ['antigravity', 'SessionEnd'],
     ['claude', 'Notification'],
-    ['copilot', 'SessionStart'],
+    ['copilot', 'UserPromptSubmit'],
+    ['copilot', 'Stop'],
+    ['copilot', 'PermissionRequest'],
   ] as const)('prints nothing for %s %s, so the app decides', (platform, event) => {
     expect(renderHookOutput(platform, event, { ...response, action: 'sent' })).toBe('');
   });
@@ -943,14 +945,21 @@ describe('renderHookOutput', () => {
     });
   });
 
-  it('prints nothing for Copilot even with context or a block, until #173 turns them on', () => {
-    expect(renderHookOutput('copilot', 'SessionStart', response)).toBe('');
+  it('prints the top-level shapes Copilot CLI reads (S1.2, #173)', () => {
+    expect(JSON.parse(renderHookOutput('copilot', 'SessionStart', response))).toEqual({
+      additionalContext: 'bus ID is X',
+    });
     const blocked = { session: 's', action: 'blocked', reason: 'r' };
-    expect(renderHookOutput('copilot', 'Stop', blocked)).toBe('');
+    expect(JSON.parse(renderHookOutput('copilot', 'Stop', blocked))).toEqual({
+      decision: 'block',
+      reason: 'r',
+    });
   });
 
   it.each([
-    ['copilot', 'Stop', { action: 'blocked', reason: 'r' }],
+    ['copilot', 'Stop', { action: 'blocked' }],
+    ['copilot', 'Stop', { action: 'sent', reason: 'r' }],
+    ['copilot', 'PermissionRequest', { action: 'blocked', reason: 'r' }],
     ['antigravity', 'Stop', { action: 'blocked' }],
     ['antigravity', 'Stop', { action: 'sent', reason: 'r' }],
     ['antigravity', 'PermissionRequest', { action: 'blocked', reason: 'r' }],
