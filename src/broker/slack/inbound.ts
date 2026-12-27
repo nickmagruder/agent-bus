@@ -1,4 +1,5 @@
 import type { App } from '@slack/bolt';
+import type { OrchestratorLock } from '../orchestrator-lock.ts';
 import { escapeSlackText } from '../../shared/slack-text.ts';
 import { APPROVAL_ACTION, APPROVAL_REPLIES, type Approvals } from '../approvals.ts';
 import { IDLE_ACTION, IDLE_REPLIES, type IdleAlerts, type IdleChoice } from '../idle-alerts.ts';
@@ -133,7 +134,7 @@ function clickedMessage(body: unknown): ClickedMessage | undefined {
   return channel && ts ? { channel, ts } : undefined;
 }
 
-/** Reads a task Approve, Spawn Read-Only or Cancel click from a `block_actions` payload. */
+/** Reads a task Approve, Spawn Read-Only, Spawn Edit Worker or Cancel click from a `block_actions` payload. */
 export function toTaskClick(body: unknown, action: unknown): TaskClick | undefined {
   if (typeof action !== 'object' || action === null) return undefined;
   const a = action as Record<string, unknown>;
@@ -145,7 +146,7 @@ export function toTaskClick(body: unknown, action: unknown): TaskClick | undefin
   if (!message) return undefined;
   return {
     taskId,
-    action: match[1] === 'spawn_ro' ? 'spawn_ro' : match[1] === 'approve' ? 'approve' : 'cancel',
+    action: match[1] as TaskClickAction,
     userId: user,
     message,
   };
@@ -380,6 +381,32 @@ export function registerLeaseActions(app: App, leases: Leases, log: Logger): voi
         replace_original: false,
         text: 'Something went wrong; the lease is unchanged. Try again, or see the broker log.',
       }).catch(() => undefined);
+    }
+  });
+}
+
+export function registerOrchestratorActions(
+  app: App,
+  lock: OrchestratorLock,
+  owner: string,
+  log: Logger,
+): void {
+  app.action(/^agentbus_orchestrator_(break|allow)$/, async ({ ack, body, action, respond }) => {
+    await ack();
+    try {
+      if (
+        action.type !== 'button' ||
+        !('block_id' in action) ||
+        !action.block_id ||
+        action.value !== action.block_id
+      ) {
+        lock.rejectClick('invalid_button');
+        return;
+      }
+      const text = lock.click(action.action_id, action.block_id, body.user.id, owner);
+      await respond({ response_type: 'ephemeral', replace_original: false, text });
+    } catch (error) {
+      log('error', 'Orchestrator button handling failed', { error: errorMessage(error) });
     }
   });
 }

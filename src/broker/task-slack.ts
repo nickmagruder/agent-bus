@@ -17,6 +17,8 @@ import {
   type TaskRecord,
 } from './task-store.ts';
 import { ancestorCreators, loopingPlatforms, TASK_LIMITS } from './tasks.ts';
+import { isVerifiedWorker } from './workers/factory.ts';
+import type { WorkerRepos } from './workers/repos.ts';
 import {
   SpawnRefusedError,
   type SpawnRefusal,
@@ -53,7 +55,7 @@ export const TASK_SLACK = {
 } as const;
 
 /** Button `action_id`s on the approval DM; the block ID is the task ID. */
-export const TASK_ACTION = /^agentbus_task_(approve|spawn_ro|cancel)$/;
+export const TASK_ACTION = /^agentbus_task_(approve|spawn_ro|spawn_edit|cancel)$/;
 
 /**
  * Button `action_id`s on the footer of a batched approval DM (#188); the
@@ -73,10 +75,87 @@ export interface BatchClickResult {
 
 export type TaskClickOutcome =
   'approved' | 'canceled' | 'closed' | 'stale' | 'unrecorded' | 'not_human' | 'unknown';
-export type TaskClickAction = 'approve' | 'spawn_ro' | 'cancel';
+export type TaskClickAction = 'approve' | 'spawn_ro' | 'spawn_edit' | 'cancel';
+
+/**
+ * Platforms with verified Wave 3 edit-worker permission/sandbox profiles (#178/#179).
+ * Intentionally empty until Wave 3 live checks pass and profiles are enabled;
+ * fail-closed so unverified platforms never get a Spawn Edit Worker button.
+ */
+export const VERIFIED_EDIT_PLATFORMS: readonly Platform[] = [];
+
+/** Why a task can't spawn a Wave 3 edit worker (fail-closed). */
+export type SpawnEditRefusal =
+  'disabled' | 'not_verified' | 'not_pool' | 'read_only_only' | 'no_repo' | 'not_pending';
+
+export type SpawnEditCallbackResult =
+  | 'approved'
+  | `spawn_refused:${SpawnRefusal}`
+  | { outcome: 'spawn_refused:managed_policy'; text: string };
+
+/**
+ * Optional Wave 3 edit-worker hook injected into `TaskSlack`.
+ * Unset in production until the Wave 3 edit supervisor (#179) is wired;
+ * while unset (or `enabled !== true`), the Spawn Edit Worker button stays
+ * hidden and any click is refused and audited.
+ */
+export interface SpawnEditOptions {
+  /** Explicit opt-in flag for Wave 3 edit workers (must be `true`). */
+  enabled: boolean;
+  /** Exact allowlisted repos from `AGENT_BUS_WORKER_REPOS` (never lease repos). */
+  repos: WorkerRepos;
+  /**
+   * Platforms verified for Wave 3 edit workers. Defaults to
+   * `VERIFIED_EDIT_PLATFORMS` (empty until Wave 3 verification lands).
+   * Still gated on `isVerifiedWorker()` so unverified profiles never pass.
+   * Test seam only: production callers should leave this unset so
+   * `VERIFIED_EDIT_PLATFORMS` stays the single gate.
+   */
+  verifiedPlatforms?: readonly Platform[];
+  /**
+   * Invoked only after human-user, non-stale message, pending state, pool,
+   * read-only-only, repo allowlist, and verified-platform checks pass.
+   * Must not commit approval or spawn after shutdown or rewiring; if it
+   * already committed before resolving `'approved'`, `spawnEditByButton`
+   * returns `'approved'` rather than claiming the task is unchanged.
+   */
+  onSpawnEdit: (task: TaskRecord) => Promise<SpawnEditCallbackResult> | SpawnEditCallbackResult;
+}
+
+/**
+ * Fail-closed gate for Wave 3 Spawn Edit Worker (#179).
+ * Returns undefined only when every gate passes; otherwise the refusal reason.
+ */
+export function spawnEditRefusal(
+  task: TaskRecord,
+  options: SpawnEditOptions | undefined,
+  now: Date,
+): SpawnEditRefusal | undefined {
+  if (!options || !options.enabled) return 'disabled';
+  const allowed = options.verifiedPlatforms ?? VERIFIED_EDIT_PLATFORMS;
+  if (!isVerifiedWorker(task.targetPlatform) || !allowed.includes(task.targetPlatform)) {
+    return 'not_verified';
+  }
+  if (task.targetSession !== null) return 'not_pool';
+  // P5-7: `task.mode` is advisory (the button is the binding authority), while
+  // review tasks are strictly read-only and never eligible for edit workers.
+  if (task.kind === 'review') return 'read_only_only';
+  if (!options.repos.forProject(task.targetProject)) return 'no_repo';
+  if (
+    task.approval !== 'pending' ||
+    task.state !== 'submitted' ||
+    task.holder !== null ||
+    task.approvalExpiresAt <= now.toISOString()
+  ) {
+    return 'not_pending';
+  }
+  return undefined;
+}
+
 type SpawnClickOutcome =
   | TaskClickOutcome
   | `spawn_refused:${SpawnRefusal}`
+  | `spawn_edit_refused:${SpawnEditRefusal}`
   | { outcome: 'spawn_refused:managed_policy'; text: string };
 
 /**
@@ -150,6 +229,7 @@ export class TaskSlack implements TaskEvents {
   private readonly wake: ((sessionId: string) => void) | undefined;
   private readonly budget: TaskBudget | undefined;
   private workers: WorkerSupervisor | undefined;
+  private spawnEdit: SpawnEditOptions | undefined;
 
   constructor(options: {
     store: Store;
@@ -181,6 +261,11 @@ export class TaskSlack implements TaskEvents {
     this.workers = workers;
   }
 
+  /** Connect (or clear) the optional Wave 3 edit-worker handler (#179). */
+  useSpawnEdit(options: SpawnEditOptions | undefined): void {
+    this.spawnEdit = options;
+  }
+
   /** Runs a tick now (reminders and expiries missed while the broker was off) and then every `tickMs`. */
   start(tickMs: number = TASK_SLACK.tickMs): void {
     this.safeTick();
@@ -190,6 +275,7 @@ export class TaskSlack implements TaskEvents {
 
   stop(): void {
     this.workers = undefined;
+    this.spawnEdit = undefined;
     clearInterval(this.timer);
     this.timer = undefined;
   }
@@ -376,8 +462,8 @@ export class TaskSlack implements TaskEvents {
   }
 
   /**
-   * An Approve, Spawn Read-Only or Cancel click on the approval DM. Only my clicks count; any
-   * other user's (or a bot's) is dropped and audited (T5). Approving tells a
+   * An Approve, Spawn Read-Only, Spawn Edit Worker or Cancel click on the approval DM. Only my
+   * clicks count; any other user's (or a bot's) is dropped and audited (T5). Approving tells a
    * named target (its fixed notice, D3); canceling cancels the task.
    *
    * `on` is the message clicked, and every click from Slack has one: a
@@ -417,15 +503,21 @@ export class TaskSlack implements TaskEvents {
       });
       return 'not_human';
     }
-    if (!task) return 'unknown';
+    if (!task) {
+      if (action === 'spawn_edit') this.auditSpawnEditRefused(undefined, taskId, 'unknown');
+      return 'unknown';
+    }
     if (on && !this.isPost(task.approvalPostId, on)) {
       const refused = this.wrongPost(task.approvalPostId);
       // The DM can't be edited, so its buttons outlive the decision: once
       // there's nothing left to decide, don't say to cancel the task.
       const undecided = this.isPending(task) || cancelableByNick(task);
-      return refused === 'unrecorded' && !undecided ? 'closed' : refused;
+      const outcome = refused === 'unrecorded' && !undecided ? 'closed' : refused;
+      if (action === 'spawn_edit') this.auditSpawnEditRefused(task, task.id, outcome);
+      return outcome;
     }
     if (action === 'spawn_ro') return this.spawnByButton(task);
+    if (action === 'spawn_edit') return this.spawnEditByButton(task);
     if (action === 'cancel' && cancelableByNick(task)) return this.cancelUnclaimed(task);
     const decided = this.applyDecision(task, action);
     if (!decided) return 'closed';
@@ -512,6 +604,44 @@ export class TaskSlack implements TaskEvents {
       refusal === 'global_cap' ||
       refusal === 'hourly_cap'
     );
+  }
+
+  private spawnEditable(task: TaskRecord): boolean {
+    return spawnEditRefusal(task, this.spawnEdit, this.now()) === undefined;
+  }
+
+  private async spawnEditByButton(task: TaskRecord): Promise<SpawnClickOutcome> {
+    const options = this.spawnEdit;
+    const refusal = spawnEditRefusal(task, options, this.now());
+    if (refusal || !options) {
+      const reason = refusal ?? 'disabled';
+      this.auditSpawnEditRefused(task, task.id, reason);
+      return `spawn_edit_refused:${reason}`;
+    }
+    const outcome = await options.onSpawnEdit(task);
+    if (this.spawnEdit !== options) {
+      // Do not audit against a store that stop() may have closed, and do not
+      // report the task as unchanged if onSpawnEdit already committed.
+      if (outcome === 'approved') {
+        if (this.spawnEdit) this.queue.kick();
+        return 'approved';
+      }
+      return 'spawn_edit_refused:disabled';
+    }
+    if (outcome === 'approved') this.queue.kick();
+    return outcome;
+  }
+
+  private auditSpawnEditRefused(
+    task: TaskRecord | undefined,
+    taskId: string,
+    reason: SpawnEditRefusal | 'unknown' | 'stale' | 'unrecorded' | 'closed',
+  ): void {
+    this.store.appendEvent({
+      kind: 'worker.spawn_edit_refused',
+      sessionId: task?.createdBy ?? null,
+      data: { reason, task: task?.id ?? taskId.slice(0, 20), via: 'task_button' },
+    });
   }
 
   /**
@@ -1061,6 +1191,7 @@ export class TaskSlack implements TaskEvents {
       members.length === 1
         ? approvalMessage(only, hints(only).hint, hints(only).budget, {
             spawnable: this.spawnable(only),
+            spawnEditable: this.spawnEditable(only),
           })
         : batchApprovalMessage(
             postId,
@@ -1206,7 +1337,7 @@ export function approvalMessage(
   task: TaskRecord,
   hint: string | undefined,
   budget: string | undefined,
-  options: { spawnable: boolean } = { spawnable: false },
+  options: { spawnable: boolean; spawnEditable?: boolean } = { spawnable: false },
 ): { text: string; blocks: unknown[] } {
   if (task.approval === 'pending') {
     const context = [
@@ -1219,7 +1350,7 @@ export function approvalMessage(
       text: approvalFallback(task),
       blocks: [
         approvalSection(task),
-        approvalButtons(task, options.spawnable),
+        approvalButtons(task, options.spawnable, options.spawnEditable ?? false),
         { type: 'context', elements: [{ type: 'mrkdwn', text: context }] },
       ],
     };
@@ -1284,7 +1415,7 @@ function approvalFallback(task: TaskRecord): string {
   return `:inbox_tray: Task ${task.id} from ${task.createdBy} waits for your approval`;
 }
 
-function approvalButtons(task: TaskRecord, spawnable = false): unknown {
+function approvalButtons(task: TaskRecord, spawnable = false, spawnEditable = false): unknown {
   return {
     type: 'actions',
     block_id: task.id,
@@ -1302,6 +1433,16 @@ function approvalButtons(task: TaskRecord, spawnable = false): unknown {
               type: 'button',
               action_id: 'agentbus_task_spawn_ro',
               text: { type: 'plain_text', text: 'Spawn Read-Only', emoji: false },
+              value: task.id,
+            },
+          ]
+        : []),
+      ...(spawnEditable
+        ? [
+            {
+              type: 'button',
+              action_id: 'agentbus_task_spawn_edit',
+              text: { type: 'plain_text', text: 'Spawn Edit Worker', emoji: false },
               value: task.id,
             },
           ]
@@ -1627,7 +1768,10 @@ function flagOutcome(task: TaskRecord): string {
 
 /** Feedback for a click that didn't decide anything, shown only to the clicker. */
 export const TASK_CLICK_REPLIES: Partial<
-  Record<TaskClickOutcome | `spawn_refused:${SpawnRefusal}`, string>
+  Record<
+    TaskClickOutcome | `spawn_refused:${SpawnRefusal}` | `spawn_edit_refused:${SpawnEditRefusal}`,
+    string
+  >
 > = {
   closed: 'This task was already decided or claimed, or has expired.',
   stale: 'This message is out of date: use the newest one about this task. Nothing changed.',
@@ -1649,6 +1793,15 @@ export const TASK_CLICK_REPLIES: Partial<
     'The hourly worker start limit is reached; try again later. The task is unchanged.',
   'spawn_refused:not_pending': 'This task is no longer pending. The task is unchanged.',
   'spawn_refused:unavailable': 'Worker admission is unavailable. The task is unchanged.',
+  'spawn_edit_refused:disabled': 'Edit workers are not enabled yet. The task is unchanged.',
+  'spawn_edit_refused:not_verified':
+    'Edit workers are not verified for this platform. The task is unchanged.',
+  'spawn_edit_refused:not_pool': 'Only pool tasks can spawn edit workers. The task is unchanged.',
+  'spawn_edit_refused:read_only_only':
+    'Review tasks are read-only and cannot spawn edit workers. The task is unchanged.',
+  'spawn_edit_refused:no_repo':
+    'No worker repo is configured for this project. The task is unchanged.',
+  'spawn_edit_refused:not_pending': 'This task is no longer pending. The task is unchanged.',
 };
 
 /** The reply to a batch click, shown only to the clicker. */

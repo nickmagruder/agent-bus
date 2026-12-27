@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.46.0 · [MIT license](LICENSE)
+**Version:** 0.57.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -83,7 +83,7 @@ and decisions) is in [docs/design.md](docs/design.md).
 | `list_quota(session, key, platform?, refresh?)`                                   | The finished quota report, as rows and a ready-to-paste Markdown table (quota left, time left, balance, status color, reset, estimated exhaustion), plus the stored windows behind it, for Claude Code, Codex, Copilot and Antigravity (both pools), even with no live sessions; refreshes stale polled platforms first, and names any it could not refresh                                                        |
 | `list_task_usage(session, key, platform?, days?)`                                 | What recent tasks used of each quota window, to help estimate the next one: groups by platform, model, effort, type and tier, plus the newest 20 attempts on tasks the session can already see. Each window, and the session's own tokens (#360), is observed, shared (everyone's total, never split) or unknown with a reason. Looks back 30 days, 90 at most (#273)                                              |
 | `report_usage(session, key, windows)`                                             | Claude Code only: a session passes its plan windows (label, percent used, reset) from the desktop app's `get_usage`, so cards and approval DMs show Claude Code's quota left, marked self-reported. Plain-text labels, at most 6 windows, 12 reports per session per hour (Phase 3)                                                                                                                                |
-| `create_task(session, key, title, brief, to_session or to_platform + to_project)` | Hands a task to another platform's session, or to any session of a platform in a project (Copilot only this way). Waits for my approval; hop, loop, cap, size and secret checks (Phase 3). Optional `work_type`, `tier`, `issue` and `estimate` describe the work for usage statistics (#273)                                                                                                                      |
+| `create_task(session, key, title, brief, to_session or to_platform + to_project)` | Hands a task to another platform's session, or to any session of a platform in a project (the only way to reach Copilot Desktop, or a Copilot CLI session that hasn't used its bus ID yet). Waits for my approval; hop, loop, cap, size and secret checks (Phase 3). Optional `work_type`, `tier`, `issue` and `estimate` describe the work for usage statistics (#273)                                            |
 | `create_tasks(session, key, tasks)`                                               | Opens 1 to 5 tasks in one call, each as `create_task` would (same checks, counting the earlier ones against the caps; if one is refused none is created). I get one approval DM for the set, with a row per task and Approve all / Cancel all. **An Orchestrator round that dispatches more than one task should use this, so I tap once** (#188)                                                                  |
 | `list_tasks(session, key, task?)`                                                 | Tasks the session created or holds, approved ones sent to it, and approved unclaimed ones in its pool (every project's with scope `all`), open tasks first; agent-written text labelled untrusted (Phase 3)                                                                                                                                                                                                        |
 | `claim_task(session, key, task, model?, effort?)`                                 | Takes on an approved task named for the session or in its pool; the loser of a race is told who has it (Phase 3). A sub-task of work the session handed out itself is refused with `task_loop` (#301). `model` and `effort` are the claimer's own, for usage statistics (#273)                                                                                                                                     |
@@ -93,6 +93,7 @@ and decisions) is in [docs/design.md](docs/design.md).
 | `ask_human(session, key, question, options?, default_action, timeout_minutes?)`   | DMs me the question with buttons for up to five options (a reply in its thread works too) and waits up to 150 s (default), then returns `pending` with a question ID. A pointer goes in the session thread                                                                                                                                                                                                         |
 | `wait_for_reply(session, key, question_id?, task?)`                               | Waits again, for one question, for anything new (task items too), or for items about one task                                                                                                                                                                                                                                                                                                                      |
 | `send_message(session, key, task, body)`                                          | A message on a task between its creator and the session working on it, to the other's inbox and the task's thread (Phase 3)                                                                                                                                                                                                                                                                                        |
+| `orchestrator_lock(session, key, action, epoch?)`                                 | Take or release the Orchestrator lock. Supply the epoch on release. A Break requires human approval for the next holder (#405).                                                                                                                                                                                                                                                                                    |
 | `claim_lease(session, key, repo?)`, `release_lease(session, key, repo?)`          | Claims (or keeps) the lease on a leased repo, or lets it go. `repo` is any project in `AGENT_BUS_LEASE_REPOS`, default the session's own, or with scope `all` the project of its one open task (#301); naming another grants its lease and nothing else; a second claimant is told who holds it, and a holder whose lease I broke is told that instead (Phase 3)                                                   |
 
 Questions get one reminder at 15 minutes. At the timeout (default 60) the
@@ -174,18 +175,21 @@ never register as separate sessions or steal parent replies.
 
 | Event               | What happens                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `SessionStart`      | Maps the app session to a bus session and adds its ID (`claude/agent-bus/3f2a`, `antigravity/agent-bus/3f2a`, …) and secret key to the agent's context, and claims any configured repo lease. Nothing is posted.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `SessionStart`      | Maps the app session to a bus session and adds its ID (`claude/agent-bus/3f2a`, `antigravity/agent-bus/3f2a`, …) and secret key to the agent's context, and claims any configured repo lease. Copilot CLI (`sessionStart`) gets both too; a Copilot hook without `--surface cli` counts as Desktop and gets neither. Nothing is posted.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `UserPromptSubmit`  | Claude Code and Codex: re-adds the bus ID on each prompt until the broker can tell the agent has it (the agent used it in an MCP call, a response carrying it went out within 1 s, or 3 slower ones did), and delivers any one-shot broken-lease notice. This covers the sign-in race (`SessionStart` ran before the broker was up). The prompt itself is never sent. Checked live on both apps ([#82](https://github.com/nickmagruder/agent-bus/issues/82)): the agent reads the ID and later prompts stay quiet. If the broker was down when the app started, the app's agent-bus MCP tools also need a reconnect, which only Claude Code offers (Codex: start a new session).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `PreInvocation`     | Antigravity's equivalent of `UserPromptSubmit`: runs the same missed/slow `SessionStart` recovery and one-shot broken-lease notice only on the first model call of a turn (`invocationNum === 0`). Mid-turn tool-loop calls (`invocationNum > 0`) and unnumbered calls are skipped locally so active keys are never rotated mid-turn and tool loops pay no extra round-trip.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `PermissionRequest` | Claude Code and Codex only (Antigravity has no `PermissionRequest` hook): urgent DM with the tool and command, held for 60 s first: if a matching tool completion, a later turn or session event, or a keyed agent-bus call resolves the hold in that time, no DM is sent. With remote approvals on for the platform (`AGENT_BUS_REMOTE_APPROVALS`, Claude Code and Codex), the DM has a Deny button, plus Approve for lower-risk prompts only, and the hook waits up to 690 s for my click: Approve prints allow, Deny prints deny, anything else prints nothing (see [Remote approvals](#remote-approvals)). These DMs aren't throttled, since a session has at most one waiting approval. Otherwise the DM goes out at most once per session per 2 minutes, and the hook prints nothing: the app's own prompt decides. Prompts for agent-bus's own tools (`mcp__agent-bus__*`, Codex `mcp__agent_bus__*`) are held the same way, even read-only ones, since the session can't reach me until they're answered; approving one makes the agent-bus call, which cancels the DM. A denied prompt, or a call the broker refuses (a stale key), can leave the hold pending until a later turn or session event, so a DM can still follow. No DM for other tools that only read: Claude Code's `Read`, `Glob`, `Grep`, `LS`, `WebFetch`, `WebSearch` and similar; MCP tools whose name starts with `get`, `list`, `read`, `search`, `find`, `fetch`, `describe` or `view` and has no write word in it (so `find_and_replace` still DMs); the browser tab listing; and browser screenshots and zooms, judged by the call's own `action` argument. Shell commands always DM. |
 | `Notification`      | Claude `permission_prompt` only: same DM, sharing the 2-minute throttle with `PermissionRequest`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `Stop`              | When I've replied in Slack, a fixed task notice is waiting or a question the agent asked me has expired: blocks the stop (`decision: "block"` on Claude Code / Codex, `decision: "continue"` on Antigravity) and hands them to the agent (at most 6 blocks per session per hour). Otherwise "Turn finished; waiting for you" with a snippet in the session's thread; at most one per 10 minutes. If the final message ends on a question to me and nothing happens for 5 minutes, I get a DM (see [Idle alerts](#idle-alerts)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `Stop`              | When I've replied in Slack, a fixed task notice is waiting or a question the agent asked me has expired: blocks the stop (`decision: "block"` on Claude Code, Codex and Copilot CLI, `decision: "continue"` on Antigravity) and hands them to the agent (at most 6 blocks per session per hour). Otherwise "Turn finished; waiting for you" with a snippet in the session's thread; at most one per 10 minutes. If the final message ends on a question to me and nothing happens for 5 minutes, I get a DM (see [Idle alerts](#idle-alerts)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `Interrupt`         | Codex only, when I stop a turn: drops any held approval DM, or edits a sent one and removes its buttons. Nothing is posted or printed. Optional; checked live on 2026-12-24 ([#369](https://github.com/nickmagruder/agent-bus/issues/369)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `SessionEnd`        | Releases the session's repo leases at once instead of letting them lapse after 2 hours idle, and drops any held approval DM. Nothing is posted or printed; an app session the broker never saw is ignored. Claude Code sends it on exit, `/clear`, `/resume` and logout, and when a desktop-app session is archived (checked live, [#112](https://github.com/nickmagruder/agent-bus/issues/112)). Codex documents it for a conversation that closes, is archived or sits idle 30 minutes, but the Codex desktop app sent none on `/exit`, archive or quit; Antigravity has no `SessionEnd` hook, so there leases lapse after 2 hours idle or on `release_lease`. Optional: without it, leases lapse as before.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `SessionEnd`        | Releases the session's repo leases at once instead of letting them lapse after 2 hours idle, and drops any held approval DM. Nothing is posted or printed; an app session the broker never saw is ignored. Claude Code sends it on exit, `/clear`, `/resume` and logout, and when a desktop-app session is archived (checked live, [#112](https://github.com/nickmagruder/agent-bus/issues/112)). Codex documents it for a conversation that closes, is archived or sits idle 30 minutes, but the Codex desktop app sent none on `/exit`, archive or quit; Copilot CLI's `sessionEnd` does the same, but not from a hook without `--surface cli`. Antigravity has no `SessionEnd` hook, so there leases lapse after 2 hours idle or on `release_lease`. Optional: without it, leases lapse as before.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 
 A session's thread root is posted on its first thread post, so short sessions
 that never post stay out of Slack. Copilot's desktop app has no hooks, so it
-uses the MCP tools only.
+uses the MCP tools only. Copilot CLI runs hooks, but drops what
+`userPromptSubmitted` prints, so a missed `sessionStart` isn't made up for on
+the next prompt: call `register` instead. It hears of a broken lease from
+`check_inbox`.
 
 A subagent's own `SessionStart` (Claude Code fires one when a subagent's context
 is compacted) carries its parent's session ID plus an `agent_id`. It gets no key
@@ -614,8 +618,104 @@ url = "http://127.0.0.1:47823/mcp"
 bearer_token_env_var = "AGENT_BUS_TOKEN_CODEX"
 ```
 
-**Copilot:** add an HTTP MCP server in Customize › MCP with the same URL and
-an `Authorization: Bearer <AGENT_BUS_TOKEN_COPILOT>` header.
+**Copilot Desktop:** add an HTTP MCP server in Customize › MCP with the same URL and
+an `Authorization: Bearer <AGENT_BUS_TOKEN_COPILOT>` header. It gets tasks from
+its project's pool only.
+
+**Copilot CLI** (`copilot`) also takes hooks, so its sessions get their bus ID
+and key at startup, repo leases, my Slack replies at the end of a turn, and
+tasks sent to them by name once they have used their ID. Give it a home folder
+of its own by setting `COPILOT_HOME` in the terminal you start it from:
+
+```powershell
+$env:COPILOT_HOME = "$env:USERPROFILE\.copilot-cli"
+```
+
+Keep these hooks out of `~/.copilot/hooks/` and a repo's `.github/hooks/`:
+Copilot Desktop may run them too, which would label its sessions as CLI ones.
+That is untested
+([#191](https://github.com/nickmagruder/agent-bus/issues/191)).
+
+A session can hold a key and a repo lease its agent never sees: in print mode
+(`-p`), which may not show the agent what a hook adds, or when `sessionStart`
+times out. If the agent then calls `register`, it gets a second session, which
+can find the repo leased by the first. That lease ends with the first session,
+or lapses. This isn't checked live yet
+([#173](https://github.com/nickmagruder/agent-bus/issues/173)).
+
+Put this in `hooks/agent-bus.json` in that folder. Every command needs
+`--surface cli`, or the broker treats the session as Desktop, and `--event`,
+because Copilot's payload doesn't name the event:
+
+```json
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "type": "command",
+        "command": "node \"<repo>/src/cli/hook.ts\" copilot --event sessionStart --surface cli",
+        "timeoutSec": 10
+      }
+    ],
+    "userPromptSubmitted": [
+      {
+        "type": "command",
+        "command": "node \"<repo>/src/cli/hook.ts\" copilot --event userPromptSubmitted --surface cli",
+        "timeoutSec": 5
+      }
+    ],
+    "agentStop": [
+      {
+        "type": "command",
+        "command": "node \"<repo>/src/cli/hook.ts\" copilot --event agentStop --surface cli",
+        "timeoutSec": 30
+      }
+    ],
+    "sessionEnd": [
+      {
+        "type": "command",
+        "command": "node \"<repo>/src/cli/hook.ts\" copilot --event sessionEnd --surface cli",
+        "timeoutSec": 5
+      }
+    ],
+    "permissionRequest": [
+      {
+        "type": "command",
+        "command": "node \"<repo>/src/cli/hook.ts\" copilot --event permissionRequest --surface cli",
+        "timeoutSec": 5
+      }
+    ]
+  }
+}
+```
+
+`permissionRequest` only sends me the DM; Copilot's own prompt decides. Leave
+out `preToolUse` and `postToolUse`: they run on every tool call. Then add the
+MCP server in `mcp-config.json` in the same folder:
+
+```json
+{
+  "mcpServers": {
+    "agent-bus": {
+      "type": "http",
+      "url": "http://127.0.0.1:47823/mcp",
+      "headers": { "Authorization": "Bearer ${AGENT_BUS_TOKEN_COPILOT}" },
+      "tools": ["*"]
+    }
+  }
+}
+```
+
+The hook and MCP shapes were seen working in a spike
+([Phase 5, S1.2](docs/phase-5.md#wave-1-spike-results-2026-12-07-171)); the
+whole setup against a running broker hasn't been checked live yet
+([#173](https://github.com/nickmagruder/agent-bus/issues/173)).
+
+**`claude` and `agy` in a terminal** use the same files as their desktop apps
+(`~/.claude/` and `~/.gemini/config/`), so they need no setup of their own.
+After installing a CLI, which changes `PATH`, run
+`.\scripts\install-task.ps1 -Restart` so the broker sees it.
 
 **Google Antigravity** (App 2.0, CLI `agy` and IDE share `~/.gemini/config/`):
 Antigravity does not expand `${VAR}` in HTTP `headers`, so connect it through
@@ -647,6 +747,7 @@ Claude-only `report_usage`):
         "claim_task": { "eager": true },
         "update_task": { "eager": true },
         "send_message": { "eager": true },
+        "orchestrator_lock": { "eager": true },
         "claim_lease": { "eager": true },
         "release_lease": { "eager": true }
       }
@@ -958,7 +1059,7 @@ are made.
 
 ## Changelog
 
-### 0.46.0 (2026-12-26)
+### 0.57.0 (2026-12-27)
 
 - **Added pure `scoreRoutes` function for dispatcher route ranking**
   ([#406](https://github.com/nickmagruder/agent-bus/issues/406), step 2 of
@@ -971,6 +1072,175 @@ are made.
   ranked routes, skip reasons, and earliest reset time. Not wired into live
   dispatch yet; existing approvals, worker starts and `auto_approved` are
   unchanged.
+
+### 0.56.0 (2026-12-27)
+
+- **Add standalone live-dispatch task planner and safety guard** (Part 1 of
+  [#409](https://github.com/nickmagruder/agent-bus/issues/409),
+  `docs/dispatcher.md`). Adds `src/broker/dispatch-live.ts` behind injected
+  task-creator and item-store interfaces (no SQLite migration, broker wiring,
+  or live-mode default change; `AGENT_BUS_DISPATCH` stays `off`): gates
+  creation strictly to `mode: 'on'` under a snapshotted live Orchestrator
+  lock, requires `state`, `lockEpoch` and `holdItem`, normalizes writer
+  project limits fail-closed, skips items with an existing open task, hands
+  own-platform winners back as `held` (`own_platform`, Q3), refuses secrets
+  and invalid payloads fail-closed, freezes allowlisted payloads without
+  `auto_approved` or worker starts, and returns sanitized errors when checks,
+  creator or store fail. Part 2 collapses creation and linking into one
+  SQLite transaction behind the #408 / `clankers#295` / #312 gate.
+
+### 0.55.0 (2026-12-27)
+
+- **Added standalone dispatcher claim-window and retry follow-up engine (Part 1 of [#410](https://github.com/nickmagruder/agent-bus/issues/410))**. `src/broker/dispatch-followup.ts` tracks active broker-online claim time (excluding offline and crash gaps), emits a one-time notice at 15 minutes, withdraws at 45 minutes only when another eligible route fits (otherwise holding the item with its task open for a late claim), resolves claim-vs-withdrawal races with an injected CAS primitive, resets the full window on give-back, retries failed `read_only` tasks at most once, holds failed `workspace_edit` tasks, and treats Nick's cancel as final `held`. Not yet wired into SQLite or the live broker.
+
+### 0.54.0 (2026-12-27)
+
+- Schema 24 adds `worktree_locks` and `worker_approvals`. Back up the database
+  before upgrading. Older brokers require the pre-upgrade backup.
+- **Added SQLite schema v24 for Wave 3 edit workers**
+  ([#179](https://github.com/nickmagruder/agent-bus/issues/179)):
+  `worktree_locks` (exclusive per-worktree lock separate from `leases`, so
+  locks survive hibernation longer than 2 hours) and `worker_approvals`
+  (dedicated headless approval records aligned with `docs/phase-5.md` and
+  `src/broker/worker-approvals.ts`, no `held_ping_id`, DB-level `CHECK`
+  invariants preventing approving `deny_only` rows or unattributed approvals),
+  plus `Store` methods for atomic acquire/release/force-release/lookup,
+  waiting/overdue/post/close (`WorkerApprovalStore`), and fail-closed startup
+  recovery (`expired` / `broker_restart` with per-row audit events). Not wired
+  into the broker yet.
+
+### 0.53.0 (2026-12-27)
+
+- **Added the fail-closed Wave 3 Spawn Edit Worker button and click validator**
+  (part of [#179](https://github.com/nickmagruder/agent-bus/issues/179)). The
+  approval DM Block Kit builder now supports the 4-button D2 row (**Approve**,
+  **Spawn Read-Only**, **Spawn Edit Worker**, **Cancel**), gated on an explicit
+  `useSpawnEdit` opt-in, the `AGENT_BUS_WORKER_REPOS` allowlist, a verified
+  worker profile listed in `verifiedPlatforms` (`VERIFIED_EDIT_PLATFORMS` stays
+  empty until Wave 3 verification lands), a non-review pool task, and an
+  unexpired pending state. Unwired or unauthorized `agentbus_task_spawn_edit`
+  clicks refuse cleanly and audit `worker.spawn_edit_refused` (or
+  `inbound.dropped` for non-human clicks). No SQLite migration or unverified
+  profile changes.
+
+### 0.52.0 (2026-12-27)
+
+- **Added verified Claude ACP tool maps, strict `worktreeRoot` bounds and a hard bypass-flag ban**
+  (part of [#179](https://github.com/nickmagruder/agent-bus/issues/179)). `src/broker/approval-tier.ts`
+  adds `ACP_EDIT_TOOLS`, `ACP_SHELL_TOOLS`, `ACP_OWN_APPROVABLE_TOOLS` and `classifyAcpApproval`
+  from the `#178` `claude-agent-acp` payload captures (`Write`, `Edit`, `Bash`, `PowerShell` and
+  `_meta.claudeCode`-verified `agent-bus` tools; `MultiEdit`, `NotebookEdit`, unverified CLIs and
+  `_meta`-bearing non-bus tools stay `deny_only`). `isRepoEdit` and `classifyApproval` now accept
+  an optional `worktreeRoot` that rejects paths outside it (including `..` segments, prefix tricks,
+  links into the main checkout and too-wide roots) and also refuse a symlinked `repoRoot` resolving
+  to a too-wide root when omitted. `src/broker/workers/spawn.ts` and `AcpWorkerAdapter` reject
+  `--yolo`, `--dangerously-skip-permissions`, `--allow-all` and `--auto-approve` at runtime, backed
+  by a test scanning `src/`. No SQLite migration or Slack handler changes yet.
+
+### 0.51.0 (2026-12-27)
+
+- **Added T14-safe Wave 3 worktree takeover inspection to `scripts/resume-worker.ts`**
+  ([#179](https://github.com/nickmagruder/agent-bus/issues/179)): `--takeover <taskId>` (or automatic
+  detection of a dirty worktree under `AGENT_BUS_DATA_DIR/worktrees/<project>/<taskId>`) validates
+  the path fail-closed (no traversal, symlink/junction, or repo overlap), prints a redacted summary
+  with branch, status, and safe manual commands, and never pushes or mutates git remotes.
+
+### 0.50.0 (2026-12-27)
+
+- **Added standalone Approve-with-fallbacks policy engine** (Part 1 of
+  [#412](https://github.com/nickmagruder/agent-bus/issues/412)):
+  `src/broker/dispatch-fallback-approval.ts` validates and stores SHA-256
+  brief-bound fallback approval grants (exact project slug, 1–4 unique
+  `(platform, model?, effort?)` routes, 8-hour TTL cap, single claim and
+  single retry, and `allowWorkerStart: false` enforced on every path). Any
+  brief or project edit revokes the grant immediately; unlisted routes and
+  `start_worker` intents are refused fail-closed. Includes
+  `formatFallbackRoutesSummary` for sanitized, bounded Slack DM previews
+  (512-char cap covering four max-length routes without dropping overflow
+  counts). No SQLite migration or Slack button wiring yet (ships in Part 2).
+
+### 0.49.0 (2026-12-27)
+
+- Added the standalone worktree manager for Wave 3 edit workers (Part of [#179](https://github.com/nickmagruder/agent-bus/issues/179)): `src/broker/workers/worktree.ts` creates, inspects and removes worktrees only under `<dataDir>/worktrees/<project>/<taskId>`. `git` runs with `childEnv()`, `dataDir` is checked against the repo before any directory is made, and a redirected `node_modules` link is refused or kept as dirty. No migration or wiring yet.
+
+### 0.48.0 (2026-12-27)
+
+- **Add standalone closed-PR task withdrawal guard** (Part 1 of
+  [#411](https://github.com/nickmagruder/agent-bus/issues/411),
+  `docs/dispatcher.md`). Adds `src/broker/dispatch-pr-guard.ts` behind injected
+  PR-reader, task/item-action and notice-store interfaces (no SQLite migration
+  or broker wiring yet): withdraws unclaimed dispatcher tasks and holds their
+  work items on merged/closed PRs (`pr_merged` / `pr_closed`), sends one
+  idempotent notice per `(taskId, prState)` for claimed tasks, leaves open and
+  unreadable PRs untouched, and refuses non-dispatcher or foreign-session tasks.
+
+### 0.47.0 (2026-12-27)
+
+- Added the standalone shadow-mode dispatcher loop in `src/broker/dispatcher.ts`
+  (Part 1 of [#408](https://github.com/nickmagruder/agent-bus/issues/408)):
+  `parseDispatchMode` (`off` default or `shadow`, failing closed to `off` on
+  invalid values without logging the raw value), injected `WorkQueueReader`,
+  `RouteScorer` and `ShadowDecisionStore` interfaces with
+  `InMemoryShadowDecisionStore`, a 30-second non-overlapping tick loop,
+  per-item error isolation with `internal_error` escalation after three
+  consecutive failures, and no task-creation, approval or worker-spawn
+  capability. Not wired into the broker or SQLite yet.
+
+### 0.46.1 (2026-12-27)
+
+- Add standalone headless worker approval gate (`src/broker/worker-approvals.ts`)
+  for Phase 5 Wave 3 edit workers (part of
+  [#179](https://github.com/nickmagruder/agent-bus/issues/179)): DI store/Slack
+  interfaces, immediate Approve/Deny (`allow_once`) DMs with 10 min fail-closed
+  deadline, `deny_only` auto-deny + `#agents` notice, owner-only click checks,
+  and T14-safe `formatWorkerTakeoverNotice`.
+
+### 0.46.0 (2026-12-27)
+
+- Schema 23 adds the Orchestrator lock. Back up the database before upgrading.
+  Older brokers require the pre-upgrade backup.
+- Added the broker Orchestrator lock ([#405](https://github.com/nickmagruder/agent-bus/issues/405)).
+  `list_agents` shows its holder. See [lock operation](docs/dispatcher.md#orchestrator-lock).
+
+### 0.45.15 (2026-12-27)
+
+- Added the standalone dispatcher work-queue core (`src/broker/work-queue.ts`,
+  part 1 of [#407](https://github.com/nickmagruder/agent-bus/issues/407)):
+  `WorkQueue`, `InMemoryWorkQueueStore`, idempotent `queueWork`, state-machine
+  and dependency/cycle validation in `updateWork`, brief redaction for
+  non-lock-holders in `listWork`, secret refusal, and lock-epoch handover. No
+  SQLite migration or MCP wiring yet.
+
+### 0.45.14 (2026-12-27)
+
+- **Copilot CLI sessions with hooks now work like Claude Code's and Codex's**
+  ([#173](https://github.com/nickmagruder/agent-bus/issues/173)). A session
+  whose hooks run with `--surface cli` gets its bus ID, key and repo lease at
+  startup, is handed my Slack replies when it stops, releases its leases when
+  it ends, and can be sent a task by name (`to_session`) once it has used its
+  bus ID. Copilot Desktop is unchanged: tasks reach it through its project's
+  pool, and a Copilot hook without `--surface cli` gets no key, lease or
+  replies. Neither can use remote approvals. "Connect the apps" has the setup.
+  Tested against the broker only, not yet with a live Copilot CLI session.
+  **Restart the broker after updating.**
+
+### 0.45.13 (2026-12-27)
+
+- **Skipped stale or uncallable task notices on Stop hooks and reduced transient `ECONNRESET` failures**
+  ([#286](https://github.com/nickmagruder/agent-bus/issues/286)). `TaskInbox.take(..., { stopSafe: true })`
+  now skips all task notices when a session has no active key (`key_hash` is null, so it cannot call
+  `list_tasks`) and skips terminal notices (`completed`, `failed`, `rejected`, `canceled`) older than
+  2 hours (`AGENT_CARDS.seenWithinMs`); skipped rows stay undelivered so `check_inbox` can still return
+  them. `src/cli/mcp-bridge.ts` now retries transient `ECONNRESET`/`UND_ERR_SOCKET` errors up to 2
+  times with short jittered backoff only for idempotent requests (`initialize`, `tools/list`,
+  `list_agents`, `list_quota`, `list_task_usage`, `list_tasks` — never `check_inbox` or mutating
+  tools), and `src/broker/http.ts` raises `keepAliveTimeout` to 65 s and `headersTimeout` to 66 s to
+  avoid Node's 5 s keep-alive close race. **Restart the broker after updating.**
+
+### 0.45.12 (2026-12-26)
+
+- Added a [Windows Codex protocol preflight](docs/spikes/codex-app-server.md)
+  for #241. Native launches remain blocked pending proof of bridge isolation.
 
 ### 0.45.11 (2026-12-26)
 
@@ -1089,6 +1359,26 @@ are made.
 
 ### 2026-12-26
 
+- Docs only: recorded live `claude-agent-acp` `0.117.0` / Claude Code `2.1.337`
+  Wave 3 ACP permission payload and Windows sandbox results (S3.1) in
+  `docs/phase-5.md` (part of [#178](https://github.com/nickmagruder/agent-bus/issues/178)):
+  exact tool names and unclipped `rawInput` shapes (`_meta` omitted on non-MCP
+  built-ins, required on `mcp__agent-bus__*`), `classifyApproval()` extraction
+  rules, permission-mode bypasses (`acceptEdits`/`auto`; `dontAsk` unavailable
+  in ACP), `--restricted` removing shells and blocking outside-`cwd` writes,
+  and the Windows sandbox being feature-gated off on this host.
+- Docs only: recorded live `agy acp` 1.6.4 Wave 2 spike results (S2.1/S2.2) in
+  `docs/phase-5.md` (part of [#174](https://github.com/nickmagruder/agent-bus/issues/174),
+  refs [#228](https://github.com/nickmagruder/agent-bus/issues/228)): lifecycle,
+  cancel, `session/load`, stripped-env auth, and Windows teardown passed; four
+  lockdown blockers recorded for `#228` (`mcpServers[].env` persisted to
+  conversation SQLite, `write_file`/`edit_file` bypassing
+  `session/request_permission` without `(*)` deny globs, missing trusted MCP
+  `_meta`, and workspace `.agents/` loading under empty `--gemini-dir`).
+- Docs only: `docs/dispatcher.md` is the design for a dispatcher that queues the
+  Orchestrator's work, picks a platform by quota and follows up unclaimed tasks
+  ([#189](https://github.com/nickmagruder/agent-bus/issues/189)). Nothing is built,
+  and every task it creates will need my approval.
 - Docs only: recorded live `agy` CLI 1.6.4 `Stop` and subagent hook payload
   observations in `docs/phase-5.md` and `docs/spikes/cli-orchestration.md`
   (part of [#191](https://github.com/nickmagruder/agent-bus/issues/191));

@@ -17,6 +17,30 @@ import type { WorkerCommand } from '../exe-resolve.ts';
 export const TEARDOWN = { graceMs: 5_000, killWaitMs: 5_000 } as const;
 
 /**
+ * Bypass flags permanently banned from worker invocations (docs/phase-5.md,
+ * P5-11). `tests/broker/approval-tier.test.ts` scans all of `src/` and allows
+ * these exact literals only in this definition.
+ */
+export const BANNED_BYPASS_FLAGS = Object.freeze([
+  '--yolo',
+  '--dangerously-skip-permissions',
+  '--allow-all',
+  '--auto-approve',
+] as const);
+
+const BANNED_BYPASS_PATTERN = new RegExp(`(?:${BANNED_BYPASS_FLAGS.join('|')})\\b`, 'i');
+
+/** Throws if any element of `argv` contains a banned permission-bypass flag. */
+export function assertNoBypassFlags(argv: readonly string[]): void {
+  for (const arg of argv) {
+    const match = BANNED_BYPASS_PATTERN.exec(arg);
+    if (match !== null) {
+      throw new Error(`worker argv holds banned bypass flag ${match[0].toLowerCase()}`);
+    }
+  }
+}
+
+/**
  * The helper's own failure exits. A worker can exit with these too, so the
  * adapter reads one as a helper failure only before `initialize` answers and
  * when `stderrTail()` has a line starting with `job-spawn:` (PowerShell can
@@ -48,7 +72,10 @@ export interface SpawnOptions {
   secrets: readonly string[];
 }
 
-export type SpawnWorker = (command: WorkerCommand, options: SpawnOptions) => WorkerProcess;
+export type SpawnWorker = (
+  command: Pick<WorkerCommand, 'file' | 'args'>,
+  options: SpawnOptions,
+) => WorkerProcess;
 
 export interface Invocation {
   file: string;
@@ -70,10 +97,11 @@ function systemRootOf(systemRoot = process.env.SystemRoot ?? 'C:\\Windows'): str
  * (the helper copies them from its own environment).
  */
 export function helperInvocation(
-  command: WorkerCommand,
+  command: Pick<WorkerCommand, 'file' | 'args'>,
   options: { cwd: string; env: NodeJS.ProcessEnv },
   systemRoot?: string,
 ): Invocation {
+  assertNoBypassFlags([command.file, ...command.args]);
   const envNames = Object.keys(options.env).filter((name) => options.env[name] !== undefined);
   const spec = { file: command.file, args: [...command.args], cwd: options.cwd, envNames };
   return {
@@ -111,6 +139,7 @@ export function taskkillInvocation(pid: number, systemRoot?: string): Invocation
 export const spawnInJob: SpawnWorker = (command, { cwd, env, secrets }) => {
   if (process.platform !== 'win32') throw new Error('workers run only on Windows');
   // Checked before encoding: inside the base64 argument a secret is invisible.
+  assertNoBypassFlags([command.file, ...command.args]);
   assertArgvClean([command.file, ...command.args, cwd, ...Object.keys(env)], secrets);
   assertWorkerEnvClean(env, secrets);
   const helper = helperInvocation(command, { cwd, env });

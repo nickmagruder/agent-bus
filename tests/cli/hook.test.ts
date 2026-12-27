@@ -532,8 +532,7 @@ describe('runHook dialects, surface and worker skip', () => {
       appSessionId: 'cp-cli-1',
       surface: 'cli',
     });
-    // Copilot context stays off until #173.
-    expect(res.stdout).toBe('');
+    expect(JSON.parse(res.stdout)).toEqual({ additionalContext: 'id' });
   });
 
   it('infers the surface from AGENT_BUS_HOOK_SURFACE, and the flag wins', async () => {

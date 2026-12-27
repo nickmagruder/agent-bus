@@ -5,6 +5,8 @@ import type { Platform } from '../shared/platform.ts';
 import { isTooWideRoot, WINDOWS_DRIVE } from '../shared/repo-root.ts';
 import type { HookInput } from './service.ts';
 import type { ApprovalTier } from './store.ts';
+import { claudeProfile } from './workers/claude-profile.ts';
+import { AGENT_BUS_MCP_NAME } from './workers/types.ts';
 
 /**
  * Phase 4 approval tiers (docs/phase-4.md, "Approvable (A1)"): which held
@@ -82,6 +84,45 @@ export const OWN_APPROVABLE_TOOLS: Record<Platform, ReadonlySet<string>> = {
   codex: new Set(OWN_APPROVABLE_NAMES.map((name) => `mcp__agent_bus__${name}`)),
   copilot: new Set(),
   antigravity: new Set(),
+};
+
+/**
+ * Verified Phase 5 Wave 3 ACP edit tools (#178, claude-agent-acp 0.117.0 /
+ * Claude Code 2.1.337). `MultiEdit` and `NotebookEdit` stay excluded until
+ * empirically verified; unverified CLIs stay empty (`deny_only`).
+ */
+export const ACP_EDIT_TOOLS: Record<Platform, ReadonlySet<string>> = {
+  claude: new Set(['Edit', 'Write']),
+  codex: new Set(),
+  copilot: new Set(),
+  antigravity: new Set(),
+};
+
+/** Verified Phase 5 Wave 3 ACP shell tools (#178); unverified CLIs stay empty (`deny_only`). */
+export const ACP_SHELL_TOOLS: Record<Platform, ReadonlySet<string>> = {
+  claude: new Set(['Bash', 'PowerShell']),
+  codex: new Set(),
+  copilot: new Set(),
+  antigravity: new Set(),
+};
+
+/**
+ * Verified Phase 5 Wave 3 ACP `agent-bus` MCP tools (#178). Keeps the 9-tool
+ * approval-tier set separate from `WORKER_ALLOWED_BUS_TOOLS` (5 tools allowed
+ * directly by `AcpWorkerAdapter`).
+ */
+export const ACP_OWN_APPROVABLE_TOOLS: Record<Platform, ReadonlySet<string>> = {
+  claude: OWN_APPROVABLE_TOOLS.claude,
+  codex: new Set(),
+  copilot: new Set(),
+  antigravity: new Set(),
+};
+
+const ACP_BUS_TOOL: Record<Platform, (toolCall: unknown) => string | undefined> = {
+  claude: claudeProfile.busTool,
+  codex: () => undefined,
+  copilot: () => undefined,
+  antigravity: () => undefined,
 };
 
 /**
@@ -240,23 +281,40 @@ export function isRepoEdit(
   filePath: string,
   repoRoot: string,
   realpath: (p: string) => string = resolveExisting,
+  worktreeRoot?: string,
 ): boolean {
-  const win = WINDOWS_DRIVE.test(repoRoot);
+  const effectiveRoot = worktreeRoot !== undefined ? worktreeRoot : repoRoot;
+  if (effectiveRoot.length === 0) return false;
+  if (
+    worktreeRoot !== undefined &&
+    (isClipped(worktreeRoot, HOOK_LIMITS.path) ||
+      isTooWideRoot(worktreeRoot) ||
+      hasDotDotSegment(filePath) ||
+      hasDotDotSegment(worktreeRoot))
+  ) {
+    return false;
+  }
+  const win = WINDOWS_DRIVE.test(effectiveRoot);
   const mod = win ? path.win32 : path.posix;
-  if (hasTrickyForm(filePath) || hasTrickyForm(repoRoot)) return false;
-  if (!win && (filePath.includes('\\') || repoRoot.includes('\\'))) return false;
+  if (hasTrickyForm(filePath) || hasTrickyForm(effectiveRoot)) return false;
+  if (!win && (filePath.includes('\\') || effectiveRoot.includes('\\'))) return false;
   if (win ? !WINDOWS_DRIVE.test(filePath) : !mod.isAbsolute(filePath)) return false;
-  if (!allowedInside(mod, win, filePath, repoRoot)) return false;
+  if (!allowedInside(mod, win, filePath, effectiveRoot)) return false;
   let realFile: string;
   let realRoot: string;
   try {
     realFile = realpath(filePath);
-    realRoot = realpath(repoRoot);
+    realRoot = realpath(effectiveRoot);
   } catch {
     return false;
   }
   if (!win && (realFile.includes('\\') || realRoot.includes('\\'))) return false;
+  if (isTooWideRoot(realRoot)) return false;
   return !hasTrickyForm(realFile) && allowedInside(mod, win, realFile, realRoot);
+}
+
+function hasDotDotSegment(p: string): boolean {
+  return p.split(/[\\/]/).includes('..');
 }
 
 /** Streams (`:` after the drive), UNC, trailing dot or space, 8.3 short names, device names. */
@@ -334,9 +392,14 @@ function isClipped(text: string, max: number): boolean {
 /**
  * The tier of a held permission prompt. Only the tool name and the hook's
  * own summary decide it, never the message text; anything unmatched or
- * clipped is `deny_only`.
+ * clipped is `deny_only`. When `worktreeRoot` is passed, file edits must stay
+ * strictly inside it (never falling back to `input.repoRoot`).
  */
-export function classifyApproval(platform: Platform, input: HookInput): ApprovalTier {
+export function classifyApproval(
+  platform: Platform,
+  input: HookInput,
+  worktreeRoot?: string,
+): ApprovalTier {
   if (platform === 'copilot' || platform === 'antigravity') return 'deny_only';
   const tool = input.toolName;
   if (!tool) return 'deny_only';
@@ -347,9 +410,76 @@ export function classifyApproval(platform: Platform, input: HookInput): Approval
     return isSafeCommand(summary) ? 'approvable' : 'deny_only';
   }
   if (EDIT_TOOLS[platform].has(tool)) {
-    const root = input.repoRoot;
+    const root = worktreeRoot !== undefined ? worktreeRoot : input.repoRoot;
     if (!root || isClipped(root, HOOK_LIMITS.path) || isTooWideRoot(root)) return 'deny_only';
-    return isRepoEdit(summary, root) ? 'approvable' : 'deny_only';
+    return isRepoEdit(summary, root, resolveExisting, worktreeRoot) ? 'approvable' : 'deny_only';
+  }
+  return 'deny_only';
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Target path from `rawInput` (#178): `file_path` must be a non-empty string
+ * when present (no fallback to `path` if the key exists with another value).
+ * `Write` alone accepts `path` when `file_path` is absent.
+ */
+function extractAcpEditPath(
+  toolName: string,
+  rawInput: Record<string, unknown>,
+): string | undefined {
+  if (Object.hasOwn(rawInput, 'file_path')) {
+    return typeof rawInput.file_path === 'string' && rawInput.file_path.length > 0
+      ? rawInput.file_path
+      : undefined;
+  }
+  if (toolName === 'Write' && typeof rawInput.path === 'string' && rawInput.path.length > 0) {
+    return rawInput.path;
+  }
+  return undefined;
+}
+
+/**
+ * The tier of an ACP `session/request_permission` `toolCall` (docs/phase-5.md,
+ * P5-11, #178). Never classifies from `title` or `content`: MCP tools must
+ * match the platform's trusted `_meta` extractor, and top-level built-in tools
+ * must omit `_meta` (failing closed on spoofed MCP tools and unverified
+ * subagent payloads). File edits require an explicit `worktreeRoot`.
+ */
+export function classifyAcpApproval(
+  platform: Platform,
+  toolCall: unknown,
+  options: { worktreeRoot?: string; realpath?: (p: string) => string } = {},
+): ApprovalTier {
+  if (!Object.hasOwn(ACP_EDIT_TOOLS, platform) || !isRecord(toolCall)) return 'deny_only';
+  const busTool = ACP_BUS_TOOL[platform](toolCall);
+  if (busTool !== undefined) {
+    return ACP_OWN_APPROVABLE_TOOLS[platform].has(`mcp__${AGENT_BUS_MCP_NAME}__${busTool}`)
+      ? 'approvable'
+      : 'deny_only';
+  }
+  if (toolCall._meta !== undefined) return 'deny_only';
+  const { name, kind, rawInput } = toolCall;
+  if (typeof name !== 'string' || !isRecord(rawInput)) return 'deny_only';
+  if (ACP_EDIT_TOOLS[platform].has(name)) {
+    if (kind !== 'edit') return 'deny_only';
+    const filePath = extractAcpEditPath(name, rawInput);
+    const worktreeRoot = options.worktreeRoot;
+    if (!filePath || isClipped(filePath, HOOK_LIMITS.text) || !worktreeRoot) return 'deny_only';
+    return isRepoEdit(filePath, worktreeRoot, options.realpath ?? resolveExisting, worktreeRoot)
+      ? 'approvable'
+      : 'deny_only';
+  }
+  if (ACP_SHELL_TOOLS[platform].has(name)) {
+    if (kind !== 'execute') return 'deny_only';
+    const command =
+      typeof rawInput.command === 'string' && rawInput.command.length > 0
+        ? rawInput.command
+        : undefined;
+    if (!command || isClipped(command, HOOK_LIMITS.text)) return 'deny_only';
+    return isSafeCommand(command) ? 'approvable' : 'deny_only';
   }
   return 'deny_only';
 }

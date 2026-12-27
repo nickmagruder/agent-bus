@@ -117,7 +117,7 @@ Key choices:
   stopped broker never blocks an agent.
 - **Session identity** is `platform/project/xxxx` (for example
   `codex/esri-exporter/3f2a`). The `SessionStart` hook mints it on Claude Code,
-  Codex and Antigravity; Copilot's agent calls `register`.
+  Codex, Antigravity and Copilot CLI; Copilot Desktop's agent calls `register`.
 - **SQLite with idempotent writes** (`node:sqlite`), not a workflow engine:
   waits last minutes to hours on one PC, but pending questions, the post queue
   and reminders must survive a restart.
@@ -155,7 +155,9 @@ issues have shipped so far, where they are turned on: the spawn button on an
 approval DM, and unclaimed auto-approved reviews (#200). For the rest, the
 approval DM keeps a **Cancel** until someone claims the task, and after 24
 hours unclaimed I get a DM that can also re-route it to another platform's
-pool, which needs my approval again (#202).
+pool, which needs my approval again (#202). A dispatcher that would queue work,
+choose the platform by quota and re-route unclaimed tasks is designed, not built
+([design](dispatcher.md), [#189](https://github.com/nickmagruder/agent-bus/issues/189)).
 
 **One kind of task can skip my approval:** a typed, read-only review of an open
 PR, at its current head commit, in a repo listed in `AGENT_BUS_REVIEW_REPOS`,
@@ -238,8 +240,8 @@ Enforced in the broker, not left to agent instructions:
   until it calls a tool or a hook fires (Phase 5 headless workers hibernate at
   turn end and auto-resume instead).
 - **Copilot desktop vs. CLI split:** Copilot desktop has no hooks and unstable
-  session IDs (pool-only, D7); Phase 5 Wave 1 tracks `sessions.surface` and
-  `hook_verified` so only hook-verified Copilot CLI sessions graduate to named
+  session IDs (pool-only, D7); the broker tracks `sessions.surface` and
+  `hook_verified` so only hook-verified Copilot CLI sessions get named
   tasks, automatic leases, and `Stop` delivery.
 - **Antigravity has no `PermissionRequest` or `SessionEnd` hooks**, so
   interactive Antigravity sessions stay out of Phase 4 hook approvals and rely
