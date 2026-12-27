@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.45.14 · [MIT license](LICENSE)
+**Version:** 0.45.15 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1056,6 +1056,19 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.45.15 (2026-12-27)
+
+- **Added standalone dispatcher claim-window and retry follow-up engine (Part 1 of
+  [#410](https://github.com/nickmagruder/agent-bus/issues/410))**.
+  `src/broker/dispatch-followup.ts` tracks active broker-online claim time
+  (excluding offline and crash gaps), emits a one-time notice at 15 minutes,
+  withdraws at 45 minutes only when another eligible route fits (otherwise
+  holding the item with its task open for a late claim), resolves
+  claim-vs-withdrawal races with an injected CAS primitive, resets the full
+  window on give-back, retries failed `read_only` tasks at most once, holds
+  failed `workspace_edit` tasks, and treats Nick's cancel as final `held`. Not
+  yet wired into SQLite or the live broker.
 
 ### 0.45.14 (2026-12-27)
 
