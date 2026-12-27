@@ -1083,6 +1083,10 @@ are made.
   conversation SQLite, `write_file`/`edit_file` bypassing
   `session/request_permission` without `(*)` deny globs, missing trusted MCP
   `_meta`, and workspace `.agents/` loading under empty `--gemini-dir`).
+- Docs only: `docs/dispatcher.md` is the design for a dispatcher that queues the
+  Orchestrator's work, picks a platform by quota and follows up unclaimed tasks
+  ([#189](https://github.com/nickmagruder/agent-bus/issues/189)). Nothing is built,
+  and every task it creates will need my approval.
 - Docs only: recorded live `agy` CLI 1.6.4 `Stop` and subagent hook payload
   observations in `docs/phase-5.md` and `docs/spikes/cli-orchestration.md`
   (part of [#191](https://github.com/nickmagruder/agent-bus/issues/191));
