@@ -14,15 +14,16 @@ import { holdsSecret, TASK_LIMITS } from './tasks.ts';
 /**
  * Standalone Step 5 live-dispatch planner & safety guard (Part 1 of #409,
  * docs/dispatcher.md). Not wired into SQLite, the broker tick, or
- * `AGENT_BUS_DISPATCH` (stays `off` by default).
- *
- * Never sets `auto_approved` or starts a worker; creates tasks only in
- * `'live'` mode (maps to `AGENT_BUS_DISPATCH=on` in Part 2) under a live
- * Orchestrator lock; hands own-platform winners back as `held` (Q3); never
- * double-creates open tasks; refuses secrets and invalid fields fail-closed.
+ * `AGENT_BUS_DISPATCH` (stays `off`; Part 2 waits on #408, clankers#295, #312).
+ * Never sets `auto_approved` or starts a worker; creates tasks only in `'on'`
+ * mode under a snapshotted live lock; hands own-platform winners back as `held`
+ * (Q3). Part 1 split: if `recordCreatedTask` fails after `createTask` succeeds,
+ * callers must reconcile/hold using the returned `taskId` before retrying.
+ * Part 2 must collapse both into one SQLite transaction and always supply
+ * `getOpenTaskId`, `readLock`, and `limits`.
  */
 
-export const LIVE_DISPATCH_MODES = ['off', 'shadow', 'live'] as const;
+export const LIVE_DISPATCH_MODES = ['off', 'shadow', 'on'] as const;
 export type LiveDispatchMode = (typeof LIVE_DISPATCH_MODES)[number];
 export const DEFAULT_LIVE_DISPATCH_MODE: LiveDispatchMode = 'off';
 export const LIVE_DISPATCH_LIMITS = {
@@ -32,12 +33,20 @@ export const LIVE_DISPATCH_LIMITS = {
   maxTaskIdChars: 64,
 } as const;
 
+const REDACTED_ID = '[redacted]';
+const SECRET_MSG = 'The task holds something that looks like a token or key.';
+
 export interface LiveDispatchLock {
   holderSessionId: string;
   holderPlatform: Platform;
   epoch: number;
   live: boolean;
 }
+export type LockSnapshot = Readonly<{
+  holderSessionId: string;
+  holderPlatform: Platform;
+  epoch: number;
+}>;
 export interface LiveDispatchWorkItem {
   id: string;
   title: string;
@@ -45,8 +54,8 @@ export interface LiveDispatchWorkItem {
   project: string;
   mode: TaskMode;
   createdBy: string;
-  state?: 'queued' | 'dispatched' | 'reported' | 'accepted' | 'held' | 'canceled';
-  lockEpoch?: number | null;
+  state: 'queued' | 'dispatched' | 'reported' | 'accepted' | 'held' | 'canceled';
+  lockEpoch: number;
   openTaskId?: string | null;
   workType?: (typeof WORK_TYPES)[number] | null;
   workTier?: (typeof WORK_TIERS)[number] | null;
@@ -66,7 +75,9 @@ export interface LiveDispatchLimits {
   activeWriters?: number;
   activeWriterProjects?: ReadonlySet<string>;
   awaitingApprovalCount?: number;
+  /** Optional tightening cap; values above `LIVE_DISPATCH_LIMITS.maxWriters` are clamped to 3. */
   maxWriters?: number;
+  /** Optional tightening cap; values above `LIVE_DISPATCH_LIMITS.maxAwaitingApproval` are clamped to 3. */
   maxAwaitingApproval?: number;
 }
 /** Frozen allowlisted payload: omits `auto_approved`, `to_session`, and worker-start fields. */
@@ -106,16 +117,28 @@ type HandBackData = {
 };
 type RefuseData = { itemId: string; reason: LiveDispatchRefusalReason; message: string };
 type CreatedData = { itemId: string; lockEpoch: number; payload: LiveDispatchTaskPayload };
-type ErrorStage = 'create_task' | 'record_task' | 'hold_item';
-type ErrorCode = 'creator_error' | 'invalid_task_id' | 'store_error';
+type ErrorStage = 'check_open_task' | 'check_lock' | 'create_task' | 'record_task' | 'hold_item';
+type ErrorCode = 'creator_error' | 'invalid_task_id' | 'store_error' | 'lock_error';
 type LockMeta = { platform: Platform; lockEpoch: number };
 type Check<T> = { ok: true; value: T } | { ok: false; action: LiveDispatchAction };
+type ItemFields = { creatorPlatform: Platform; project: string; issue: string | undefined };
+type ErrBuilder = (
+  stage: ErrorStage,
+  errorCode: ErrorCode,
+  fallback: string,
+  err?: unknown,
+  taskId?: string,
+) => LiveDispatchExecuteResult;
 
 export type LiveDispatchAction =
   | ({ readonly action: 'skip' } & Readonly<SkipData>)
-  | ({ readonly action: 'hand_back' } & Readonly<HandBackData>)
+  | ({ readonly action: 'hand_back'; readonly lock: LockSnapshot } & Readonly<HandBackData>)
   | ({ readonly action: 'refuse' } & Readonly<RefuseData>)
-  | ({ readonly action: 'create_task'; readonly createdBy: string } & Readonly<CreatedData>);
+  | ({
+      readonly action: 'create_task';
+      readonly createdBy: string;
+      readonly lock: LockSnapshot;
+    } & Readonly<CreatedData>);
 
 export interface LiveDispatchPlanInput {
   mode: LiveDispatchMode;
@@ -131,7 +154,7 @@ export type TaskCreator = (
 export interface LiveDispatchItemStore {
   getOpenTaskId?(itemId: string): Promise<string | null | undefined> | string | null | undefined;
   recordCreatedTask(itemId: string, taskId: string, meta: LockMeta): Promise<void> | void;
-  holdItem?(itemId: string, reason: 'own_platform', meta: LockMeta): Promise<void> | void;
+  holdItem(itemId: string, reason: 'own_platform', meta: LockMeta): Promise<void> | void;
 }
 export interface LiveDispatchExecuteDeps {
   createTask: TaskCreator;
@@ -153,20 +176,25 @@ export type LiveDispatchExecuteResult =
       readonly taskId?: string;
     };
 
-const isPlatform = (v: string): v is Platform => (PLATFORMS as readonly string[]).includes(v);
+const isPlatform = (v: unknown): v is Platform =>
+  typeof v === 'string' && (PLATFORMS as readonly string[]).includes(v);
+const isCount = (v: unknown): v is number =>
+  typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 const isLiveLock = (l: LiveDispatchLock | null | undefined): l is LiveDispatchLock =>
   l != null &&
-  l.live &&
+  l.live === true &&
   typeof l.holderSessionId === 'string' &&
   l.holderSessionId.trim().length > 0 &&
+  !holdsSecret(l.holderSessionId) &&
   isPlatform(l.holderPlatform) &&
+  parseSessionId(l.holderSessionId)?.platform === l.holderPlatform &&
   Number.isSafeInteger(l.epoch) &&
   l.epoch >= 1;
-const sameLock = (a: LiveDispatchLock, b: LiveDispatchLock | null | undefined): boolean =>
-  isLiveLock(b) &&
-  a.holderSessionId === b.holderSessionId &&
-  a.holderPlatform === b.holderPlatform &&
-  a.epoch === b.epoch;
+const sameLock = (snapshot: LockSnapshot, current: LiveDispatchLock | null | undefined): boolean =>
+  isLiveLock(current) &&
+  snapshot.holderSessionId === current.holderSessionId &&
+  snapshot.holderPlatform === current.holderPlatform &&
+  snapshot.epoch === current.epoch;
 
 function hasControlChars(text: string): boolean {
   for (let i = 0; i < text.length; i += 1) {
@@ -185,6 +213,12 @@ const isValidTaskId = (v: unknown): v is string =>
   !hasControlChars(v) &&
   !holdsSecret(v);
 
+function normalizeProject(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const slug = projectSlug(raw);
+  return slug === NO_PROJECT && raw.trim().toLowerCase() !== NO_PROJECT ? undefined : slug;
+}
+
 function sanitizeError(err: unknown, fallback: string): string {
   const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : fallback;
   const clean = raw.replace(/\s+/g, ' ').trim();
@@ -197,10 +231,7 @@ const refuse = (
   itemId: string,
   reason: LiveDispatchRefusalReason,
   message: string,
-): Check<never> => ({
-  ok: false,
-  action: { action: 'refuse', itemId, reason, message },
-});
+): Check<never> => ({ ok: false, action: { action: 'refuse', itemId, reason, message } });
 const skip = (
   itemId: string,
   reason: LiveDispatchSkipReason,
@@ -218,22 +249,40 @@ const firstBad = (
   const hit = checks.find(([bad]) => bad);
   return hit ? refuse(itemId, 'invalid_payload', hit[1]) : undefined;
 };
+const safeItemId = (id: unknown): string | undefined =>
+  typeof id === 'string' && !holdsSecret(id) ? id : undefined;
 
 function checkLimits(
-  item: LiveDispatchWorkItem,
+  mode: TaskMode,
   project: string,
   limits: LiveDispatchLimits | undefined,
 ): LiveDispatchSkipReason | undefined {
   if (!limits) return undefined;
-  const maxA = limits.maxAwaitingApproval ?? LIVE_DISPATCH_LIMITS.maxAwaitingApproval;
-  if (limits.awaitingApprovalCount !== undefined && limits.awaitingApprovalCount >= maxA) {
+  const within = (n: number | undefined, rawMax: number | undefined, cap: number) => {
+    if (rawMax !== undefined && !isCount(rawMax)) return false;
+    const max = Math.min(rawMax ?? cap, cap);
+    return n === undefined || (isCount(n) && n < max);
+  };
+  if (
+    !within(
+      limits.awaitingApprovalCount,
+      limits.maxAwaitingApproval,
+      LIVE_DISPATCH_LIMITS.maxAwaitingApproval,
+    )
+  ) {
     return 'approval_limit_reached';
   }
-  if (item.mode !== 'workspace_edit') return undefined;
-  const maxW = limits.maxWriters ?? LIVE_DISPATCH_LIMITS.maxWriters;
-  if (limits.activeWriters !== undefined && limits.activeWriters >= maxW)
+  if (mode !== 'workspace_edit') return undefined;
+  if (!within(limits.activeWriters, limits.maxWriters, LIVE_DISPATCH_LIMITS.maxWriters)) {
     return 'writer_limit_reached';
-  return limits.activeWriterProjects?.has(project) ? 'project_writer_busy' : undefined;
+  }
+  if (limits.activeWriterProjects) {
+    for (const entry of limits.activeWriterProjects) {
+      const slug = normalizeProject(entry);
+      if (slug === undefined || slug === project) return 'project_writer_busy';
+    }
+  }
+  return undefined;
 }
 
 function validateEstimate(
@@ -241,12 +290,8 @@ function validateEstimate(
   estimate: UsageEstimate | null | undefined,
 ): Check<Readonly<UsageEstimate> | undefined> {
   if (estimate == null) return { ok: true, value: undefined };
-  if (estimate.window !== undefined && holdsSecret(estimate.window)) {
-    return refuse(
-      itemId,
-      'secret_in_text',
-      'The estimate holds something that looks like a token or key.',
-    );
+  if (typeof estimate.window === 'string' && holdsSecret(estimate.window)) {
+    return refuse(itemId, 'secret_in_text', SECRET_MSG);
   }
   const window = estimate.window?.trim();
   const { percent, tokens } = estimate;
@@ -257,7 +302,7 @@ function validateEstimate(
     ],
     [window === undefined && tokens === undefined, 'estimate needs window and percent, or tokens.'],
     [
-      tokens !== undefined && !(Number.isSafeInteger(tokens) && tokens >= 0),
+      tokens !== undefined && !isCount(tokens),
       'estimate.tokens must be a whole number, 0 or more.',
     ],
   ]);
@@ -281,25 +326,21 @@ function validateEstimate(
   };
 }
 
-function validatePayload(
-  item: LiveDispatchWorkItem,
-  route: LiveDispatchRoute,
-  project: string,
-): Check<LiveDispatchTaskPayload> {
-  const texts = [item.title, item.brief, item.project, item.issueRef, route.model, route.effort];
+function validateItemFields(itemId: string, item: LiveDispatchWorkItem): Check<ItemFields> {
+  const texts = [item.createdBy, item.title, item.brief, item.project, item.issueRef];
   if (texts.some((v) => typeof v === 'string' && holdsSecret(v))) {
-    return refuse(
-      item.id,
-      'secret_in_text',
-      'The task holds something that looks like a token or key.',
-    );
+    return refuse(itemId, 'secret_in_text', SECRET_MSG);
   }
+  const creator = typeof item.createdBy === 'string' ? parseSessionId(item.createdBy) : undefined;
+  const project = normalizeProject(item.project);
   const issue = item.issueRef != null ? item.issueRef.toLowerCase() : undefined;
-  const bad = firstBad(item.id, [
-    [
-      project === NO_PROJECT && item.project.trim().toLowerCase() !== NO_PROJECT,
-      'Invalid target project name.',
-    ],
+  if (creator === undefined) {
+    return refuse(itemId, 'invalid_payload', 'createdBy must be a valid session ID.');
+  }
+  if (project === undefined) {
+    return refuse(itemId, 'invalid_payload', 'Invalid target project name.');
+  }
+  const bad = firstBad(itemId, [
     [
       item.title.length > TASK_LIMITS.titleMax || !item.title.trim() || hasControlChars(item.title),
       `title must be 1..${TASK_LIMITS.titleMax} single-line chars.`,
@@ -321,6 +362,22 @@ function validatePayload(
       'Invalid tier value.',
     ],
     [issue !== undefined && !ISSUE_REF.test(issue), 'issue must be owner/repo#12.'],
+  ]);
+  if (bad) return bad;
+  return {
+    ok: true,
+    value: { creatorPlatform: creator.platform, project, issue },
+  };
+}
+
+function validateRouteFields(
+  itemId: string,
+  route: LiveDispatchRoute,
+): Check<Readonly<UsageEstimate> | undefined> {
+  if ([route.model, route.effort].some((v) => typeof v === 'string' && holdsSecret(v))) {
+    return refuse(itemId, 'secret_in_text', SECRET_MSG);
+  }
+  const bad = firstBad(itemId, [
     [
       route.model !== undefined && !MODEL_NAME.test(route.model),
       `model must match ${MODEL_NAME.source}.`,
@@ -330,67 +387,110 @@ function validatePayload(
       `effort must match ${MODEL_NAME.source}.`,
     ],
   ]);
-  if (bad) return bad;
-  const est = validateEstimate(item.id, route.estimate);
-  if (!est.ok) return est;
-  // Explicit allowlist: never spreads input, so auto_approved/spawn cannot leak in.
-  return {
-    ok: true,
-    value: Object.freeze({
-      to_platform: route.platform,
-      to_project: project,
-      title: item.title.trim(),
-      brief: item.brief,
-      mode: item.mode,
-      ...(item.workType != null ? { work_type: item.workType } : {}),
-      ...(item.workTier != null ? { tier: item.workTier } : {}),
-      ...(issue !== undefined ? { issue } : {}),
-      ...(route.model !== undefined ? { model: route.model } : {}),
-      ...(route.effort !== undefined ? { effort: route.effort } : {}),
-      ...(est.value !== undefined ? { estimate: est.value } : {}),
-    }),
-  };
+  return bad ?? validateEstimate(itemId, route.estimate);
 }
 
 /** Pure, deterministic planner for one ready work item and its ranked routes. */
 export function planLiveDispatch(input: LiveDispatchPlanInput): LiveDispatchAction {
   const { mode, lock, item, rankedRoutes, limits } = input;
-  if (mode !== 'live') return skip(item.id, 'mode_disabled');
-  const existingTaskId = item.openTaskId?.trim();
-  if (existingTaskId) return skip(item.id, 'already_has_open_task', existingTaskId);
-  if (item.state !== undefined && item.state !== 'queued') return skip(item.id, 'item_not_queued');
-  if (!isLiveLock(lock)) return skip(item.id, 'no_live_lock');
-  if (item.lockEpoch != null && item.lockEpoch !== lock.epoch)
-    return skip(item.id, 'lock_epoch_mismatch');
-  const project = projectSlug(item.project);
-  const limitReason = checkLimits(item, project, limits);
-  if (limitReason) return skip(item.id, limitReason);
+  const itemId = safeItemId(item.id);
+  if (mode !== 'on') return skip(itemId ?? REDACTED_ID, 'mode_disabled');
+  if (itemId === undefined)
+    return { action: 'refuse', itemId: REDACTED_ID, reason: 'secret_in_text', message: SECRET_MSG };
+  const existingTaskId = typeof item.openTaskId === 'string' ? item.openTaskId.trim() : undefined;
+  if (existingTaskId) {
+    return holdsSecret(existingTaskId)
+      ? { action: 'refuse', itemId, reason: 'secret_in_text', message: SECRET_MSG }
+      : skip(itemId, 'already_has_open_task', existingTaskId);
+  }
+  if (item.state !== 'queued') return skip(itemId, 'item_not_queued');
+  if (!isLiveLock(lock)) return skip(itemId, 'no_live_lock');
+  if (!Number.isSafeInteger(item.lockEpoch) || item.lockEpoch !== lock.epoch) {
+    return skip(itemId, 'lock_epoch_mismatch');
+  }
+  // Freeze a copy before any await so later mutations to input.lock cannot skip re-verification.
+  const snapshot: LockSnapshot = Object.freeze({
+    holderSessionId: lock.holderSessionId,
+    holderPlatform: lock.holderPlatform,
+    epoch: lock.epoch,
+  });
+  const fields = validateItemFields(itemId, item);
+  if (!fields.ok) return fields.action;
+  const limitReason = checkLimits(item.mode, fields.value.project, limits);
+  if (limitReason) return skip(itemId, limitReason);
   const winner = rankedRoutes.find((r) => r.eligible);
-  if (!winner) return skip(item.id, 'no_eligible_route');
-  if (!isPlatform(winner.platform)) return skip(item.id, 'invalid_route');
+  if (!winner) return skip(itemId, 'no_eligible_route');
+  if (!isPlatform(winner.platform)) return skip(itemId, 'invalid_route');
+  const routeCheck = validateRouteFields(itemId, winner);
+  if (!routeCheck.ok) return routeCheck.action;
   // Same-platform tasks remain refused (Nick's 2026-12-26 decision Q3).
   if (
-    winner.platform === lock.holderPlatform ||
-    parseSessionId(item.createdBy)?.platform === winner.platform
+    winner.platform === snapshot.holderPlatform ||
+    fields.value.creatorPlatform === winner.platform
   ) {
     return {
       action: 'hand_back',
-      itemId: item.id,
+      itemId,
       reason: 'own_platform',
       platform: winner.platform,
       targetState: 'held',
+      lock: snapshot,
     };
   }
-  const validated = validatePayload(item, winner, project);
-  return validated.ok
-    ? {
-        action: 'create_task',
-        itemId: item.id,
-        lockEpoch: lock.epoch,
-        createdBy: item.createdBy,
-        payload: validated.value,
-      }
-    : validated.action;
+  // Explicit allowlist: never spreads input, so auto_approved/spawn cannot leak in.
+  const payload: LiveDispatchTaskPayload = Object.freeze({
+    to_platform: winner.platform,
+    to_project: fields.value.project,
+    title: item.title.trim(),
+    brief: item.brief,
+    mode: item.mode,
+    ...(item.workType != null ? { work_type: item.workType } : {}),
+    ...(item.workTier != null ? { tier: item.workTier } : {}),
+    ...(fields.value.issue !== undefined ? { issue: fields.value.issue } : {}),
+    ...(winner.model !== undefined ? { model: winner.model } : {}),
+    ...(winner.effort !== undefined ? { effort: winner.effort } : {}),
+    ...(routeCheck.value !== undefined ? { estimate: routeCheck.value } : {}),
+  });
+  return {
+    action: 'create_task',
+    itemId,
+    lockEpoch: snapshot.epoch,
+    createdBy: item.createdBy,
+    lock: snapshot,
+    payload,
+  };
+}
+
+async function recheckBeforeMutate(
+  itemId: string,
+  snapshot: LockSnapshot,
+  deps: LiveDispatchExecuteDeps,
+  onErr: ErrBuilder,
+): Promise<LiveDispatchExecuteResult | undefined> {
+  if (deps.store.getOpenTaskId) {
+    let rawOpenId: string | null | undefined;
+    try {
+      rawOpenId = await deps.store.getOpenTaskId(itemId);
+    } catch (err) {
+      return onErr('check_open_task', 'store_error', 'Failed to check existing open task.', err);
+    }
+    const openId = typeof rawOpenId === 'string' ? rawOpenId.trim() : undefined;
+    if (openId) {
+      return holdsSecret(openId)
+        ? { status: 'refused', itemId, reason: 'secret_in_text', message: SECRET_MSG }
+        : { status: 'skipped', itemId, reason: 'already_has_open_task', existingTaskId: openId };
+    }
+  }
+  if (deps.readLock) {
+    let current: LiveDispatchLock | null | undefined;
+    try {
+      current = await deps.readLock();
+    } catch (err) {
+      return onErr('check_lock', 'lock_error', 'Failed to read Orchestrator lock.', err);
+    }
+    if (!sameLock(snapshot, current)) return { status: 'skipped', itemId, reason: 'lock_changed' };
+  }
+  return undefined;
 }
 
 /** Plans and executes one live-dispatch step using injected creator and item store. */
@@ -399,13 +499,7 @@ export async function executeLiveDispatch(
   deps: LiveDispatchExecuteDeps,
 ): Promise<LiveDispatchExecuteResult> {
   const plan = planLiveDispatch(input);
-  const onErr = (
-    stage: ErrorStage,
-    errorCode: ErrorCode,
-    fallback: string,
-    err?: unknown,
-    taskId?: string,
-  ): LiveDispatchExecuteResult => ({
+  const onErr: ErrBuilder = (stage, errorCode, fallback, err, taskId) => ({
     status: 'error',
     itemId: plan.itemId,
     stage,
@@ -417,31 +511,24 @@ export async function executeLiveDispatch(
     const { itemId, reason, existingTaskId } = plan;
     return { status: 'skipped', itemId, reason, ...(existingTaskId ? { existingTaskId } : {}) };
   }
-  if (plan.action === 'refuse')
+  if (plan.action === 'refuse') {
     return { status: 'refused', itemId: plan.itemId, reason: plan.reason, message: plan.message };
+  }
+  const raced = await recheckBeforeMutate(plan.itemId, plan.lock, deps, onErr);
+  if (raced) return raced;
   if (plan.action === 'hand_back') {
     const { itemId, reason, platform, targetState } = plan;
-    if (deps.store.holdItem && isLiveLock(input.lock)) {
-      try {
-        await deps.store.holdItem(itemId, reason, { platform, lockEpoch: input.lock.epoch });
-      } catch (err) {
-        return onErr('hold_item', 'store_error', 'Failed to hold work item.', err);
-      }
+    if (typeof deps.store.holdItem !== 'function') {
+      return onErr('hold_item', 'store_error', 'Failed to hold work item.');
+    }
+    try {
+      await deps.store.holdItem(itemId, reason, { platform, lockEpoch: plan.lock.epoch });
+    } catch (err) {
+      return onErr('hold_item', 'store_error', 'Failed to hold work item.', err);
     }
     return { status: 'handed_back', itemId, reason, platform, targetState };
   }
-  const openId = (await deps.store.getOpenTaskId?.(plan.itemId))?.trim();
-  if (openId)
-    return {
-      status: 'skipped',
-      itemId: plan.itemId,
-      reason: 'already_has_open_task',
-      existingTaskId: openId,
-    };
-  if (deps.readLock && isLiveLock(input.lock) && !sameLock(input.lock, await deps.readLock())) {
-    return { status: 'skipped', itemId: plan.itemId, reason: 'lock_changed' };
-  }
-  let created: { readonly taskId: string };
+  let created: { readonly taskId: string } | null | undefined;
   try {
     created = await deps.createTask(plan.payload, {
       itemId: plan.itemId,
@@ -451,8 +538,9 @@ export async function executeLiveDispatch(
   } catch (err) {
     return onErr('create_task', 'creator_error', 'Task creator failed.', err);
   }
-  if (!isValidTaskId(created.taskId))
+  if (!isValidTaskId(created?.taskId)) {
     return onErr('create_task', 'invalid_task_id', 'Task creator returned an invalid task ID.');
+  }
   try {
     await deps.store.recordCreatedTask(plan.itemId, created.taskId, {
       platform: plan.payload.to_platform,
