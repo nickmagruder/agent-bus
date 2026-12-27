@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.45.12 · [MIT license](LICENSE)
+**Version:** 0.45.14 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1057,7 +1057,7 @@ are made.
 
 ## Changelog
 
-### 0.45.12 (2026-12-26)
+### 0.45.14 (2026-12-27)
 
 - **Copilot CLI sessions with hooks now work like Claude Code's and Codex's**
   ([#173](https://github.com/nickmagruder/agent-bus/issues/173)). A session
@@ -1069,6 +1069,24 @@ are made.
   replies. Neither can use remote approvals. "Connect the apps" has the setup.
   Tested against the broker only, not yet with a live Copilot CLI session.
   **Restart the broker after updating.**
+
+### 0.45.13 (2026-12-27)
+
+- **Skipped stale or uncallable task notices on Stop hooks and reduced transient `ECONNRESET` failures**
+  ([#286](https://github.com/nickmagruder/agent-bus/issues/286)). `TaskInbox.take(..., { stopSafe: true })`
+  now skips all task notices when a session has no active key (`key_hash` is null, so it cannot call
+  `list_tasks`) and skips terminal notices (`completed`, `failed`, `rejected`, `canceled`) older than
+  2 hours (`AGENT_CARDS.seenWithinMs`); skipped rows stay undelivered so `check_inbox` can still return
+  them. `src/cli/mcp-bridge.ts` now retries transient `ECONNRESET`/`UND_ERR_SOCKET` errors up to 2
+  times with short jittered backoff only for idempotent requests (`initialize`, `tools/list`,
+  `list_agents`, `list_quota`, `list_task_usage`, `list_tasks` — never `check_inbox` or mutating
+  tools), and `src/broker/http.ts` raises `keepAliveTimeout` to 65 s and `headersTimeout` to 66 s to
+  avoid Node's 5 s keep-alive close race. **Restart the broker after updating.**
+
+### 0.45.12 (2026-12-26)
+
+- Added a [Windows Codex protocol preflight](docs/spikes/codex-app-server.md)
+  for #241. Native launches remain blocked pending proof of bridge isolation.
 
 ### 0.45.11 (2026-12-26)
 
@@ -1187,6 +1205,14 @@ are made.
 
 ### 2026-12-26
 
+- Docs only: recorded live `agy acp` 1.6.4 Wave 2 spike results (S2.1/S2.2) in
+  `docs/phase-5.md` (part of [#174](https://github.com/nickmagruder/agent-bus/issues/174),
+  refs [#228](https://github.com/nickmagruder/agent-bus/issues/228)): lifecycle,
+  cancel, `session/load`, stripped-env auth, and Windows teardown passed; four
+  lockdown blockers recorded for `#228` (`mcpServers[].env` persisted to
+  conversation SQLite, `write_file`/`edit_file` bypassing
+  `session/request_permission` without `(*)` deny globs, missing trusted MCP
+  `_meta`, and workspace `.agents/` loading under empty `--gemini-dir`).
 - Docs only: `docs/dispatcher.md` is the design for a dispatcher that queues the
   Orchestrator's work, picks a platform by quota and follows up unclaimed tasks
   ([#189](https://github.com/nickmagruder/agent-bus/issues/189)). Nothing is built,

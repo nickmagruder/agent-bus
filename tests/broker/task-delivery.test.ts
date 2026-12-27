@@ -3,7 +3,7 @@ import type { RunningHttpServer } from '../../src/broker/http.ts';
 import { Inbox } from '../../src/broker/inbox.ts';
 import { silentLogger } from '../../src/broker/log.ts';
 import { Notifier, Questions } from '../../src/broker/questions.ts';
-import { BusError, BusService } from '../../src/broker/service.ts';
+import { AGENT_CARDS, BusError, BusService } from '../../src/broker/service.ts';
 import { StopDelivery } from '../../src/broker/stop-hook.ts';
 import { Store } from '../../src/broker/store.ts';
 import { OFFER_BRIEF_CHARS, TASK_INBOX_TAKE, TaskInbox } from '../../src/broker/task-inbox.ts';
@@ -507,6 +507,151 @@ describe('the Stop hook (D3, T6)', () => {
     const result = canceledThenStop(hooked('copilot', 'app-h', 'cli'), 'cli');
     expect(result.action).toBe('blocked');
     expect(result.reason).toContain('canceled');
+  });
+
+  it('skips all notices on Stop when the session has no active key, leaving them for check_inbox (#286)', () => {
+    const claude = hooked('claude', 'app-nokey');
+    const codex = agent('codex');
+    const finished = claimed(claude, codex);
+    tasks.updateTask({
+      platform: 'codex',
+      session: codex.id,
+      key: codex.key,
+      task: finished.id,
+      state: 'completed',
+      result: { text: 'Done', links: [] },
+    });
+    const pending = approvedTask(claude, { platform: 'codex', project: 'clankers' });
+    records.addNotice(claude.id, pending.id, 'input-required');
+    store.db
+      .prepare('UPDATE tasks SET slack_channel_id = ?, thread_ts = ? WHERE id = ?')
+      .run('C_AGENTS', '9.1', pending.id);
+    const routed = taskInbox.routeNickReply({
+      slackChannelId: 'C_AGENTS',
+      threadTs: '9.1',
+      slackTs: '9.2',
+      slackUser: USER_ID,
+      body: 'Keep going',
+    });
+    expect(routed?.inserted).toBe(true);
+    // Revoke the session's key (e.g. a resumed session that has not received a replacement yet).
+    store.clearSessionKey(claude.id);
+    const session = store.getSession(claude.id);
+    if (!session) throw new Error('no session');
+
+    const delivery = new StopDelivery(inbox, store, taskInbox);
+    const result = stop(claude, 'app-nokey', delivery);
+    delivery.settle(true);
+    expect(result.action).toBe('blocked');
+    expect(result.reason).toContain('Keep going');
+    expect(result.reason).not.toContain(finished.id);
+    expect(result.reason).not.toContain('needs your input');
+    expect(result.reason).not.toContain('Task updates from agent-bus');
+
+    // Confirm Nick's reply so only the two skipped notices remain; Stop does not block.
+    service.hook(
+      'claude',
+      { event: 'Stop', appSessionId: 'app-nokey', stopHookActive: true },
+      delivery.check,
+      delivery,
+    );
+    const next = stop(claude, 'app-nokey', new StopDelivery(inbox, store, taskInbox));
+    expect(next.action).not.toBe('blocked');
+    expect(waitingFor(claude.id)).toBe(2);
+
+    // Restoring a key lets check_inbox return every skipped notice.
+    service.hook('claude', {
+      event: 'SessionStart',
+      appSessionId: 'app-nokey',
+      project: 'clankers',
+    });
+    expect(store.sessionKeyHash(claude.id)).toBeTruthy();
+    expect(
+      taskInbox
+        .take(session, 'check_inbox')
+        .items.filter((i) => i.kind === 'notice')
+        .map((i) => i.notice),
+    ).toEqual(['completed', 'input-required']);
+  });
+
+  it('skips terminal notices older than 2 hours on Stop, keeping fresh, boundary, and non-terminal ones (#286)', () => {
+    const t0 = new Date('2026-12-26T12:00:00.000Z');
+    let now = new Date(t0);
+    const agedInbox = new TaskInbox(store, () => now);
+    const claude = hooked('claude', 'app-stale');
+    const session = store.getSession(claude.id);
+    if (!session) throw new Error('no session');
+
+    const makeTask = () =>
+      records.insertTask({
+        createdBy: claude.id,
+        title: 'A task',
+        brief: 'Do it.',
+        targetSession: null,
+        targetPlatform: 'codex',
+        targetProject: 'clankers',
+        approvalExpiresAt: new Date(t0.getTime() + 60 * 60_000),
+      });
+
+    const staleNotices = ['completed', 'failed', 'rejected', 'canceled'] as const;
+    const staleTaskIds: string[] = [];
+    for (const notice of staleNotices) {
+      const task = makeTask();
+      staleTaskIds.push(task.id);
+      store.db
+        .prepare(
+          `INSERT INTO task_inbox (session_id, task_id, kind, notice, created_at)
+           VALUES (?, ?, 'notice', ?, ?)`,
+        )
+        .run(claude.id, task.id, notice, t0.toISOString());
+    }
+    const nonTerminal = makeTask();
+    store.db
+      .prepare(
+        `INSERT INTO task_inbox (session_id, task_id, kind, notice, created_at)
+         VALUES (?, ?, 'notice', 'input-required', ?)`,
+      )
+      .run(claude.id, nonTerminal.id, t0.toISOString());
+
+    // Exact 2-hour boundary: still delivered on Stop.
+    now = new Date(t0.getTime() + AGENT_CARDS.seenWithinMs);
+    const atBoundary = agedInbox.take(session, 'stop_hook', { stopSafe: true, limit: 10 });
+    expect(atBoundary.items.map((i) => i.notice)).toEqual([
+      'completed',
+      'failed',
+      'rejected',
+      'canceled',
+      'input-required',
+    ]);
+    agedInbox.untakeIds(
+      session,
+      atBoundary.items.map((i) => i.id),
+      'stop_hook',
+    );
+
+    // One millisecond past 2 hours: stale terminal notices are skipped and left undelivered.
+    const freshTask = makeTask();
+    now = new Date(t0.getTime() + AGENT_CARDS.seenWithinMs + 1);
+    store.db
+      .prepare(
+        `INSERT INTO task_inbox (session_id, task_id, kind, notice, created_at)
+         VALUES (?, ?, 'notice', 'completed', ?)`,
+      )
+      .run(claude.id, freshTask.id, new Date(now.getTime() - 60_000).toISOString());
+
+    const afterExpiry = agedInbox.take(session, 'stop_hook', { stopSafe: true, limit: 10 });
+    expect(afterExpiry.items.map((i) => [i.task.id, i.notice])).toEqual([
+      [nonTerminal.id, 'input-required'],
+      [freshTask.id, 'completed'],
+    ]);
+    expect(afterExpiry.remaining).toBe(0);
+
+    // Skipped terminal notices remain undelivered and are still returned by check_inbox.
+    expect(waitingFor(claude.id)).toBe(staleNotices.length);
+    const polled = agedInbox.take(session, 'check_inbox');
+    expect(polled.items.map((i) => [i.task.id, i.notice])).toEqual(
+      staleNotices.map((notice, idx) => [staleTaskIds[idx], notice]),
+    );
   });
 });
 

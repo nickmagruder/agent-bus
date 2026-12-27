@@ -26,6 +26,10 @@ import { TaskInbox } from './task-inbox.ts';
 import { TaskService } from './tasks.ts';
 
 const MAX_BODY_BYTES = 1_000_000;
+/** Exceeds typical HTTP client idle keep-alive timeouts (4–60 s) to avoid Node's 5 s close race (#286). */
+const KEEP_ALIVE_TIMEOUT_MS = 65_000;
+/** Must stay strictly above keepAliveTimeout per Node's http.Server docs. */
+const HEADERS_TIMEOUT_MS = 66_000;
 
 export interface HttpOptions extends Omit<McpDeps, 'tasks' | 'taskInbox'> {
   /** Phase 3 task rules; made from `store` and `service` when not given. */
@@ -72,6 +76,8 @@ export async function startHttpServer(options: HttpOptions): Promise<RunningHttp
       else res.end();
     });
   });
+  server.keepAliveTimeout = KEEP_ALIVE_TIMEOUT_MS;
+  server.headersTimeout = HEADERS_TIMEOUT_MS;
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(options.port, '127.0.0.1', () => {
