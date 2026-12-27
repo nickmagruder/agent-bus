@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.45.14 · [MIT license](LICENSE)
+**Version:** 0.45.15 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1056,6 +1056,18 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.45.15 (2026-12-27)
+
+- Added the standalone shadow-mode dispatcher loop in `src/broker/dispatcher.ts`
+  (Part 1 of [#408](https://github.com/nickmagruder/agent-bus/issues/408)):
+  `parseDispatchMode` (`off` default or `shadow`, failing closed to `off` on
+  invalid values without logging the raw value), injected `WorkQueueReader`,
+  `RouteScorer` and `ShadowDecisionStore` interfaces with
+  `InMemoryShadowDecisionStore`, a 30-second non-overlapping tick loop,
+  per-item error isolation with `internal_error` escalation after three
+  consecutive failures, and no task-creation, approval or worker-spawn
+  capability. Not wired into the broker or SQLite yet.
 
 ### 0.45.14 (2026-12-27)
 
