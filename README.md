@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.53.0 · [MIT license](LICENSE)
+**Version:** 0.56.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1059,7 +1059,7 @@ are made.
 
 ## Changelog
 
-### 0.53.0 (2026-12-27)
+### 0.56.0 (2026-12-27)
 
 - **Add standalone live-dispatch task planner and safety guard** (Part 1 of
   [#409](https://github.com/nickmagruder/agent-bus/issues/409),
@@ -1074,6 +1074,40 @@ are made.
   `auto_approved` or worker starts, and returns sanitized errors when checks,
   creator or store fail. Part 2 collapses creation and linking into one
   SQLite transaction behind the #408 / `clankers#295` / #312 gate.
+
+### 0.55.0 (2026-12-27)
+
+- **Added standalone dispatcher claim-window and retry follow-up engine (Part 1 of [#410](https://github.com/nickmagruder/agent-bus/issues/410))**. `src/broker/dispatch-followup.ts` tracks active broker-online claim time (excluding offline and crash gaps), emits a one-time notice at 15 minutes, withdraws at 45 minutes only when another eligible route fits (otherwise holding the item with its task open for a late claim), resolves claim-vs-withdrawal races with an injected CAS primitive, resets the full window on give-back, retries failed `read_only` tasks at most once, holds failed `workspace_edit` tasks, and treats Nick's cancel as final `held`. Not yet wired into SQLite or the live broker.
+
+### 0.54.0 (2026-12-27)
+
+- Schema 24 adds `worktree_locks` and `worker_approvals`. Back up the database
+  before upgrading. Older brokers require the pre-upgrade backup.
+- **Added SQLite schema v24 for Wave 3 edit workers**
+  ([#179](https://github.com/nickmagruder/agent-bus/issues/179)):
+  `worktree_locks` (exclusive per-worktree lock separate from `leases`, so
+  locks survive hibernation longer than 2 hours) and `worker_approvals`
+  (dedicated headless approval records aligned with `docs/phase-5.md` and
+  `src/broker/worker-approvals.ts`, no `held_ping_id`, DB-level `CHECK`
+  invariants preventing approving `deny_only` rows or unattributed approvals),
+  plus `Store` methods for atomic acquire/release/force-release/lookup,
+  waiting/overdue/post/close (`WorkerApprovalStore`), and fail-closed startup
+  recovery (`expired` / `broker_restart` with per-row audit events). Not wired
+  into the broker yet.
+
+### 0.53.0 (2026-12-27)
+
+- **Added the fail-closed Wave 3 Spawn Edit Worker button and click validator**
+  (part of [#179](https://github.com/nickmagruder/agent-bus/issues/179)). The
+  approval DM Block Kit builder now supports the 4-button D2 row (**Approve**,
+  **Spawn Read-Only**, **Spawn Edit Worker**, **Cancel**), gated on an explicit
+  `useSpawnEdit` opt-in, the `AGENT_BUS_WORKER_REPOS` allowlist, a verified
+  worker profile listed in `verifiedPlatforms` (`VERIFIED_EDIT_PLATFORMS` stays
+  empty until Wave 3 verification lands), a non-review pool task, and an
+  unexpired pending state. Unwired or unauthorized `agentbus_task_spawn_edit`
+  clicks refuse cleanly and audit `worker.spawn_edit_refused` (or
+  `inbound.dropped` for non-human clicks). No SQLite migration or unverified
+  profile changes.
 
 ### 0.52.0 (2026-12-27)
 
