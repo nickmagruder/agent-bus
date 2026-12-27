@@ -969,6 +969,12 @@ are made.
   system clock is set back) are now marked stale, so `list_quota` without
   `refresh: true` refreshes them instead of treating them as fresh. **Restart
   the broker after updating.**
+- **Fixed a flaky restart race in `tests/broker/review-wiring.test.ts`**
+  ([#400](https://github.com/nickmagruder/agent-bus/issues/400)). The `#321`
+  restart test now waits for the second review task to advance to `copilot`
+  before stopping the broker, instead of stopping as soon as one task
+  completed while the other was still on `antigravity`. Tests only; the broker
+  is unchanged.
 
 ### 0.45.9 (2026-12-26)
 
