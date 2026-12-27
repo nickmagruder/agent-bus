@@ -630,10 +630,17 @@ of its own by setting `COPILOT_HOME` in the terminal you start it from:
 $env:COPILOT_HOME = "$env:USERPROFILE\.copilot-cli"
 ```
 
-Keep these hooks out of `~/.copilot/hooks/`: Copilot Desktop reads `~/.copilot/`
-too, and running both from it is untested
-([#191](https://github.com/nickmagruder/agent-bus/issues/191)). A repo's
-`.github/hooks/` also works, for that repo only.
+Keep these hooks out of `~/.copilot/hooks/` and a repo's `.github/hooks/`:
+Copilot Desktop may run them too, which would label its sessions as CLI ones.
+That is untested
+([#191](https://github.com/nickmagruder/agent-bus/issues/191)).
+
+A session can hold a key and a repo lease its agent never sees: in print mode
+(`-p`), which may not show the agent what a hook adds, or when `sessionStart`
+times out. If the agent then calls `register`, it gets a second session, which
+can find the repo leased by the first. That lease ends with the first session,
+or lapses. This isn't checked live yet
+([#173](https://github.com/nickmagruder/agent-bus/issues/173)).
 
 Put this in `hooks/agent-bus.json` in that folder. Every command needs
 `--surface cli`, or the broker treats the session as Desktop, and `--event`,

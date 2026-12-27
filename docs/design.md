@@ -117,7 +117,7 @@ Key choices:
   stopped broker never blocks an agent.
 - **Session identity** is `platform/project/xxxx` (for example
   `codex/esri-exporter/3f2a`). The `SessionStart` hook mints it on Claude Code,
-  Codex and Antigravity; Copilot's agent calls `register`.
+  Codex, Antigravity and Copilot CLI; Copilot Desktop's agent calls `register`.
 - **SQLite with idempotent writes** (`node:sqlite`), not a workflow engine:
   waits last minutes to hours on one PC, but pending questions, the post queue
   and reminders must survive a restart.
