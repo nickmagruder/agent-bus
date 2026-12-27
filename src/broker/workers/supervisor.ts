@@ -682,21 +682,7 @@ export class WorkerSupervisor {
       if (ended) {
         this.cancelApprovals(run.id, to);
         this.showExpiry(run.id);
-        if (run.mode === 'workspace_edit' && run.worktreePath) {
-          const targetProject = project ?? this.records.getTask(run.taskId)?.targetProject;
-          if (targetProject) {
-            this.trackCleanup(
-              this.cleanupWorktree(
-                run.id,
-                run.taskId,
-                targetProject,
-                run.repoRoot,
-                run.worktreePath,
-                to,
-              ),
-            );
-          }
-        }
+        this.cleanupRunWorktree(run, to, project);
       }
     } catch (error) {
       this.deps.log('error', 'worker end failed', { runId: run.id, error: nameOf(error) });
@@ -756,11 +742,16 @@ export class WorkerSupervisor {
     for (const [runId, left] of this.unended) {
       try {
         const run = this.deps.runs.get(runId);
-        if (run && LIVE_STATES.has(run.state)) {
+        const ended =
+          run !== undefined &&
+          LIVE_STATES.has(run.state) &&
           this.endWhole(run, left.to, left.patch, left.closeTask);
-        }
         this.unended.delete(runId);
         this.showExpiry(runId);
+        if (ended && run) {
+          this.cancelApprovals(runId, left.to);
+          this.cleanupRunWorktree(run, left.to, left.project);
+        }
       } catch (error) {
         this.deps.log('error', 'worker end failed', { runId, error: nameOf(error) });
         this.revokeLostKey(runId, left.sessionId);
@@ -924,7 +915,7 @@ export class WorkerSupervisor {
       const woken = taskSlack.moveByNick(task, action === 'release' ? 'submitted' : 'canceled');
       // Can't happen inside this transaction; if it does, nothing changes.
       if (!ended || !woken) throw new Error('worker run changed while deciding its expiry');
-      return { sessionId: run.sessionId, woken };
+      return { sessionId: run.sessionId, woken, run, project: task.targetProject };
     });
     if (!decided) {
       this.showExpiry(runId);
@@ -932,7 +923,9 @@ export class WorkerSupervisor {
     }
     if (action !== 'resume') {
       for (const sessionId of decided.woken) this.deps.notifier.notify(sessionId);
+      this.cancelApprovals(runId, 'canceled');
       this.showExpiry(runId);
+      if (decided.run) this.cleanupRunWorktree(decided.run, 'canceled', decided.project);
       return action === 'release' ? 'released' : 'canceled';
     }
     try {
@@ -1615,6 +1608,7 @@ export class WorkerSupervisor {
       },
       closeTask,
       sessionId: live.sessionId,
+      project: live.project,
     });
     if (owned) {
       this.guard(live, 'usage audit', () => {
@@ -1643,7 +1637,12 @@ export class WorkerSupervisor {
       });
     }
     await this.close(live);
-    if (live.mode === 'workspace_edit' && live.worktreePath) {
+    if (
+      owned &&
+      !this.unended.has(live.runId) &&
+      live.mode === 'workspace_edit' &&
+      live.worktreePath
+    ) {
       await this.cleanupWorktree(
         live.runId,
         live.taskId,
@@ -1708,6 +1707,25 @@ export class WorkerSupervisor {
   private trackCleanup(promise: Promise<void>): void {
     this.cleanups.add(promise);
     void promise.finally(() => this.cleanups.delete(promise));
+  }
+  private cleanupRunWorktree(
+    run: Pick<WorkerRunRecord, 'id' | 'taskId' | 'mode' | 'repoRoot' | 'worktreePath'>,
+    outcome: FinalState,
+    project?: string | null,
+  ): void {
+    if (run.mode !== 'workspace_edit' || !run.worktreePath) return;
+    const targetProject = project ?? this.records.getTask(run.taskId)?.targetProject;
+    if (!targetProject) return;
+    this.trackCleanup(
+      this.cleanupWorktree(
+        run.id,
+        run.taskId,
+        targetProject,
+        run.repoRoot,
+        run.worktreePath,
+        outcome,
+      ),
+    );
   }
   private async cleanupWorktree(
     runId: string,
@@ -1831,6 +1849,7 @@ interface Unended {
   patch: WorkerRunPatch;
   closeTask: () => void;
   sessionId: string;
+  project: string;
 }
 
 /** Run states with a process (or one being made) in this broker. */

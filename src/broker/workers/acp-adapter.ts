@@ -686,12 +686,14 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
   }
 
   /**
-   * Read-only: a permission request gets its one `reject_once` option, else
-   * `cancelled`. The one exception (#325) is a call to one of
-   * `WORKER_ALLOWED_BUS_TOOLS` on the worker's own agent-bus server, as the
-   * profile tells it, during a turn nobody is stopping: that call gets its
-   * `allow_once` option. Never an `*_always` option. Every other method
-   * (`fs/*`, `terminal/*`, anything) is refused.
+   * Answers `session/request_permission`; every other method (`fs/*`,
+   * `terminal/*`, anything) is refused (`-32601`). Calls to
+   * `WORKER_ALLOWED_BUS_TOOLS` on the worker's own `agent-bus` server during an
+   * active turn get their unique `allow_once` option. In `workspace_edit` mode,
+   * other requests during an active turn consult `onPermission` and grant
+   * `allow_once` only when it resolves `'allow_once'` while the same turn is
+   * still active and healthy; everything else falls back to `reject_once` (or
+   * `cancelled`). Never selects `*_always`.
    */
   private onRequest(method: string, params: unknown): Promise<unknown> {
     if (method !== 'session/request_permission') {
@@ -721,9 +723,10 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
         return Promise.resolve({ outcome: { outcome: 'selected', optionId: allow.optionId } });
       }
     }
+    const turn = this.turn;
     const deny = (): unknown => {
-      if (this.turn) {
-        this.emit(this.turn, {
+      if (turn) {
+        this.emit(turn, {
           kind: 'denied',
           title: (toolCall?.title ?? 'tool').slice(0, TITLE_MAX),
         });
@@ -731,19 +734,28 @@ export class AcpWorkerAdapter implements CliWorkerAdapter {
       const reject = only('reject_once');
       return reject ? { outcome: { outcome: 'selected', optionId: reject.optionId } } : CANCELLED;
     };
-    if (this.onPermission && this.turn && !this.turn.cancelling) {
-      return this.onPermission({ toolCall, options }).then(
-        (decision) => {
-          if (decision === 'allow_once' && this.turn && !this.turn.cancelling) {
-            const allow = only('allow_once');
-            if (allow) {
-              return { outcome: { outcome: 'selected', optionId: allow.optionId } };
+    const onPermission = this.onPermission;
+    if (onPermission && turn && !turn.cancelling && !this.failure && !this.closing) {
+      return Promise.resolve()
+        .then(() => onPermission({ toolCall, options }))
+        .then(
+          (decision) => {
+            if (
+              decision === 'allow_once' &&
+              this.turn === turn &&
+              !turn.cancelling &&
+              !this.failure &&
+              !this.closing
+            ) {
+              const allow = only('allow_once');
+              if (allow) {
+                return { outcome: { outcome: 'selected', optionId: allow.optionId } };
+              }
             }
-          }
-          return deny();
-        },
-        () => deny(),
-      );
+            return deny();
+          },
+          () => deny(),
+        );
     }
     return Promise.resolve(deny());
   }

@@ -109,7 +109,7 @@ async function createHarness() {
   await mkdir(dataDir, { recursive: true });
   const repoRoot = await initRepo(path.join(root, PROJECT));
   const realDataDir = await realpath(dataDir);
-  const now = new Date('2026-12-27T20:00:00.000Z');
+  let now = new Date('2026-12-27T20:00:00.000Z');
   const clock = () => now;
   const store = new Store(':memory:', { now: clock });
   const queue = { kick: () => undefined };
@@ -192,6 +192,7 @@ async function createHarness() {
     dataDir: realDataDir,
     store,
     service,
+    tasks,
     runs,
     records,
     notifier,
@@ -202,6 +203,9 @@ async function createHarness() {
     approvals,
     supervisor,
     makeSupervisor,
+    advanceMs: (ms: number) => {
+      now = new Date(now.getTime() + ms);
+    },
     newTask: (overrides: Partial<NewTask> = {}): TaskRecord => {
       const made = records.insertTask({
         createdBy: creator,
@@ -444,5 +448,105 @@ describe('WorkerSupervisor Wave 3 edit mode', () => {
         secrets: [TOKENS.claude],
       }),
     ).rejects.toThrow(/workspace_edit mode requires onPermission/);
+  });
+
+  it('skips cleanupWorktree when owned is false or run is in unended, and cleans up in endUnended', async () => {
+    const h = (active = await createHarness());
+    h.scripts.push({ prompt: 'hang' });
+    const t1 = h.approve(h.newTask());
+    const s1 = h.supervisor.spawnEdit(t1);
+    await waitFor(() => h.runs.get(s1.runId)?.state === 'running');
+    expect(await exists(s1.worktreePath)).toBe(true);
+    h.runs.move(s1.runId, 'running', 'canceled', { reason: 'already final' });
+    await h.supervisor.cancelForTask(t1.id, 'late cancel');
+    expect(h.eventCount('worker.worktree_removed')).toBe(0);
+    expect(h.eventCount('worker.worktree_preserved')).toBe(0);
+    expect(h.store.getActiveWorktreeLock(s1.worktreePath)?.workerRunId).toBe(s1.runId);
+
+    const cancelSpy = vi.spyOn(h.approvals, 'cancelForRun');
+    const failSpy = vi.spyOn(h.tasks, 'failForWorker').mockImplementationOnce(() => {
+      throw new Error('store refused');
+    });
+    h.scripts.push({ prompt: 'hang' });
+    const t2 = h.approve(h.newTask());
+    const s2 = h.supervisor.spawnEdit(t2);
+    await waitFor(() => h.runs.get(s2.runId)?.state === 'running');
+    await h.supervisor.cancelForTask(t2.id, 'canceled while db busy');
+    expect(failSpy).toHaveBeenCalledTimes(1);
+    expect(h.runs.get(s2.runId)?.state).toBe('running');
+    expect(await exists(s2.worktreePath)).toBe(true);
+    expect(h.store.getActiveWorktreeLock(s2.worktreePath)?.workerRunId).toBe(s2.runId);
+    expect(h.eventCount('worker.worktree_removed')).toBe(0);
+
+    cancelSpy.mockClear();
+    h.supervisor.tick();
+    await waitFor(() => h.eventCount('worker.worktree_removed') === 1);
+    expect(h.runs.get(s2.runId)?.state).toBe('canceled');
+    expect(cancelSpy).toHaveBeenCalledWith(s2.runId, 'canceled');
+    expect(await exists(s2.worktreePath)).toBe(false);
+    expect(h.store.getActiveWorktreeLock(s2.worktreePath)).toBeUndefined();
+  });
+
+  it('decideExpiry cleans up clean worktrees on Release and preserves dirty worktrees on Cancel', async () => {
+    const h = (active = await createHarness());
+    const cancelSpy = vi.spyOn(h.approvals, 'cancelForRun');
+
+    // Clean worktree -> Release
+    let resolveClean!: (r: WorkerTurnResult) => void;
+    const cleanTask = h.approve(h.newTask());
+    h.scripts.push({
+      onPrompt: () => {
+        const run = must(h.runs.forTask(cleanTask.id)[0], 'clean run');
+        expect(h.supervisor.hibernate(run.sessionId, 'question')).toBe(true);
+        resolveClean({ stopReason: 'end_turn', text: 'waiting', truncated: false });
+      },
+      prompt: new Promise<WorkerTurnResult>((r) => (resolveClean = r)),
+    });
+    const sClean = h.supervisor.spawnEdit(cleanTask);
+    await waitFor(() => h.runs.get(sClean.runId)?.state === 'hibernated');
+    h.advanceMs(25 * 60 * 60_000);
+    h.supervisor.tick();
+    const cleanRun = must(h.runs.get(sClean.runId), 'clean hibernated run');
+    const cleanWait = must(cleanRun.hibernateExpiresAt, 'clean wait');
+    expect(h.runs.expiryPost(cleanRun)).toBeDefined();
+    expect(h.supervisor.decideExpiry(sClean.runId, 'release', USER_ID, cleanWait)).toBe('released');
+    await waitFor(() => h.eventCount('worker.worktree_removed') === 1);
+    expect(h.runs.get(sClean.runId)?.state).toBe('canceled');
+    expect(h.records.getTask(cleanTask.id)?.state).toBe('submitted');
+    expect(cancelSpy).toHaveBeenCalledWith(sClean.runId, 'canceled');
+    expect(await exists(sClean.worktreePath)).toBe(false);
+    expect(h.store.getActiveWorktreeLock(sClean.worktreePath)).toBeUndefined();
+
+    // Dirty worktree -> Cancel
+    let resolveDirty!: (r: WorkerTurnResult) => void;
+    const dirtyTask = h.approve(h.newTask());
+    h.scripts.push({
+      onPrompt: () => {
+        const run = must(h.runs.forTask(dirtyTask.id)[0], 'dirty run');
+        const wt = must(run.worktreePath, 'dirty worktreePath');
+        expect(h.supervisor.hibernate(run.sessionId, 'question')).toBe(true);
+        void writeFile(path.join(wt, 'src', 'app.ts'), 'export const value = 99;\n').then(() =>
+          resolveDirty({ stopReason: 'end_turn', text: 'waiting dirty', truncated: false }),
+        );
+      },
+      prompt: new Promise<WorkerTurnResult>((r) => (resolveDirty = r)),
+    });
+    const sDirty = h.supervisor.spawnEdit(dirtyTask);
+    await waitFor(() => h.runs.get(sDirty.runId)?.state === 'hibernated');
+    h.advanceMs(25 * 60 * 60_000);
+    h.supervisor.tick();
+    const dirtyRun = must(h.runs.get(sDirty.runId), 'dirty hibernated run');
+    const dirtyWait = must(dirtyRun.hibernateExpiresAt, 'dirty wait');
+    expect(h.runs.expiryPost(dirtyRun)).toBeDefined();
+    expect(h.supervisor.decideExpiry(sDirty.runId, 'cancel', USER_ID, dirtyWait)).toBe('canceled');
+    await waitFor(() => h.eventCount('worker.worktree_preserved') === 1);
+    expect(h.runs.get(sDirty.runId)?.state).toBe('canceled');
+    expect(h.records.getTask(dirtyTask.id)?.state).toBe('canceled');
+    expect(cancelSpy).toHaveBeenCalledWith(sDirty.runId, 'canceled');
+    expect(await exists(sDirty.worktreePath)).toBe(true);
+    expect(h.store.getActiveWorktreeLock(sDirty.worktreePath)?.workerRunId).toBe(sDirty.runId);
+    expect(
+      h.outboxTexts().some((t) => t.includes(`node scripts/resume-worker.ts ${dirtyTask.id}`)),
+    ).toBe(true);
   });
 });
