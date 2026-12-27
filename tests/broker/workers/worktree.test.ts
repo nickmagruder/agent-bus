@@ -179,6 +179,7 @@ describe('worktree lifecycle', () => {
     expect(res.status.exists).toBe(true);
     expect(res.status.registered).toBe(true);
     expect(res.status.dirty).toBe(false);
+    expect(res.status.untracked).toEqual([]);
     expect(res.status.hasNodeModulesLink).toBe(true);
     expect(res.status.branch).toBe(`worker/${TASK_ID}`);
     expect(res.status.head).toBe(await git(repoRoot, ['rev-parse', 'HEAD']));
@@ -240,6 +241,7 @@ describe('worktree lifecycle', () => {
     await writeFile(path.join(created.path, 'untracked file.txt'), 'new\n', 'utf8');
     await git(created.path, ['mv', 'old name.txt', 'new name.txt']);
     await writeFile(path.join(created.path, 'after rename.txt'), 'extra\n', 'utf8');
+    await writeFile(path.join(created.path, 'node_modules-other.txt'), 'not linked\n', 'utf8');
 
     const status: WorktreeStatus = await inspectWorktree(target());
     expect(status.dirty).toBe(true);
@@ -249,6 +251,8 @@ describe('worktree lifecycle', () => {
     expect(status.unstaged).toContain('staged-and-edited.txt');
     expect(status.untracked).toContain('untracked file.txt');
     expect(status.untracked).toContain('after rename.txt');
+    expect(status.untracked).toContain('node_modules-other.txt');
+    expect(status.untracked).not.toContain('node_modules');
   });
 
   it('preserves dirty worktrees and keeps their node_modules link intact by default', async () => {

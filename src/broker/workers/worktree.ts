@@ -449,13 +449,17 @@ async function readStatus(
       `Path exists but is not a registered worktree of ${target.repoRoot}: ${target.path}`,
     );
   }
+  const hasNodeModulesLink =
+    (await lstatOrNull(path.join(target.path, NODE_MODULES_DIR)))?.isSymbolicLink() ?? false;
   const { stdout } = await runGit(target.path, ['status', '--porcelain=v1', '-z', '-uall']);
-  const { staged, unstaged, untracked } = parsePorcelainStatus(stdout);
+  const { staged, unstaged, untracked: rawUntracked } = parsePorcelainStatus(stdout);
+  // POSIX git doesn't match a `node_modules` symlink against `.gitignore`'s `node_modules/`.
+  const untracked = hasNodeModulesLink
+    ? rawUntracked.filter((entry) => entry !== NODE_MODULES_DIR)
+    : rawUntracked;
   const head = (await runGit(target.path, ['rev-parse', 'HEAD'])).stdout.trim() || null;
   const branchRes = await runGit(target.path, ['symbolic-ref', '--short', '-q', 'HEAD'], [0, 1]);
   const branch = branchRes.code === 0 ? branchRes.stdout.trim() || null : null;
-  const hasNodeModulesLink =
-    (await lstatOrNull(path.join(target.path, NODE_MODULES_DIR)))?.isSymbolicLink() ?? false;
   return {
     exists: true,
     path: target.path,
