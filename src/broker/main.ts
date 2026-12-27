@@ -12,6 +12,8 @@ import { BudgetPoller, type BudgetReader, type RefreshOutcome } from './budget-p
 import { createCodexLimitsReader, type CodexLimitsReader } from './codex-limits.ts';
 import { createCopilotBillingReader } from './copilot-billing.ts';
 import { Digest } from './digest.ts';
+import { DISPATCH_DEFAULTS, parseDispatchMode, type Dispatcher } from './dispatcher.ts';
+import { createShadowDispatcher } from './dispatcher-wiring.ts';
 import { createGitHubApi, type GitHubApi } from './github.ts';
 import { Approvals } from './approvals.ts';
 import { HeldCalls } from './held-calls.ts';
@@ -46,7 +48,11 @@ import { TaskInbox } from './task-inbox.ts';
 import { TASK_SLACK, TaskSlack } from './task-slack.ts';
 import { TaskStore } from './task-store.ts';
 import { TaskService } from './tasks.ts';
-import { createWorkQueue, createWorkTaskGateway } from './work-queue-store.ts';
+import {
+  createWorkQueue,
+  createWorkTaskGateway,
+  SqliteWorkQueueStore,
+} from './work-queue-store.ts';
 import { MCP_BRIDGE_ENTRY } from './workers/acp-adapter.ts';
 import { checkWorkerPolicy, createWorkerAdapter, type AdapterFactory } from './workers/factory.ts';
 import { resolveWorkerRepos, WorkerRepos, WorkerReposError } from './workers/repos.ts';
@@ -84,6 +90,8 @@ export interface Broker {
   workerRepos: WorkerRepos;
   /** Read-only worker runs (#177). */
   workers: WorkerSupervisor;
+  /** Shadow-mode dispatcher loop (#408). */
+  dispatcher: Dispatcher;
   stop: () => Promise<void>;
 }
 
@@ -103,6 +111,8 @@ export interface BrokerDeps {
   heartbeatMs?: number;
   /** Reminder/expiry check interval. */
   tickMs?: number;
+  /** Shadow dispatcher tick interval (tests shorten it); defaults to 30 s. */
+  dispatchTickMs?: number;
   log?: Logger;
   /** Replaced by a fake in tests. */
   slackApi?: SlackApi;
@@ -295,12 +305,25 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     { github, reviewRepos: config.reviewRepos, prAuthorApp },
   );
   const taskInbox = new TaskInbox(store, service.clock);
+  const workQueueStore = new SqliteWorkQueueStore(store);
   const workQueue = createWorkQueue(
     store,
     service.orchestrator,
     createWorkTaskGateway(store, taskStore, taskSlack, (sessionId) => notifier.notify(sessionId)),
     service.clock,
   );
+  const dispatchMode = parseDispatchMode(config.dispatchMode, (message) => log('warn', message));
+  const dispatcher = createShadowDispatcher({
+    mode: dispatchMode,
+    store,
+    workQueue,
+    workQueueStore,
+    taskStore,
+    budget,
+    now: service.clock,
+    tickMs: deps.dispatchTickMs,
+    log,
+  });
   const leases = new Leases({
     store,
     queue,
@@ -475,6 +498,12 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     },
   });
   reviewRouter.start(deps.tickMs);
+  dispatcher.start();
+  if (dispatchMode === 'shadow') {
+    log('info', 'shadow dispatcher started', {
+      tickMs: deps.dispatchTickMs ?? DISPATCH_DEFAULTS.tickMs,
+    });
+  }
   // Approval DMs whose grace period ran out (including while the broker was off).
   const flushHeldPings = () => {
     try {
@@ -532,9 +561,11 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     approvals,
     workerRepos,
     workers,
+    dispatcher,
     async stop() {
       // Before the store closes: each live run fails as "broker stopped".
       clearInterval(workerTimer);
+      dispatcher.stop();
       taskSlack.stop();
       reviewRouter.stop();
       await workers.stopAll();

@@ -150,6 +150,26 @@ const remoteApprovalList = z
   )
   .transform((platforms) => [...new Set(platforms)] as Platform[]);
 
+/** Supported `AGENT_BUS_DISPATCH` modes (live `on` stays absent until Step 5, #409). */
+export const DISPATCH_MODES = ['off', 'shadow'] as const;
+export type DispatchMode = (typeof DISPATCH_MODES)[number];
+
+/**
+ * `AGENT_BUS_DISPATCH` (#408): `'off'` (default) or `'shadow'`. Live `'on'`
+ * and unknown values fail closed at startup without echoing the raw value.
+ */
+const dispatchMode = z
+  .string()
+  .optional()
+  .transform((value) => {
+    const normalized = (value ?? '').trim().toLowerCase();
+    return normalized === '' ? 'off' : normalized;
+  })
+  .refine(
+    (value): value is DispatchMode => (DISPATCH_MODES as readonly string[]).includes(value),
+    'AGENT_BUS_DISPATCH must be "off" or "shadow" (live "on" is not enabled yet)',
+  );
+
 const platformToken = (name: string) =>
   z
     .string({ error: `${name} is not set (open a new terminal after setting it)` })
@@ -205,6 +225,7 @@ const envSchema = z
     AGENT_BUS_LEASE_REPOS: leaseRepoList,
     AGENT_BUS_REMOTE_APPROVALS: remoteApprovalList,
     AGENT_BUS_WORKER_REPOS: workerRepoList,
+    AGENT_BUS_DISPATCH: dispatchMode,
     // Printable ASCII only: fetch rejects a header with anything else, and
     // its error could quote the value into the log.
     AGENT_BUS_COPILOT_BILLING_TOKEN: z
@@ -282,6 +303,8 @@ export interface BrokerConfig {
    * not yet resolved. Empty: no worker can start.
    */
   workerRepos?: readonly string[];
+  /** Dispatcher loop mode (#408); defaults to `'off'`. Live `'on'` is rejected. */
+  dispatchMode?: DispatchMode;
   /**
    * Copilot's quota from GitHub's billing API (#121): a token with the "Plan"
    * permission and the plan's monthly AI credits. No token: Copilot's quota
@@ -311,9 +334,11 @@ export function defaultDataDir(localAppData: string | undefined): string {
 }
 
 /** Validates the environment. Error messages name variables, never their values. */
-export function loadBrokerConfig(
-  env: NodeJS.ProcessEnv = process.env,
-): BrokerConfig & { reviewRepos: readonly string[]; reviewAuthors: readonly string[] } {
+export function loadBrokerConfig(env: NodeJS.ProcessEnv = process.env): BrokerConfig & {
+  reviewRepos: readonly string[];
+  reviewAuthors: readonly string[];
+  dispatchMode: DispatchMode;
+} {
   const parsed = envSchema.safeParse(env);
   if (!parsed.success) {
     throw new Error(`Invalid environment:\n${z.prettifyError(parsed.error)}`);
@@ -343,6 +368,7 @@ export function loadBrokerConfig(
     leaseRepos: e.AGENT_BUS_LEASE_REPOS,
     remoteApprovals: e.AGENT_BUS_REMOTE_APPROVALS,
     workerRepos: e.AGENT_BUS_WORKER_REPOS,
+    dispatchMode: e.AGENT_BUS_DISPATCH,
     copilotBilling: e.AGENT_BUS_COPILOT_BILLING_TOKEN
       ? { token: e.AGENT_BUS_COPILOT_BILLING_TOKEN, credits: e.AGENT_BUS_COPILOT_CREDITS }
       : undefined,

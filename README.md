@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.58.0 · [MIT license](LICENSE)
+**Version:** 0.59.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -397,6 +397,7 @@ User environment variables, never files:
 | `AGENT_BUS_WORKER_REPOS`           | Optional; comma-separated absolute folder paths (up to 20) read-only workers may run in, one repo per project: a task maps to the repo whose folder name slugs to its project. Unset: none. The broker refuses to start on a missing path, a file, a drive root, the home folder or above, or two entries with one project |
 | `AGENT_BUS_HOLD_SECONDS`           | Optional, 30-900; how long `ask_human`/`wait_for_reply` hold a call (default 150). Live checks only: above a client's timeout a reply can be lost                                                                                                                                                                          |
 | `AGENT_BUS_REMOTE_APPROVALS`       | Optional; comma-separated `claude`, `codex`: platforms whose permission prompts can be answered from Slack. Unset: none. Needs the 720 s hook timeout (step 5)                                                                                                                                                             |
+| `AGENT_BUS_DISPATCH`               | Optional; `off` (default) or `shadow`: enables the 30-second shadow-mode dispatcher loop (#408), which scores queued items and records decisions without creating tasks, changing approvals, or starting workers. Live `on` and unknown values fail closed at startup                                                      |
 
 The hook CLI and MCP bridge read `AGENT_BUS_TOKEN_<PLATFORM>` and
 `AGENT_BUS_PORT` too.
@@ -1061,6 +1062,22 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.59.0 (2026-12-27)
+
+- **Wired the shadow-mode dispatcher loop into the broker**
+  ([#408](https://github.com/nickmagruder/agent-bus/issues/408) Part 2, step 4 of
+  [#189](https://github.com/nickmagruder/agent-bus/issues/189)). Adds
+  `AGENT_BUS_DISPATCH` (`off` default or `shadow`; live `on` and unknown values
+  fail closed without echoing the raw value), `src/broker/dispatcher-wiring.ts`
+  (`createShadowDispatcher`), and the 30-second `Dispatcher` loop in
+  `src/broker/main.ts` (stopped cleanly on shutdown). Feeds `scoreRoutes` with
+  live `Budget.snapshot()`, 30-day `TaskUsage` history medians, open item
+  estimates, pool open-task counts, and recent sessions; persists decisions in
+  `work_items.last_decision_json` via `WorkQueue.recordDecision` (surviving
+  restarts) alongside metadata-only `dispatcher.shadow_decision` audit events.
+  Preserves per-item error isolation and never creates tasks, changes approvals,
+  or starts workers.
 
 ### 0.58.0 (2026-12-27)
 

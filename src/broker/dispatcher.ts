@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { DISPATCH_MODES, type DispatchMode } from '../shared/config.ts';
 import { PLATFORMS, type Platform } from '../shared/platform.ts';
 import { errorMessage, silentLogger, type Logger } from './log.ts';
 
 /** Supported `AGENT_BUS_DISPATCH` modes (live `on` stays absent until Step 5). */
-export const DISPATCH_MODES = ['off', 'shadow'] as const;
-export type DispatchMode = (typeof DISPATCH_MODES)[number];
+export { DISPATCH_MODES, type DispatchMode };
 
 /** Timing and error thresholds for the shadow dispatcher loop. */
 export const DISPATCH_DEFAULTS = { tickMs: 30_000, maxConsecutiveErrors: 3 } as const;
