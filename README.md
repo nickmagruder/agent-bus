@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.45.13 · [MIT license](LICENSE)
+**Version:** 0.45.14 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -957,6 +957,16 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.45.14 (2026-12-27)
+
+- **Added standalone git worktree manager for Wave 3 isolated edit workers** (Part of
+  [#179](https://github.com/nickmagruder/agent-bus/issues/179)). `src/broker/workers/worktree.ts`
+  creates, reuses, inspects, and removes worktrees strictly under
+  `AGENT_BUS_DATA_DIR/worktrees/<project>/<taskId>`, rejects unsafe names, repo overlaps, and
+  symlink/junction escapes, links `node_modules` via a Windows junction (POSIX symlink) when
+  present, safely unlinks it before removal, and preserves dirty worktrees for local takeover.
+  No SQLite migration or runtime wiring yet.
 
 ### 0.45.13 (2026-12-27)
 
