@@ -175,13 +175,16 @@ describe('MCP tools end to end', () => {
       'list_quota',
       'list_task_usage',
       'list_tasks',
+      'list_work',
       'notify_human',
       'orchestrator_lock',
+      'queue_work',
       'register',
       'release_lease',
       'report_usage',
       'send_message',
       'update_task',
+      'update_work',
       'wait_for_reply',
     ]);
     await client.close();

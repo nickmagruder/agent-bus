@@ -1019,6 +1019,9 @@ describe('ACP tool maps and classifyAcpApproval', () => {
       'create_tasks',
       'claim_task',
       'orchestrator_lock',
+      'queue_work',
+      'update_work',
+      'list_work',
     ]) {
       expect(classifyAcpApproval('claude', { name: 'agent-bus', _meta: busMeta(tool) }), tool).toBe(
         'deny_only',

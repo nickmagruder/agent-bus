@@ -23,7 +23,10 @@ import { StopDelivery } from './stop-hook.ts';
 import type { BusService } from './service.ts';
 import type { Store } from './store.ts';
 import { TaskInbox } from './task-inbox.ts';
+import { TaskStore } from './task-store.ts';
 import { TaskService } from './tasks.ts';
+import type { WorkQueue } from './work-queue.ts';
+import { createWorkQueue, createWorkTaskGateway } from './work-queue-store.ts';
 
 const MAX_BODY_BYTES = 1_000_000;
 /** Exceeds typical HTTP client idle keep-alive timeouts (4–60 s) to avoid Node's 5 s close race (#286). */
@@ -31,11 +34,13 @@ const KEEP_ALIVE_TIMEOUT_MS = 65_000;
 /** Must stay strictly above keepAliveTimeout per Node's http.Server docs. */
 const HEADERS_TIMEOUT_MS = 66_000;
 
-export interface HttpOptions extends Omit<McpDeps, 'tasks' | 'taskInbox'> {
+export interface HttpOptions extends Omit<McpDeps, 'tasks' | 'taskInbox' | 'workQueue'> {
   /** Phase 3 task rules; made from `store` and `service` when not given. */
   tasks?: TaskService | undefined;
   /** Task items for agents; made from `store` when not given. */
   taskInbox?: TaskInbox | undefined;
+  /** Dispatcher work queue (#407); made from `store` and `service.orchestrator` when not given. */
+  workQueue?: WorkQueue | undefined;
   port: number;
   tokens: Partial<Record<Platform, string>>;
   service: BusService;
@@ -68,6 +73,19 @@ export async function startHttpServer(options: HttpOptions): Promise<RunningHttp
         options.notifier.notify(id),
       ),
     taskInbox: options.taskInbox ?? new TaskInbox(options.store, options.service.clock),
+    workQueue:
+      options.workQueue ??
+      createWorkQueue(
+        options.store,
+        options.service.orchestrator,
+        createWorkTaskGateway(
+          options.store,
+          new TaskStore(options.store, options.service.clock),
+          undefined,
+          (id) => options.notifier.notify(id),
+        ),
+        options.service.clock,
+      ),
   };
   const server = createServer((req, res) => {
     handle(req, res, live).catch((error: unknown) => {

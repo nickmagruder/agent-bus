@@ -46,6 +46,7 @@ import { TaskInbox } from './task-inbox.ts';
 import { TASK_SLACK, TaskSlack } from './task-slack.ts';
 import { TaskStore } from './task-store.ts';
 import { TaskService } from './tasks.ts';
+import { createWorkQueue, createWorkTaskGateway } from './work-queue-store.ts';
 import { MCP_BRIDGE_ENTRY } from './workers/acp-adapter.ts';
 import { checkWorkerPolicy, createWorkerAdapter, type AdapterFactory } from './workers/factory.ts';
 import { resolveWorkerRepos, WorkerRepos, WorkerReposError } from './workers/repos.ts';
@@ -223,7 +224,8 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     if (target !== 'claude') pollers[target]?.turnEnded();
   };
   // A reading either side of each task attempt, to work out what it used (#273).
-  new TaskStore(store, service.clock).onAttempt(turnEnded, log);
+  const taskStore = new TaskStore(store, service.clock);
+  taskStore.onAttempt(turnEnded, log);
   /**
    * Edits a message the bot sent (a question, task, flag or lease DM's
    * outcome) through the outbox, so it's retried and survives a restart
@@ -293,6 +295,12 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     { github, reviewRepos: config.reviewRepos, prAuthorApp },
   );
   const taskInbox = new TaskInbox(store, service.clock);
+  const workQueue = createWorkQueue(
+    store,
+    service.orchestrator,
+    createWorkTaskGateway(store, taskStore, taskSlack, (sessionId) => notifier.notify(sessionId)),
+    service.clock,
+  );
   const leases = new Leases({
     store,
     queue,
@@ -363,6 +371,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
       notifier,
       tasks,
       taskInbox,
+      workQueue,
       leases,
       budget,
       refreshBudget: refreshOutcome,

@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.57.0 · [MIT license](LICENSE)
+**Version:** 0.58.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -94,6 +94,9 @@ and decisions) is in [docs/design.md](docs/design.md).
 | `wait_for_reply(session, key, question_id?, task?)`                               | Waits again, for one question, for anything new (task items too), or for items about one task                                                                                                                                                                                                                                                                                                                      |
 | `send_message(session, key, task, body)`                                          | A message on a task between its creator and the session working on it, to the other's inbox and the task's thread (Phase 3)                                                                                                                                                                                                                                                                                        |
 | `orchestrator_lock(session, key, action, epoch?)`                                 | Take or release the Orchestrator lock. Supply the epoch on release. A Break requires human approval for the next holder (#405).                                                                                                                                                                                                                                                                                    |
+| `queue_work(session, key, request_id, title, brief, project, routes, ...)`        | Queue one dispatcher work item by idempotent `request_id`; live Orchestrator lock holder only (#407). Same secret, size and dependency checks as `create_task`. Optional `epoch` pins the lock term.                                                                                                                                                                                                               |
+| `update_work(session, key, id, action, ...)`                                      | Live Orchestrator lock holder only (#407): `accept`, `reject`, `hold`, `release` (take over or withdraw an unclaimed task), `cancel`, `update` (`priority`, `routes`, `depends_on`), `mark_outside` or `report_outside_done`.                                                                                                                                                                                      |
+| `list_work(session, key, state?, project?, limit?)`                               | List dispatcher work items with state, reason, last decision and linked tasks (#407). Non-holders never receive briefs; the live lock holder sees briefs on open items and its own closed items.                                                                                                                                                                                                                   |
 | `claim_lease(session, key, repo?)`, `release_lease(session, key, repo?)`          | Claims (or keeps) the lease on a leased repo, or lets it go. `repo` is any project in `AGENT_BUS_LEASE_REPOS`, default the session's own, or with scope `all` the project of its one open task (#301); naming another grants its lease and nothing else; a second claimant is told who holds it, and a holder whose lease I broke is told that instead (Phase 3)                                                   |
 
 Questions get one reminder at 15 minutes. At the timeout (default 60) the
@@ -1058,6 +1061,25 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.58.0 (2026-12-27)
+
+- Schema 25 adds `work_items` and `work_item_tasks`. Back up the database before
+  upgrading. Older brokers require the pre-upgrade backup.
+- **Wired the dispatcher work queue into SQLite (schema v25) and MCP**
+  ([#407](https://github.com/nickmagruder/agent-bus/issues/407), step 3 of
+  [#189](https://github.com/nickmagruder/agent-bus/issues/189)). Adds
+  `src/broker/work-queue-store.ts` (`SqliteWorkQueueStore`,
+  `createWorkTaskGateway`, `createWorkQueue`) over the new `work_items` and
+  `work_item_tasks` tables and registers `queue_work`, `update_work` and
+  `list_work` in `src/broker/mcp.ts` (wired in `http.ts` and `main.ts`).
+  `queue_work` and `update_work` require the live Orchestrator lock holder (with
+  optional exact `epoch`), enforce `holdsSecret` checks and idempotent
+  `request_id` deduplication, withdraw unclaimed tasks atomically on `release`
+  (returning `task_claimed` if claimed first), and support handover across every
+  state. `list_work` omits briefs for non-holders. Does not wire the
+  dispatcher tick loop (#408) or change approvals, worker starts or
+  `auto_approved`.
 
 ### 0.57.0 (2026-12-27)
 
