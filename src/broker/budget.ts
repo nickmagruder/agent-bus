@@ -459,7 +459,12 @@ function isReadingWindow(value: unknown): value is BudgetReading['windows'][numb
 
 function isAgeStale(observedAt: string, source: BudgetSource, nowMs: number): boolean {
   const observedMs = new Date(observedAt).getTime();
-  return !Number.isFinite(observedMs) || nowMs - observedMs > BUDGET.staleMs[source];
+  // A reading dated in the future (e.g. clock set back) is not fresh (#402).
+  return (
+    !Number.isFinite(observedMs) ||
+    observedMs > nowMs ||
+    nowMs - observedMs > BUDGET.staleMs[source]
+  );
 }
 
 function hasResetSinceObserved(row: Row, nowMs: number): boolean {

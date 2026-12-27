@@ -303,8 +303,9 @@ describe('ReviewPoster.material', () => {
       poster = newPoster(['my-app[bot]'], PR_APP);
     });
 
-    it('is supplied when our own app may review the PR', async () => {
+    it('is supplied when our own app may review the PR, reading the PR head once (#402)', async () => {
       await expect(material()).resolves.toContain('Diff:\nD');
+      expect(getPullRequest).toHaveBeenCalledOnce();
     });
 
     it.each([

@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.45.8 · [MIT license](LICENSE)
+**Version:** 0.45.9 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -957,6 +957,18 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.45.9 (2026-12-26)
+
+- **Avoided a duplicate GitHub PR read in `ReviewPoster.material` and treated
+  future-dated quota readings as stale**
+  ([#402](https://github.com/nickmagruder/agent-bus/issues/402)). With
+  `AGENT_BUS_PR_AUTHOR_APP` set, `ReviewPoster` now reads the PR head once
+  instead of twice in parallel when checking state/SHA and who opened the PR.
+  Quota readings whose `observedAt` is in the future (for instance after the
+  system clock is set back) are now marked stale, so `list_quota` without
+  `refresh: true` refreshes them instead of treating them as fresh. **Restart
+  the broker after updating.**
 
 ### 0.45.8 (2026-12-26)
 

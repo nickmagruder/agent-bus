@@ -1275,6 +1275,75 @@ describe('list_quota over MCP (#265)', () => {
     },
   );
 
+  it('refreshes future-dated readings on list_quota without refresh: true (#402)', async () => {
+    let at = new Date('2026-12-26T18:00:00Z');
+    const store = new Store(':memory:', { now: () => at });
+    const service = new BusService(store, { kick: () => undefined }, () => at);
+    const budget = new Budget(store, () => at);
+    budget.record('codex', 'codex-app-server', [
+      { window: 'weekly', usedPercent: 10, windowMinutes: 10_080, resetsAt: null },
+    ]);
+    // Clock set back 10 minutes: stored reading is now dated in the future.
+    at = new Date(at.getTime() - 10 * 60_000);
+    const refreshBudget = vi.fn((platform: string) => {
+      if (platform !== 'codex') return Promise.resolve('not_polled' as const);
+      budget.record('codex', 'codex-app-server', [
+        { window: 'weekly', usedPercent: 25, windowMinutes: 10_080, resetsAt: null },
+      ]);
+      return Promise.resolve('refreshed' as const);
+    });
+    const http = await startMcpServer({ store, service, budget, refreshBudget });
+    const client = await connectQuota('claude', http.port);
+    try {
+      const reg = await client.callTool({ name: 'register', arguments: { purpose: 'Quota' } });
+      const { session, key } = reg.structuredContent as { session: string; key: string };
+      // refresh: false leaves it marked stale.
+      const skipped = await client.callTool({
+        name: 'list_quota',
+        arguments: { session, key, platform: 'codex', refresh: false },
+      });
+      expect(skipped.structuredContent).toMatchObject({
+        refreshed: [],
+        platforms: [
+          {
+            platform: 'codex',
+            headroom: { stale: true },
+            windows: [expect.objectContaining({ usedPercent: 10, stale: true })],
+          },
+        ],
+      });
+      expect(refreshBudget).not.toHaveBeenCalled();
+
+      // Default list_quota (no refresh arg) treats the future reading as stale and refreshes it.
+      const updated = await client.callTool({
+        name: 'list_quota',
+        arguments: { session, key, platform: 'codex' },
+      });
+      expect(refreshBudget).toHaveBeenCalledExactlyOnceWith('codex');
+      expect(updated.structuredContent).toMatchObject({
+        refreshed: ['codex'],
+        notRefreshed: [],
+        platforms: [
+          {
+            platform: 'codex',
+            headroom: { stale: false },
+            windows: [
+              expect.objectContaining({
+                usedPercent: 25,
+                observedAt: at.toISOString(),
+                stale: false,
+              }),
+            ],
+          },
+        ],
+      });
+    } finally {
+      await client.close();
+      await http.close();
+      store.close();
+    }
+  });
+
   it('refuses list_quota when budget tracking is off on the HTTP server', async () => {
     const store = new Store(':memory:');
     const service = new BusService(store, { kick: () => undefined });
