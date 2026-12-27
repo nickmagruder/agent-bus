@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.47.0 · [MIT license](LICENSE)
+**Version:** 0.48.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1058,6 +1058,17 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.48.0 (2026-12-27)
+
+- **Add standalone closed-PR task withdrawal guard** (Part 1 of
+  [#411](https://github.com/nickmagruder/agent-bus/issues/411),
+  `docs/dispatcher.md`). Adds `src/broker/dispatch-pr-guard.ts` behind injected
+  PR-reader, task/item-action and notice-store interfaces (no SQLite migration
+  or broker wiring yet): withdraws unclaimed dispatcher tasks and holds their
+  work items on merged/closed PRs (`pr_merged` / `pr_closed`), sends one
+  idempotent notice per `(taskId, prState)` for claimed tasks, leaves open and
+  unreadable PRs untouched, and refuses non-dispatcher or foreign-session tasks.
 
 ### 0.47.0 (2026-12-27)
 
