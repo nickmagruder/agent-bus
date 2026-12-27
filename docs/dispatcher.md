@@ -318,8 +318,9 @@ that PR is merged or closed, an unclaimed task is withdrawn and the item is
 
 ## Orchestrator lock
 
-Today it's a file on one machine that sessions agree to respect. It becomes a
-one-row table: holder, epoch, when it was taken, when it was last seen active.
+Step 1 (#405) stores the holder, epoch, acquisition and activity timestamps
+and any outstanding approval request in one row. The remaining queue
+operations below are planned.
 
 - **Taking it** is one compare-and-swap that also raises the epoch.
 - **Every decision checks it.** `queue_work`, `update_work` and the tick compare
@@ -336,6 +337,18 @@ one-row table: holder, epoch, when it was taken, when it was last seen active.
   from it can be refused, an option Nick noted on #200.
 - **A free lock needs no click** (Q2). Slack gets a post with **Break**.
   A lock someone holds can't be taken; it has to lapse, be released or be broken.
+
+Call `orchestrator_lock(session, key, action: "take")` with the current key.
+Only `held` grants ownership. Save the returned epoch. Retrying take while
+holding the lock returns that same epoch. A busy response identifies the
+holder. Release with `action: "release"` and the exact epoch. A stale term
+cannot release a later one, even if the same session took both. The
+`orchestrator` field of `list_agents` shows the live holder or null and epoch.
+
+After Break, the first caller gets `approval_required`. Nick's Allow button
+grants that specific request. Retry take to learn the result. Requests time
+out after ten minutes or on key rotation. The click requirement survives
+timeouts and restarts. Session activity renews only live terms.
 
 ### Handover
 

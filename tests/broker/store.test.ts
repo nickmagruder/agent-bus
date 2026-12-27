@@ -230,7 +230,7 @@ describe('Store migrations', () => {
       const store = new Store(file);
       try {
         expect(store.schemaVersion).toBe(SCHEMA_VERSION);
-        expect(SCHEMA_VERSION).toBe(23);
+        expect(SCHEMA_VERSION).toBe(24);
         const [legacy] = store.heldPings('codex/x/0001');
         expect(legacy).toMatchObject({
           toolName: null,
@@ -271,6 +271,25 @@ describe('Store migrations', () => {
           },
         ]);
         expect(new TaskAttempts(store).since(new Date(0), 10)).toEqual([]);
+      } finally {
+        store.close();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('v23 starts unlocked and preserves existing sessions', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'agent-bus-lock-'));
+    try {
+      const file = path.join(dir, 'bus.db');
+      oldDatabase(file, 22, seedTasks([]));
+      const store = new Store(file);
+      try {
+        expect(store.getSession('codex/x/0001')?.project).toBe('x');
+        expect(
+          store.db.prepare('SELECT holder, epoch, needs_click FROM orchestrator_lock').all(),
+        ).toEqual([{ holder: null, epoch: 0, needs_click: 0 }]);
       } finally {
         store.close();
       }
