@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.45.10 · [MIT license](LICENSE)
+**Version:** 0.45.11 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -958,7 +958,7 @@ are made.
 
 ## Changelog
 
-### 0.45.10 (2026-12-26)
+### 0.45.11 (2026-12-26)
 
 - **Avoided a duplicate GitHub PR read in `ReviewPoster.material` and treated
   future-dated quota readings as stale**
@@ -969,6 +969,9 @@ are made.
   system clock is set back) are now marked stale, so `list_quota` without
   `refresh: true` refreshes them instead of treating them as fresh. **Restart
   the broker after updating.**
+
+### 0.45.10 (2026-12-26)
+
 - **Fixed a flaky restart race in `tests/broker/review-wiring.test.ts`**
   ([#400](https://github.com/nickmagruder/agent-bus/issues/400)). The `#321`
   restart test now waits for the second review task to advance to `copilot`
