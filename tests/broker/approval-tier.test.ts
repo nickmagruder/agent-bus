@@ -1,16 +1,29 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  ACP_EDIT_TOOLS,
+  ACP_OWN_APPROVABLE_TOOLS,
+  ACP_SHELL_TOOLS,
+  classifyAcpApproval,
   classifyApproval,
   isRepoEdit,
   isSafeCommand,
   SHOWN_CHARS,
 } from '../../src/broker/approval-tier.ts';
 import type { HookInput } from '../../src/broker/service.ts';
+import { AcpWorkerAdapter } from '../../src/broker/workers/acp-adapter.ts';
+import { PROFILES } from '../../src/broker/workers/profiles.ts';
+import {
+  assertNoBypassFlags,
+  BANNED_BYPASS_FLAGS,
+  helperInvocation,
+} from '../../src/broker/workers/spawn.ts';
+import { workerEnv } from '../../src/shared/child-env.ts';
 import type { Platform } from '../../src/shared/platform.ts';
+import { directSpawn } from './workers/direct-spawn.ts';
 
 const identity = (p: string): string => p;
 
@@ -613,5 +626,522 @@ describe('classifyApproval', () => {
     expect(classify('claude', { toolName: 'WebFetch', message: 'mcp__agent-bus__ask_human' })).toBe(
       'deny_only',
     );
+  });
+});
+
+describe('worktreeRoot boundaries', () => {
+  const winMain = 'C:\\repos\\app';
+  const winWt = 'C:\\data\\worktrees\\app\\t-1';
+  const posixMain = '/repos/app';
+  const posixWt = '/data/worktrees/app/t-1';
+
+  it('roots isRepoEdit strictly at worktreeRoot instead of repoRoot', () => {
+    expect(isRepoEdit(`${winWt}\\src\\a.ts`, winMain, identity, winWt)).toBe(true);
+    expect(isRepoEdit(`${winWt}\\tests\\a.test.ts`, winMain, identity, winWt)).toBe(true);
+    expect(isRepoEdit(`${winWt}\\docs\\note.md`, winMain, identity, winWt)).toBe(true);
+    expect(isRepoEdit(`${winWt}\\README.md`, winMain, identity, winWt)).toBe(true);
+    expect(isRepoEdit(`${posixWt}/src/a.ts`, posixMain, identity, posixWt)).toBe(true);
+    // Inside main repoRoot, outside worktreeRoot.
+    expect(isRepoEdit(`${winMain}\\src\\a.ts`, winMain, identity, winWt)).toBe(false);
+    expect(isRepoEdit(`${posixMain}/src/a.ts`, posixMain, identity, posixWt)).toBe(false);
+    // Empty worktreeRoot fails closed rather than falling back to repoRoot.
+    expect(isRepoEdit(`${posixMain}/src/a.ts`, posixMain, identity, '')).toBe(false);
+  });
+
+  it('refuses outside paths, .. traversal, prefix tricks, symlinks and too-wide worktree roots', () => {
+    // Prefix tricks.
+    expect(isRepoEdit(`${winWt}-other\\src\\a.ts`, winMain, identity, winWt)).toBe(false);
+    expect(isRepoEdit(`${posixWt}2/src/a.ts`, posixMain, identity, posixWt)).toBe(false);
+    // .. traversal (escaping and in-worktree).
+    expect(isRepoEdit(`${posixWt}/../t-2/src/a.ts`, posixMain, identity, posixWt)).toBe(false);
+    expect(isRepoEdit(`${posixWt}/src/../src/a.ts`, posixMain, identity, posixWt)).toBe(false);
+    expect(isRepoEdit(`${winWt}\\..\\app\\src\\a.ts`, winMain, identity, winWt)).toBe(false);
+    // Filename containing double dots (not a segment) stays allowed.
+    expect(isRepoEdit(`${posixWt}/src/a..b.ts`, posixMain, identity, posixWt)).toBe(true);
+    // Symlink escaping worktreeRoot into main checkout or outside.
+    const toMain = (p: string): string =>
+      p.replace(/^\/data\/worktrees\/app\/t-1\/src\/link/, `${posixMain}/src`);
+    expect(isRepoEdit(`${posixWt}/src/link/a.ts`, posixMain, toMain, posixWt)).toBe(false);
+    // Worktree root resolving to home folder or filesystem root.
+    const home = homedir();
+    const toHome = (p: string): string => (p === posixWt ? home : p.replace(posixWt, home));
+    expect(isRepoEdit(`${posixWt}/src/a.ts`, posixMain, toHome, posixWt)).toBe(false);
+    expect(isRepoEdit(`${home}/src/a.ts`, posixMain, identity, home)).toBe(false);
+    // Clipped worktreeRoot: filePath is inside the clipped root, so only isClipped(worktreeRoot) rejects it.
+    expect(isRepoEdit(`${posixWt}…/src/a.ts`, posixMain, identity, `${posixWt}…`)).toBe(false);
+    expect(
+      isRepoEdit(
+        `/${'a'.repeat(SHOWN_CHARS)}/src/b.ts`,
+        posixMain,
+        identity,
+        `/${'a'.repeat(SHOWN_CHARS)}`,
+      ),
+    ).toBe(false);
+    // Control: the same paths one character shorter are accepted.
+    expect(
+      isRepoEdit(
+        `/${'a'.repeat(SHOWN_CHARS - 1)}/src/b.ts`,
+        posixMain,
+        identity,
+        `/${'a'.repeat(SHOWN_CHARS - 1)}`,
+      ),
+    ).toBe(true);
+  });
+
+  it('refuses a worktreeRoot that itself contains a .. segment', () => {
+    for (const [file, root, main] of [
+      // filePath has no .. segment and normalizes inside root, so only hasDotDotSegment(worktreeRoot) rejects these.
+      ['/data/wt/src/a.ts', '/data/worktrees/../wt', posixMain],
+      ['C:\\wt\\src\\a.ts', 'C:\\data\\..\\wt', winMain],
+      ['/data/worktrees/../wt/src/a.ts', '/data/worktrees/../wt', posixMain],
+      ['/data/worktrees/app/t-1/../t-1/src/a.ts', '/data/worktrees/app/t-1/..', posixMain],
+      ['C:\\data\\..\\wt\\src\\a.ts', 'C:\\data\\..\\wt', winMain],
+    ] as const) {
+      expect(isRepoEdit(file, main, identity, root), root).toBe(false);
+    }
+    // Control: dotted names that are not segments stay allowed.
+    expect(isRepoEdit('/data/wt..x/src/a.ts', posixMain, identity, '/data/wt..x')).toBe(true);
+  });
+
+  it('refuses a too-wide resolved root even when worktreeRoot is omitted (Phase 4 path)', () => {
+    const home = homedir();
+    const toHome = (p: string): string => p.replace(posixMain, home);
+    expect(isRepoEdit(`${posixMain}/src/a.ts`, posixMain, toHome)).toBe(false);
+    expect(isRepoEdit(`${posixMain}/src/a.ts`, posixMain, identity)).toBe(true);
+  });
+
+  it('roots classifyApproval strictly at worktreeRoot when passed, preserving Phase 4 when omitted', () => {
+    const input: HookInput = {
+      event: 'PermissionRequest',
+      appSessionId: 'app-1',
+      toolName: 'Edit',
+      toolSummary: `${posixMain}/src/a.ts`,
+      repoRoot: posixMain,
+    };
+    expect(classifyApproval('claude', input)).toBe('approvable');
+    expect(classifyApproval('claude', input, posixWt)).toBe('deny_only');
+    expect(classifyApproval('claude', input, '')).toBe('deny_only');
+    expect(
+      classifyApproval('claude', { ...input, toolSummary: `${posixWt}/src/a.ts` }, posixWt),
+    ).toBe('approvable');
+    expect(
+      isRepoEdit(
+        `${posixWt}/src/a.ts`,
+        posixMain,
+        () => {
+          throw new Error('ENOENT');
+        },
+        posixWt,
+      ),
+    ).toBe(false);
+  });
+
+  describe('on disk with junction/symlink', () => {
+    let base: string;
+    let mainRepo: string;
+    let worktree: string;
+
+    beforeAll(async () => {
+      base = await mkdtemp(path.join(tmpdir(), 'agent-bus-wt-tier-'));
+      mainRepo = path.join(base, 'main');
+      worktree = path.join(base, 'wt');
+      await mkdir(path.join(mainRepo, 'src'), { recursive: true });
+      await mkdir(path.join(worktree, 'src'), { recursive: true });
+      await writeFile(path.join(mainRepo, 'src', 'a.ts'), 'main');
+      await writeFile(path.join(worktree, 'src', 'a.ts'), 'wt');
+      await symlink(path.join(mainRepo, 'src'), path.join(worktree, 'src', 'link'), 'junction');
+    });
+
+    afterAll(async () => {
+      await rm(base, { recursive: true, force: true });
+    });
+
+    it('allows files inside worktree and denies main checkout or link into main checkout', () => {
+      expect(
+        classifyApproval(
+          'claude',
+          {
+            event: 'PermissionRequest',
+            appSessionId: 'app-1',
+            toolName: 'Edit',
+            toolSummary: path.join(worktree, 'src', 'a.ts'),
+            repoRoot: mainRepo,
+          },
+          worktree,
+        ),
+      ).toBe('approvable');
+      expect(isRepoEdit(path.join(mainRepo, 'src', 'a.ts'), mainRepo, undefined, worktree)).toBe(
+        false,
+      );
+      expect(
+        isRepoEdit(path.join(worktree, 'src', 'link', 'a.ts'), mainRepo, undefined, worktree),
+      ).toBe(false);
+    });
+  });
+});
+
+describe('ACP tool maps and classifyAcpApproval', () => {
+  const wt = 'C:\\data\\worktrees\\app\\t-1';
+  const busMeta = (tool: string, serverName = 'agent-bus', source = 'dynamic') => ({
+    claudeCode: {
+      toolName: `mcp__agent-bus__${tool}`,
+      mcpServer: { name: serverName, source },
+    },
+  });
+
+  it('matches verified #178 Claude tool sets and keeps unverified CLIs empty', () => {
+    expect([...ACP_EDIT_TOOLS.claude].sort()).toEqual(['Edit', 'Write']);
+    expect([...ACP_SHELL_TOOLS.claude].sort()).toEqual(['Bash', 'PowerShell']);
+    expect(ACP_OWN_APPROVABLE_TOOLS.claude.size).toBe(9);
+    for (const platform of ['codex', 'copilot', 'antigravity'] as const) {
+      expect(ACP_EDIT_TOOLS[platform].size).toBe(0);
+      expect(ACP_SHELL_TOOLS[platform].size).toBe(0);
+      expect(ACP_OWN_APPROVABLE_TOOLS[platform].size).toBe(0);
+    }
+  });
+
+  it('classifies Claude Write and Edit from rawInput.file_path (never title/content)', () => {
+    const opts = { worktreeRoot: wt, realpath: identity };
+    expect(
+      classifyAcpApproval(
+        'claude',
+        {
+          name: 'Write',
+          kind: 'edit',
+          title: 'Write src\\new.ts',
+          rawInput: { file_path: `${wt}\\src\\new.ts`, content: 'hi' },
+        },
+        opts,
+      ),
+    ).toBe('approvable');
+    expect(
+      classifyAcpApproval(
+        'claude',
+        {
+          name: 'Edit',
+          kind: 'edit',
+          title: 'Edit src\\a.ts',
+          rawInput: { file_path: `${wt}\\src\\a.ts`, old_string: 'a', new_string: 'b' },
+        },
+        opts,
+      ),
+    ).toBe('approvable');
+    // Write path alias fallback only when file_path is absent.
+    expect(
+      classifyAcpApproval(
+        'claude',
+        { name: 'Write', kind: 'edit', rawInput: { path: `${wt}\\src\\alias.ts`, content: 'hi' } },
+        opts,
+      ),
+    ).toBe('approvable');
+    expect(
+      classifyAcpApproval(
+        'claude',
+        { name: 'Write', kind: 'edit', rawInput: { file_path: 42, path: `${wt}\\src\\alias.ts` } },
+        opts,
+      ),
+    ).toBe('deny_only');
+    expect(
+      classifyAcpApproval(
+        'claude',
+        {
+          name: 'Write',
+          kind: 'edit',
+          rawInput: { file_path: undefined, path: `${wt}\\src\\alias.ts` },
+        },
+        opts,
+      ),
+    ).toBe('deny_only');
+    // Edit never accepts path alias.
+    expect(
+      classifyAcpApproval(
+        'claude',
+        { name: 'Edit', kind: 'edit', rawInput: { path: `${wt}\\src\\a.ts` } },
+        opts,
+      ),
+    ).toBe('deny_only');
+  });
+
+  it('denies unverified edit tools, wrong shapes, excluded/outside paths, _meta, and clipped inputs', () => {
+    const opts = { worktreeRoot: wt, realpath: identity };
+    const longPath = `${wt}\\docs\\${'a'.repeat(SHOWN_CHARS)}.md`;
+    for (const tc of [
+      { name: 'MultiEdit', kind: 'edit', rawInput: { file_path: `${wt}\\src\\a.ts` } },
+      { name: 'NotebookEdit', kind: 'edit', rawInput: { file_path: `${wt}\\docs\\a.ipynb` } },
+      { name: 'Write', kind: 'execute', rawInput: { file_path: `${wt}\\src\\a.ts` } },
+      { name: 'Write', kind: 'edit', title: `${wt}\\src\\a.ts`, rawInput: {} },
+      { name: 'Write', kind: 'edit', rawInput: { file_path: 'src\\a.ts' } },
+      { name: 'Write', kind: 'edit', rawInput: { file_path: `${wt}\\.env` } },
+      { name: 'Edit', kind: 'edit', rawInput: { file_path: `${wt}\\package.json` } },
+      { name: 'Edit', kind: 'edit', rawInput: { file_path: `${wt}\\scripts\\build.cjs` } },
+      { name: 'Edit', kind: 'edit', rawInput: { file_path: `${wt}\\.github\\workflows\\ci.yml` } },
+      { name: 'Write', kind: 'edit', rawInput: { file_path: `${wt}\\.claude\\settings.json` } },
+      { name: 'Write', kind: 'edit', rawInput: { file_path: `${wt}\\.git\\config` } },
+      { name: 'Write', kind: 'edit', rawInput: { file_path: 'C:\\outside\\a.ts' } },
+      { name: 'Write', kind: 'edit', rawInput: { file_path: `${wt}-other\\src\\a.ts` } },
+      { name: 'Write', kind: 'edit', rawInput: { file_path: `${wt}\\src\\a.ts…` } },
+      { name: 'Write', kind: 'edit', rawInput: { file_path: longPath } },
+      {
+        name: 'Write',
+        kind: 'edit',
+        _meta: { claudeCode: { parentToolUseId: 'tu-1' } },
+        rawInput: { file_path: `${wt}\\src\\a.ts` },
+      },
+      {
+        name: 'Write',
+        kind: 'edit',
+        _meta: { claudeCode: { mcpServer: { name: 'other', source: 'dynamic' } } },
+        rawInput: { file_path: `${wt}\\src\\a.ts` },
+      },
+      { name: 'Write', kind: 'edit', _meta: null, rawInput: { file_path: `${wt}\\src\\a.ts` } },
+    ]) {
+      expect(classifyAcpApproval('claude', tc, opts), JSON.stringify(tc)).toBe('deny_only');
+    }
+    // Missing or empty worktreeRoot fails closed.
+    expect(
+      classifyAcpApproval('claude', {
+        name: 'Write',
+        kind: 'edit',
+        rawInput: { file_path: `${wt}\\src\\a.ts` },
+      }),
+    ).toBe('deny_only');
+    expect(
+      classifyAcpApproval(
+        'claude',
+        { name: 'Write', kind: 'edit', rawInput: { file_path: `${wt}\\src\\a.ts` } },
+        { worktreeRoot: '', realpath: identity },
+      ),
+    ).toBe('deny_only');
+  });
+
+  it('classifies Claude Bash and PowerShell from rawInput.command only', () => {
+    for (const name of ['Bash', 'PowerShell'] as const) {
+      expect(
+        classifyAcpApproval('claude', {
+          name,
+          kind: 'execute',
+          rawInput: { command: 'npm test', description: 'run tests' },
+        }),
+      ).toBe('approvable');
+      expect(
+        classifyAcpApproval('claude', {
+          name,
+          kind: 'execute',
+          rawInput: { command: 'git status' },
+        }),
+      ).toBe('approvable');
+      for (const bad of [
+        { name, kind: 'execute', rawInput: { command: 'git status && npm test' } },
+        { name, kind: 'execute', rawInput: { command: 'git status; npm test' } },
+        { name, kind: 'execute', rawInput: { command: 'npm test | cat' } },
+        { name, kind: 'execute', rawInput: { command: 'echo hi > out.txt' } },
+        { name, kind: 'execute', rawInput: { command: 'git push' } },
+        { name, kind: 'execute', rawInput: { command: `git log ${'a'.repeat(SHOWN_CHARS)}` } },
+        { name, kind: 'execute', rawInput: { command: 'git status…' } },
+        { name, kind: 'execute', rawInput: { command_description: 'git status' } },
+        { name, kind: 'execute', title: 'git status', rawInput: {} },
+        { name, kind: 'execute', rawInput: { command: '' } },
+        { name, kind: 'edit', rawInput: { command: 'git status' } },
+        {
+          name,
+          kind: 'execute',
+          _meta: { claudeCode: { parentToolUseId: 'tu-1' } },
+          rawInput: { command: 'git status' },
+        },
+      ]) {
+        expect(classifyAcpApproval('claude', bad), JSON.stringify(bad)).toBe('deny_only');
+      }
+    }
+  });
+
+  it('fails closed on forged platforms and malformed toolCall shapes', () => {
+    const good = { name: 'Bash', kind: 'execute', rawInput: { command: 'git status' } };
+    expect(classifyAcpApproval('claude', good)).toBe('approvable');
+    for (const platform of ['toString', 'constructor', '__proto__', 'hasOwnProperty']) {
+      expect(classifyAcpApproval(platform as Platform, good), platform).toBe('deny_only');
+    }
+    for (const bad of [null, undefined, [], [good], 'Bash', 42, true]) {
+      expect(classifyAcpApproval('claude', bad), JSON.stringify(bad)).toBe('deny_only');
+    }
+    for (const name of [undefined, null, 7, ['Bash'], {}]) {
+      expect(classifyAcpApproval('claude', { ...good, name }), String(name)).toBe('deny_only');
+    }
+    for (const rawInput of [undefined, null, [], ['git status'], 'git status', 5]) {
+      expect(classifyAcpApproval('claude', { ...good, rawInput }), String(rawInput)).toBe(
+        'deny_only',
+      );
+    }
+  });
+
+  it('denies Write with an empty file_path even when a path alias is present', () => {
+    const opts = { worktreeRoot: wt, realpath: identity };
+    expect(
+      classifyAcpApproval(
+        'claude',
+        { name: 'Write', kind: 'edit', rawInput: { file_path: '', path: `${wt}\\src\\a.ts` } },
+        opts,
+      ),
+    ).toBe('deny_only');
+    expect(
+      classifyAcpApproval('claude', { name: 'Write', kind: 'edit', rawInput: { path: '' } }, opts),
+    ).toBe('deny_only');
+  });
+
+  it('classifies Claude agent-bus MCP tools strictly via _meta.claudeCode', () => {
+    for (const tool of [
+      'register',
+      'notify_human',
+      'check_inbox',
+      'ask_human',
+      'wait_for_reply',
+      'list_agents',
+      'list_quota',
+      'list_tasks',
+      'report_usage',
+    ]) {
+      expect(
+        classifyAcpApproval('claude', {
+          name: 'ignored',
+          title: 'ignored',
+          rawInput: {},
+          _meta: busMeta(tool),
+        }),
+        tool,
+      ).toBe('approvable');
+    }
+    for (const tool of [
+      'create_task',
+      'update_task',
+      'send_message',
+      'claim_lease',
+      'release_lease',
+      'list_task_usage',
+      'create_tasks',
+      'claim_task',
+      'orchestrator_lock',
+    ]) {
+      expect(classifyAcpApproval('claude', { name: 'agent-bus', _meta: busMeta(tool) }), tool).toBe(
+        'deny_only',
+      );
+    }
+    expect(
+      classifyAcpApproval('claude', { _meta: busMeta('ask_human', 'agent-bus', 'project') }),
+    ).toBe('deny_only');
+    expect(classifyAcpApproval('claude', { _meta: busMeta('ask_human', 'other', 'dynamic') })).toBe(
+      'deny_only',
+    );
+    expect(
+      classifyAcpApproval('claude', {
+        name: 'mcp__agent-bus__ask_human',
+        title: 'agent-bus: ask_human',
+      }),
+    ).toBe('deny_only');
+  });
+
+  it('keeps codex, copilot and antigravity ACP payloads deny_only', () => {
+    const opts = { worktreeRoot: wt, realpath: identity };
+    for (const platform of ['codex', 'copilot', 'antigravity'] as const) {
+      expect(
+        classifyAcpApproval(
+          platform,
+          { name: 'Write', kind: 'edit', rawInput: { file_path: `${wt}\\src\\a.ts` } },
+          opts,
+        ),
+      ).toBe('deny_only');
+      expect(
+        classifyAcpApproval(
+          platform,
+          { name: 'Bash', kind: 'execute', rawInput: { command: 'git status' } },
+          opts,
+        ),
+      ).toBe('deny_only');
+      expect(classifyAcpApproval(platform, { _meta: busMeta('ask_human') }, opts)).toBe(
+        'deny_only',
+      );
+    }
+  });
+});
+
+describe('bypass-flag ban', () => {
+  const BANNED_RE = /--(?:yolo|dangerously-skip-permissions|allow-all|auto-approve)\b/i;
+
+  function listFiles(dir: string): string[] {
+    const files: string[] = [];
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) files.push(...listFiles(full));
+      else files.push(full);
+    }
+    return files;
+  }
+
+  it('bans all bypass flags across src/ except the single canonical list in spawn.ts', () => {
+    expect(BANNED_BYPASS_FLAGS).toEqual([
+      '--yolo',
+      '--dangerously-skip-permissions',
+      '--allow-all',
+      '--auto-approve',
+    ]);
+    const srcRoot = path.join(process.cwd(), 'src');
+    const spawnFile = path.join(srcRoot, 'broker', 'workers', 'spawn.ts');
+    const canonicalBlock =
+      "export const BANNED_BYPASS_FLAGS = Object.freeze([\n  '--yolo',\n  '--dangerously-skip-permissions',\n  '--allow-all',\n  '--auto-approve',\n] as const);";
+    const files = listFiles(srcRoot);
+    expect(files.length).toBeGreaterThan(0);
+    for (const file of files) {
+      let text = readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+      if (file === spawnFile) {
+        const parts = text.split(canonicalBlock);
+        expect(parts).toHaveLength(2);
+        text = parts.join('');
+      }
+      expect(BANNED_RE.test(text), path.relative(process.cwd(), file)).toBe(false);
+    }
+  });
+
+  it('rejects bypass flags at runtime in assertNoBypassFlags, helperInvocation, and AcpWorkerAdapter', async () => {
+    expect(() => assertNoBypassFlags(['acp', '--acp', '--version'])).not.toThrow();
+    for (const flag of BANNED_BYPASS_FLAGS) {
+      for (const arg of [flag, flag.toUpperCase(), `${flag}=true`, ` ${flag}`]) {
+        expect(() => assertNoBypassFlags([arg]), arg).toThrow(/banned bypass flag/i);
+      }
+      expect(() =>
+        helperInvocation(
+          { file: 'C:\\tools\\claude.exe', args: [flag] },
+          { cwd: 'C:\\wt', env: {} },
+          'C:\\Windows',
+        ),
+      ).toThrow(/banned bypass flag/i);
+      let spawned = false;
+      const adapter = new AcpWorkerAdapter({
+        profile: PROFILES.claude,
+        command: {
+          platform: 'claude',
+          file: process.execPath,
+          args: [flag],
+          extraEnv: {},
+          verified: true,
+        },
+        env: workerEnv('claude'),
+        spawn: (command, options) => {
+          spawned = true;
+          return directSpawn(command, options);
+        },
+      });
+      await expect(
+        adapter.start({
+          cwd: process.cwd(),
+          mode: 'read_only',
+          mcpServers: [],
+          ownToken: 'abk_test-token',
+          secrets: ['abk_test-token'],
+        }),
+      ).rejects.toMatchObject({
+        name: 'WorkerFailure',
+        reason: 'refused',
+        message: expect.stringMatching(/banned bypass flag/i) as unknown,
+      });
+      expect(spawned).toBe(false);
+    }
   });
 });

@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.51.0 · [MIT license](LICENSE)
+**Version:** 0.52.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1058,6 +1058,20 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.52.0 (2026-12-27)
+
+- **Added verified Claude ACP tool maps, strict `worktreeRoot` bounds and a hard bypass-flag ban**
+  (part of [#179](https://github.com/nickmagruder/agent-bus/issues/179)). `src/broker/approval-tier.ts`
+  adds `ACP_EDIT_TOOLS`, `ACP_SHELL_TOOLS`, `ACP_OWN_APPROVABLE_TOOLS` and `classifyAcpApproval`
+  from the `#178` `claude-agent-acp` payload captures (`Write`, `Edit`, `Bash`, `PowerShell` and
+  `_meta.claudeCode`-verified `agent-bus` tools; `MultiEdit`, `NotebookEdit`, unverified CLIs and
+  `_meta`-bearing non-bus tools stay `deny_only`). `isRepoEdit` and `classifyApproval` now accept
+  an optional `worktreeRoot` that rejects paths outside it (including `..` segments, prefix tricks,
+  links into the main checkout and too-wide roots) and also refuse a symlinked `repoRoot` resolving
+  to a too-wide root when omitted. `src/broker/workers/spawn.ts` and `AcpWorkerAdapter` reject
+  `--yolo`, `--dangerously-skip-permissions`, `--allow-all` and `--auto-approve` at runtime, backed
+  by a test scanning `src/`. No SQLite migration or Slack handler changes yet.
 
 ### 0.51.0 (2026-12-27)
 
