@@ -1392,28 +1392,34 @@ describe('Spawn Edit Worker approval', () => {
     },
   );
 
-  it('rejects and audits non-allowlisted repo, named target, and review tasks', async () => {
+  it('rejects and audits non-allowlisted repo, named target, review, and held tasks', async () => {
     enableEdit();
     const unmapped = create(agent('codex'), { platform: 'claude', project: 'unmapped' });
     const named = create(agent('codex'), { session: agent('claude', project).id });
-    const review: TaskRecord = { ...eligible(), kind: 'review' };
-    expect(
-      spawnEditRefusal(
-        review,
-        { enabled: true, repos, verifiedPlatforms: ['claude'], onSpawnEdit },
-        now,
-      ),
-    ).toBe('read_only_only');
+    const review = create(agent('codex'), { platform: 'claude', project });
+    store.db.prepare("UPDATE tasks SET kind = 'review' WHERE id = ?").run(review.id);
+    const held = create(agent('codex'), { platform: 'claude', project });
+    store.db
+      .prepare('UPDATE tasks SET holder = ? WHERE id = ?')
+      .run(agent('claude', project).id, held.id);
+    expect(await slackTasks.decideByButton(review.id, 'spawn_edit', USER_ID)).toBe(
+      'spawn_edit_refused:read_only_only',
+    );
     expect(await slackTasks.decideByButton(unmapped.id, 'spawn_edit', USER_ID)).toBe(
       'spawn_edit_refused:no_repo',
     );
     expect(await slackTasks.decideByButton(named.id, 'spawn_edit', USER_ID)).toBe(
       'spawn_edit_refused:not_pool',
     );
+    expect(await slackTasks.decideByButton(held.id, 'spawn_edit', USER_ID)).toBe(
+      'spawn_edit_refused:not_pending',
+    );
     expect(onSpawnEdit).not.toHaveBeenCalled();
     expect(refusedEvents()).toEqual([
+      { reason: 'read_only_only', task: review.id, via: 'task_button' },
       { reason: 'no_repo', task: unmapped.id, via: 'task_button' },
       { reason: 'not_pool', task: named.id, via: 'task_button' },
+      { reason: 'not_pending', task: held.id, via: 'task_button' },
     ]);
   });
 
@@ -1437,7 +1443,7 @@ describe('Spawn Edit Worker approval', () => {
     },
   );
 
-  it('rejects and audits wrong user, unknown task, and stale message clicks', async () => {
+  it('rejects and audits wrong user, unknown task, stale, unrecorded, and closed message clicks', async () => {
     enableEdit();
     const task = eligible();
     store.db
@@ -1445,6 +1451,18 @@ describe('Spawn Edit Worker approval', () => {
         "UPDATE outbox SET state = 'sent', slack_channel_id = 'D1', slack_ts = '2.2' WHERE id = ?",
       )
       .run(fresh(task).approvalPostId);
+    const unrecorded = eligible();
+    store.db
+      .prepare("UPDATE outbox SET state = 'failed' WHERE id = ?")
+      .run(fresh(unrecorded).approvalPostId);
+    const closed = eligible();
+    slackTasks.decideByButton(closed.id, 'approve', USER_ID);
+    store.db
+      .prepare("UPDATE outbox SET state = 'failed' WHERE id = ?")
+      .run(fresh(closed).approvalPostId);
+    store.db
+      .prepare("UPDATE tasks SET state = 'completed', holder = ? WHERE id = ?")
+      .run(agent('claude', project).id, closed.id);
     expect(await slackTasks.decideByButton(task.id, 'spawn_edit', 'U_OTHER')).toBe('not_human');
     expect(await slackTasks.decideByButton('t-ffffff', 'spawn_edit', USER_ID)).toBe('unknown');
     expect(
@@ -1453,6 +1471,18 @@ describe('Spawn Edit Worker approval', () => {
         ts: '1.1',
       }),
     ).toBe('stale');
+    expect(
+      await slackTasks.decideByButton(unrecorded.id, 'spawn_edit', USER_ID, {
+        channel: 'D1',
+        ts: '9.9',
+      }),
+    ).toBe('unrecorded');
+    expect(
+      await slackTasks.decideByButton(closed.id, 'spawn_edit', USER_ID, {
+        channel: 'D1',
+        ts: '9.9',
+      }),
+    ).toBe('closed');
     expect(onSpawnEdit).not.toHaveBeenCalled();
     expect(store.latestEventOfKind('inbound.dropped')).toMatchObject({
       data: { reason: 'not_human', user: 'U_OTHER', task: task.id, via: 'task_button' },
@@ -1460,28 +1490,130 @@ describe('Spawn Edit Worker approval', () => {
     expect(refusedEvents()).toEqual([
       { reason: 'unknown', task: 't-ffffff', via: 'task_button' },
       { reason: 'stale', task: task.id, via: 'task_button' },
+      { reason: 'unrecorded', task: unrecorded.id, via: 'task_button' },
+      { reason: 'closed', task: closed.id, via: 'task_button' },
     ]);
   });
 
-  it('invokes onSpawnEdit on an authorized click and fails closed if stopped mid-flight', async () => {
+  it('invokes onSpawnEdit on an authorized click and passes refusal results through', async () => {
     enableEdit();
     const task = eligible();
     expect(await slackTasks.decideByButton(task.id, 'spawn_edit', USER_ID)).toBe('approved');
     expect(onSpawnEdit).toHaveBeenCalledTimes(1);
     expect(onSpawnEdit).toHaveBeenCalledWith(expect.objectContaining({ id: task.id }));
 
-    let finish: (value: SpawnEditCallbackResult) => void = () => {
-      throw new Error('callback did not start');
+    const kick = vi.fn();
+    const local = new TaskSlack({
+      store,
+      service,
+      queue: { kick },
+      editor: { update: () => undefined },
+      humanUserId: USER_ID,
+      log: silentLogger,
+      now: () => now,
+    });
+    const policy = {
+      outcome: 'spawn_refused:managed_policy' as const,
+      text: 'managed policy details',
     };
-    onSpawnEdit.mockImplementationOnce(
-      () => new Promise<SpawnEditCallbackResult>((resolve) => (finish = resolve)),
+    const callback = vi
+      .fn<(t: TaskRecord) => Promise<SpawnEditCallbackResult>>()
+      .mockResolvedValueOnce('spawn_refused:repo_busy')
+      .mockResolvedValueOnce(policy);
+    local.useSpawnEdit({
+      enabled: true,
+      repos,
+      verifiedPlatforms: ['claude'],
+      onSpawnEdit: callback,
+    });
+    expect(await local.decideByButton(task.id, 'spawn_edit', USER_ID)).toBe(
+      'spawn_refused:repo_busy',
     );
-    const pending = slackTasks.decideByButton(task.id, 'spawn_edit', USER_ID);
-    slackTasks.stop();
-    finish('approved');
-    expect(await pending).toBe('spawn_edit_refused:disabled');
-    expect(refusedEvents()).toEqual([{ reason: 'disabled', task: task.id, via: 'task_button' }]);
+    expect(await local.decideByButton(task.id, 'spawn_edit', USER_ID)).toEqual(policy);
+    expect(kick).not.toHaveBeenCalled();
+    expect(refusedEvents()).toEqual([]);
   });
+
+  it.each([
+    ['stop', 'spawn_refused:unavailable', 'spawn_edit_refused:disabled', false],
+    ['stop', 'approved', 'approved', false],
+    ['rewire', 'spawn_refused:unavailable', 'spawn_edit_refused:disabled', false],
+    ['rewire', 'approved', 'approved', true],
+  ] as const)(
+    'guards post-await %s without writing to a closed store when callback resolves %s',
+    async (change, callbackResult, expected, shouldKick) => {
+      const localStore = new Store(':memory:', { now: () => now });
+      const localService = new BusService(localStore, { kick: () => undefined }, () => now);
+      const kick = vi.fn();
+      const localSlack = new TaskSlack({
+        store: localStore,
+        service: localService,
+        queue: { kick },
+        editor: { update: () => undefined },
+        humanUserId: USER_ID,
+        log: silentLogger,
+        now: () => now,
+      });
+      const localTasks = new TaskService(localStore, localService, () => now, localSlack);
+      const sender = localService.register({
+        platform: 'codex',
+        purpose: 'Working',
+        project: 'clankers',
+      });
+      if (!sender.key) throw new Error('no key');
+      const task = localTasks.createTask({
+        platform: 'codex',
+        session: sender.session.id,
+        key: sender.key,
+        title: 'Implement the plan',
+        brief: 'Edit work.',
+        to: { platform: 'claude', project },
+      });
+      await Promise.resolve();
+      kick.mockClear();
+
+      let finish: (value: SpawnEditCallbackResult) => void = () => {
+        throw new Error('callback did not start');
+      };
+      const callback = vi.fn(
+        () => new Promise<SpawnEditCallbackResult>((resolve) => (finish = resolve)),
+      );
+      localSlack.useSpawnEdit({
+        enabled: true,
+        repos,
+        verifiedPlatforms: ['claude'],
+        onSpawnEdit: callback,
+      });
+
+      const pending = localSlack.decideByButton(task.id, 'spawn_edit', USER_ID);
+      if (change === 'stop') {
+        localSlack.stop();
+        localStore.close();
+      } else {
+        localSlack.useSpawnEdit({
+          enabled: true,
+          repos,
+          verifiedPlatforms: ['claude'],
+          onSpawnEdit: () => 'approved',
+        });
+      }
+      finish(callbackResult);
+      expect(await pending).toBe(expected);
+      await Promise.resolve();
+      if (shouldKick) {
+        expect(kick).toHaveBeenCalledTimes(1);
+      } else {
+        expect(kick).not.toHaveBeenCalled();
+      }
+      if (change === 'rewire') {
+        const rows = localStore.db
+          .prepare("SELECT data FROM events WHERE kind = 'worker.spawn_edit_refused'")
+          .all();
+        expect(rows).toEqual([]);
+        localStore.close();
+      }
+    },
+  );
 
   it('defines ephemeral replies for every spawn_edit_refused outcome', () => {
     for (const reason of [

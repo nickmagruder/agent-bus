@@ -69,6 +69,7 @@ describe('Spawn Edit Worker task click', () => {
     'approved',
     'not_human',
     'unknown',
+    'spawn_refused:repo_busy',
     'spawn_edit_refused:disabled',
     'spawn_edit_refused:not_verified',
     'spawn_edit_refused:no_repo',
@@ -111,6 +112,34 @@ describe('Spawn Edit Worker task click', () => {
         text: TASK_CLICK_REPLIES[outcome],
       });
     }
+  });
+
+  it('keeps spawn_edit managed_policy details ephemeral and out of logs', async () => {
+    const action = vi.fn();
+    const details = 'managed policy present: C:/settings/example.json (permissions)';
+    const decideByButton = vi.fn(() =>
+      Promise.resolve({ outcome: 'spawn_refused:managed_policy', text: details }),
+    );
+    const log = vi.fn<Logger>();
+    registerTaskActions(
+      { action } as unknown as App,
+      { decideByButton } as unknown as TaskSlack,
+      log,
+    );
+    const handler = action.mock.calls.find(([pattern]) => pattern === TASK_ACTION)?.[1] as Handler;
+    const respond = vi.fn(() => Promise.resolve());
+    await handler({
+      ack: () => Promise.resolve(),
+      body: { user: { id: 'U_TEST' }, container: { channel_id: 'D_TEST', message_ts: '2.2' } },
+      action: { type: 'button', action_id: 'agentbus_task_spawn_edit', block_id: 't-edit01' },
+      respond,
+    });
+    expect(JSON.stringify(log.mock.calls)).not.toContain(details);
+    expect(respond).toHaveBeenCalledExactlyOnceWith({
+      response_type: 'ephemeral',
+      replace_original: false,
+      text: details,
+    });
   });
 });
 

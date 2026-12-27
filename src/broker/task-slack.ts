@@ -108,11 +108,16 @@ export interface SpawnEditOptions {
    * Platforms verified for Wave 3 edit workers. Defaults to
    * `VERIFIED_EDIT_PLATFORMS` (empty until Wave 3 verification lands).
    * Still gated on `isVerifiedWorker()` so unverified profiles never pass.
+   * Test seam only: production callers should leave this unset so
+   * `VERIFIED_EDIT_PLATFORMS` stays the single gate.
    */
   verifiedPlatforms?: readonly Platform[];
   /**
    * Invoked only after human-user, non-stale message, pending state, pool,
    * read-only-only, repo allowlist, and verified-platform checks pass.
+   * Must not commit approval or spawn after shutdown or rewiring; if it
+   * already committed before resolving `'approved'`, `spawnEditByButton`
+   * returns `'approved'` rather than claiming the task is unchanged.
    */
   onSpawnEdit: (task: TaskRecord) => Promise<SpawnEditCallbackResult> | SpawnEditCallbackResult;
 }
@@ -615,7 +620,12 @@ export class TaskSlack implements TaskEvents {
     }
     const outcome = await options.onSpawnEdit(task);
     if (this.spawnEdit !== options) {
-      this.auditSpawnEditRefused(task, task.id, 'disabled');
+      // Do not audit against a store that stop() may have closed, and do not
+      // report the task as unchanged if onSpawnEdit already committed.
+      if (outcome === 'approved') {
+        if (this.spawnEdit) this.queue.kick();
+        return 'approved';
+      }
       return 'spawn_edit_refused:disabled';
     }
     if (outcome === 'approved') this.queue.kick();
