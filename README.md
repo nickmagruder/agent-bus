@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.45.15 · [MIT license](LICENSE)
+**Version:** 0.49.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -93,6 +93,7 @@ and decisions) is in [docs/design.md](docs/design.md).
 | `ask_human(session, key, question, options?, default_action, timeout_minutes?)`   | DMs me the question with buttons for up to five options (a reply in its thread works too) and waits up to 150 s (default), then returns `pending` with a question ID. A pointer goes in the session thread                                                                                                                                                                                                         |
 | `wait_for_reply(session, key, question_id?, task?)`                               | Waits again, for one question, for anything new (task items too), or for items about one task                                                                                                                                                                                                                                                                                                                      |
 | `send_message(session, key, task, body)`                                          | A message on a task between its creator and the session working on it, to the other's inbox and the task's thread (Phase 3)                                                                                                                                                                                                                                                                                        |
+| `orchestrator_lock(session, key, action, epoch?)`                                 | Take or release the Orchestrator lock. Supply the epoch on release. A Break requires human approval for the next holder (#405).                                                                                                                                                                                                                                                                                    |
 | `claim_lease(session, key, repo?)`, `release_lease(session, key, repo?)`          | Claims (or keeps) the lease on a leased repo, or lets it go. `repo` is any project in `AGENT_BUS_LEASE_REPOS`, default the session's own, or with scope `all` the project of its one open task (#301); naming another grants its lease and nothing else; a second claimant is told who holds it, and a holder whose lease I broke is told that instead (Phase 3)                                                   |
 
 Questions get one reminder at 15 minutes. At the timeout (default 60) the
@@ -746,6 +747,7 @@ Claude-only `report_usage`):
         "claim_task": { "eager": true },
         "update_task": { "eager": true },
         "send_message": { "eager": true },
+        "orchestrator_lock": { "eager": true },
         "claim_lease": { "eager": true },
         "release_lease": { "eager": true }
       }
@@ -1057,7 +1059,7 @@ are made.
 
 ## Changelog
 
-### 0.45.15 (2026-12-27)
+### 0.49.0 (2026-12-27)
 
 - **Added the fail-closed Wave 3 Spawn Edit Worker button and click validator**
   (part of [#179](https://github.com/nickmagruder/agent-bus/issues/179)). The
@@ -1070,6 +1072,54 @@ are made.
   clicks refuse cleanly and audit `worker.spawn_edit_refused` (or
   `inbound.dropped` for non-human clicks). No SQLite migration or unverified
   profile changes.
+
+### 0.48.0 (2026-12-27)
+
+- **Add standalone closed-PR task withdrawal guard** (Part 1 of
+  [#411](https://github.com/nickmagruder/agent-bus/issues/411),
+  `docs/dispatcher.md`). Adds `src/broker/dispatch-pr-guard.ts` behind injected
+  PR-reader, task/item-action and notice-store interfaces (no SQLite migration
+  or broker wiring yet): withdraws unclaimed dispatcher tasks and holds their
+  work items on merged/closed PRs (`pr_merged` / `pr_closed`), sends one
+  idempotent notice per `(taskId, prState)` for claimed tasks, leaves open and
+  unreadable PRs untouched, and refuses non-dispatcher or foreign-session tasks.
+
+### 0.47.0 (2026-12-27)
+
+- Added the standalone shadow-mode dispatcher loop in `src/broker/dispatcher.ts`
+  (Part 1 of [#408](https://github.com/nickmagruder/agent-bus/issues/408)):
+  `parseDispatchMode` (`off` default or `shadow`, failing closed to `off` on
+  invalid values without logging the raw value), injected `WorkQueueReader`,
+  `RouteScorer` and `ShadowDecisionStore` interfaces with
+  `InMemoryShadowDecisionStore`, a 30-second non-overlapping tick loop,
+  per-item error isolation with `internal_error` escalation after three
+  consecutive failures, and no task-creation, approval or worker-spawn
+  capability. Not wired into the broker or SQLite yet.
+
+### 0.46.1 (2026-12-27)
+
+- Add standalone headless worker approval gate (`src/broker/worker-approvals.ts`)
+  for Phase 5 Wave 3 edit workers (part of
+  [#179](https://github.com/nickmagruder/agent-bus/issues/179)): DI store/Slack
+  interfaces, immediate Approve/Deny (`allow_once`) DMs with 10 min fail-closed
+  deadline, `deny_only` auto-deny + `#agents` notice, owner-only click checks,
+  and T14-safe `formatWorkerTakeoverNotice`.
+
+### 0.46.0 (2026-12-27)
+
+- Schema 23 adds the Orchestrator lock. Back up the database before upgrading.
+  Older brokers require the pre-upgrade backup.
+- Added the broker Orchestrator lock ([#405](https://github.com/nickmagruder/agent-bus/issues/405)).
+  `list_agents` shows its holder. See [lock operation](docs/dispatcher.md#orchestrator-lock).
+
+### 0.45.15 (2026-12-27)
+
+- Added the standalone dispatcher work-queue core (`src/broker/work-queue.ts`,
+  part 1 of [#407](https://github.com/nickmagruder/agent-bus/issues/407)):
+  `WorkQueue`, `InMemoryWorkQueueStore`, idempotent `queueWork`, state-machine
+  and dependency/cycle validation in `updateWork`, brief redaction for
+  non-lock-holders in `listWork`, secret refusal, and lock-epoch handover. No
+  SQLite migration or MCP wiring yet.
 
 ### 0.45.14 (2026-12-27)
 
@@ -1219,6 +1269,14 @@ are made.
 
 ### 2026-12-26
 
+- Docs only: recorded live `claude-agent-acp` `0.117.0` / Claude Code `2.1.337`
+  Wave 3 ACP permission payload and Windows sandbox results (S3.1) in
+  `docs/phase-5.md` (part of [#178](https://github.com/nickmagruder/agent-bus/issues/178)):
+  exact tool names and unclipped `rawInput` shapes (`_meta` omitted on non-MCP
+  built-ins, required on `mcp__agent-bus__*`), `classifyApproval()` extraction
+  rules, permission-mode bypasses (`acceptEdits`/`auto`; `dontAsk` unavailable
+  in ACP), `--restricted` removing shells and blocking outside-`cwd` writes,
+  and the Windows sandbox being feature-gated off on this host.
 - Docs only: recorded live `agy acp` 1.6.4 Wave 2 spike results (S2.1/S2.2) in
   `docs/phase-5.md` (part of [#174](https://github.com/nickmagruder/agent-bus/issues/174),
   refs [#228](https://github.com/nickmagruder/agent-bus/issues/228)): lifecycle,

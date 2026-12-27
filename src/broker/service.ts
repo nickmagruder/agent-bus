@@ -1,3 +1,4 @@
+import { OrchestratorLock } from './orchestrator-lock.ts';
 import { HOOK_LIMITS, type HookSurface } from '../shared/hook-protocol.ts';
 import { redactSessionKeys } from '../shared/session-key.ts';
 import type { Platform, WorkerPlatform } from '../shared/platform.ts';
@@ -544,6 +545,7 @@ export interface ChannelMembership {
  * and how often. Everything here is written to the audit log.
  */
 export class BusService {
+  readonly orchestrator: OrchestratorLock;
   private readonly store: Store;
   private readonly queue: { kick(): void };
   private readonly now: () => Date;
@@ -562,6 +564,7 @@ export class BusService {
     channels?: ChannelMembership,
     options: { copilotCli?: CopilotCliCapabilities } = {},
   ) {
+    this.orchestrator = new OrchestratorLock(store, queue, now);
     this.store = store;
     this.queue = queue;
     this.now = now;
