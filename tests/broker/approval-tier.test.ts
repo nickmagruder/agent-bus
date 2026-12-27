@@ -690,6 +690,9 @@ describe('worktreeRoot boundaries', () => {
 
   it('refuses a worktreeRoot that itself contains a .. segment', () => {
     for (const [file, root, main] of [
+      // filePath has no .. segment and normalizes inside root, so only hasDotDotSegment(worktreeRoot) rejects these.
+      ['/data/wt/src/a.ts', '/data/worktrees/../wt', posixMain],
+      ['C:\\wt\\src\\a.ts', 'C:\\data\\..\\wt', winMain],
       ['/data/worktrees/../wt/src/a.ts', '/data/worktrees/../wt', posixMain],
       ['/data/worktrees/app/t-1/../t-1/src/a.ts', '/data/worktrees/app/t-1/..', posixMain],
       ['C:\\data\\..\\wt\\src\\a.ts', 'C:\\data\\..\\wt', winMain],
@@ -1015,6 +1018,7 @@ describe('ACP tool maps and classifyAcpApproval', () => {
       'list_task_usage',
       'create_tasks',
       'claim_task',
+      'orchestrator_lock',
     ]) {
       expect(classifyAcpApproval('claude', { name: 'agent-bus', _meta: busMeta(tool) }), tool).toBe(
         'deny_only',

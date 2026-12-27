@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.46.1 · [MIT license](LICENSE)
+**Version:** 0.49.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1059,7 +1059,7 @@ are made.
 
 ## Changelog
 
-### 0.46.1 (2026-12-27)
+### 0.49.0 (2026-12-27)
 
 - **Added verified Claude ACP tool maps, strict `worktreeRoot` bounds and a hard bypass-flag ban**
   (part of [#179](https://github.com/nickmagruder/agent-bus/issues/179)). `src/broker/approval-tier.ts`
@@ -1068,10 +1068,42 @@ are made.
   `_meta.claudeCode`-verified `agent-bus` tools; `MultiEdit`, `NotebookEdit`, unverified CLIs and
   `_meta`-bearing non-bus tools stay `deny_only`). `isRepoEdit` and `classifyApproval` now accept
   an optional `worktreeRoot` that rejects paths outside it (including `..` segments, prefix tricks,
-  links into the main checkout and too-wide roots) without changing Phase 4 behavior when omitted.
-  `src/broker/workers/spawn.ts` and `AcpWorkerAdapter` reject `--yolo`,
-  `--dangerously-skip-permissions`, `--allow-all` and `--auto-approve` at runtime, backed by a test
-  scanning `src/`. No SQLite migration or Slack handler changes yet.
+  links into the main checkout and too-wide roots) and also refuse a symlinked `repoRoot` resolving
+  to a too-wide root when omitted. `src/broker/workers/spawn.ts` and `AcpWorkerAdapter` reject
+  `--yolo`, `--dangerously-skip-permissions`, `--allow-all` and `--auto-approve` at runtime, backed
+  by a test scanning `src/`. No SQLite migration or Slack handler changes yet.
+
+### 0.48.0 (2026-12-27)
+
+- **Add standalone closed-PR task withdrawal guard** (Part 1 of
+  [#411](https://github.com/nickmagruder/agent-bus/issues/411),
+  `docs/dispatcher.md`). Adds `src/broker/dispatch-pr-guard.ts` behind injected
+  PR-reader, task/item-action and notice-store interfaces (no SQLite migration
+  or broker wiring yet): withdraws unclaimed dispatcher tasks and holds their
+  work items on merged/closed PRs (`pr_merged` / `pr_closed`), sends one
+  idempotent notice per `(taskId, prState)` for claimed tasks, leaves open and
+  unreadable PRs untouched, and refuses non-dispatcher or foreign-session tasks.
+
+### 0.47.0 (2026-12-27)
+
+- Added the standalone shadow-mode dispatcher loop in `src/broker/dispatcher.ts`
+  (Part 1 of [#408](https://github.com/nickmagruder/agent-bus/issues/408)):
+  `parseDispatchMode` (`off` default or `shadow`, failing closed to `off` on
+  invalid values without logging the raw value), injected `WorkQueueReader`,
+  `RouteScorer` and `ShadowDecisionStore` interfaces with
+  `InMemoryShadowDecisionStore`, a 30-second non-overlapping tick loop,
+  per-item error isolation with `internal_error` escalation after three
+  consecutive failures, and no task-creation, approval or worker-spawn
+  capability. Not wired into the broker or SQLite yet.
+
+### 0.46.1 (2026-12-27)
+
+- Add standalone headless worker approval gate (`src/broker/worker-approvals.ts`)
+  for Phase 5 Wave 3 edit workers (part of
+  [#179](https://github.com/nickmagruder/agent-bus/issues/179)): DI store/Slack
+  interfaces, immediate Approve/Deny (`allow_once`) DMs with 10 min fail-closed
+  deadline, `deny_only` auto-deny + `#agents` notice, owner-only click checks,
+  and T14-safe `formatWorkerTakeoverNotice`.
 
 ### 0.46.0 (2026-12-27)
 
@@ -1237,6 +1269,14 @@ are made.
 
 ### 2026-12-26
 
+- Docs only: recorded live `claude-agent-acp` `0.117.0` / Claude Code `2.1.337`
+  Wave 3 ACP permission payload and Windows sandbox results (S3.1) in
+  `docs/phase-5.md` (part of [#178](https://github.com/nickmagruder/agent-bus/issues/178)):
+  exact tool names and unclipped `rawInput` shapes (`_meta` omitted on non-MCP
+  built-ins, required on `mcp__agent-bus__*`), `classifyApproval()` extraction
+  rules, permission-mode bypasses (`acceptEdits`/`auto`; `dontAsk` unavailable
+  in ACP), `--restricted` removing shells and blocking outside-`cwd` writes,
+  and the Windows sandbox being feature-gated off on this host.
 - Docs only: recorded live `agy acp` 1.6.4 Wave 2 spike results (S2.1/S2.2) in
   `docs/phase-5.md` (part of [#174](https://github.com/nickmagruder/agent-bus/issues/174),
   refs [#228](https://github.com/nickmagruder/agent-bus/issues/228)): lifecycle,
