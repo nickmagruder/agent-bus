@@ -970,8 +970,9 @@ export class BusService {
       });
     }
     // Settle the last Stop block's offer first: a Stop that puts it back can
-    // then offer the same replies again.
-    if (offers && this.canBlockStop(session)) {
+    // then offer the same replies again. Not gated on canBlockStop: this hook
+    // may have just relabelled the session, and its open offer still needs an end.
+    if (offers) {
       if (input.event === 'Stop' && input.stopHookActive) offers.confirm(session);
       else if ((TURN_EVENTS as readonly string[]).includes(input.event)) {
         offers.putBack(session, input.event);

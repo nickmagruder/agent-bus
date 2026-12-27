@@ -1735,10 +1735,12 @@ describe('Stop offers: confirmed or put back by the next turn event (#41)', () =
     expect(order).toEqual(['putBack', 'check']);
   });
 
-  it("leaves Copilot's offers alone (its Stop hook can't block)", () => {
+  it('settles a Copilot Desktop offer (it may have been a CLI one) but takes no new replies', () => {
     const { offers, calls } = fakeOffers();
-    hook({ event: 'Stop' }, 'copilot', undefined, offers);
-    expect(calls).toEqual([]);
+    const inbox = fakeInbox(['reply']);
+    expect(hook({ event: 'Stop' }, 'copilot', inbox, offers).action).toBe('sent');
+    expect(calls).toEqual(['putBack:Stop']);
+    expect(inbox.calls).toBe(0);
   });
 });
 
@@ -2084,7 +2086,8 @@ describe('Copilot CLI capabilities (#173, P5-3)', () => {
 
   it.each([
     [true, 'blocked', ['putBack', 'confirm']],
-    [false, 'sent', []],
+    // An offer made before the capability was off still has to be settled.
+    [false, 'sent', ['putBack', 'confirm']],
   ] as const)(
     'blocks a CLI Stop and settles its offer when stopBlocks is %s',
     (stopBlocks, action, settled) => {
