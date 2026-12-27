@@ -1,8 +1,8 @@
 import { PLATFORM_STYLE, type WorkerPlatform } from '../shared/platform.ts';
 import { ReviewPostError, reviewUrl, type ReviewApp } from './github-app.ts';
-import type { GitHubApi } from './github.ts';
+import type { GitHubApi, PullRequestHead } from './github.ts';
 import {
-  countingReviewers,
+  countingReviewersForOpener,
   findPostedReview,
   REVIEW_MARKER,
   taskMarker,
@@ -85,12 +85,15 @@ export class ReviewPoster {
     const ref = refOf(task);
     const read = async () => {
       const pr = await this.github.getReviewMaterial(ref.repo, ref.prNumber);
-      // Read after the diff, so a push in between shows. Together, to stay within `hookMs`.
-      const [changed, wontCount] = await Promise.all([
-        this.changed(ref),
-        this.checksOpener ? this.wontCount(ref) : undefined,
+      // Read the PR head once after the diff, so a push in between shows,
+      // alongside our own app's login to stay within `hookMs` (#402).
+      const [head, own] = await Promise.all([
+        this.github.getPullRequest(ref.repo, ref.prNumber),
+        this.checksOpener ? this.readOwnLogin() : undefined,
       ]);
-      return { pr, refused: changed ?? wontCount };
+      const refused =
+        this.headChanged(ref, head) ?? (own ? this.openerRefusal(head, own) : undefined);
+      return { pr, refused };
     };
     const { pr, refused } = await read().catch((error: unknown) => {
       // A status is safe to record; a fetch error can quote a header.
@@ -159,10 +162,13 @@ export class ReviewPoster {
       const found = await findPostedReview(task, this.source);
       if (found) return { posted: true, url: reviewUrl(ref, found.id) };
       if (this.uncertain.has(key)) return no('an earlier post may still show up on GitHub');
-      const changed = await this.changed(ref);
+      const head = await this.github.getPullRequest(ref.repo, ref.prNumber);
+      const changed = this.headChanged(ref, head);
       if (changed) return no(changed);
-      const wontCount = this.checksOpener && (await this.wontCount(ref));
-      if (wontCount) return no(wontCount);
+      if (this.checksOpener) {
+        const wontCount = this.openerRefusal(head, await this.readOwnLogin());
+        if (wontCount) return no(wontCount);
+      }
       if (!held()) return no('the review was taken back');
     } catch {
       return no('GitHub could not be asked about the pull request');
@@ -184,19 +190,32 @@ export class ReviewPoster {
     return this.source.prAuthorApp !== undefined;
   }
 
+  private async readOwnLogin(): Promise<
+    { ok: true; login: string } | { ok: false; reason: string }
+  > {
+    try {
+      return { ok: true, login: await this.app.ownLogin() };
+    } catch (error) {
+      const why = error instanceof ReviewPostError ? ` (${error.message})` : '';
+      return { ok: false, reason: `agent-bus could not read its own app's login${why}` };
+    }
+  }
+
   /**
    * Why a review by our own app wouldn't count, if it wouldn't (#337): it opened
    * the PR, opens agents' PRs or isn't trusted. An unreadable login is a reason too.
    */
-  private async wontCount(ref: ReviewRef): Promise<string | undefined> {
-    let own: string;
-    try {
-      own = await this.app.ownLogin();
-    } catch (error) {
-      const why = error instanceof ReviewPostError ? ` (${error.message})` : '';
-      return `agent-bus could not read its own app's login${why}`;
-    }
-    if ((await countingReviewers(ref, this.source)).includes(own)) return undefined;
+  private openerRefusal(
+    head: PullRequestHead | null,
+    own: { ok: true; login: string } | { ok: false; reason: string },
+  ): string | undefined {
+    if (!own.ok) return own.reason;
+    const allowed = countingReviewersForOpener(
+      head?.author,
+      this.source.authors,
+      this.source.prAuthorApp,
+    );
+    if (allowed.includes(own.login)) return undefined;
     return "a review by agent-bus's own app would not count, given who opened the pull request and whose reviews are trusted";
   }
 
@@ -216,8 +235,7 @@ export class ReviewPoster {
   }
 
   /** Why the PR no longer matches the task, if it doesn't. */
-  private async changed(ref: ReviewRef): Promise<string | undefined> {
-    const pr = await this.github.getPullRequest(ref.repo, ref.prNumber);
+  private headChanged(ref: ReviewRef, pr: PullRequestHead | null): string | undefined {
     if (!pr) return 'the pull request was not found';
     if (pr.state !== 'open') return 'the pull request is closed';
     if (pr.headSha !== ref.headSha) return "the pull request's head moved to another commit";
