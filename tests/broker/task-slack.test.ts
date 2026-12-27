@@ -8,7 +8,17 @@ import { toTaskClick } from '../../src/broker/slack/inbound.ts';
 import { PostQueue } from '../../src/broker/slack/queue.ts';
 import { DM_TARGET, Store, type OutboxRecord } from '../../src/broker/store.ts';
 import { TaskInbox } from '../../src/broker/task-inbox.ts';
-import { TASK_SLACK, TaskSlack, workerExpiryMessage } from '../../src/broker/task-slack.ts';
+import {
+  TASK_CLICK_REPLIES,
+  TASK_SLACK,
+  TaskSlack,
+  VERIFIED_EDIT_PLATFORMS,
+  approvalMessage,
+  spawnEditRefusal,
+  workerExpiryMessage,
+  type SpawnEditCallbackResult,
+  type SpawnEditOptions,
+} from '../../src/broker/task-slack.ts';
 import { TaskStore, type TaskRecord } from '../../src/broker/task-store.ts';
 import { TaskService, type TaskTarget } from '../../src/broker/tasks.ts';
 import type { Platform } from '../../src/shared/platform.ts';
@@ -1181,5 +1191,440 @@ describe('worker expiry DM', () => {
       expect(JSON.stringify(edit?.blocks)).not.toContain('agentbus_worker_');
     }
     expect(edits).toHaveLength(states.length);
+  });
+});
+
+describe('Spawn Edit Worker approval', () => {
+  const project = 'example';
+  const repo = 'C:/repos/example';
+  const editAction = 'agentbus_task_spawn_edit';
+  let supervisor: WorkerSupervisor;
+  let onSpawnEdit: ReturnType<typeof vi.fn<(task: TaskRecord) => Promise<SpawnEditCallbackResult>>>;
+  let repos: WorkerRepos;
+
+  beforeEach(() => {
+    repos = new WorkerRepos([{ project, root: repo }]);
+    onSpawnEdit = vi.fn<(task: TaskRecord) => Promise<SpawnEditCallbackResult>>(() =>
+      Promise.resolve('approved'),
+    );
+    supervisor = new WorkerSupervisor({
+      store,
+      runs: new WorkerRunStore(store, () => now),
+      tasks,
+      taskSlack: slackTasks,
+      service,
+      repos,
+      config: {
+        port: 4123,
+        dataDir: 'C:/data',
+        tokens: { claude: TOKENS.claude },
+        slack: { botToken: 'xoxb-test-bot', appToken: 'xapp-test-app', userId: USER_ID },
+      },
+      factory: () => Promise.resolve(new FakeAdapter({ prompt: 'hang' })),
+      checkPolicy: () => Promise.resolve(),
+      now: () => now,
+      bridgeEntry: 'C:/repos/example/bridge.ts',
+      port: 4123,
+      log: silentLogger,
+      ...workerInboxes(),
+      realpath: (p: string) => p,
+    });
+    slackTasks.useWorkers(supervisor);
+  });
+
+  afterEach(async () => {
+    await supervisor.stopAll();
+  });
+
+  function enableEdit(overrides: Partial<SpawnEditOptions> = {}): SpawnEditOptions {
+    const options: SpawnEditOptions = {
+      enabled: true,
+      repos,
+      verifiedPlatforms: ['claude'],
+      onSpawnEdit,
+      ...overrides,
+    };
+    slackTasks.useSpawnEdit(options);
+    return options;
+  }
+
+  function buttons(task: TaskRecord): string[] {
+    return (dm(task).blocks ?? []).flatMap((block) => {
+      const action = block as { type: string; elements?: { action_id: string }[] };
+      return action.type === 'actions' ? (action.elements?.map((e) => e.action_id) ?? []) : [];
+    });
+  }
+
+  function eligible(): TaskRecord {
+    return create(agent('codex'), { platform: 'claude', project });
+  }
+
+  function refusedEvents(): { reason: string; task: string; via: string }[] {
+    const rows = store.db
+      .prepare("SELECT data FROM events WHERE kind = 'worker.spawn_edit_refused' ORDER BY id")
+      .all() as { data: string }[];
+    return rows.map((row) => JSON.parse(row.data) as { reason: string; task: string; via: string });
+  }
+
+  it('keeps VERIFIED_EDIT_PLATFORMS empty by default so unverified profiles stay off', () => {
+    expect(VERIFIED_EDIT_PLATFORMS).toEqual([]);
+  });
+
+  it('renders the 4-button D2 row when eligible', () => {
+    enableEdit();
+    const task = eligible();
+    expect(buttons(task)).toEqual([
+      'agentbus_task_approve',
+      'agentbus_task_spawn_ro',
+      editAction,
+      'agentbus_task_cancel',
+    ]);
+    const actions = (dm(task).blocks ?? []).find(
+      (block) => (block as { type: string }).type === 'actions',
+    ) as {
+      block_id: string;
+      elements: { action_id: string; text: { text: string; emoji: boolean }; value: string }[];
+    };
+    expect(actions.block_id).toBe(task.id);
+    expect(actions.elements[2]).toEqual({
+      type: 'button',
+      action_id: editAction,
+      text: { type: 'plain_text', text: 'Spawn Edit Worker', emoji: false },
+      value: task.id,
+    });
+  });
+
+  it('hides the button when unwired, disabled, unverified, named, review, or unmapped', () => {
+    const unwired = eligible();
+    expect(buttons(unwired)).not.toContain(editAction);
+    slackTasks.decideByButton(unwired.id, 'cancel', USER_ID);
+
+    enableEdit({ enabled: false });
+    const disabled = eligible();
+    expect(buttons(disabled)).not.toContain(editAction);
+    slackTasks.decideByButton(disabled.id, 'cancel', USER_ID);
+
+    enableEdit({ verifiedPlatforms: undefined });
+    const emptyPlatforms = eligible();
+    expect(buttons(emptyPlatforms)).not.toContain(editAction);
+    slackTasks.decideByButton(emptyPlatforms.id, 'cancel', USER_ID);
+
+    // Even if misconfigured, unverified Wave 2 profiles and codex stay blocked.
+    enableEdit({ verifiedPlatforms: ['claude', 'copilot', 'antigravity', 'codex'] });
+    const from = agent('claude', project);
+    for (const target of [
+      { platform: 'copilot', project } as const,
+      { platform: 'antigravity', project } as const,
+      { platform: 'codex', project } as const,
+      { session: from.id },
+      { platform: 'claude', project: 'unmapped' } as const,
+    ]) {
+      const sender = 'session' in target || target.platform === 'claude' ? agent('codex') : from;
+      expect(buttons(create(sender, target))).not.toContain(editAction);
+    }
+
+    const review: TaskRecord = {
+      ...unwired,
+      approval: 'pending',
+      state: 'submitted',
+      kind: 'review',
+    };
+    expect(
+      JSON.stringify(
+        approvalMessage(review, undefined, undefined, {
+          spawnable: true,
+          spawnEditable:
+            spawnEditRefusal(
+              review,
+              { enabled: true, repos, verifiedPlatforms: ['claude'], onSpawnEdit },
+              now,
+            ) === undefined,
+        }).blocks,
+      ),
+    ).not.toContain(editAction);
+  });
+
+  it('omits Spawn Edit Worker on batched approval DMs', () => {
+    enableEdit();
+    const from = agent('codex');
+    const batch = tasks.createTasks({
+      platform: from.platform,
+      session: from.id,
+      key: from.key,
+      tasks: [1, 2].map((n) => ({
+        title: `Task ${n}`,
+        brief: 'Edit work.',
+        to: { platform: 'claude' as const, project },
+      })),
+    });
+    expect(buttons(batch[0] as TaskRecord)).not.toContain(editAction);
+    expect(buttons(batch[1] as TaskRecord)).not.toContain(editAction);
+  });
+
+  it.each([
+    ['unwired', () => slackTasks.useSpawnEdit(undefined), 'disabled'],
+    ['disabled flag', () => enableEdit({ enabled: false }), 'disabled'],
+    ['default empty platforms', () => enableEdit({ verifiedPlatforms: undefined }), 'not_verified'],
+  ] as const)('refuses and audits when %s', async (_label, setup, expected) => {
+    setup();
+    const task = eligible();
+    expect(await slackTasks.decideByButton(task.id, 'spawn_edit', USER_ID)).toBe(
+      `spawn_edit_refused:${expected}`,
+    );
+    expect(onSpawnEdit).not.toHaveBeenCalled();
+    expect(refusedEvents()).toEqual([{ reason: expected, task: task.id, via: 'task_button' }]);
+  });
+
+  it.each([
+    ['copilot', 'not_verified'],
+    ['antigravity', 'not_verified'],
+    ['codex', 'not_verified'],
+  ] as const)(
+    'rejects and audits unverified platform %s even if listed',
+    async (platform, reason) => {
+      enableEdit({ verifiedPlatforms: ['claude', 'copilot', 'antigravity', 'codex'] });
+      const task = create(agent('claude', project), { platform, project });
+      expect(await slackTasks.decideByButton(task.id, 'spawn_edit', USER_ID)).toBe(
+        `spawn_edit_refused:${reason}`,
+      );
+      expect(onSpawnEdit).not.toHaveBeenCalled();
+      expect(refusedEvents()).toEqual([{ reason, task: task.id, via: 'task_button' }]);
+    },
+  );
+
+  it('rejects and audits non-allowlisted repo, named target, review, and held tasks', async () => {
+    enableEdit();
+    const unmapped = create(agent('codex'), { platform: 'claude', project: 'unmapped' });
+    const named = create(agent('codex'), { session: agent('claude', project).id });
+    const review = create(agent('codex'), { platform: 'claude', project });
+    store.db.prepare("UPDATE tasks SET kind = 'review' WHERE id = ?").run(review.id);
+    const held = create(agent('codex'), { platform: 'claude', project });
+    store.db
+      .prepare('UPDATE tasks SET holder = ? WHERE id = ?')
+      .run(agent('claude', project).id, held.id);
+    expect(await slackTasks.decideByButton(review.id, 'spawn_edit', USER_ID)).toBe(
+      'spawn_edit_refused:read_only_only',
+    );
+    expect(await slackTasks.decideByButton(unmapped.id, 'spawn_edit', USER_ID)).toBe(
+      'spawn_edit_refused:no_repo',
+    );
+    expect(await slackTasks.decideByButton(named.id, 'spawn_edit', USER_ID)).toBe(
+      'spawn_edit_refused:not_pool',
+    );
+    expect(await slackTasks.decideByButton(held.id, 'spawn_edit', USER_ID)).toBe(
+      'spawn_edit_refused:not_pending',
+    );
+    expect(onSpawnEdit).not.toHaveBeenCalled();
+    expect(refusedEvents()).toEqual([
+      { reason: 'read_only_only', task: review.id, via: 'task_button' },
+      { reason: 'no_repo', task: unmapped.id, via: 'task_button' },
+      { reason: 'not_pool', task: named.id, via: 'task_button' },
+      { reason: 'not_pending', task: held.id, via: 'task_button' },
+    ]);
+  });
+
+  it.each(['approved', 'canceled', 'expired'] as const)(
+    'rejects and audits %s task state',
+    async (approval) => {
+      enableEdit();
+      const task = eligible();
+      if (approval === 'expired') {
+        now = new Date(task.approvalExpiresAt);
+      } else {
+        slackTasks.decideByButton(task.id, approval === 'approved' ? 'approve' : 'cancel', USER_ID);
+      }
+      expect(await slackTasks.decideByButton(task.id, 'spawn_edit', USER_ID)).toBe(
+        'spawn_edit_refused:not_pending',
+      );
+      expect(onSpawnEdit).not.toHaveBeenCalled();
+      expect(refusedEvents()).toEqual([
+        { reason: 'not_pending', task: task.id, via: 'task_button' },
+      ]);
+    },
+  );
+
+  it('rejects and audits wrong user, unknown task, stale, unrecorded, and closed message clicks', async () => {
+    enableEdit();
+    const task = eligible();
+    store.db
+      .prepare(
+        "UPDATE outbox SET state = 'sent', slack_channel_id = 'D1', slack_ts = '2.2' WHERE id = ?",
+      )
+      .run(fresh(task).approvalPostId);
+    const unrecorded = eligible();
+    store.db
+      .prepare("UPDATE outbox SET state = 'failed' WHERE id = ?")
+      .run(fresh(unrecorded).approvalPostId);
+    const closed = eligible();
+    slackTasks.decideByButton(closed.id, 'approve', USER_ID);
+    store.db
+      .prepare("UPDATE outbox SET state = 'failed' WHERE id = ?")
+      .run(fresh(closed).approvalPostId);
+    store.db
+      .prepare("UPDATE tasks SET state = 'completed', holder = ? WHERE id = ?")
+      .run(agent('claude', project).id, closed.id);
+    expect(await slackTasks.decideByButton(task.id, 'spawn_edit', 'U_OTHER')).toBe('not_human');
+    expect(await slackTasks.decideByButton('t-ffffff', 'spawn_edit', USER_ID)).toBe('unknown');
+    expect(
+      await slackTasks.decideByButton(task.id, 'spawn_edit', USER_ID, {
+        channel: 'D1',
+        ts: '1.1',
+      }),
+    ).toBe('stale');
+    expect(
+      await slackTasks.decideByButton(unrecorded.id, 'spawn_edit', USER_ID, {
+        channel: 'D1',
+        ts: '9.9',
+      }),
+    ).toBe('unrecorded');
+    expect(
+      await slackTasks.decideByButton(closed.id, 'spawn_edit', USER_ID, {
+        channel: 'D1',
+        ts: '9.9',
+      }),
+    ).toBe('closed');
+    expect(onSpawnEdit).not.toHaveBeenCalled();
+    expect(store.latestEventOfKind('inbound.dropped')).toMatchObject({
+      data: { reason: 'not_human', user: 'U_OTHER', task: task.id, via: 'task_button' },
+    });
+    expect(refusedEvents()).toEqual([
+      { reason: 'unknown', task: 't-ffffff', via: 'task_button' },
+      { reason: 'stale', task: task.id, via: 'task_button' },
+      { reason: 'unrecorded', task: unrecorded.id, via: 'task_button' },
+      { reason: 'closed', task: closed.id, via: 'task_button' },
+    ]);
+  });
+
+  it('invokes onSpawnEdit on an authorized click and passes refusal results through', async () => {
+    enableEdit();
+    const task = eligible();
+    expect(await slackTasks.decideByButton(task.id, 'spawn_edit', USER_ID)).toBe('approved');
+    expect(onSpawnEdit).toHaveBeenCalledTimes(1);
+    expect(onSpawnEdit).toHaveBeenCalledWith(expect.objectContaining({ id: task.id }));
+
+    const kick = vi.fn();
+    const local = new TaskSlack({
+      store,
+      service,
+      queue: { kick },
+      editor: { update: () => undefined },
+      humanUserId: USER_ID,
+      log: silentLogger,
+      now: () => now,
+    });
+    const policy = {
+      outcome: 'spawn_refused:managed_policy' as const,
+      text: 'managed policy details',
+    };
+    const callback = vi
+      .fn<(t: TaskRecord) => Promise<SpawnEditCallbackResult>>()
+      .mockResolvedValueOnce('spawn_refused:repo_busy')
+      .mockResolvedValueOnce(policy);
+    local.useSpawnEdit({
+      enabled: true,
+      repos,
+      verifiedPlatforms: ['claude'],
+      onSpawnEdit: callback,
+    });
+    expect(await local.decideByButton(task.id, 'spawn_edit', USER_ID)).toBe(
+      'spawn_refused:repo_busy',
+    );
+    expect(await local.decideByButton(task.id, 'spawn_edit', USER_ID)).toEqual(policy);
+    expect(kick).not.toHaveBeenCalled();
+    expect(refusedEvents()).toEqual([]);
+  });
+
+  it.each([
+    ['stop', 'spawn_refused:unavailable', 'spawn_edit_refused:disabled', false],
+    ['stop', 'approved', 'approved', false],
+    ['rewire', 'spawn_refused:unavailable', 'spawn_edit_refused:disabled', false],
+    ['rewire', 'approved', 'approved', true],
+  ] as const)(
+    'guards post-await %s without writing to a closed store when callback resolves %s',
+    async (change, callbackResult, expected, shouldKick) => {
+      const localStore = new Store(':memory:', { now: () => now });
+      const localService = new BusService(localStore, { kick: () => undefined }, () => now);
+      const kick = vi.fn();
+      const localSlack = new TaskSlack({
+        store: localStore,
+        service: localService,
+        queue: { kick },
+        editor: { update: () => undefined },
+        humanUserId: USER_ID,
+        log: silentLogger,
+        now: () => now,
+      });
+      const localTasks = new TaskService(localStore, localService, () => now, localSlack);
+      const sender = localService.register({
+        platform: 'codex',
+        purpose: 'Working',
+        project: 'clankers',
+      });
+      if (!sender.key) throw new Error('no key');
+      const task = localTasks.createTask({
+        platform: 'codex',
+        session: sender.session.id,
+        key: sender.key,
+        title: 'Implement the plan',
+        brief: 'Edit work.',
+        to: { platform: 'claude', project },
+      });
+      await Promise.resolve();
+      kick.mockClear();
+
+      let finish: (value: SpawnEditCallbackResult) => void = () => {
+        throw new Error('callback did not start');
+      };
+      const callback = vi.fn(
+        () => new Promise<SpawnEditCallbackResult>((resolve) => (finish = resolve)),
+      );
+      localSlack.useSpawnEdit({
+        enabled: true,
+        repos,
+        verifiedPlatforms: ['claude'],
+        onSpawnEdit: callback,
+      });
+
+      const pending = localSlack.decideByButton(task.id, 'spawn_edit', USER_ID);
+      if (change === 'stop') {
+        localSlack.stop();
+        localStore.close();
+      } else {
+        localSlack.useSpawnEdit({
+          enabled: true,
+          repos,
+          verifiedPlatforms: ['claude'],
+          onSpawnEdit: () => 'approved',
+        });
+      }
+      finish(callbackResult);
+      expect(await pending).toBe(expected);
+      await Promise.resolve();
+      if (shouldKick) {
+        expect(kick).toHaveBeenCalledTimes(1);
+      } else {
+        expect(kick).not.toHaveBeenCalled();
+      }
+      if (change === 'rewire') {
+        const rows = localStore.db
+          .prepare("SELECT data FROM events WHERE kind = 'worker.spawn_edit_refused'")
+          .all();
+        expect(rows).toEqual([]);
+        localStore.close();
+      }
+    },
+  );
+
+  it('defines ephemeral replies for every spawn_edit_refused outcome', () => {
+    for (const reason of [
+      'disabled',
+      'not_verified',
+      'not_pool',
+      'read_only_only',
+      'no_repo',
+      'not_pending',
+    ] as const) {
+      expect(TASK_CLICK_REPLIES[`spawn_edit_refused:${reason}`]).toBeTruthy();
+    }
   });
 });
