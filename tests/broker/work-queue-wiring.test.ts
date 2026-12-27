@@ -260,6 +260,47 @@ describe('work-queue MCP wiring', () => {
     expect(textOf(otherList)).not.toContain('TOP-SECRET-BRIEF');
   });
 
+  it('omits top-level model/effort on queue_work schema and renders lastDecision in text', async () => {
+    const env = await setupMcp();
+    const claude = await env.connect('claude');
+    const a = await env.register(claude);
+    await env.take(claude, a);
+
+    const { tools } = await claude.listTools();
+    const queueTool = tools.find((t) => t.name === 'queue_work');
+    const props = queueTool?.inputSchema.properties as Record<string, unknown> | undefined;
+    expect(props).toBeDefined();
+    expect(props).not.toHaveProperty('model');
+    expect(props).not.toHaveProperty('effort');
+    for (const key of ['mode', 'work_type', 'tier', 'issue', 'estimate']) {
+      expect(props).toHaveProperty(key);
+    }
+    const routeProps = (props?.routes as { items?: { properties?: Record<string, unknown> } })
+      ?.items?.properties;
+    expect(routeProps).toHaveProperty('model');
+    expect(routeProps).toHaveProperty('effort');
+
+    const queued = await call(
+      claude,
+      'queue_work',
+      qArgs(a, {
+        mode: 'read_only',
+        work_type: 'bug-fix',
+        tier: 'standard',
+        issue: 'nickmagruder/agent-bus#407',
+        estimate: { window: '5-hour', percent: 5 },
+      }),
+    );
+    const item = itemOf(queued);
+    expect(textOf(queued)).not.toContain('lastDecision:');
+
+    env.wq.recordDecision(item.id, DECISION);
+    const listed = await call(claude, 'list_work', a);
+    expect(textOf(listed)).toContain(
+      `lastDecision: waiting_quota (selected codex at ${AT}): Shadow choice. [codex=42]`,
+    );
+  });
+
   it('exercises dependencies, release withdrawal/race, outcomes, and handover in every state', async () => {
     const env = await setupMcp();
     const [claude, codex, copilot] = [
