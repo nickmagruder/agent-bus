@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.45.14 · [MIT license](LICENSE)
+**Version:** 0.45.15 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1056,6 +1056,15 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.45.15 (2026-12-27)
+
+- Added the standalone dispatcher work-queue core (`src/broker/work-queue.ts`,
+  part 1 of [#407](https://github.com/nickmagruder/agent-bus/issues/407)):
+  `WorkQueue`, `InMemoryWorkQueueStore`, idempotent `queueWork`, state-machine
+  and dependency/cycle validation in `updateWork`, brief redaction for
+  non-lock-holders in `listWork`, secret refusal, and lock-epoch handover. No
+  SQLite migration or MCP wiring yet.
 
 ### 0.45.14 (2026-12-27)
 
