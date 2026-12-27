@@ -135,6 +135,22 @@ describe('HTTP hardening', () => {
     });
     expect(res).toBe(400);
   });
+
+  it('sets keepAliveTimeout to 65 s and headersTimeout to 66 s (#286)', async () => {
+    const http = await startMcpServer({
+      store: broker.store,
+      service: broker.service,
+      inbox: broker.inbox,
+      questions: broker.questions,
+      notifier: broker.notifier,
+    });
+    try {
+      expect(http.server.keepAliveTimeout).toBe(65_000);
+      expect(http.server.headersTimeout).toBe(66_000);
+    } finally {
+      await http.close();
+    }
+  });
 });
 
 describe('MCP tools end to end', () => {

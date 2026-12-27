@@ -103,6 +103,64 @@ function parsePort(raw: string | undefined): number | undefined {
   return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : undefined;
 }
 
+const IDEMPOTENT_TOOLS: ReadonlySet<string> = new Set([
+  'list_agents',
+  'list_quota',
+  'list_task_usage',
+  'list_tasks',
+]);
+const TRANSIENT_SOCKET_CODES: ReadonlySet<string> = new Set(['ECONNRESET', 'UND_ERR_SOCKET']);
+const MAX_TRANSIENT_RETRIES = 2;
+const RETRY_BASE_MS = 50;
+
+function isTransientSocketError(error: unknown, seen = new Set<unknown>()): boolean {
+  if (typeof error !== 'object' || error === null || seen.has(error)) return false;
+  seen.add(error);
+  const code = (error as { code?: unknown }).code;
+  if (typeof code === 'string' && TRANSIENT_SOCKET_CODES.has(code)) return true;
+  return isTransientSocketError((error as { cause?: unknown }).cause, seen);
+}
+
+/**
+ * Only read-only, repeatable JSON-RPC requests may be retried after a dropped
+ * keep-alive socket (#286). Never check_inbox (which marks items delivered) or
+ * any mutating tool.
+ */
+function isIdempotentRequestBody(body: unknown): boolean {
+  if (typeof body !== 'string') return false;
+  try {
+    const parsed: unknown = JSON.parse(body);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return false;
+    const msg = parsed as { id?: unknown; method?: unknown; params?: unknown };
+    if (typeof msg.id !== 'string' && typeof msg.id !== 'number') return false;
+    if (msg.method === 'initialize' || msg.method === 'tools/list') return true;
+    if (msg.method === 'tools/call') {
+      const params = msg.params;
+      if (typeof params !== 'object' || params === null || Array.isArray(params)) return false;
+      const name = (params as { name?: unknown }).name;
+      return typeof name === 'string' && IDEMPOTENT_TOOLS.has(name);
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal | null): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 function requestIdFromBody(body: unknown): string | number | undefined {
   if (typeof body !== 'string') return undefined;
   try {
@@ -222,6 +280,7 @@ export async function runMcpBridge(options: McpBridgeOptions): Promise<number> {
   };
 
   let closing = false;
+  const bridgeAbort = new AbortController();
   const pending = new Map<string | number, JSONRPCMessage>();
   const pendingTimers = new Set<NodeJS.Immediate>();
   let resolveDone: ((code: number) => void) | undefined;
@@ -252,7 +311,30 @@ export async function runMcpBridge(options: McpBridgeOptions): Promise<number> {
   // and reads the body in the background; observe the SSE stream so a mid-call
   // disconnect or premature EOF still returns JSON-RPC -32000 instead of hanging.
   const observingFetch: FetchLike = async (input, init) => {
-    const response = await baseFetch(input, init);
+    const canRetry = init?.method?.toUpperCase() === 'POST' && isIdempotentRequestBody(init.body);
+    const retrySignal = init?.signal
+      ? AbortSignal.any([init.signal, bridgeAbort.signal])
+      : bridgeAbort.signal;
+    let response: Response;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        response = await baseFetch(input, init);
+        break;
+      } catch (error) {
+        if (
+          !canRetry ||
+          attempt >= MAX_TRANSIENT_RETRIES ||
+          closing ||
+          retrySignal.aborted ||
+          !isTransientSocketError(error)
+        ) {
+          throw error;
+        }
+        const delayMs = Math.floor(RETRY_BASE_MS * 2 ** attempt * (1 + Math.random()));
+        await sleepWithAbort(delayMs, retrySignal);
+        if (closing || retrySignal.aborted) throw error;
+      }
+    }
     const contentType = response.headers.get('content-type') ?? '';
     const requestId =
       init?.method?.toUpperCase() === 'POST' ? requestIdFromBody(init.body) : undefined;
@@ -311,6 +393,7 @@ export async function runMcpBridge(options: McpBridgeOptions): Promise<number> {
   const shutdown = async (code: number): Promise<void> => {
     if (closing) return;
     closing = true;
+    bridgeAbort.abort();
     for (const timer of pendingTimers) clearImmediate(timer);
     pendingTimers.clear();
     pending.clear();

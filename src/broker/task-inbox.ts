@@ -1,4 +1,5 @@
 import { TERMINAL_TASK_STATES } from '../shared/task-states.ts';
+import { AGENT_CARDS } from './service.ts';
 import { FALLBACK_CHANNEL } from './slack/directory.ts';
 import type { DeliveryVia, SessionRecord, Store } from './store.ts';
 import {
@@ -107,10 +108,24 @@ export class TaskInbox {
       if (options.stopSafe) {
         // Only what may ride the Stop hook (D3): the broker's fixed notices
         // and my own replies in task threads, never agent text.
-        where.push(
-          `(kind = 'notice' OR (kind = 'message' AND EXISTS (SELECT 1 FROM task_messages m
-             WHERE m.id = task_inbox.message_id AND m.sender = 'human')))`,
-        );
+        // Without an active session key the agent cannot call list_tasks, so
+        // skip notices and leave them for check_inbox (#286).
+        const humanReplySql = `(kind = 'message' AND EXISTS (SELECT 1 FROM task_messages m
+          WHERE m.id = task_inbox.message_id AND m.sender = 'human'))`;
+        if (this.store.sessionKeyHash(session.id) === undefined) {
+          where.push(humanReplySql);
+        } else {
+          // Skip terminal notices older than AGENT_CARDS.seenWithinMs (#286);
+          // rows stay undelivered so check_inbox can still return them.
+          const cutoff = new Date(this.now().getTime() - AGENT_CARDS.seenWithinMs).toISOString();
+          const terminal = [...TERMINAL_TASK_STATES];
+          const placeholders = terminal.map(() => '?').join(', ');
+          where.push(
+            `((kind = 'notice' AND (notice IS NULL OR notice NOT IN (${placeholders}) OR created_at >= ?))
+              OR ${humanReplySql})`,
+          );
+          values.push(...terminal, cutoff);
+        }
       }
       // A worker's resume (#177) takes only messages: notices aren't inputs.
       if (options.messagesOnly) where.push("kind = 'message'");

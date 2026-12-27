@@ -469,6 +469,159 @@ describe('runMcpBridge', () => {
     s.stdin.end();
     expect(await run).toBe(0);
   });
+
+  it.each([
+    ['initialize', { jsonrpc: '2.0', id: 101, method: 'initialize', params: {} }, 'ECONNRESET'],
+    ['tools/list', { jsonrpc: '2.0', id: 102, method: 'tools/list', params: {} }, 'UND_ERR_SOCKET'],
+    [
+      'tools/call list_agents',
+      { jsonrpc: '2.0', id: 103, method: 'tools/call', params: { name: 'list_agents' } },
+      'ECONNRESET',
+    ],
+    [
+      'tools/call list_quota',
+      { jsonrpc: '2.0', id: 104, method: 'tools/call', params: { name: 'list_quota' } },
+      'UND_ERR_SOCKET',
+    ],
+    [
+      'tools/call list_task_usage',
+      { jsonrpc: '2.0', id: 105, method: 'tools/call', params: { name: 'list_task_usage' } },
+      'ECONNRESET',
+    ],
+    [
+      'tools/call list_tasks',
+      { jsonrpc: '2.0', id: 106, method: 'tools/call', params: { name: 'list_tasks' } },
+      'UND_ERR_SOCKET',
+    ],
+  ])(
+    'retries transient socket error up to 2 times for idempotent %s (#286)',
+    async (_label, req, code) => {
+      const s = createStreams();
+      let attempts = 0;
+      const flakyFetch: typeof fetch = (_input, init) => {
+        attempts += 1;
+        if (attempts <= 2) {
+          const socketErr = Object.assign(new Error(`socket ${code}`), { code });
+          return Promise.reject(new TypeError('fetch failed', { cause: socketErr }));
+        }
+        const body = JSON.parse(String(init?.body)) as { id: number };
+        return Promise.resolve(
+          new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { ok: true } }), {
+            headers: { 'content-type': 'application/json' },
+          }),
+        );
+      };
+      const run = runMcpBridge({
+        argv: ['antigravity'],
+        env: { AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity, AGENT_BUS_PORT: '47100' },
+        stdin: s.stdin,
+        stdout: s.stdout,
+        stderr: s.stderr,
+        fetch: flakyFetch,
+      });
+      s.stdin.write(JSON.stringify(req) + '\n');
+      await vi.waitFor(() => expect(s.messages().some((m) => m.id === req.id)).toBe(true), {
+        timeout: 3000,
+      });
+      expect(attempts).toBe(3);
+      expect(s.messages()[0]).toMatchObject({ jsonrpc: '2.0', id: req.id, result: { ok: true } });
+      expect(s.err()).toBe('');
+      s.stdin.end();
+      expect(await run).toBe(0);
+    },
+  );
+
+  it('stops retrying an idempotent request after 2 retries and returns -32000 (#286)', async () => {
+    const s = createStreams();
+    let attempts = 0;
+    const alwaysReset: typeof fetch = () => {
+      attempts += 1;
+      const socketErr = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+      return Promise.reject(new TypeError('fetch failed', { cause: socketErr }));
+    };
+    const run = runMcpBridge({
+      argv: ['antigravity'],
+      env: { AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity, AGENT_BUS_PORT: '47100' },
+      stdin: s.stdin,
+      stdout: s.stdout,
+      stderr: s.stderr,
+      fetch: alwaysReset,
+    });
+    s.stdin.write(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 110,
+        method: 'tools/call',
+        params: { name: 'list_tasks' },
+      }) + '\n',
+    );
+    await vi.waitFor(() => expect(s.messages().some((m) => m.id === 110)).toBe(true), {
+      timeout: 3000,
+    });
+    expect(attempts).toBe(3);
+    expect(s.messages()[0]).toMatchObject({ jsonrpc: '2.0', id: 110, error: { code: -32000 } });
+    s.stdin.end();
+    expect(await run).toBe(0);
+  });
+
+  it.each([
+    ['check_inbox', 'ECONNRESET'],
+    ['notify_human', 'ECONNRESET'],
+    ['ask_human', 'UND_ERR_SOCKET'],
+    ['create_task', 'ECONNRESET'],
+    ['update_task', 'UND_ERR_SOCKET'],
+    ['register', 'ECONNRESET'],
+  ])('never retries non-idempotent tool %s on %s (#286)', async (name, code) => {
+    const s = createStreams();
+    let attempts = 0;
+    const resetFetch: typeof fetch = () => {
+      attempts += 1;
+      const socketErr = Object.assign(new Error(`socket ${code}`), { code });
+      return Promise.reject(new TypeError('fetch failed', { cause: socketErr }));
+    };
+    const run = runMcpBridge({
+      argv: ['antigravity'],
+      env: { AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity, AGENT_BUS_PORT: '47100' },
+      stdin: s.stdin,
+      stdout: s.stdout,
+      stderr: s.stderr,
+      fetch: resetFetch,
+    });
+    s.stdin.write(
+      JSON.stringify({ jsonrpc: '2.0', id: 120, method: 'tools/call', params: { name } }) + '\n',
+    );
+    await vi.waitFor(() => expect(s.messages().some((m) => m.id === 120)).toBe(true));
+    expect(attempts).toBe(1);
+    expect(s.messages()[0]).toMatchObject({ jsonrpc: '2.0', id: 120, error: { code: -32000 } });
+    s.stdin.end();
+    expect(await run).toBe(0);
+  });
+
+  it('never retries non-transient errors on idempotent requests (#286)', async () => {
+    const s = createStreams();
+    let attempts = 0;
+    const refusedFetch: typeof fetch = () => {
+      attempts += 1;
+      const err = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+      return Promise.reject(new TypeError('fetch failed', { cause: err }));
+    };
+    const run = runMcpBridge({
+      argv: ['antigravity'],
+      env: { AGENT_BUS_TOKEN_ANTIGRAVITY: TOKENS.antigravity, AGENT_BUS_PORT: '47100' },
+      stdin: s.stdin,
+      stdout: s.stdout,
+      stderr: s.stderr,
+      fetch: refusedFetch,
+    });
+    s.stdin.write(
+      JSON.stringify({ jsonrpc: '2.0', id: 130, method: 'tools/list', params: {} }) + '\n',
+    );
+    await vi.waitFor(() => expect(s.messages().some((m) => m.id === 130)).toBe(true));
+    expect(attempts).toBe(1);
+    expect(s.messages()[0]).toMatchObject({ jsonrpc: '2.0', id: 130, error: { code: -32000 } });
+    s.stdin.end();
+    expect(await run).toBe(0);
+  });
 });
 
 // --- Worker mode (#177 D-H) ---------------------------------------------------
