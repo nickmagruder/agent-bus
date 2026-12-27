@@ -135,6 +135,23 @@ describe('dispatch-fallback-approval', () => {
     expect(shorter.expiresAt).toBe('2026-12-27T12:01:00.000Z');
   });
 
+  it.each([
+    ['empty brief', { brief: '' }],
+    ['oversized brief', { brief: 'x'.repeat(TASK_LIMITS.textMax + 1) }],
+    ['invalid project', { project: 'Bad Project' }],
+    ['invalid approvedBy', { approvedBy: 'bad user!' }],
+    ['invalid model', { routes: [{ platform: 'codex' as const, model: 'BAD MODEL' }] }],
+    ['invalid effort', { routes: [{ platform: 'codex' as const, effort: 'x'.repeat(41) }] }],
+    ['negative ttlMs', { ttlMs: -1 }],
+    ['non-integer ttlMs', { ttlMs: 1.5 }],
+  ])('rejects %s on issue', (_label, patch) => {
+    const store = new InMemoryFallbackGrantStore();
+    const base = { brief: BRIEF, project: PROJECT, routes: ROUTES, approvedBy: 'U0123ABCD' };
+    expect(() =>
+      issueFallbackGrant({ ...base, ...patch }, { store, now: makeClock().now }),
+    ).toThrow();
+  });
+
   it('allows one claim and one retry on listed routes, then refuses any repeat', () => {
     const { verify } = setup();
     const claim = verify();
@@ -280,6 +297,87 @@ describe('dispatch-fallback-approval', () => {
     });
   });
 
+  it('allows pre-claim retry while leaving claim available and rejecting a second retry', () => {
+    const { verify } = setup();
+    expect(verify({ route: CLAUDE_MED, intent: 'retry' })).toMatchObject({
+      allowed: true,
+      workerStartAllowed: false,
+      grant: { claimsUsed: 0, retriesUsed: 1 },
+    });
+    expect(verify({ intent: 'claim' })).toMatchObject({
+      allowed: true,
+      workerStartAllowed: false,
+      grant: { claimsUsed: 1, retriesUsed: 1 },
+    });
+    expect(verify({ route: { platform: 'antigravity' }, intent: 'retry' })).toMatchObject({
+      allowed: false,
+      reason: 'retry_limit_exceeded',
+      workerStartAllowed: false,
+    });
+  });
+
+  it.each([
+    ['ttl > 8h', (g: FallbackApprovalGrant) => ({ ...g, expiresAt: '2026-12-27T20:00:01.000Z' })],
+    ['expiresAt <= approvedAt', (g: FallbackApprovalGrant) => ({ ...g, expiresAt: g.approvedAt })],
+    ['non-ISO date', (g: FallbackApprovalGrant) => ({ ...g, expiresAt: 'Dec 27 2026 20:00 GMT' })],
+    ['unparseable date', (g: FallbackApprovalGrant) => ({ ...g, approvedAt: 'not-a-date' })],
+    ['claimsUsed > 1', (g: FallbackApprovalGrant) => ({ ...g, claimsUsed: 2 })],
+    ['retriesUsed > 1', (g: FallbackApprovalGrant) => ({ ...g, retriesUsed: 2 })],
+    [
+      'duplicate routes',
+      (g: FallbackApprovalGrant) => ({ ...g, routes: [CODEX_HIGH, CODEX_HIGH] }),
+    ],
+    ['invalid briefSha256', (g: FallbackApprovalGrant) => ({ ...g, briefSha256: 'abc' })],
+    ['revoked missing metadata', (g: FallbackApprovalGrant) => ({ ...g, revoked: true })],
+    [
+      'active with revoked metadata',
+      (g: FallbackApprovalGrant) => ({ ...g, revokedAt: g.approvedAt, revokedReason: 'manual' }),
+    ],
+  ])('rejects corrupted stored grant: %s', (_label, corrupt) => {
+    const { grant, verify } = setup();
+    const badStore: FallbackGrantStore = {
+      get: () => corrupt(grant) as unknown as FallbackApprovalGrant,
+      save: () => undefined,
+      compareAndSwap: () => false,
+    };
+    expect(verify({}, badStore)).toMatchObject({
+      allowed: false,
+      reason: 'invalid_grant',
+      grantCanceled: false,
+      workerStartAllowed: false,
+    });
+  });
+
+  it('rejects non-string brief/project and still revokes edits after expiry or start_worker', () => {
+    const { verify } = setup();
+    expect(verify({ brief: 42 as unknown as string })).toMatchObject({
+      allowed: false,
+      reason: 'invalid_request',
+      workerStartAllowed: false,
+    });
+    expect(verify({ project: null as unknown as string })).toMatchObject({
+      allowed: false,
+      reason: 'invalid_request',
+      workerStartAllowed: false,
+    });
+
+    const expired = setup();
+    expired.clock.advanceMs(FALLBACK_APPROVAL_LIMITS.ttlMs + 1);
+    expect(expired.verify({ brief: 'edited' })).toMatchObject({
+      allowed: false,
+      reason: 'brief_changed',
+      grantCanceled: true,
+    });
+
+    const workerEdit = setup();
+    expect(workerEdit.verify({ project: 'other', intent: 'start_worker' })).toMatchObject({
+      allowed: false,
+      reason: 'project_changed',
+      grantCanceled: true,
+      workerStartAllowed: false,
+    });
+  });
+
   it('handles explicit revocation, missing/invalid ids, and CAS conflicts fail-closed', () => {
     const { store, clock, grant, verify } = setup();
     expect(verify({ grantId: 'missing' })).toMatchObject({
@@ -303,8 +401,20 @@ describe('dispatch-fallback-approval', () => {
       allowed: false,
       reason: 'conflict',
     });
+    expect(verify({ project: 'other' }, losingStore)).toMatchObject({
+      allowed: false,
+      reason: 'conflict',
+    });
 
     expect(revokeFallbackGrant('missing', { store, now: clock.now })).toBeUndefined();
+    expect(revokeFallbackGrant('bad id!', { store, now: clock.now })).toBeUndefined();
+    expect(revokeFallbackGrant(grant.id, { store: losingStore, now: clock.now })).toBeUndefined();
+    const corruptStore: FallbackGrantStore = {
+      get: () => ({ ...grant, allowWorkerStart: true }) as unknown as FallbackApprovalGrant,
+      save: () => undefined,
+      compareAndSwap: () => true,
+    };
+    expect(revokeFallbackGrant(grant.id, { store: corruptStore, now: clock.now })).toBeUndefined();
     const revoked = revokeFallbackGrant(grant.id, { store, now: clock.now });
     expect(revoked).toMatchObject({ revoked: true, revokedReason: 'manual' });
     expect(revokeFallbackGrant(grant.id, { store, now: clock.now })?.version).toBe(
@@ -332,23 +442,45 @@ describe('dispatch-fallback-approval', () => {
     expect(injected).toContain('&lt;!channel&gt;');
     expect(injected).toContain('&amp;x');
 
-    const overflow = formatFallbackRoutesSummary([
-      { platform: 'codex', model: 'a'.repeat(80) },
-      { platform: 'claude', model: 'b'.repeat(80) },
-      { platform: 'copilot', model: 'c'.repeat(80) },
-      { platform: 'antigravity', model: 'd'.repeat(80) },
-      { platform: 'codex', model: 'extra' },
-    ]);
+    const maxRoutes: FallbackRoute[] = (['1', '2', '3', '4'] as const).map((n) => ({
+      platform: 'antigravity',
+      model: `${n}${'m'.repeat(39)}`,
+      effort: `${n}${'e'.repeat(39)}`,
+    }));
+    const maxSummary = formatFallbackRoutesSummary(maxRoutes);
+    expect(maxSummary.length).toBe(405);
+    expect(maxSummary).not.toContain('…');
+    expect(maxSummary).toContain(`4${'e'.repeat(39)}`);
+
+    const overflowRoutes = [...maxRoutes, { platform: 'codex' as const, model: 'extra' }];
+    const overflow = formatFallbackRoutesSummary(overflowRoutes);
     expect(overflow.length).toBeLessThanOrEqual(FALLBACK_APPROVAL_LIMITS.maxSummaryChars);
-    expect(overflow).toContain(`${'a'.repeat(47)}…`);
     expect(overflow.endsWith('(+1 more)')).toBe(true);
+    const forcedOverflow = formatFallbackRoutesSummary(overflowRoutes, 80);
+    expect(forcedOverflow.length).toBeLessThanOrEqual(80);
+    expect(forcedOverflow.endsWith('(+1 more)')).toBe(true);
+    expect(formatFallbackRoutesSummary(overflowRoutes, 5).length).toBe(5);
 
-    const bounded = formatFallbackRoutesSummary(ROUTES, 40);
-    expect(bounded.length).toBeLessThanOrEqual(40);
-    expect(bounded.endsWith('…')).toBe(true);
-
-    const entityEdge = formatFallbackRoutesSummary([{ platform: 'codex', model: 'ab<c' }], 14);
-    expect(entityEdge.length).toBeLessThanOrEqual(14);
-    expect(entityEdge).not.toMatch(/&[a-z]*…$/);
+    expect(formatFallbackRoutesSummary(ROUTES, 1)).toBe('…');
+    expect(formatFallbackRoutesSummary(ROUTES, 0)).toBe('…');
+    expect(formatFallbackRoutesSummary(ROUTES, Number.NaN)).toBe(
+      formatFallbackRoutesSummary(ROUTES),
+    );
+    expect(formatFallbackRoutesSummary(ROUTES, Number.POSITIVE_INFINITY)).toBe(
+      formatFallbackRoutesSummary(ROUTES),
+    );
+    for (const cap of [14, 15, 16]) {
+      const entityEdge = formatFallbackRoutesSummary([{ platform: 'codex', model: 'ab<c' }], cap);
+      expect(entityEdge.length).toBeLessThanOrEqual(cap);
+      expect(entityEdge).not.toMatch(/&[a-z]*…$/);
+    }
+    const astral = formatFallbackRoutesSummary([
+      { platform: 'codex', model: `${'x'.repeat(46)}😀y` },
+    ]);
+    expect(astral).toContain(`${'x'.repeat(46)}…`);
+    expect(astral).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+    const astralCut = formatFallbackRoutesSummary([{ platform: 'codex', model: 'ab😀c' }], 14);
+    expect(astralCut.length).toBeLessThanOrEqual(14);
+    expect(astralCut).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
   });
 });

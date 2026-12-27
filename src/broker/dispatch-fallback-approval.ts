@@ -4,6 +4,7 @@ import { PLATFORMS, type Platform } from '../shared/platform.ts';
 import { PROJECT_PATTERN } from '../shared/session-id.ts';
 import { escapeSlackText } from '../shared/slack-text.ts';
 import { MODEL_NAME } from '../shared/task-usage.ts';
+import { TASK_LIMITS } from './tasks.ts';
 
 /**
  * Standalone Approve-with-fallbacks policy engine (Step 9, #412, decision Q1
@@ -11,14 +12,15 @@ import { MODEL_NAME } from '../shared/task-usage.ts';
  * wiring; callers inject the store and clock.
  */
 export const FALLBACK_APPROVAL_LIMITS = {
-  /** Matches `TASK_LIMITS.approvalTtlMs` (8 hours); enforced as a hard cap. */
-  ttlMs: 8 * 60 * 60_000,
+  /** Reused from `TASK_LIMITS.approvalTtlMs` (8 hours); enforced as a hard cap. */
+  ttlMs: TASK_LIMITS.approvalTtlMs,
   maxClaims: 1,
   maxRetries: 1,
   maxRoutes: 4,
-  /** Matches `TASK_LIMITS.textMax`. */
-  maxBriefChars: 4000,
-  maxSummaryChars: 280,
+  /** Reused from `TASK_LIMITS.textMax`. */
+  maxBriefChars: TASK_LIMITS.textMax,
+  /** Fits 4 max-length valid `MODEL_NAME` routes (405 chars) plus overflow suffix. */
+  maxSummaryChars: 512,
   maxFieldChars: 48,
 } as const;
 
@@ -157,12 +159,12 @@ const StoredGrantSchema = z
     project: z.string().regex(PROJECT_PATTERN),
     routes: RoutesSchema,
     approvedBy: z.string().regex(APPROVED_BY_PATTERN),
-    approvedAt: z.string().min(1),
-    expiresAt: z.string().min(1),
+    approvedAt: z.iso.datetime({ offset: true }),
+    expiresAt: z.iso.datetime({ offset: true }),
     claimsUsed: z.number().int().min(0).max(FALLBACK_APPROVAL_LIMITS.maxClaims),
     retriesUsed: z.number().int().min(0).max(FALLBACK_APPROVAL_LIMITS.maxRetries),
     revoked: z.boolean(),
-    revokedAt: z.string().min(1).optional(),
+    revokedAt: z.iso.datetime({ offset: true }).optional(),
     revokedReason: z.enum(FALLBACK_REVOCATION_REASONS).optional(),
     allowWorkerStart: z.literal(false),
     version: z.number().int().min(1),
@@ -171,13 +173,17 @@ const StoredGrantSchema = z
   .refine((g) => {
     const start = Date.parse(g.approvedAt);
     const end = Date.parse(g.expiresAt);
+    const revokedOk = g.revoked
+      ? g.revokedAt !== undefined && g.revokedReason !== undefined
+      : g.revokedAt === undefined && g.revokedReason === undefined;
     return (
+      revokedOk &&
       Number.isFinite(start) &&
       Number.isFinite(end) &&
       end > start &&
       end - start <= FALLBACK_APPROVAL_LIMITS.ttlMs
     );
-  }, 'Stored grant timestamps are invalid or exceed the 8-hour TTL cap');
+  }, 'Stored grant timestamps or revocation fields are invalid');
 
 const normalizeRoute = (r: FallbackRoute): FallbackRoute =>
   Object.freeze({
@@ -295,11 +301,10 @@ export function issueFallbackGrant(
   return grant;
 }
 
-/** Explicitly revokes an existing valid grant (idempotent once revoked). */
+/** Manually revokes an existing valid grant (idempotent once revoked). */
 export function revokeFallbackGrant(
   grantId: string,
   deps: VerifyFallbackGrantDeps,
-  reason: FallbackRevocationReason = 'manual',
 ): FallbackApprovalGrant | undefined {
   if (!GRANT_ID_PATTERN.test(grantId)) return undefined;
   const stored = deps.store.get(grantId);
@@ -308,13 +313,15 @@ export function revokeFallbackGrant(
   if (!parsed.success) return undefined;
   if (parsed.data.revoked) return cloneGrant(parsed.data);
   const nowIso = validClockDate(deps.now ?? (() => new Date())).toISOString();
-  return cancelGrant(deps.store, parsed.data, nowIso, reason);
+  return cancelGrant(deps.store, parsed.data, nowIso, 'manual');
 }
 
 /**
  * Verifies a fallback grant fail-closed: brief/project edits revoke it at once,
  * unlisted routes and `start_worker` intents are refused, expiry (>= 8 h) and
- * exceeding 1 claim + 1 retry are refused. `workerStartAllowed` is always false.
+ * exceeding 1 claim + 1 retry are refused. `retry` is independent of
+ * `claimsUsed` so Part 2 can consume it for either a pre-claim timeout re-route
+ * or a retry after a failed claim. `workerStartAllowed` is always false.
  */
 export function verifyAndConsumeFallbackGrant(
   input: VerifyFallbackGrantInput,
@@ -396,6 +403,17 @@ const isUnsafeCodePoint = (c: number) =>
   (c >= 0x2060 && c <= 0x206f) ||
   c === 0xfeff;
 
+function slicePrefixByUnits(text: string, maxUnits: number): string {
+  let used = 0;
+  let out = '';
+  for (const ch of text) {
+    if (used + ch.length > maxUnits) break;
+    out += ch;
+    used += ch.length;
+  }
+  return out;
+}
+
 function sanitizePreviewField(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   let cleaned = '';
@@ -406,7 +424,7 @@ function sanitizePreviewField(raw: unknown): string {
   const collapsed = cleaned.replace(/\s+/g, ' ').trim();
   const bounded =
     collapsed.length > FALLBACK_APPROVAL_LIMITS.maxFieldChars
-      ? `${collapsed.slice(0, FALLBACK_APPROVAL_LIMITS.maxFieldChars - 1)}${ELLIPSIS}`
+      ? `${slicePrefixByUnits(collapsed, FALLBACK_APPROVAL_LIMITS.maxFieldChars - 1)}${ELLIPSIS}`
       : collapsed;
   return escapeSlackText(bounded);
 }
@@ -414,7 +432,7 @@ function sanitizePreviewField(raw: unknown): string {
 function truncateSummary(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
   if (maxChars <= 1) return ELLIPSIS.slice(0, maxChars);
-  let slice = text.slice(0, maxChars - 1);
+  let slice = slicePrefixByUnits(text, maxChars - 1);
   // Avoid cutting inside an HTML entity produced by escapeSlackText (`&lt;`, `&gt;`, `&amp;`).
   const amp = slice.lastIndexOf('&');
   if (amp !== -1 && slice.indexOf(';', amp) === -1) slice = slice.slice(0, amp);
@@ -440,5 +458,9 @@ export function formatFallbackRoutesSummary(
   });
   const overflow = routes.length - FALLBACK_APPROVAL_LIMITS.maxRoutes;
   const suffix = overflow > 0 ? ` (+${overflow} more)` : '';
-  return truncateSummary(`${visible.join(' → ')}${suffix}`, effectiveMax);
+  const body = visible.join(' → ');
+  if (body.length + suffix.length <= effectiveMax) return `${body}${suffix}`;
+  if (!suffix || effectiveMax <= suffix.length)
+    return truncateSummary(`${body}${suffix}`, effectiveMax);
+  return `${truncateSummary(body, effectiveMax - suffix.length)}${suffix}`;
 }
