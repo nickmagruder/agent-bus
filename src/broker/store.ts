@@ -452,6 +452,43 @@ export const MIGRATIONS: readonly string[] = [
   `,
   // v22: whether a session takes pool tasks from every project (#301).
   `ALTER TABLE sessions ADD COLUMN cross_project INTEGER NOT NULL DEFAULT 0;`,
+  // v23 (Phase 5, Wave 3, #179): exclusive per-worktree locks (separate from
+  // leases so locks survive > 2 h worker hibernation) and dedicated headless
+  // worker approvals (no held_ping_id; desktop approvals stay untouched).
+  `
+  CREATE TABLE worktree_locks (
+    worktree_path TEXT PRIMARY KEY,
+    repo_root TEXT NOT NULL,
+    task_id TEXT NOT NULL REFERENCES tasks (id),
+    worker_run_id TEXT NOT NULL REFERENCES worker_runs (id),
+    branch TEXT NOT NULL,
+    acquired_at TEXT NOT NULL,
+    released_at TEXT
+  );
+  CREATE INDEX worktree_locks_active ON worktree_locks (repo_root) WHERE released_at IS NULL;
+  CREATE INDEX worktree_locks_by_task ON worktree_locks (task_id);
+  CREATE INDEX worktree_locks_by_run ON worktree_locks (worker_run_id);
+
+  CREATE TABLE worker_approvals (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks (id),
+    worker_run_id TEXT NOT NULL REFERENCES worker_runs (id),
+    tool_name TEXT NOT NULL,
+    tier TEXT NOT NULL CHECK (tier IN ('approvable', 'deny_only')),
+    status TEXT NOT NULL DEFAULT 'pending'
+      CHECK (status IN ('pending', 'approved', 'denied', 'expired', 'canceled')),
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    resolved_at TEXT,
+    resolved_by TEXT,
+    reason TEXT,
+    CHECK ((status = 'pending') = (resolved_at IS NULL))
+  );
+  CREATE INDEX worker_approvals_pending ON worker_approvals (status, expires_at)
+    WHERE status = 'pending';
+  CREATE INDEX worker_approvals_by_run ON worker_approvals (worker_run_id, status);
+  CREATE INDEX worker_approvals_by_task ON worker_approvals (task_id);
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
@@ -539,6 +576,52 @@ export interface ApprovalRecord {
   createdAt: string;
   deadlineAt: string;
   closedAt: string | null;
+}
+
+/** An exclusive per-worktree lock for a Wave 3 edit worker (#179), independent of leases. */
+export interface WorktreeLockRecord {
+  worktreePath: string;
+  repoRoot: string;
+  taskId: string;
+  workerRunId: string;
+  branch: string;
+  acquiredAt: string;
+  releasedAt: string | null;
+}
+
+export interface NewWorktreeLock {
+  worktreePath: string;
+  repoRoot: string;
+  taskId: string;
+  workerRunId: string;
+  branch: string;
+}
+
+/** Status of a headless Wave 3 worker approval (#179). */
+export type WorkerApprovalStatus = 'pending' | 'approved' | 'denied' | 'expired' | 'canceled';
+
+/** A dedicated headless approval record (no `held_ping_id`, separate from Phase 4 `approvals`). */
+export interface WorkerApprovalRecord {
+  id: string;
+  taskId: string;
+  workerRunId: string;
+  toolName: string;
+  tier: ApprovalTier;
+  status: WorkerApprovalStatus;
+  createdAt: string;
+  expiresAt: string;
+  resolvedAt: string | null;
+  resolvedBy: string | null;
+  reason: string | null;
+}
+
+export interface NewWorkerApproval {
+  id: string;
+  taskId: string;
+  workerRunId: string;
+  toolName: string;
+  tier: ApprovalTier;
+  expiresAt: Date;
 }
 
 /** An fyi notification waiting for the daily digest. */
@@ -1520,6 +1603,162 @@ export class Store {
     this.db.prepare('UPDATE approvals SET post_id = ? WHERE id = ?').run(postId, id);
   }
 
+  // Worktree locks (Phase 5 Wave 3, #179: separate from AGENT_BUS_LEASE_REPOS)
+
+  /**
+   * Acquires an exclusive active lock for `worktreePath`, reusing a released
+   * row if one exists. Returns `undefined` when another active lock holds it.
+   */
+  acquireWorktreeLock(lock: NewWorktreeLock): WorktreeLockRecord | undefined {
+    if (!lock.worktreePath.trim()) {
+      throw new Error('agent-bus store: worktreePath is required');
+    }
+    if (!lock.repoRoot.trim()) {
+      throw new Error('agent-bus store: repoRoot is required');
+    }
+    if (!lock.branch.trim()) {
+      throw new Error('agent-bus store: branch is required');
+    }
+    return this.transaction(() => {
+      const at = this.timestamp();
+      const result = this.db
+        .prepare(
+          `INSERT INTO worktree_locks
+             (worktree_path, repo_root, task_id, worker_run_id, branch, acquired_at, released_at)
+           VALUES (?, ?, ?, ?, ?, ?, NULL)
+           ON CONFLICT (worktree_path) DO UPDATE SET
+             repo_root = excluded.repo_root,
+             task_id = excluded.task_id,
+             worker_run_id = excluded.worker_run_id,
+             branch = excluded.branch,
+             acquired_at = excluded.acquired_at,
+             released_at = NULL
+           WHERE worktree_locks.released_at IS NOT NULL`,
+        )
+        .run(lock.worktreePath, lock.repoRoot, lock.taskId, lock.workerRunId, lock.branch, at);
+      if (Number(result.changes) !== 1) return undefined;
+      return found(
+        this.getActiveWorktreeLock(lock.worktreePath),
+        `worktree lock ${lock.worktreePath}`,
+      );
+    });
+  }
+
+  /**
+   * Releases an active worktree lock (compare-and-swap on `released_at IS NULL`).
+   * Passing `workerRunId` ensures only the owning run can release it.
+   */
+  releaseWorktreeLock(worktreePath: string, workerRunId?: string): boolean {
+    const where =
+      workerRunId === undefined
+        ? 'worktree_path = ? AND released_at IS NULL'
+        : 'worktree_path = ? AND worker_run_id = ? AND released_at IS NULL';
+    const params: SQLInputValue[] =
+      workerRunId === undefined
+        ? [this.timestamp(), worktreePath]
+        : [this.timestamp(), worktreePath, workerRunId];
+    const result = this.db
+      .prepare(`UPDATE worktree_locks SET released_at = ? WHERE ${where}`)
+      .run(...params);
+    return Number(result.changes) === 1;
+  }
+
+  getActiveWorktreeLock(worktreePath: string): WorktreeLockRecord | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM worktree_locks WHERE worktree_path = ? AND released_at IS NULL')
+      .get(worktreePath) as Row | undefined;
+    return row ? toWorktreeLock(row) : undefined;
+  }
+
+  /** Active worktree locks, oldest first; optionally filtered to one `repoRoot`. */
+  listActiveWorktreeLocks(repoRoot?: string): WorktreeLockRecord[] {
+    const rows = (
+      repoRoot === undefined
+        ? this.db
+            .prepare(
+              'SELECT * FROM worktree_locks WHERE released_at IS NULL ORDER BY acquired_at, worktree_path',
+            )
+            .all()
+        : this.db
+            .prepare(
+              'SELECT * FROM worktree_locks WHERE repo_root = ? AND released_at IS NULL ORDER BY acquired_at, worktree_path',
+            )
+            .all(repoRoot)
+    ) as Row[];
+    return rows.map(toWorktreeLock);
+  }
+
+  // Worker approvals (Phase 5 Wave 3, #179: headless, separate from Phase 4 approvals)
+
+  createWorkerApproval(approval: NewWorkerApproval): WorkerApprovalRecord {
+    if (!approval.id.trim()) {
+      throw new Error('agent-bus store: worker approval id is required');
+    }
+    if (!approval.toolName.trim()) {
+      throw new Error('agent-bus store: worker approval toolName is required');
+    }
+    this.db
+      .prepare(
+        `INSERT INTO worker_approvals
+           (id, task_id, worker_run_id, tool_name, tier, status, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)`,
+      )
+      .run(
+        approval.id,
+        approval.taskId,
+        approval.workerRunId,
+        approval.toolName,
+        approval.tier,
+        this.timestamp(),
+        approval.expiresAt.toISOString(),
+      );
+    return found(this.getWorkerApproval(approval.id), `worker approval ${approval.id}`);
+  }
+
+  getWorkerApproval(id: string): WorkerApprovalRecord | undefined {
+    const row = this.db.prepare('SELECT * FROM worker_approvals WHERE id = ?').get(id) as
+      Row | undefined;
+    return row ? toWorkerApproval(row) : undefined;
+  }
+
+  /**
+   * Resolves a pending worker approval once (compare-and-swap on `status = 'pending'`).
+   * Refuses `approved` for `deny_only` rows as defense in depth.
+   */
+  resolveWorkerApproval(
+    id: string,
+    status: Exclude<WorkerApprovalStatus, 'pending'>,
+    options: { resolvedBy?: string | null; reason?: string | null } = {},
+  ): boolean {
+    const result = this.db
+      .prepare(
+        `UPDATE worker_approvals
+         SET status = ?, resolved_at = ?, resolved_by = ?, reason = ?
+         WHERE id = ? AND status = 'pending' AND (? != 'approved' OR tier = 'approvable')`,
+      )
+      .run(
+        status,
+        this.timestamp(),
+        options.resolvedBy ?? null,
+        options.reason ?? null,
+        id,
+        status,
+      );
+    return Number(result.changes) === 1;
+  }
+
+  /** Marks every pending worker approval denied with reason `broker_restart` on startup. */
+  failClosedPendingWorkerApprovals(): number {
+    const result = this.db
+      .prepare(
+        `UPDATE worker_approvals
+         SET status = 'denied', resolved_at = ?, resolved_by = NULL, reason = 'broker_restart'
+         WHERE status = 'pending'`,
+      )
+      .run(this.timestamp());
+    return Number(result.changes);
+  }
+
   // Daily digest
 
   addDigestItem(sessionId: string, text: string): void {
@@ -2012,6 +2251,34 @@ function toApproval(row: Row): ApprovalRecord {
     createdAt: String(row.created_at),
     deadlineAt: String(row.deadline_at),
     closedAt: row.closed_at === null ? null : String(row.closed_at),
+  };
+}
+
+function toWorktreeLock(row: Row): WorktreeLockRecord {
+  return {
+    worktreePath: String(row.worktree_path),
+    repoRoot: String(row.repo_root),
+    taskId: String(row.task_id),
+    workerRunId: String(row.worker_run_id),
+    branch: String(row.branch),
+    acquiredAt: String(row.acquired_at),
+    releasedAt: nullableString(row.released_at),
+  };
+}
+
+function toWorkerApproval(row: Row): WorkerApprovalRecord {
+  return {
+    id: String(row.id),
+    taskId: String(row.task_id),
+    workerRunId: String(row.worker_run_id),
+    toolName: String(row.tool_name),
+    tier: String(row.tier) as ApprovalTier,
+    status: String(row.status) as WorkerApprovalStatus,
+    createdAt: String(row.created_at),
+    expiresAt: String(row.expires_at),
+    resolvedAt: nullableString(row.resolved_at),
+    resolvedBy: nullableString(row.resolved_by),
+    reason: nullableString(row.reason),
   };
 }
 

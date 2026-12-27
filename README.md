@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.45.14 · [MIT license](LICENSE)
+**Version:** 0.45.15 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1056,6 +1056,18 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.45.15 (2026-12-27)
+
+- **Added SQLite schema v23 for Wave 3 edit workers**
+  ([#179](https://github.com/nickmagruder/agent-bus/issues/179)):
+  `worktree_locks` (exclusive per-worktree lock separate from `leases`, so
+  locks survive hibernation longer than 2 hours) and `worker_approvals`
+  (dedicated headless approval records with no `held_ping_id`, leaving Phase
+  4's desktop `approvals` table untouched), plus `Store` methods for atomic
+  acquire/release/lookup, single-winner compare-and-swap resolution (refusing
+  `approved` on `deny_only`), and startup fail-closed recovery
+  (`broker_restart`). Not wired into the broker yet.
 
 ### 0.45.14 (2026-12-27)
 
