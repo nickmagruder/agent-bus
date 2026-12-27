@@ -347,8 +347,9 @@ started.
   the lock.
 - **It gets the notices** for those tasks from then on, and a list of the open items
   when it takes the lock. The task's creator still gets its own.
-- **It can message** on those tasks, so it can answer a worker's question. The
-  worker's replies go to the current holder.
+- **It can message** on those tasks, so it can answer a worker's question.
+  Replies go to the task's creator, as today, and also to the current holder if
+  there is one.
 - **`queued` items wait** until it releases each one, so nobody dispatches a brief
   they haven't read. Releasing sets `created_by` and the epoch to the new holder, so
   the hourly limit and the own-platform rule follow the session that decided.
