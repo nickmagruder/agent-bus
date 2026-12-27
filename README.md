@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.45.11 · [MIT license](LICENSE)
+**Version:** 0.45.12 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -957,6 +957,11 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.45.12 (2026-12-26)
+
+- Added a [Windows Codex protocol preflight](docs/spikes/codex-app-server.md)
+  for #241. Native launches remain blocked pending proof of bridge isolation.
 
 ### 0.45.11 (2026-12-26)
 
