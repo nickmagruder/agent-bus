@@ -288,10 +288,31 @@ export function scoreRoutes(input: ScoreRoutesInput): ScoreRoutesResult {
     });
   });
 
-  ranked.sort(compareRanked);
+  const hasUntriedFit = ranked.some((entry) => !entry.triedFallback);
+  const eligible: RankedRoute[] = [];
+  let movedTried = false;
+  for (const entry of ranked) {
+    if (hasUntriedFit && entry.triedFallback) {
+      skipped.push({
+        route: entry.route,
+        routeIndex: entry.routeIndex,
+        reason: 'already_tried',
+        detail: 'route already tried; untried route fits',
+        resetsAt: null,
+        windows: entry.windows,
+      });
+      movedTried = true;
+    } else {
+      eligible.push(entry);
+    }
+  }
+  if (movedTried) {
+    skipped.sort((a, b) => a.routeIndex - b.routeIndex);
+  }
+  eligible.sort(compareRanked);
 
   return {
-    ranked,
+    ranked: eligible,
     skipped,
     earliestResetAt: earliestReset(skipped),
   };
@@ -690,15 +711,15 @@ function earliestReset(skipped: readonly SkippedRoute[]): string | null {
 }
 
 function compareRanked(a: RankedRoute, b: RankedRoute): number {
-  if (a.triedFallback !== b.triedFallback) return a.triedFallback ? 1 : -1;
   if (a.quotaUnknown !== b.quotaUnknown) return a.quotaUnknown ? 1 : -1;
   if (a.score !== b.score) {
     if (a.score === null) return 1;
     if (b.score === null) return -1;
     return b.score - a.score;
   }
-  const resetDiff = resetSortKey(a.resetsAt) - resetSortKey(b.resetsAt);
-  if (resetDiff !== 0) return resetDiff;
+  const aReset = resetSortKey(a.resetsAt);
+  const bReset = resetSortKey(b.resetsAt);
+  if (aReset !== bReset) return aReset < bReset ? -1 : 1;
   if (a.recentSession !== b.recentSession) return a.recentSession ? -1 : 1;
   return a.routeIndex - b.routeIndex;
 }

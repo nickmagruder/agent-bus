@@ -891,6 +891,28 @@ describe('scoreRoutes', () => {
       expect(result.ranked.map((r) => r.route.platform)).toEqual(['codex', 'claude']);
       expect(result.ranked[0]?.resetsAt).toBe(isoOffset(2.5 * HOUR_MS));
     });
+
+    it('breaks ties between two null resets by recent session instead of route order', () => {
+      const result = scoreRoutes(
+        makeInput({
+          routes: [
+            { platform: 'claude', estimate: { window: '5-hour', percent: 0 } },
+            { platform: 'codex', estimate: { window: '5-hour', percent: 0 } },
+          ],
+          recentSessions: { codex: true },
+          snapshot: makeSnapshot([
+            makePlatformQuota('claude', [
+              makeWindow('5-hour', 0, { source: 'self-reported', resetsAt: null }),
+            ]),
+            makePlatformQuota('codex', [makeWindow('5-hour', 0, { resetsAt: null })]),
+          ]),
+        }),
+      );
+      expect(result.ranked.map((r) => r.route.platform)).toEqual(['codex', 'claude']);
+      expect(result.ranked.map((r) => r.score)).toEqual([0, 0]);
+      expect(result.ranked.map((r) => r.resetsAt)).toEqual([null, null]);
+      expect(result.ranked.map((r) => r.recentSession)).toEqual([true, false]);
+    });
   });
 
   describe('queue limits, tried routes, retries and cost rules', () => {
@@ -947,7 +969,7 @@ describe('scoreRoutes', () => {
       ]);
     });
 
-    it('allows retrying a tried route on read_only retry only after untried routes', () => {
+    it('skips a tried route on read_only retry when an untried route fits', () => {
       const result = scoreRoutes(
         makeInput({
           mode: 'read_only',
@@ -966,10 +988,11 @@ describe('scoreRoutes', () => {
       );
       expect(
         result.ranked.map((r) => ({ p: r.route.platform, fallback: r.triedFallback })),
-      ).toEqual([
-        { p: 'claude', fallback: false },
-        { p: 'codex', fallback: true },
+      ).toEqual([{ p: 'claude', fallback: false }]);
+      expect(result.skipped).toMatchObject([
+        { route: { platform: 'codex' }, routeIndex: 0, reason: 'already_tried', resetsAt: null },
       ]);
+      expect(result.skipped[0]?.windows).toHaveLength(1);
     });
 
     it('picks the tried route on read_only retry when no untried route fits', () => {
