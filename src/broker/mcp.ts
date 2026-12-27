@@ -65,7 +65,7 @@ import { TASK_LIMITS, type TaskService, type TaskTarget, type TaskUsageResult } 
 import type { TokenUsage } from './task-attribution.ts';
 import { WORKER_HIBERNATE_TEXT } from './workers/supervisor.ts';
 
-export const SERVER_INFO = { name: 'agent-bus', version: '0.45.11' } as const;
+export const SERVER_INFO = { name: 'agent-bus', version: '0.46.0' } as const;
 
 export interface McpDeps {
   service: BusService;
@@ -259,7 +259,7 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
     {
       title: 'List agents you could hand work to',
       description:
-        'Cards of agent sessions seen in the last 2 hours on Claude Code, Codex, Copilot and Antigravity ' +
+        'Current Orchestrator lock holder and cards of agent sessions seen in the last 2 hours on Claude Code, Codex, Copilot and Antigravity ' +
         '(platform, project, branch, purpose, last seen, scope, the projects of the tasks it is ' +
         'working on, and the quota its platform has left), ' +
         'most recent first, never your own. ' +
@@ -284,9 +284,19 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
     async ({ session, key, project, platform: onPlatform }) =>
       run(() => {
         const agents = service.listAgents({ platform, session, key, project, onPlatform });
+        const orchestrator = service.orchestrator.current();
         return {
-          content: [{ type: 'text', text: agentsText(agents) }],
-          structuredContent: { agents, note: AGENTS_NOTE },
+          content: [
+            {
+              type: 'text',
+              text: 'Orchestrator: ' + (orchestrator.holder ?? 'none') + '\n' + agentsText(agents),
+            },
+          ],
+          structuredContent: {
+            agents,
+            orchestrator,
+            note: AGENTS_NOTE,
+          },
         };
       }),
   );
@@ -488,8 +498,9 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
     {
       title: 'Hand a task to an agent on another platform',
       description:
-        'Open a task for another platform: a named Claude Code, Codex or Antigravity session (to_session), or any ' +
-        'session of a platform in a project (to_platform + to_project; the only way to reach Copilot). ' +
+        'Open a task for another platform: a named Claude Code, Codex, Antigravity or Copilot CLI session (to_session), or any ' +
+        'session of a platform in a project (to_platform + to_project; the only way to reach Copilot Desktop, ' +
+        'or a Copilot CLI session that has not used its bus ID yet). ' +
         "It waits for Nick's approval before the target sees it. The brief must stand alone: the other " +
         'agent has none of your context. Never put tokens, keys or passwords in a task. Needs your session key.',
       inputSchema: {
@@ -898,7 +909,7 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
         const taken = deps.taskInbox.together(() => ({
           nick: inbox.take(keyed, 'check_inbox'),
           agents: deps.taskInbox.take(keyed, 'check_inbox'),
-          // Copilot has no prompt hook to hear of a broken lease (#102).
+          // No prompt hook tells Copilot of a broken lease (#102).
           leaseBroken: deps.leases?.takeBrokenNotice(keyed),
         }));
         inbox.reactDelivered(deps.taskInbox.fullyDeliveredReplies(taken.agents.items));
@@ -1058,6 +1069,39 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
   );
 
   server.registerTool(
+    'orchestrator_lock',
+    {
+      title: 'Take or release the Orchestrator lock',
+      description:
+        'Take the singleton lock or release your current epoch. After Break wait for approval and retry take. Keep the returned epoch for release.',
+      inputSchema: {
+        session: sessionArg,
+        key: keyArg.optional(),
+        action: z.enum(['take', 'release']),
+        epoch: z.number().int().positive().optional().describe('Required for release.'),
+      },
+    },
+    async ({ session, key, action, epoch }) =>
+      run(() => {
+        const caller = service.requireKeyedSession(platform, session, key, 'orchestrator_lock');
+        const lock = service.orchestrator;
+        const result =
+          action === 'take'
+            ? lock.take(caller.id)
+            : {
+                status:
+                  epoch !== undefined && lock.release(caller.id, epoch) ? 'released' : 'refused',
+                ...lock.current(),
+              };
+        const text = `Orchestrator: ${result.status}. Holder: ${result.holder ?? 'none'}. Epoch: ${result.epoch}.`;
+        return {
+          content: [{ type: 'text', text }],
+          structuredContent: { ...result, text, from: FROM.broker, trust: TRUST.broker },
+        };
+      }),
+  );
+
+  server.registerTool(
     'claim_lease',
     {
       title: 'Claim the lease on a repo',
@@ -1068,7 +1112,7 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
         'it grants its lease and nothing else. Your activity keeps it, so there is no need to call again. Leases only warn: ' +
         "if another session holds it, you're told who and since when, Nick is told, and you " +
         "shouldn't edit there. Claude " +
-        'Code, Codex and Antigravity sessions claim at startup; Copilot claims with this. If Nick broke your lease, ' +
+        'Code, Codex, Antigravity and Copilot CLI sessions with hooks claim at startup; Copilot Desktop claims with this. If Nick broke your lease, ' +
         "this tells you so once and doesn't re-take it: check with him before claiming again. " +
         'Needs your session key.',
       inputSchema: {

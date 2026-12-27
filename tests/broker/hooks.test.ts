@@ -7,9 +7,11 @@ import {
   BusError,
   APPROVAL,
   BusService,
+  COPILOT_CLI,
   HOOK_THROTTLE_MS,
   LIMITS,
   stopText,
+  type CopilotCliCapabilities,
   type HookInput,
   type StopInboxCheck,
   type StopOffers,
@@ -1733,10 +1735,12 @@ describe('Stop offers: confirmed or put back by the next turn event (#41)', () =
     expect(order).toEqual(['putBack', 'check']);
   });
 
-  it("leaves Copilot's offers alone (its Stop hook can't block)", () => {
+  it('settles a Copilot Desktop offer (it may have been a CLI one) but takes no new replies', () => {
     const { offers, calls } = fakeOffers();
-    hook({ event: 'Stop' }, 'copilot', undefined, offers);
-    expect(calls).toEqual([]);
+    const inbox = fakeInbox(['reply']);
+    expect(hook({ event: 'Stop' }, 'copilot', inbox, offers).action).toBe('sent');
+    expect(calls).toEqual(['putBack:Stop']);
+    expect(inbox.calls).toBe(0);
   });
 });
 
@@ -2026,6 +2030,117 @@ describe('Antigravity PreInvocation (AG5)', () => {
   });
 });
 
+describe('Copilot CLI capabilities (#173, P5-3)', () => {
+  const FAST = 20;
+  const CLI = { appSessionId: 'cp-cli', surface: 'cli' } as const;
+  const DESKTOP = { appSessionId: 'cp-desk' };
+
+  function withCopilotCli(copilotCli: CopilotCliCapabilities): void {
+    service = new BusService(store, { kick: () => undefined }, () => now, undefined, {
+      copilotCli,
+    });
+  }
+  const deliveries = () =>
+    store.countEvents({ kind: 'hook.context_delivered', since: new Date(0) });
+
+  it('has both capabilities on by default (S1.2)', () => {
+    expect(COPILOT_CLI).toEqual({ context: true, stopBlocks: true });
+    expect(hook({ event: 'SessionStart', ...CLI }, 'copilot').context).toContain('Its secret key');
+    expect(hook({ event: 'Stop', ...CLI }, 'copilot', fakeInbox(['reply']))).toMatchObject({
+      action: 'blocked',
+      reason: 'reply',
+    });
+  });
+
+  it.each([true, false])('hands a CLI session its key only when context is %s', (context) => {
+    withCopilotCli({ context, stopBlocks: false });
+    const cli = hook({ event: 'SessionStart', ...CLI }, 'copilot');
+    expect(cli.action).toBe(context ? 'context' : 'ignored');
+    expect(Boolean(cli.context)).toBe(context);
+    service.markContextDelivered('copilot', cli.session, 'SessionStart', FAST);
+    expect(deliveries()).toBe(context ? 1 : 0);
+  });
+
+  it('hands a Desktop hook nothing, and keeps the key the session has', () => {
+    const { session, ...rest } = hook({ event: 'SessionStart', ...DESKTOP }, 'copilot');
+    expect(rest).toEqual({ action: 'ignored' });
+    const key = keyFor(session);
+    hook({ event: 'SessionStart', ...DESKTOP }, 'copilot');
+    hook({ event: 'UserPromptSubmit', ...DESKTOP }, 'copilot');
+    expect(store.sessionKeyHash(session)).toBe(hashSessionKey(key));
+    service.markContextDelivered('copilot', session, 'SessionStart', FAST);
+    service.markContextDelivered('copilot', 'copilot/none/0000', 'SessionStart', FAST);
+    expect(deliveries()).toBe(0);
+  });
+
+  it("never replaces a CLI session's key on a prompt, whose output Copilot drops", () => {
+    // No delivery is recorded, which makes other platforms re-send on the prompt.
+    const { session } = hook({ event: 'SessionStart', ...CLI }, 'copilot');
+    const before = store.sessionKeyHash(session);
+    expect(hook({ event: 'UserPromptSubmit', ...CLI }, 'copilot')).toEqual({
+      session,
+      action: 'ignored',
+    });
+    expect(store.sessionKeyHash(session)).toBe(before);
+  });
+
+  it.each([
+    [true, 'blocked', ['putBack', 'confirm']],
+    // An offer made before the capability was off still has to be settled.
+    [false, 'sent', ['putBack', 'confirm']],
+  ] as const)(
+    'blocks a CLI Stop and settles its offer when stopBlocks is %s',
+    (stopBlocks, action, settled) => {
+      withCopilotCli({ context: true, stopBlocks });
+      const calls: string[] = [];
+      const offers: StopOffers = {
+        confirm: () => calls.push('confirm'),
+        putBack: () => calls.push('putBack'),
+      };
+      hook({ event: 'SessionStart', ...CLI }, 'copilot');
+      const inbox = fakeInbox(['From Nick: use plan B']);
+      expect(hook({ event: 'Stop', ...CLI }, 'copilot', inbox, offers).action).toBe(action);
+      hook({ event: 'Stop', ...CLI, stopHookActive: true }, 'copilot', undefined, offers);
+      expect(calls).toEqual(settled);
+      expect(inbox.calls).toBe(stopBlocks ? 1 : 0);
+    },
+  );
+
+  it('caps CLI Stop blocks per hour, like every platform', () => {
+    hook({ event: 'SessionStart', ...CLI }, 'copilot');
+    const inbox = fakeInbox(Array.from({ length: LIMITS.stopBlocksPerSession + 1 }, () => 'more'));
+    for (let i = 0; i < LIMITS.stopBlocksPerSession; i++) {
+      expect(hook({ event: 'Stop', ...CLI, stopHookActive: i > 0 }, 'copilot', inbox).action).toBe(
+        'blocked',
+      );
+    }
+    hook({ event: 'Stop', ...CLI, stopHookActive: true }, 'copilot', inbox);
+    expect(inbox.calls).toBe(LIMITS.stopBlocksPerSession);
+  });
+
+  it('never blocks a Desktop Stop, next to a CLI session on the same broker', () => {
+    hook({ event: 'SessionStart', ...DESKTOP }, 'copilot');
+    hook({ event: 'SessionStart', ...CLI }, 'copilot');
+    const inbox = fakeInbox(['reply']);
+    expect(hook({ event: 'Stop', ...DESKTOP }, 'copilot', inbox).action).toBe('sent');
+    expect(inbox.calls).toBe(0);
+    expect(hook({ event: 'Stop', ...CLI }, 'copilot', inbox).action).toBe('blocked');
+  });
+
+  it('gives an agy CLI session the same context and Stop replies as the Antigravity app', () => {
+    for (const surface of ['desktop', 'cli'] as const) {
+      const agy = { appSessionId: `agy-${surface}`, surface };
+      const start = hook({ event: 'SessionStart', ...agy }, 'antigravity');
+      expect(start.context).toContain(start.session);
+      expect(store.getSession(start.session)).toMatchObject({ surface, hookVerified: true });
+      expect(hook({ event: 'Stop', ...agy }, 'antigravity', fakeInbox(['reply']))).toMatchObject({
+        action: 'blocked',
+        reason: 'reply',
+      });
+    }
+  });
+});
+
 describe('session surface and hook verification (P5-3)', () => {
   it('leaves an MCP-registered Copilot session desktop and unverified', () => {
     const reg = service.register({
@@ -2048,12 +2163,33 @@ describe('session surface and hook verification (P5-3)', () => {
   });
 
   it('makes a hook without a surface a verified desktop session, and keeps a known surface', () => {
-    const { session } = hook({ event: 'SessionStart', appSessionId: 'cp-2' }, 'copilot');
+    const { session } = hook({ event: 'SessionStart', appSessionId: 'cx-2' }, 'codex');
     expect(store.getSession(session)).toMatchObject({ surface: 'desktop', hookVerified: true });
-    hook({ event: 'UserPromptSubmit', appSessionId: 'cp-2', surface: 'cli' }, 'copilot');
-    hook({ event: 'Stop', appSessionId: 'cp-2' }, 'copilot');
+    hook({ event: 'UserPromptSubmit', appSessionId: 'cx-2', surface: 'cli' }, 'codex');
+    hook({ event: 'Stop', appSessionId: 'cx-2' }, 'codex');
     expect(store.getSession(session)).toMatchObject({ surface: 'cli', hookVerified: true });
   });
+
+  it.each(['SessionStart', 'UserPromptSubmit', 'Stop'] as const)(
+    'makes a Copilot CLI session desktop again on a %s without a surface',
+    (event) => {
+      const start = hook(
+        { event: 'SessionStart', appSessionId: 'cp-2', surface: 'cli' },
+        'copilot',
+      );
+      expect(start.context).toContain('Its secret key');
+      const inbox = fakeInbox(['reply']);
+      const next = hook({ event, appSessionId: 'cp-2' }, 'copilot', inbox);
+      expect(next.session).toBe(start.session);
+      expect(next.context).toBeUndefined();
+      expect(next.action).not.toBe('blocked');
+      expect(inbox.calls).toBe(0);
+      expect(store.getSession(start.session)).toMatchObject({
+        surface: 'desktop',
+        hookVerified: true,
+      });
+    },
+  );
 
   it('records separate attended surfaces with the same Codex platform identity', () => {
     const desktop = hook({ event: 'SessionStart', appSessionId: 'codex-desktop' }, 'codex');

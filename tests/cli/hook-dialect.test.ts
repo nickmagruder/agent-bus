@@ -207,9 +207,8 @@ describe('HOOK_DIALECTS', () => {
       },
     );
 
-    it('keeps Copilot context and Stop blocks off until the broker can use them (#173)', () => {
-      expect(HOOK_DIALECTS.copilot).toMatchObject({ context: false, stopBlocks: false });
-      for (const platform of ['claude', 'codex', 'antigravity'] as const) {
+    it('lets every platform print context and Stop blocks; the broker gates Copilot (#173)', () => {
+      for (const platform of ['claude', 'codex', 'antigravity', 'copilot'] as const) {
         expect(HOOK_DIALECTS[platform]).toMatchObject({ context: true, stopBlocks: true });
       }
     });
