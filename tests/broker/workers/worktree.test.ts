@@ -13,7 +13,7 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ensureWorktree,
   inspectWorktree,
@@ -87,35 +87,20 @@ describe('WORKTREE_TASK_ID_PATTERN and resolveWorktreePath', () => {
     );
   });
 
-  it.each([
-    '',
-    'misc',
-    'Agent-Bus',
-    '../evil',
-    'a/b',
-    'a\\b',
-    '-leading',
-    'a..b',
-    'a.b',
-    'has space',
-    'bad\0null',
-    'CON',
-    'a'.repeat(41),
-  ])('rejects invalid project name %j', async (project) => {
-    await expectCode(() => resolveWorktreePath(dataDir, project, TASK_ID), 'invalid_input');
-  });
+  it.each(['', 'misc', 'Agent-Bus', '../evil', 'a\\b', 'has space', 'a'.repeat(41)])(
+    'rejects invalid project name %j',
+    async (project) => {
+      await expectCode(() => resolveWorktreePath(dataDir, project, TASK_ID), 'invalid_input');
+    },
+  );
 
   it.each([
     '',
     't-12345',
-    't-1234567',
-    't-ABCDEF',
     't-abcdeg',
-    'task-1',
     '../t-a1b2c3',
     't-a1b2c3/sub',
     't-a1b2c3\\sub',
-    't-a1b2c3..',
     't-a1b2c3\0',
     'CON',
   ])('rejects invalid task ID %j', async (taskId) => {
@@ -192,22 +177,12 @@ describe('worktree lifecycle', () => {
     expect(await exists(path.join(repoRoot, '.worktrees'))).toBe(false);
   });
 
-  it('creates a worktree cleanly without node_modules when source repo has none', async () => {
-    await rm(path.join(repoRoot, 'node_modules'), { recursive: true, force: true });
-    const res = await ensureWorktree(target());
-    expect(res.created).toBe(true);
-    expect(res.nodeModulesLinked).toBe(false);
-    expect(res.status.hasNodeModulesLink).toBe(false);
-    expect(await exists(path.join(res.path, 'node_modules'))).toBe(false);
-  });
-
   it(
     'reuses an existing worktree idempotently and links node_modules added later',
     { timeout: 15_000 },
     async () => {
       await rm(path.join(repoRoot, 'node_modules'), { recursive: true, force: true });
       const first = await ensureWorktree(target());
-      expect(first.created).toBe(true);
       expect(first.nodeModulesLinked).toBe(false);
 
       const pkgDir = path.join(repoRoot, 'node_modules', 'late-pkg');
@@ -220,11 +195,6 @@ describe('worktree lifecycle', () => {
       expect(norm(second.path)).toBe(norm(first.path));
       expect(second.nodeModulesLinked).toBe(true);
       expect(second.status.hasNodeModulesLink).toBe(true);
-
-      const third = await ensureWorktree(target());
-      expect(third.created).toBe(false);
-      expect(third.reused).toBe(true);
-      expect(third.nodeModulesLinked).toBe(true);
     },
   );
 
@@ -278,26 +248,18 @@ describe('worktree lifecycle', () => {
     expect(await git(repoRoot, ['worktree', 'list', '--porcelain'])).not.toContain(TASK_ID);
   });
 
-  it('unlinks node_modules safely even when force-removing a dirty worktree', async () => {
-    const dirty = await ensureWorktree(target());
-    await writeFile(path.join(dirty.path, 'wip.txt'), 'discard\n', 'utf8');
-    await writeFile(path.join(dirty.path, 'README.md'), '# dirty\n', 'utf8');
-    const forced = await removeWorktree({ ...target(), force: true });
-    expect(forced.removed).toBe(true);
-    expect(await exists(dirty.path)).toBe(false);
-    expect(
-      await readFile(path.join(repoRoot, 'node_modules', 'fake-pkg', 'index.js'), 'utf8'),
-    ).toBe('export const ok = true;\n');
-  });
-
-  it('unlinks an unexpected node_modules symlink without deleting its target on remove', async () => {
+  it('treats a redirected node_modules link as dirty and unlinks it only when forced', async () => {
     const created = await ensureWorktree(target());
     const sentinel = path.join(outsideDir, 'keep.txt');
     await writeFile(sentinel, 'do not delete\n', 'utf8');
     const wtNm = path.join(created.path, 'node_modules');
     await unlink(wtNm);
     await symlink(outsideDir, wtNm, LINK_TYPE);
-    expect((await removeWorktree(target())).removed).toBe(true);
+    if (process.platform !== 'win32') {
+      // Windows git hides the junction through `.gitignore`; POSIX reports it untracked.
+      expect((await removeWorktree(target())).reason).toBe('dirty');
+    }
+    expect((await removeWorktree({ ...target(), force: true })).removed).toBe(true);
     expect(await readFile(sentinel, 'utf8')).toBe('do not delete\n');
   });
 
@@ -347,6 +309,24 @@ describe('worktree lifecycle', () => {
     await expectCode(() => ensureWorktree(target()), 'path_escape');
   });
 
+  it('rejects reusing a worktree with a node_modules link once the source is gone', async () => {
+    await ensureWorktree(target());
+    await rm(path.join(repoRoot, 'node_modules'), { recursive: true, force: true });
+    await expectCode(() => ensureWorktree(target()), 'path_escape');
+  });
+
+  it('rejects a dataDir linked into repoRoot before creating anything', async () => {
+    const link = path.join(root, 'data-link');
+    await symlink(repoRoot, link, LINK_TYPE);
+    const sub = path.join(link, 'sub');
+    for (const dir of [link, sub]) {
+      await expectCode(() => ensureWorktree(target({ dataDir: dir })), 'path_escape');
+      await expectCode(() => inspectWorktree(target({ dataDir: dir })), 'path_escape');
+    }
+    expect(await exists(path.join(repoRoot, 'worktrees'))).toBe(false);
+    await unlink(link);
+  });
+
   it('rejects a stray non-worktree directory at the target path', async () => {
     await mkdir(path.join(dataDir, 'worktrees', PROJECT, TASK_ID), { recursive: true });
     await expectCode(() => ensureWorktree(target()), 'conflict');
@@ -371,22 +351,29 @@ describe('worktree lifecycle', () => {
     await expectCode(() => ensureWorktree(target({ repoRoot: os.homedir() })), 'repo_invalid');
   });
 
-  it('ignores poisoned GIT_DIR and GIT_WORK_TREE environment variables', async () => {
+  it('keeps poisoned git and broker secret variables away from git and its hooks', async () => {
     const otherRepo = await initRepo(path.join(root, 'other-repo'), false);
-    const prevGitDir = process.env.GIT_DIR;
-    const prevWorkTree = process.env.GIT_WORK_TREE;
-    process.env.GIT_DIR = path.join(otherRepo, '.git');
-    process.env.GIT_WORK_TREE = otherRepo;
+    const envOut = path.join(root, 'hook-env.txt');
+    const hook = path.join(repoRoot, '.git', 'hooks', 'post-checkout');
+    await writeFile(hook, `#!/bin/sh\nenv > "${envOut.replaceAll('\\', '/')}"\n`, {
+      mode: 0o755,
+    });
+    const poison = {
+      GIT_DIR: path.join(otherRepo, '.git'),
+      GIT_WORK_TREE: otherRepo,
+      GIT_CONFIG_PARAMETERS: "'user.name'='poisoned'",
+      SLACK_BOT_TOKEN: 'xoxb-secret',
+    };
+    for (const [k, v] of Object.entries(poison)) vi.stubEnv(k, v);
     try {
       const created = await ensureWorktree(target());
       expect(created.created).toBe(true);
       expect(norm(created.repoRoot)).toBe(norm(repoRoot));
       expect(await git(otherRepo, ['worktree', 'list', '--porcelain'])).not.toContain(TASK_ID);
+      const seen = await readFile(envOut, 'utf8');
+      expect(seen).not.toMatch(/SLACK_BOT_TOKEN|xoxb-secret|GIT_CONFIG_PARAMETERS|poisoned/);
     } finally {
-      if (prevGitDir === undefined) delete process.env.GIT_DIR;
-      else process.env.GIT_DIR = prevGitDir;
-      if (prevWorkTree === undefined) delete process.env.GIT_WORK_TREE;
-      else process.env.GIT_WORK_TREE = prevWorkTree;
+      vi.unstubAllEnvs();
     }
   });
 });

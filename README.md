@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.45.15 · [MIT license](LICENSE)
+**Version:** 0.46.1 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -93,6 +93,7 @@ and decisions) is in [docs/design.md](docs/design.md).
 | `ask_human(session, key, question, options?, default_action, timeout_minutes?)`   | DMs me the question with buttons for up to five options (a reply in its thread works too) and waits up to 150 s (default), then returns `pending` with a question ID. A pointer goes in the session thread                                                                                                                                                                                                         |
 | `wait_for_reply(session, key, question_id?, task?)`                               | Waits again, for one question, for anything new (task items too), or for items about one task                                                                                                                                                                                                                                                                                                                      |
 | `send_message(session, key, task, body)`                                          | A message on a task between its creator and the session working on it, to the other's inbox and the task's thread (Phase 3)                                                                                                                                                                                                                                                                                        |
+| `orchestrator_lock(session, key, action, epoch?)`                                 | Take or release the Orchestrator lock. Supply the epoch on release. A Break requires human approval for the next holder (#405).                                                                                                                                                                                                                                                                                    |
 | `claim_lease(session, key, repo?)`, `release_lease(session, key, repo?)`          | Claims (or keeps) the lease on a leased repo, or lets it go. `repo` is any project in `AGENT_BUS_LEASE_REPOS`, default the session's own, or with scope `all` the project of its one open task (#301); naming another grants its lease and nothing else; a second claimant is told who holds it, and a holder whose lease I broke is told that instead (Phase 3)                                                   |
 
 Questions get one reminder at 15 minutes. At the timeout (default 60) the
@@ -746,6 +747,7 @@ Claude-only `report_usage`):
         "claim_task": { "eager": true },
         "update_task": { "eager": true },
         "send_message": { "eager": true },
+        "orchestrator_lock": { "eager": true },
         "claim_lease": { "eager": true },
         "release_lease": { "eager": true }
       }
@@ -1057,15 +1059,25 @@ are made.
 
 ## Changelog
 
+### 0.46.1 (2026-12-27)
+
+- Added the standalone worktree manager for Wave 3 edit workers (Part of [#179](https://github.com/nickmagruder/agent-bus/issues/179)): `src/broker/workers/worktree.ts` creates, inspects and removes worktrees only under `<dataDir>/worktrees/<project>/<taskId>`. `git` runs with `childEnv()`, `dataDir` is checked against the repo before any directory is made, and a redirected `node_modules` link is refused or kept as dirty. No migration or wiring yet.
+
+### 0.46.0 (2026-12-27)
+
+- Schema 23 adds the Orchestrator lock. Back up the database before upgrading.
+  Older brokers require the pre-upgrade backup.
+- Added the broker Orchestrator lock ([#405](https://github.com/nickmagruder/agent-bus/issues/405)).
+  `list_agents` shows its holder. See [lock operation](docs/dispatcher.md#orchestrator-lock).
+
 ### 0.45.15 (2026-12-27)
 
-- **Added standalone git worktree manager for Wave 3 isolated edit workers** (Part of
-  [#179](https://github.com/nickmagruder/agent-bus/issues/179)). `src/broker/workers/worktree.ts`
-  creates, reuses, inspects, and removes worktrees strictly under
-  `AGENT_BUS_DATA_DIR/worktrees/<project>/<taskId>`, rejects unsafe names, repo overlaps, and
-  symlink/junction escapes, links `node_modules` via a Windows junction (POSIX symlink) when
-  present, safely unlinks it before removal, and preserves dirty worktrees for local takeover.
-  No SQLite migration or runtime wiring yet.
+- Added the standalone dispatcher work-queue core (`src/broker/work-queue.ts`,
+  part 1 of [#407](https://github.com/nickmagruder/agent-bus/issues/407)):
+  `WorkQueue`, `InMemoryWorkQueueStore`, idempotent `queueWork`, state-machine
+  and dependency/cycle validation in `updateWork`, brief redaction for
+  non-lock-holders in `listWork`, secret refusal, and lock-epoch handover. No
+  SQLite migration or MCP wiring yet.
 
 ### 0.45.14 (2026-12-27)
 

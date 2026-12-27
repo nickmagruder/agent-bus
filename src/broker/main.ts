@@ -30,6 +30,7 @@ import {
   registerInbound,
   registerIdleActions,
   registerLeaseActions,
+  registerOrchestratorActions,
   registerTaskActions,
   registerWorkerActions,
 } from './slack/inbound.ts';
@@ -344,6 +345,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     registerTaskActions(connection.app, taskSlack, log);
     registerFlagActions(connection.app, taskSlack, log);
     registerLeaseActions(connection.app, leases, log);
+    registerOrchestratorActions(connection.app, service.orchestrator, config.slack.userId, log);
     registerIdleActions(connection.app, idleAlerts, log);
     registerApprovalActions(connection.app, approvals, log);
   }

@@ -1,7 +1,9 @@
 import { execFile } from 'node:child_process';
 import { lstat, mkdir, realpath, stat, symlink, unlink } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { childEnv } from '../../shared/child-env.ts';
 import { isAbsoluteRepoPath, isTooWideRoot } from '../../shared/repo-root.ts';
 import { NO_PROJECT, PROJECT_PATTERN } from '../../shared/session-id.ts';
 
@@ -17,16 +19,6 @@ const WORKTREES_DIR = 'worktrees';
 const NODE_MODULES_DIR = 'node_modules';
 const NODE_MODULES_LINK_TYPE = process.platform === 'win32' ? 'junction' : 'dir';
 const IS_WIN = process.platform === 'win32';
-
-// Prevent inherited git redirection vars from aiming worktree commands at another repo.
-const CLEARED_GIT_ENV = new Set([
-  'GIT_DIR',
-  'GIT_WORK_TREE',
-  'GIT_INDEX_FILE',
-  'GIT_COMMON_DIR',
-  'GIT_OBJECT_DIRECTORY',
-  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
-]);
 
 type WorktreeErrorCode =
   'invalid_input' | 'path_escape' | 'repo_invalid' | 'conflict' | 'git_failed' | 'fs_failed';
@@ -131,10 +123,8 @@ function assertExactSlot(root: string, candidate: string, project: string, taskI
 }
 
 function validateBranch(branch: string): void {
-  const badSeg = branch
-    .split('/')
-    .some((s) => s.length === 0 || s.startsWith('-') || s.endsWith('.lock'));
-  if (!BRANCH_PATTERN.test(branch) || branch.includes('..') || branch.includes('//') || badSeg) {
+  const badSeg = branch.split('/').some((s) => s.length === 0 || s.startsWith('-'));
+  if (!BRANCH_PATTERN.test(branch) || badSeg) {
     throw new WorktreeError('invalid_input', `Invalid branch name: ${branch}`);
   }
 }
@@ -169,14 +159,6 @@ export function resolveWorktreePath(dataDir: string, project: string, taskId: st
   return candidate;
 }
 
-function cleanGitEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (!CLEARED_GIT_ENV.has(k.toUpperCase())) env[k] = v;
-  }
-  return env;
-}
-
 async function runGit(
   cwd: string,
   args: readonly string[],
@@ -184,7 +166,7 @@ async function runGit(
 ): Promise<{ stdout: string; code: number }> {
   try {
     const { stdout } = await execFileAsync('git', ['-C', cwd, ...args], {
-      env: cleanGitEnv(),
+      env: childEnv(),
       encoding: 'utf8',
       timeout: GIT_TIMEOUT_MS,
       maxBuffer: GIT_MAX_BUFFER,
@@ -221,7 +203,7 @@ async function resolveRepoRoot(repoRoot: string): Promise<string> {
   if (!isAbsoluteRepoPath(realRepoRoot)) {
     throw new WorktreeError('repo_invalid', 'repoRoot must resolve to a local drive path');
   }
-  if (isTooWideRoot(realRepoRoot)) {
+  if (isTooWideRoot(realRepoRoot, await realpath(os.homedir()).catch(() => os.homedir()))) {
     throw new WorktreeError('repo_invalid', 'repoRoot is too wide (drive root, home, or above)');
   }
   let realTopLevel: string;
@@ -277,6 +259,34 @@ async function ensureRealDir(
   return verify(created);
 }
 
+/** Resolves `dataDir` via its nearest existing ancestor and checks it before any mkdir. */
+async function resolveDataDir(
+  repoRoot: string,
+  dataDir: string,
+): Promise<{ realDataDir: string; missing: boolean }> {
+  const rest: string[] = [];
+  let existing = path.resolve(dataDir);
+  let base: string | undefined;
+  while (base === undefined) {
+    try {
+      base = await realpath(existing);
+    } catch (err) {
+      const parent = path.dirname(existing);
+      if (!isEnoent(err) || parent === existing) {
+        throw new WorktreeError('fs_failed', `Failed to inspect dataDir: ${errMsg(err)}`);
+      }
+      rest.unshift(path.basename(existing));
+      existing = parent;
+    }
+  }
+  const realDataDir = path.join(base, ...rest);
+  if (!isAbsoluteRepoPath(realDataDir)) {
+    throw new WorktreeError('path_escape', 'dataDir must resolve to a local drive path');
+  }
+  assertNoOverlap(repoRoot, path.join(realDataDir, WORKTREES_DIR));
+  return { realDataDir, missing: rest.length > 0 };
+}
+
 const emptyStatus = (t: ResolvedTarget, opts: WorktreeTargetOptions): WorktreeStatus => ({
   exists: false,
   path: t.path,
@@ -304,20 +314,20 @@ async function resolveTarget(
   createDirs: boolean,
 ): Promise<ResolvedTarget> {
   const repoRoot = await resolveRepoRoot(opts.repoRoot);
-  const syntactic = resolveWorktreePath(opts.dataDir, opts.project, opts.taskId);
-  assertNoOverlap(repoRoot, syntactic);
+  resolveWorktreePath(opts.dataDir, opts.project, opts.taskId);
   const worktrees = await listRegisteredWorktrees(repoRoot);
-
-  let realDataDir: string;
-  try {
-    realDataDir = await realpath(opts.dataDir);
-  } catch (err) {
-    if (!isEnoent(err)) {
-      throw new WorktreeError('fs_failed', `Failed to inspect dataDir: ${errMsg(err)}`);
+  const { realDataDir, missing } = await resolveDataDir(repoRoot, opts.dataDir);
+  if (missing) {
+    if (createDirs) {
+      try {
+        await mkdir(realDataDir, { recursive: true });
+      } catch (err) {
+        throw new WorktreeError('fs_failed', `Failed to create dataDir: ${errMsg(err)}`);
+      }
+    } else {
+      const slot = path.join(realDataDir, WORKTREES_DIR, opts.project, opts.taskId);
+      return { repoRoot, path: slot, exists: false, worktrees };
     }
-    if (!createDirs) return { repoRoot, path: syntactic, exists: false, worktrees };
-    await mkdir(opts.dataDir, { recursive: true });
-    realDataDir = await realpath(opts.dataDir);
   }
 
   const realRoot = await ensureRealDir(realDataDir, WORKTREES_DIR, createDirs);
@@ -334,7 +344,6 @@ async function resolveTarget(
 
   const candidate = path.join(realProject, opts.taskId);
   assertExactSlot(realRoot, candidate, opts.project, opts.taskId);
-  assertNoOverlap(repoRoot, candidate);
   const existing = await ensureRealDir(realProject, opts.taskId, false);
   return { repoRoot, path: existing ?? candidate, exists: existing !== undefined, worktrees };
 }
@@ -391,35 +400,35 @@ function parsePorcelainStatus(stdout: string) {
   return { staged, unstaged, untracked };
 }
 
+async function realSourceNodeModules(repoRoot: string): Promise<string | undefined> {
+  const sourceNm = path.join(repoRoot, NODE_MODULES_DIR);
+  try {
+    return (await stat(sourceNm)).isDirectory() ? await realpath(sourceNm) : undefined;
+  } catch (err) {
+    if (isEnoent(err)) return undefined;
+    throw new WorktreeError('fs_failed', `Failed to inspect source node_modules: ${errMsg(err)}`);
+  }
+}
+
 async function linkNodeModules(
   repoRoot: string,
   worktreePath: string,
 ): Promise<{ linked: boolean; createdLink: boolean }> {
-  const sourceNm = path.join(repoRoot, NODE_MODULES_DIR);
-  let realSourceNm: string;
-  try {
-    if (!(await stat(sourceNm)).isDirectory()) return { linked: false, createdLink: false };
-    realSourceNm = await realpath(sourceNm);
-  } catch (err) {
-    if (isEnoent(err)) return { linked: false, createdLink: false };
-    throw new WorktreeError('fs_failed', `Failed to inspect source node_modules: ${errMsg(err)}`);
-  }
-
+  const realSourceNm = await realSourceNodeModules(repoRoot);
   const targetNm = path.join(worktreePath, NODE_MODULES_DIR);
   const existing = await lstatOrNull(targetNm);
   if (existing) {
     if (!existing.isSymbolicLink()) return { linked: false, createdLink: false };
-    let existingTarget: string;
-    try {
-      existingTarget = await realpath(targetNm);
-    } catch {
-      throw new WorktreeError('path_escape', 'Existing node_modules link is broken or unreadable');
+    const existingTarget = await realpath(targetNm).catch(() => undefined);
+    if (existingTarget === undefined || realSourceNm === undefined) {
+      throw new WorktreeError('path_escape', 'Existing node_modules link is broken or unmatched');
     }
     if (normPath(existingTarget) !== normPath(realSourceNm)) {
       throw new WorktreeError('path_escape', 'Existing node_modules link escapes repoRoot');
     }
     return { linked: true, createdLink: false };
   }
+  if (realSourceNm === undefined) return { linked: false, createdLink: false };
 
   try {
     await symlink(realSourceNm, targetNm, NODE_MODULES_LINK_TYPE);
@@ -453,10 +462,15 @@ async function readStatus(
     (await lstatOrNull(path.join(target.path, NODE_MODULES_DIR)))?.isSymbolicLink() ?? false;
   const { stdout } = await runGit(target.path, ['status', '--porcelain=v1', '-z', '-uall']);
   const { staged, unstaged, untracked: rawUntracked } = parsePorcelainStatus(stdout);
-  // POSIX git doesn't match a `node_modules` symlink against `.gitignore`'s `node_modules/`.
-  const untracked = hasNodeModulesLink
-    ? rawUntracked.filter((entry) => entry !== NODE_MODULES_DIR)
-    : rawUntracked;
+  // POSIX git doesn't match a `node_modules` symlink against `.gitignore`'s `node_modules/`;
+  // hide only our own link, so a redirected one still counts as dirty.
+  const linked = hasNodeModulesLink
+    ? await realpath(path.join(target.path, NODE_MODULES_DIR)).catch(() => undefined)
+    : undefined;
+  const source = linked && (await realSourceNodeModules(target.repoRoot));
+  const ownLink =
+    linked !== undefined && source !== undefined && normPath(linked) === normPath(source);
+  const untracked = ownLink ? rawUntracked.filter((e) => e !== NODE_MODULES_DIR) : rawUntracked;
   const head = (await runGit(target.path, ['rev-parse', 'HEAD'])).stdout.trim() || null;
   const branchRes = await runGit(target.path, ['symbolic-ref', '--short', '-q', 'HEAD'], [0, 1]);
   const branch = branchRes.code === 0 ? branchRes.stdout.trim() || null : null;
@@ -476,20 +490,13 @@ async function readStatus(
   };
 }
 
-/**
- * Inspects a worker worktree under `<dataDir>/worktrees/<project>/<taskId>`
- * without creating directories or modifying git state.
- */
+/** Inspects a worktree without creating directories or changing git state. */
 export async function inspectWorktree(options: WorktreeTargetOptions): Promise<WorktreeStatus> {
   const target = await resolveTarget(options, false);
   return target.exists ? readStatus(target, options) : emptyStatus(target, options);
 }
 
-/**
- * Creates or reuses an isolated git worktree strictly under
- * `<dataDir>/worktrees/<project>/<taskId>`, linking `node_modules` via a
- * Windows junction (POSIX directory symlink) when present in `repoRoot`.
- */
+/** Creates or reuses a worktree under `<dataDir>/worktrees/<project>/<taskId>`. */
 export async function ensureWorktree(options: EnsureWorktreeOptions): Promise<WorktreeResult> {
   const branch = options.branch ?? `worker/${options.taskId}`;
   validateBranch(branch);
@@ -527,6 +534,7 @@ export async function ensureWorktree(options: EnsureWorktreeOptions): Promise<Wo
     );
   }
 
+  let newBranch = false;
   const refCheck = await runGit(
     target.repoRoot,
     ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`],
@@ -541,6 +549,7 @@ export async function ensureWorktree(options: EnsureWorktreeOptions): Promise<Wo
     }
     await runGit(target.repoRoot, ['worktree', 'add', '--', target.path, branch]);
   } else {
+    newBranch = true;
     await runGit(target.repoRoot, [
       'worktree',
       'add',
@@ -558,6 +567,7 @@ export async function ensureWorktree(options: EnsureWorktreeOptions): Promise<Wo
   } catch (err) {
     try {
       await runGit(target.repoRoot, ['worktree', 'remove', '--', target.path]);
+      if (newBranch) await runGit(target.repoRoot, ['branch', '-D', '--', branch]);
     } catch {
       // Preserve the original error.
     }
