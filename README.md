@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.56.0 · [MIT license](LICENSE)
+**Version:** 0.57.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1058,6 +1058,20 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.57.0 (2026-12-27)
+
+- **Added pure `scoreRoutes` function for dispatcher route ranking**
+  ([#406](https://github.com/nickmagruder/agent-bus/issues/406), step 2 of
+  [#189](https://github.com/nickmagruder/agent-bus/issues/189)). Ranks candidate
+  routes by lowest adjusted quota balance across all windows using
+  `quotaReport`, history medians from `UsageGroup`, open item estimates, and
+  recent burn-rate projections. Enforces 95% and 90% (`hard` tier) hard stops,
+  queue limits, tried-route rules (with `read_only` retry fallback), unknown-cost
+  conflict checks, and reset/recent-session/route-order tie-breaks, returning
+  ranked routes, skip reasons, and earliest reset time. Not wired into live
+  dispatch yet; existing approvals, worker starts and `auto_approved` are
+  unchanged.
 
 ### 0.56.0 (2026-12-27)
 
