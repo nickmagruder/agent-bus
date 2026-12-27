@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.45.14 · [MIT license](LICENSE)
+**Version:** 0.45.15 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1056,6 +1056,19 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.45.15 (2026-12-27)
+
+- **Add standalone live-dispatch task planner and safety guard** (Part 1 of
+  [#409](https://github.com/nickmagruder/agent-bus/issues/409),
+  `docs/dispatcher.md`). Adds `src/broker/dispatch-live.ts` behind injected
+  task-creator and item-store interfaces (no SQLite migration, broker wiring,
+  or live-mode default change; `AGENT_BUS_DISPATCH` stays `off`): gates
+  creation strictly to `mode: 'live'` under a live Orchestrator lock, skips
+  items with an existing open task, hands own-platform winners back as `held`
+  (`own_platform`, Q3), refuses secrets and invalid payloads fail-closed,
+  freezes allowlisted payloads without `auto_approved` or worker starts, and
+  returns structured errors when the creator or store fails.
 
 ### 0.45.14 (2026-12-27)
 
