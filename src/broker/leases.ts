@@ -7,15 +7,15 @@ import { DM_TARGET, LEASE_IDLE_MS, type SessionRecord, type Store } from './stor
  * Repo leases (#31, D6, Q7, Q22): in a repo listed in
  * `AGENT_BUS_LEASE_REPOS` (by project name), one session at a time holds the
  * lease. SessionStart claims a free lease; the holder's activity (any hook or
- * tool call) keeps it, and it lapses after 2 h idle. Copilot, which has no
- * hooks, claims with `claim_lease`, as does a session working in another
+ * tool call) keeps it, and it lapses after 2 h idle. Copilot Desktop, which has
+ * no hooks, claims with `claim_lease`, as does a session working in another
  * listed repo than its own project (#279). Leases only warn: a second session is
  * told who holds it, and I get a DM with Break. Nothing is ever blocked.
  *
  * After a Break the old holder is told once, by whichever comes first: its
  * next prompt (Claude Code, Codex), its next claim (any app; the claim then
  * reports the break instead of re-taking the lease), or a keyed
- * `check_inbox` (#102: Copilot has no prompt hook).
+ * `check_inbox` (#102: Copilot Desktop has no prompt hook, and Copilot CLI drops its output).
  */
 export const LEASES = {
   /** A lease lapses this long after its holder's last sign of life (Q22). */

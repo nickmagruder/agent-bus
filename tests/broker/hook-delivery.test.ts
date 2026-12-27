@@ -467,4 +467,52 @@ describe('/hook Stop delivery', () => {
     expect(retried.reason).toContain('retry this');
     expect(reactions).not.toContainEqual(delivered);
   });
+
+  describe.each([
+    ['without a surface', {}],
+    ['marked desktop', { surface: 'desktop' }],
+  ])('a Copilot CLI Stop offer, then a hook %s (#173)', (_name, surface) => {
+    const copilotHook = async (event: string, extra: Record<string, unknown>) =>
+      JSON.parse((await postHook(event, 'cp-1', extra, TOKENS.copilot)) ?? '{}') as {
+        session: string;
+        action: string;
+        reason?: string;
+      };
+
+    /** A CLI session whose Stop was just blocked with my reply. */
+    async function offered(): Promise<string> {
+      const { session } = await copilotHook('SessionStart', { surface: 'cli' });
+      store.setThread(session, CHANNEL, ROOT_TS);
+      inbox.receive({
+        channel: CHANNEL,
+        channelType: 'channel',
+        ts: REPLY_TS,
+        threadTs: ROOT_TS,
+        user: USER_ID,
+        text: 'Use plan B',
+        hasFiles: false,
+      });
+      const stop = await copilotHook('Stop', { surface: 'cli' });
+      expect(stop.action).toBe('blocked');
+      expect(stop.reason).toContain('Use plan B');
+      expect(store.countUndelivered(session)).toBe(0);
+      return session;
+    }
+
+    it('puts the reply back on another turn event', async () => {
+      const session = await offered();
+      await copilotHook('UserPromptSubmit', surface);
+      expect(store.getSession(session)?.surface).toBe('desktop');
+      expect(store.countUndelivered(session)).toBe(1);
+      expect(reactions).not.toContainEqual(delivered);
+    });
+
+    it('confirms the reply on a stop_hook_active Stop, and offers nothing new', async () => {
+      const session = await offered();
+      const stop = await copilotHook('Stop', { ...surface, stopHookActive: true });
+      expect(stop.action).not.toBe('blocked');
+      expect(store.countUndelivered(session)).toBe(0);
+      await expect.poll(() => reactions).toContainEqual(delivered);
+    });
+  });
 });

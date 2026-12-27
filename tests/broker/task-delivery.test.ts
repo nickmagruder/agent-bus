@@ -11,6 +11,7 @@ import { ACTOR, TaskStore, type TaskRecord } from '../../src/broker/task-store.t
 import { TaskSlack } from '../../src/broker/task-slack.ts';
 import { TASK_LIMITS, TaskService, type TaskTarget } from '../../src/broker/tasks.ts';
 import type { Platform } from '../../src/shared/platform.ts';
+import { hashSessionKey } from '../../src/shared/session-key.ts';
 import { countWaiting, USER_ID } from './fakes.ts';
 import { connectMcp, startMcpServer, textOf } from './mcp-harness.ts';
 
@@ -72,11 +73,12 @@ function agent(platform: Platform, project = 'clankers'): Agent {
 }
 
 /** A session made by a SessionStart hook (so its Stop hook can run), with its key. */
-function hooked(platform: Platform, appSessionId: string): Agent {
+function hooked(platform: Platform, appSessionId: string, surface?: 'cli'): Agent {
   const start = service.hook(platform, {
     event: 'SessionStart',
     appSessionId,
     project: 'clankers',
+    surface,
   });
   const key = /Its secret key is (abk_\S+):/.exec(start.context ?? '')?.[1];
   if (!key) throw new Error('no key');
@@ -464,10 +466,9 @@ describe('the Stop hook (D3, T6)', () => {
     expect(take(claude).items.map((i) => [i.kind, i.notice])).toEqual([['notice', 'failed']]);
   });
 
-  it('never blocks on Copilot, which has no Stop hook', () => {
+  /** A Copilot session whose claimed task its creator canceled, then its Stop. */
+  function canceledThenStop(copilot: Agent, surface?: 'cli') {
     const claude = agent('claude');
-    // The same session the Stop hook names, so only the platform rule stops the block.
-    const copilot = hooked('copilot', 'app-h');
     const task = approvedTask(claude, { platform: 'copilot', project: 'clankers' });
     tasks.claimTask({ platform: 'copilot', session: copilot.id, key: copilot.key, task: task.id });
     tasks.updateTask({
@@ -478,15 +479,34 @@ describe('the Stop hook (D3, T6)', () => {
       state: 'canceled',
     });
     const delivery = new StopDelivery(inbox, store, taskInbox);
-    const result = service.hook(
+    return service.hook(
       'copilot',
-      { event: 'Stop', appSessionId: 'app-h' },
+      { event: 'Stop', appSessionId: 'app-h', surface },
       delivery.check,
       delivery,
     );
-    expect(result.action).not.toBe('blocked');
+  }
+
+  it('never blocks on Copilot Desktop, even if one of its hooks runs (P5-3)', () => {
+    const start = service.hook('copilot', {
+      event: 'SessionStart',
+      appSessionId: 'app-h',
+      project: 'clankers',
+    });
+    // Its hooks hand out no key, so give the session the Stop hook names one
+    // here: only the surface rule then stops the block.
+    const key = 'abk_desktop-test-key';
+    store.setSessionKeyHash(start.session, hashSessionKey(key));
+    const copilot: Agent = { id: start.session, key, platform: 'copilot' };
+    expect(canceledThenStop(copilot).action).toBe('sent');
     // The notice is still there, for Copilot's next check_inbox (D7).
     expect(take(copilot).items.map((i) => [i.kind, i.notice])).toEqual([['notice', 'canceled']]);
+  });
+
+  it('blocks to hand a Copilot CLI session the notice (#173)', () => {
+    const result = canceledThenStop(hooked('copilot', 'app-h', 'cli'), 'cli');
+    expect(result.action).toBe('blocked');
+    expect(result.reason).toContain('canceled');
   });
 
   it('skips all notices on Stop when the session has no active key, leaving them for check_inbox (#286)', () => {
