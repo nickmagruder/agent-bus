@@ -1275,10 +1275,12 @@ export class BusService {
     const existing = this.store.findByAppSession(platform, input.appSessionId);
     if (existing) {
       // Touch and verify together: a hook that reached us proves the app runs
-      // hooks, and says where when it was told to (`--surface`).
+      // hooks, and says where when it was told to (`--surface`). A Copilot
+      // hook that doesn't say is Desktop: an old `cli` label would hand it a key.
+      const surface = input.surface ?? (platform === 'copilot' ? 'desktop' : undefined);
       this.store.transaction(() => {
         this.store.touchSession(existing.id, input.branch ? { branch: input.branch } : {});
-        this.store.markHookVerified(existing.id, input.surface);
+        this.store.markHookVerified(existing.id, surface);
       });
       return this.reload(existing.id);
     }

@@ -2160,12 +2160,33 @@ describe('session surface and hook verification (P5-3)', () => {
   });
 
   it('makes a hook without a surface a verified desktop session, and keeps a known surface', () => {
-    const { session } = hook({ event: 'SessionStart', appSessionId: 'cp-2' }, 'copilot');
+    const { session } = hook({ event: 'SessionStart', appSessionId: 'cx-2' }, 'codex');
     expect(store.getSession(session)).toMatchObject({ surface: 'desktop', hookVerified: true });
-    hook({ event: 'UserPromptSubmit', appSessionId: 'cp-2', surface: 'cli' }, 'copilot');
-    hook({ event: 'Stop', appSessionId: 'cp-2' }, 'copilot');
+    hook({ event: 'UserPromptSubmit', appSessionId: 'cx-2', surface: 'cli' }, 'codex');
+    hook({ event: 'Stop', appSessionId: 'cx-2' }, 'codex');
     expect(store.getSession(session)).toMatchObject({ surface: 'cli', hookVerified: true });
   });
+
+  it.each(['SessionStart', 'UserPromptSubmit', 'Stop'] as const)(
+    'makes a Copilot CLI session desktop again on a %s without a surface',
+    (event) => {
+      const start = hook(
+        { event: 'SessionStart', appSessionId: 'cp-2', surface: 'cli' },
+        'copilot',
+      );
+      expect(start.context).toContain('Its secret key');
+      const inbox = fakeInbox(['reply']);
+      const next = hook({ event, appSessionId: 'cp-2' }, 'copilot', inbox);
+      expect(next.session).toBe(start.session);
+      expect(next.context).toBeUndefined();
+      expect(next.action).not.toBe('blocked');
+      expect(inbox.calls).toBe(0);
+      expect(store.getSession(start.session)).toMatchObject({
+        surface: 'desktop',
+        hookVerified: true,
+      });
+    },
+  );
 
   it('records separate attended surfaces with the same Codex platform identity', () => {
     const desktop = hook({ event: 'SessionStart', appSessionId: 'codex-desktop' }, 'codex');

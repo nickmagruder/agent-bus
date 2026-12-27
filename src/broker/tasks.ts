@@ -1416,8 +1416,9 @@ export class TaskService {
       if (target.platform === 'copilot' && !this.service.isNamedCopilotTarget(target)) {
         return refuse(
           'invalid_target',
-          "Copilot session IDs change when it restarts, so send it to Copilot's pool: " +
-            'to_platform "copilot" and to_project instead of to_session.',
+          "That Copilot session can't be named: Copilot Desktop takes tasks only from its pool, " +
+            'and a Copilot CLI session can be named once it has used its bus ID since it started. ' +
+            'Use to_platform "copilot" and to_project instead of to_session.',
         );
       }
       return { session: target.id, platform: target.platform, project: target.project };

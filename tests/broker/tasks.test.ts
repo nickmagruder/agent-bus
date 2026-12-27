@@ -265,7 +265,8 @@ describe('create_task', () => {
     it('accepts a CLI session only once it has used its bus ID', () => {
       const claude = agent('claude');
       const cli = hooked('copilot', 'cp-cli', 'cli');
-      expectBusError(() => create(claude, { session: cli.id }), 'invalid_target');
+      const error = expectBusError(() => create(claude, { session: cli.id }), 'invalid_target');
+      expect(error.message).toContain('once it has used its bus ID');
       use(cli);
       expect(create(claude, { session: cli.id }).targetSession).toBe(cli.id);
     });
