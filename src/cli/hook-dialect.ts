@@ -16,8 +16,8 @@ export interface HookDialect {
   readonly sessionIdKeys: readonly string[];
   /**
    * Whether this dialect's hooks may print the bus ID as context, and a Stop
-   * block. Copilot's stay off until the broker can use them (#173), so its
-   * hooks still print nothing.
+   * block. The broker decides which sessions get either: it sends none to
+   * Copilot Desktop (P5-3).
    */
   readonly context: boolean;
   readonly stopBlocks: boolean;
@@ -198,9 +198,8 @@ export const HOOK_DIALECTS: Readonly<Record<Platform, HookDialect>> = {
   copilot: {
     platform: 'copilot',
     sessionIdKeys: ['sessionId', 'session_id'],
-    // Off until the broker can use them (#173).
-    context: false,
-    stopBlocks: false,
+    context: true,
+    stopBlocks: true,
     normalizeEvent: (raw) => COPILOT_EVENTS[raw] ?? raw,
     isSubagent: copilotSubagent,
     toolName: (payload) => str(payload.toolName) ?? str(payload.tool_name),
@@ -212,7 +211,6 @@ export const HOOK_DIALECTS: Readonly<Record<Platform, HookDialect>> = {
     extractStopActive: (payload) =>
       snakeStopActive(payload) ??
       (typeof payload.stopHookActive === 'boolean' ? payload.stopHookActive : undefined),
-    // #173 must verify these top-level shapes live before switching them on.
     // Top-level shapes (S1.2): no `hookSpecificOutput` wrapper, and
     // userPromptSubmitted output is dropped by Copilot, so only SessionStart.
     renderContext: (event, context) =>

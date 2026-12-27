@@ -213,7 +213,7 @@ function checkSettings(
  * What a creator said about the work (#273), checked and in its stored form.
  * No refusal echoes a value: it may be anything the agent sent.
  */
-function checkedWork(
+export function checkedWork(
   work: TaskWorkInput = {},
   refuse: (code: BusErrorCode, message: string) => never,
 ): TaskWork {
@@ -1394,7 +1394,8 @@ export class TaskService {
 
   /**
    * Checks a target against D1 (cross-platform only) and Q13 (Copilot only
-   * as a pool), returning it with the platform and project filled in.
+   * as a pool, unless it's a verified CLI session that has used its ID, P5-3),
+   * returning it with the platform and project filled in.
    */
   private resolveTarget(
     caller: SessionRecord,
@@ -1412,11 +1413,12 @@ export class TaskService {
           'Tasks go to another platform only; use your own app to work with sessions on yours.',
         );
       }
-      if (target.platform === 'copilot') {
+      if (target.platform === 'copilot' && !this.service.isNamedCopilotTarget(target)) {
         return refuse(
           'invalid_target',
-          "Copilot session IDs change when it restarts, so send it to Copilot's pool: " +
-            'to_platform "copilot" and to_project instead of to_session.',
+          "That Copilot session can't be named: Copilot Desktop takes tasks only from its pool, " +
+            'and a Copilot CLI session can be named once it has used its bus ID since it started. ' +
+            'Use to_platform "copilot" and to_project instead of to_session.',
         );
       }
       return { session: target.id, platform: target.platform, project: target.project };

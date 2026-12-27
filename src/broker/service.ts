@@ -514,8 +514,22 @@ const COUNTED_PLATFORMS: ReadonlySet<Platform> = new Set(['claude', 'codex']);
 /** Platforms whose Stop hooks run and honour `decision: block` / `continue` (Phase 0, AG6). */
 const STOP_BLOCK_PLATFORMS: ReadonlySet<Platform> = new Set(['claude', 'codex', 'antigravity']);
 
-/** Platforms whose hooks run and print added context (Copilot's desktop hooks don't run). */
+/** Platforms whose hooks run and print added context on every surface. */
 const CONTEXT_PLATFORMS: ReadonlySet<Platform> = STOP_BLOCK_PLATFORMS;
+
+/**
+ * What Copilot CLI's hooks can hand the agent. Copilot is in neither set above
+ * because only its hook-verified CLI sessions qualify, never Desktop (P5-3).
+ */
+export interface CopilotCliCapabilities {
+  /** SessionStart's added context reaches the model. */
+  readonly context: boolean;
+  /** `agentStop` honours `decision: block`. */
+  readonly stopBlocks: boolean;
+}
+
+/** Both seen working in spike S1.2 (docs/phase-5.md). */
+export const COPILOT_CLI: CopilotCliCapabilities = { context: true, stopBlocks: true };
 
 export type Route = 'dm' | 'thread' | 'digest';
 
@@ -536,6 +550,7 @@ export class BusService {
   private readonly queue: { kick(): void };
   private readonly now: () => Date;
   private readonly channels: ChannelMembership | undefined;
+  private readonly copilotCli: CopilotCliCapabilities;
 
   /** The broker's clock, for services built on this one (tasks). */
   get clock(): () => Date {
@@ -547,12 +562,42 @@ export class BusService {
     queue: { kick(): void },
     now: () => Date = () => new Date(),
     channels?: ChannelMembership,
+    options: { copilotCli?: CopilotCliCapabilities } = {},
   ) {
     this.orchestrator = new OrchestratorLock(store, queue, now);
     this.store = store;
     this.queue = queue;
     this.now = now;
     this.channels = channels;
+    this.copilotCli = options.copilotCli ?? COPILOT_CLI;
+  }
+
+  /** A Copilot CLI session whose own hook said so; a Desktop session never is (P5-3). */
+  private isCopilotCli(session: SessionRecord): boolean {
+    return session.platform === 'copilot' && session.hookVerified && session.surface === 'cli';
+  }
+
+  private canInjectContext(session: SessionRecord): boolean {
+    return (
+      CONTEXT_PLATFORMS.has(session.platform) ||
+      (this.isCopilotCli(session) && this.copilotCli.context)
+    );
+  }
+
+  private canBlockStop(session: SessionRecord): boolean {
+    return (
+      STOP_BLOCK_PLATFORMS.has(session.platform) ||
+      (this.isCopilotCli(session) && this.copilotCli.stopBlocks)
+    );
+  }
+
+  /**
+   * Whether a task may name this Copilot session (P5-3): a hook-verified CLI
+   * session that has used its bus ID since its last SessionStart, so the agent
+   * provably has it. Any other Copilot session is reached through the pool.
+   */
+  isNamedCopilotTarget(session: SessionRecord): boolean {
+    return this.isCopilotCli(session) && this.usedSinceStart(session);
   }
 
   private workerHibernate: WorkerHibernate | undefined;
@@ -928,8 +973,9 @@ export class BusService {
       });
     }
     // Settle the last Stop block's offer first: a Stop that puts it back can
-    // then offer the same replies again.
-    if (offers && STOP_BLOCK_PLATFORMS.has(platform)) {
+    // then offer the same replies again. Not gated on canBlockStop: this hook
+    // may have just relabelled the session, and its open offer still needs an end.
+    if (offers) {
       if (input.event === 'Stop' && input.stopHookActive) offers.confirm(session);
       else if ((TURN_EVENTS as readonly string[]).includes(input.event)) {
         offers.putBack(session, input.event);
@@ -969,6 +1015,9 @@ export class BusService {
             ...(leaseContext ? { context: leaseContext } : {}),
           };
         }
+        // The agent would never see it, so don't replace a key it may hold or
+        // claim a lease it wouldn't hear of (Copilot Desktop, P5-3).
+        if (!this.canInjectContext(session)) break;
         action = 'context';
         keyContext = sessionContext(session, this.issueKey(session, 'hook'));
         context = joinContext(
@@ -986,6 +1035,9 @@ export class BusService {
         // invocationNum fails closed to avoid rotating an active key mid-turn
         // or consuming lease notices mid-turn (AG5).
         if (input.event === 'PreInvocation' && input.invocationNum !== 0) break;
+        // Copilot drops a prompt hook's output (S1.2), so a new key or a lease
+        // notice would be lost; `check_inbox` gives the notice instead.
+        if (platform === 'copilot') break;
         // Give the agent credentials after a missed or deferred SessionStart.
         keyContext = this.contextDelivered(session)
           ? undefined
@@ -1006,7 +1058,7 @@ export class BusService {
         // Taking the replies and recording the block commit together, so a
         // failed audit write can't leave replies marked delivered but unsent.
         reason = this.store.transaction(() => {
-          const found = this.stopBlockReason(platform, session, stopInbox);
+          const found = this.stopBlockReason(session, stopInbox);
           if (found) this.auditHook(platform, session, input, 'blocked');
           return found;
         });
@@ -1059,15 +1111,14 @@ export class BusService {
 
   /**
    * My undelivered replies as a block reason, or undefined: none waiting, a
-   * platform whose Stop hook can't block, or the loop guard's cap reached
+   * session whose Stop hook can't block, or the loop guard's cap reached
    * (the replies then wait for check_inbox or a later stop).
    */
   private stopBlockReason(
-    platform: Platform,
     session: SessionRecord,
     stopInbox: StopInboxCheck | undefined,
   ): string | undefined {
-    if (!stopInbox || !STOP_BLOCK_PLATFORMS.has(platform)) return undefined;
+    if (!stopInbox || !this.canBlockStop(session)) return undefined;
     const since = new Date(this.now().getTime() - HOUR_MS);
     const blocks = this.store.countEvents({
       kind: 'hook',
@@ -1114,7 +1165,7 @@ export class BusService {
 
   /**
    * Records that a hook response carrying the bus ID was written to the hook
-   * (Claude Code, Codex and Antigravity print it as added context). Called by
+   * (Claude Code, Codex, Antigravity and Copilot CLI print it as added context). Called by
    * the HTTP layer on the response's 'finish', with how long the request took.
    * Written isn't read: the hook may already have timed out. So only a fast
    * response counts as delivered; a slow one counts towards the re-send cap.
@@ -1125,7 +1176,8 @@ export class BusService {
     event: string,
     elapsedMs: number,
   ): void {
-    if (!CONTEXT_PLATFORMS.has(platform)) return;
+    const session = this.store.getSession(sessionId);
+    if (!session || !this.canInjectContext(session)) return;
     const fast = elapsedMs <= LIMITS.contextConfirmMs;
     this.store.appendEvent({
       kind: 'hook.context_delivered',
@@ -1164,21 +1216,26 @@ export class BusService {
    * it has the ID. Once per SessionStart (see contextDelivered).
    */
   private markUsed(session: SessionRecord, action: string): void {
-    const start = this.store.latestEvent({
-      kind: 'hook',
-      sessionId: session.id,
-      dataField: { name: 'event', value: 'SessionStart' },
-    });
-    const afterId = Number(start?.eventId ?? 0);
-    if (this.store.countEventsAfter({ kind: 'session.used', sessionId: session.id, afterId }) > 0) {
-      return;
-    }
+    if (this.usedSinceStart(session)) return;
     this.store.appendEvent({
       kind: 'session.used',
       platform: session.platform,
       sessionId: session.id,
       data: { action },
     });
+  }
+
+  /** Whether the agent used its bus ID in an MCP call since the last SessionStart hook. */
+  private usedSinceStart(session: SessionRecord): boolean {
+    const start = this.store.latestEvent({
+      kind: 'hook',
+      sessionId: session.id,
+      dataField: { name: 'event', value: 'SessionStart' },
+    });
+    const afterId = Number(start?.eventId ?? 0);
+    return (
+      this.store.countEventsAfter({ kind: 'session.used', sessionId: session.id, afterId }) > 0
+    );
   }
 
   /**
@@ -1199,7 +1256,8 @@ export class BusService {
    * archive, 30 min idle): the session's leases are released at once instead
    * of lapsing after 2 h idle (#100), and any held approval DM is dropped.
    * Advisory in both apps, so nothing comes back. An app session the broker
-   * never saw creates nothing. Apps without the event (Copilot) are unchanged.
+   * never saw creates nothing. Copilot releases only from a verified CLI
+   * session: a lease Copilot Desktop claimed by hand lapses after 2 h idle.
    * A session that comes back (Codex after idling) re-claims its own project
    * at its next prompt, and is told once to claim any other repo again
    * (`Leases.atPrompt`, #279).
@@ -1209,7 +1267,8 @@ export class BusService {
     if (!session) return { session: '', action: 'ignored' };
     this.cancelHeldPings(session, input.event);
     this.idleAlerts?.clear(session.id, 'ended');
-    const released = this.leases?.atSessionEnd(session) ?? [];
+    const releases = platform !== 'copilot' || this.isCopilotCli(session);
+    const released = (releases ? this.leases?.atSessionEnd(session) : undefined) ?? [];
     const action: HookAction = released.length > 0 ? 'released' : 'ignored';
     this.auditHook(platform, session, input, action);
     return { session: session.id, action };
@@ -1220,10 +1279,12 @@ export class BusService {
     const existing = this.store.findByAppSession(platform, input.appSessionId);
     if (existing) {
       // Touch and verify together: a hook that reached us proves the app runs
-      // hooks, and says where when it was told to (`--surface`).
+      // hooks, and says where when it was told to (`--surface`). A Copilot
+      // hook that doesn't say is Desktop: an old `cli` label would hand it a key.
+      const surface = input.surface ?? (platform === 'copilot' ? 'desktop' : undefined);
       this.store.transaction(() => {
         this.store.touchSession(existing.id, input.branch ? { branch: input.branch } : {});
-        this.store.markHookVerified(existing.id, input.surface);
+        this.store.markHookVerified(existing.id, surface);
       });
       return this.reload(existing.id);
     }

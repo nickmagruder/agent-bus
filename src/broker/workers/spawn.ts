@@ -48,7 +48,10 @@ export interface SpawnOptions {
   secrets: readonly string[];
 }
 
-export type SpawnWorker = (command: WorkerCommand, options: SpawnOptions) => WorkerProcess;
+export type SpawnWorker = (
+  command: Pick<WorkerCommand, 'file' | 'args'>,
+  options: SpawnOptions,
+) => WorkerProcess;
 
 export interface Invocation {
   file: string;
@@ -70,7 +73,7 @@ function systemRootOf(systemRoot = process.env.SystemRoot ?? 'C:\\Windows'): str
  * (the helper copies them from its own environment).
  */
 export function helperInvocation(
-  command: WorkerCommand,
+  command: Pick<WorkerCommand, 'file' | 'args'>,
   options: { cwd: string; env: NodeJS.ProcessEnv },
   systemRoot?: string,
 ): Invocation {

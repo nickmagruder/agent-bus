@@ -47,16 +47,12 @@ into tracked files.
   replies, the fixed broker task notices and the expired-question notices
   (never another agent's text, D3; an expired-question notice repeats the
   session's own question and default), capped per session per hour
-  (`LIMITS.stopBlocksPerSession`), on Claude Code, Codex and Antigravity. Any change to a blocking or approval path needs
-  tests for every path.
-- **Planned for Phase 5, not built yet** (#173, #179; see
-  `docs/phase-5.md`): none of this applies until it ships with tests for
-  every path. Hook-verified Copilot CLI sessions join the `Stop` exception
-  above (#172 built the dialects and `hook_verified` tracking they need;
-  `src/cli/hook.ts` already exits 0 silently when
-  `AGENT_BUS_WORKER_HOOK_SKIP=1` is set, for the Wave 2 workers that will set
-  it); Wave 3 ACP workers classify permission
-  requests with the Phase 4 tiers (auto-denying `deny_only`, never `--yolo` /
+  (`LIMITS.stopBlocksPerSession`), on Claude Code, Codex, Antigravity and
+  hook-verified Copilot CLI sessions (never Copilot Desktop, P5-3). Any
+  change to a blocking or approval path needs tests for every path.
+- **Planned for Phase 5, not built yet** (#179; see `docs/phase-5.md`): none
+  of this applies until it ships with tests for every path. Wave 3 ACP
+  workers classify permission requests with the Phase 4 tiers (auto-denying `deny_only`, never `--yolo` /
   `--dangerously-skip-permissions`).
 - The one exception to holding `ask_human` (#177, D-P): a read-only
   worker's `ask_human` or `update_task` to `input-required` returns
@@ -120,7 +116,7 @@ into tracked files.
 - `docs/spikes/phase-0.md`: Phase 0 spike runbook and results
 - `docs/phase-1.md`: Phase 1 plan, decisions, checklist and build notes
 - `src/broker/main.ts`: broker entry (`npm run broker`); wires store, Slack, queue, HTTP and the worker supervisor (#177)
-- `src/broker/service.ts`: register/notify/hook rules, routing, cross-project scope (`register` with `scope`, and `scope`/`workingIn` on `listAgents` cards, #301), ownership checks, caps and throttles. Codex Desktop resume revokes the key at `SessionStart` and delivers the replacement on `UserPromptSubmit` (#260). A subagent's `SessionStart` (`subagent`, #309) issues no key, claims no lease and is audited as `hook.subagent_start`, never as a `hook` event. Worker sessions (#177): `registerWorker`, `revokeKey`, and the `WORKER_TOOLS` policy (anything else `worker_refused`, audited; `tasks.ts` limits `update_task`/`send_message` to the held task), and `checkWorkerText`, which every tool that passes on a worker's words calls before recording anything (`secret_in_text`; the supervisor supplies the private values, D-S).
+- `src/broker/service.ts`: register/notify/hook rules, what a Copilot session may get (`COPILOT_CLI`, `isNamedCopilotTarget`: only a hook-verified `cli` one, #173), routing, cross-project scope (`register` with `scope`, and `scope`/`workingIn` on `listAgents` cards, #301), ownership checks, caps and throttles. Codex Desktop resume revokes the key at `SessionStart` and delivers the replacement on `UserPromptSubmit` (#260). A subagent's `SessionStart` (`subagent`, #309) issues no key, claims no lease and is audited as `hook.subagent_start`, never as a `hook` event. Worker sessions (#177): `registerWorker`, `revokeKey`, and the `WORKER_TOOLS` policy (anything else `worker_refused`, audited; `tasks.ts` limits `update_task`/`send_message` to the held task), and `checkWorkerText`, which every tool that passes on a worker's words calls before recording anything (`secret_in_text`; the supervisor supplies the private values, D-S).
 - `src/broker/mcp.ts`: MCP tools (`register`, `notify_human`, `check_inbox`, `ask_human`, `wait_for_reply`, `list_agents`, `list_quota`, `list_task_usage`, `report_usage`, `create_task`, `create_tasks`, `list_tasks`, `claim_task`, `update_task`, `send_message`, `orchestrator_lock`, `claim_lease`, `release_lease`)
 - `src/broker/session-style.ts`: `sessionStyle`, the name and icon on a session's Slack posts: its one open task's project, else its own (#301)
 - `src/broker/inbox.ts`: my Slack replies → session inboxes, or both sides of a task when in its thread (sender gating, routing, reactions, DM hint); a reply to a worker whose run has ended isn't stored, and I'm told where to reply instead (#306)
@@ -187,10 +183,11 @@ into tracked files.
 - `src/broker/copilot-billing.ts`: reads Copilot's AI-credit usage from GitHub's billing API (opt-in token with Plan: read; #121)
 - `src/broker/budget-poller.ts`: reads a platform's quota every 30 min, on a task for it, on `list_quota` refresh, when a task attempt starts or ends (#273), and when a turn ends (`turnEnded`: a session's `Stop`, at most once a minute, #271; no `Stop` from the Copilot desktop app or broker-run workers) (Codex, Copilot, Antigravity)
 - `src/broker/orchestrator-lock.ts`: singleton ownership, epoch checks and Slack Break and Allow decisions (#405)
-- `src/broker/leases.ts`: repo leases: claim at SessionStart, keep while active, lapse after 2 h idle; contention DM with Break; broken notice on the next prompt (#31); `claim_lease` can name any listed repo, which grants only its lease (#279); `defaultRepo` is the repo a call means when it names none (#301)
+- `src/broker/leases.ts`: repo leases: claim at SessionStart (Copilot: verified CLI sessions only, #173), keep while active, lapse after 2 h idle; contention DM with Break; broken notice on the next prompt (#31); `claim_lease` can name any listed repo, which grants only its lease (#279); `defaultRepo` is the repo a call means when it names none (#301)
 - `src/broker/idle-alerts.ts`: a session idle on a question to me gets me a DM after 5 minutes, then every 30 (#341): `closingQuestion` reads the final message, `IDLE_ALERT` holds the timings, quiet hours and snooze; `service.ts` arms it on `Stop` and clears it on any other activity
 - `src/broker/task-slack.ts`: tasks in Slack: approval DM with Approve/Cancel and eligible read-only worker spawn (#177, policy preflight then atomic approval/claim; one DM for a `create_tasks` call, with Approve all/Cancel all, #188), reminder and expiry, task threads in `#agents`, mirrored moves, `resumeFailed` thread line + DM with the local takeover command (Task 7b), a hibernated worker's expiry DM (`workerExpiryMessage`, `WORKER_ACTION`, Task 8), stuck and unclaimed flags with Cancel/Release DMs (#61); `rerouteByNick` (back to pending approval on another pool) and Cancel until claimed (#202); auto-approved review audit and FYI items, fallback mirroring and exhaustion notice via `BusService.postToSessionThread` (#200)
 - `src/broker/tasks.ts`: Phase 3 task rules: create, list, claim and update; targets, hops, loops, caps, secrets, visibility, roles (#59); `mode`/`model`/`effort` and `MODEL_NAME` (#177); `work` checks, the claimer's settings and `recordWorkerModel` (#273); the broker's own `claimForWorker`, `failForWorker` and `completeForWorker` for a worker run (#177, 4a–b)
+- `src/broker/work-queue.ts`: standalone dispatcher work-queue core (Part 1 of #407, `docs/dispatcher.md`): `WorkQueue`, `InMemoryWorkQueueStore`, idempotent `queueWork`, state/dependency/cycle rules, secret checks, brief visibility and handover across lock epochs; no SQLite migration or MCP wiring yet
 - `src/shared/task-states.ts`: task states, allowed moves and the A2A v1.0 mapping (D8)
 - `src/shared/config.ts`: zod-validated environment; `brokerSecrets` lists every secret in it
 - `src/shared/child-env.ts`: the stripped environment children get (`childEnv`, used by the Codex, PowerShell and `agy` readers) and a worker CLI's (`workerEnv`: no `AGENT_BUS_TOKEN_*`, D-F), with `assertWorkerEnvClean`/`assertArgvClean` (#175)
