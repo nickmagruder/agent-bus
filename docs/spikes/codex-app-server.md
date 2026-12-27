@@ -6,7 +6,9 @@ Decision for [#238](https://github.com/nickmagruder/agent-bus/issues/238) on
 Run only with explicit approval on Windows from the repo root:
 
 ```powershell
-node scripts/spike-codex-app-server.ts (Get-Command codex.exe).Source
+$package = Get-AppxPackage OpenAI.Codex -ErrorAction Stop
+$exe = Join-Path $package.InstallLocation 'app\resources\codex.exe'
+node scripts/spike-codex-app-server.ts $exe
 ```
 
 The probe runs version and offline schema generation through the Job Object
