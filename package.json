@@ -30,7 +30,7 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
     "@slack/bolt": "^5.2.1",
-    "@slack/web-api": "^8.8.0",
+    "@slack/web-api": "^8.10.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -42,12 +42,12 @@
     "globals": "^17.15.1",
     "husky": "^9.1.7",
     "jiti": "^2.7.0",
-    "knip": "^6.56.2",
+    "knip": "^6.58.0",
     "lint-staged": "^17.7.1",
-    "markdownlint-cli2": "^0.24.2",
+    "markdownlint-cli2": "^0.25.0",
     "prettier": "^3.10.3",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.76.0",
+    "typescript-eslint": "^8.77.0",
     "vitest": "^5.1.0"
   },
   "overrides": {
