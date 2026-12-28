@@ -1465,6 +1465,58 @@ export class BusService {
   }
 
   /**
+   * Clears matching own-tool permission pings (and edits recently sent plain
+   * DMs) held on a hook-verified sibling session of the same platform when an
+   * unlinked session (`register` without a hook session ID) executes the exact
+   * keyed agent-bus MCP call (#444).
+   */
+  private cancelSiblingOwnToolPings(caller: SessionRecord, action: string): void {
+    const expectedTool = (ACTION_TOOL[action] ?? action).toLowerCase();
+    const matchesOwnCall = (ping: HeldPingRecord): boolean =>
+      ownToolName(ping.toolName) === expectedTool && ownToolSession(ping) === caller.id;
+    const staleSince = new Date(this.now().getTime() - APPROVAL.staleMs);
+    const held = this.store.siblingHeldPings(caller.platform, caller.id).filter(matchesOwnCall);
+    const sentToClear = this.store
+      .siblingSentHeldPingsWithPost(caller.platform, caller.id, staleSince)
+      .filter(matchesOwnCall);
+    const approvalPingIdsBySession = new Map<string, Set<number>>();
+    const addApprovalPing = (sessionId: string, pingId: number): void => {
+      let ids = approvalPingIdsBySession.get(sessionId);
+      if (!ids) {
+        ids = new Set<number>();
+        approvalPingIdsBySession.set(sessionId, ids);
+      }
+      ids.add(pingId);
+    };
+    if (this.approvals !== undefined) {
+      for (const ping of held) addApprovalPing(ping.sessionId, ping.id);
+      for (const approval of this.store.waitingApprovals()) {
+        if (approval.platform !== caller.platform || approval.sessionId === caller.id) continue;
+        const owner = this.store.getSession(approval.sessionId);
+        if (!owner?.hookVerified || owner.appSessionId === null) continue;
+        const ping = this.store.heldPing(approval.heldPingId);
+        if (ping !== undefined && matchesOwnCall(ping)) {
+          addApprovalPing(approval.sessionId, ping.id);
+        }
+      }
+    }
+    if (held.length === 0 && sentToClear.length === 0 && approvalPingIdsBySession.size === 0) {
+      return;
+    }
+    let shouldKick = false;
+    this.store.transaction(() => {
+      for (const [sessionId, pingIds] of approvalPingIdsBySession) {
+        this.approvals?.cancelForSession(sessionId, 'mcp', (pingId) => pingIds.has(pingId));
+      }
+      for (const ping of held) this.closeHeldPing(ping, 'cancelled', 'mcp');
+      for (const ping of sentToClear) {
+        if (this.clearSentHeldPing(ping, 'mcp')) shouldKick = true;
+      }
+    });
+    if (shouldKick) this.queue.kick();
+  }
+
+  /**
    * Updates a plain permission DM that already flushed to Slack (or is still
    * queued) so it no longer asks to "Answer in the app.", and clears
    * `post_id` so it edits at most once (#262).
@@ -1929,6 +1981,12 @@ export class BusService {
     // An agent can't call tools while a permission prompt waits on me, so a
     // call means no prompt is waiting any more.
     this.cancelHeldPings(session, 'mcp');
+    // An unlinked session (`register` without a hook session ID) has no hooks
+    // of its own; its app's PermissionRequest landed on a hook-verified sibling
+    // session on the same platform (#444).
+    if (session.appSessionId === null && !session.hookVerified && session.surface !== 'worker') {
+      this.cancelSiblingOwnToolPings(session, action);
+    }
     this.idleAlerts?.clear(session.id, 'moved');
     return session;
   }
@@ -2062,6 +2120,38 @@ interface ToolScope {
 }
 
 const REDACTED_MARKER = 'abk_[hidden]';
+const OWN_TOOL_NAME = /^mcp__agent[-_]bus__([a-z0-9_]+)$/i;
+
+function ownToolName(toolName: string | null): string | undefined {
+  return toolName === null ? undefined : OWN_TOOL_NAME.exec(toolName)?.[1]?.toLowerCase();
+}
+
+/**
+ * Extracts the caller `session` argument from the start of an agent-bus
+ * own-tool summary (`summarizeToolInput` puts `session` first on own tools).
+ * Requiring `session:` at index 0 guarantees no preceding argument value
+ * (including `repo` or `to_session`) can inject `"; session: <id>"` (#444).
+ */
+function parseSessionArg(summary: string): string | undefined {
+  const first = summary.split('; ')[0] ?? '';
+  if (!first.startsWith('session: ')) return undefined;
+  const value = first.slice('session: '.length).trim();
+  if (value.length === 0 || value.endsWith('…') || value.includes(REDACTED_MARKER)) {
+    return undefined;
+  }
+  return value;
+}
+
+/**
+ * Extracts the caller `session` argument from an agent-bus own-tool ping:
+ * checks `toolSummary` first, then the opening line of the rendered code block
+ * when a later argument was clipped (so `exactToolSummary` returned null) (#444).
+ */
+function ownToolSession(ping: Pick<HeldPingRecord, 'toolSummary' | 'text'>): string | undefined {
+  if (ping.toolSummary !== null) return parseSessionArg(ping.toolSummary);
+  const block = /\n```([^\n`]+)/.exec(ping.text)?.[1];
+  return block ? parseSessionArg(block) : undefined;
+}
 
 function normalizeToolName(name: string | undefined): string | null {
   return name === undefined ? null : redactSessionKeys(name);

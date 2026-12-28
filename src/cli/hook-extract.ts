@@ -73,7 +73,7 @@ export function extractHookRequest(
     notificationType: clip(str(payload.notification_type), 60),
     message: clip(str(payload.message), HOOK_LIMITS.text),
     toolName: clip(toolName, HOOK_LIMITS.name),
-    toolSummary: clip(summarizeToolInput(toolInput), HOOK_LIMITS.text),
+    toolSummary: clip(summarizeToolInput(toolInput, toolName), HOOK_LIMITS.text),
     toolCallId,
     toolIdRejected,
     toolInputHash: hashToolInvocation(toolName, dialect.invocationInput(toolName, toolInput)),
@@ -201,13 +201,14 @@ const HIDDEN_ARGUMENT =
 
 const ARGUMENT_CHARS = 80;
 const MAX_ARGUMENTS = 3;
+const OWN_TOOL = /\bmcp__agent[-_]bus__/i;
 
 /**
  * The one line of a tool call I'd need to approve it: the command, file or
  * question; otherwise (MCP and other tools) up to three short scalar
  * arguments as `name: value`.
  */
-export function summarizeToolInput(input: unknown): string | undefined {
+export function summarizeToolInput(input: unknown, toolName?: string): string | undefined {
   if (!isRecord(input)) return undefined;
   for (const key of [
     'command',
@@ -234,7 +235,10 @@ export function summarizeToolInput(input: unknown): string | undefined {
     const question = str(questions[0].question);
     if (question) return question;
   }
-  return str(input.description) ?? summarizeArguments(input);
+  return (
+    str(input.description) ??
+    summarizeArguments(input, toolName !== undefined && OWN_TOOL.test(toolName))
+  );
 }
 
 function cleanOneLine(value: unknown): string | undefined {
@@ -245,9 +249,14 @@ function cleanOneLine(value: unknown): string | undefined {
   return text;
 }
 
-function summarizeArguments(input: Payload): string | undefined {
+function summarizeArguments(input: Payload, prioritizeSession = false): string | undefined {
   const parts: string[] = [];
-  for (const [name, value] of Object.entries(input)) {
+  const entries = Object.entries(input);
+  const ordered =
+    prioritizeSession && Object.hasOwn(input, 'session')
+      ? [['session', input.session] as const, ...entries.filter(([name]) => name !== 'session')]
+      : entries;
+  for (const [name, value] of ordered) {
     if (parts.length >= MAX_ARGUMENTS) break;
     if (HIDDEN_ARGUMENT.test(name)) continue;
     if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') {

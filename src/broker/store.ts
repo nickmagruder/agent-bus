@@ -1566,6 +1566,48 @@ export class Store {
   }
 
   /**
+   * Active permission pings held on other hook-verified sessions of the same
+   * platform, for correlating an unlinked sibling session's keyed own-tool MCP
+   * call back to the hook session whose `PermissionRequest` fired (#444).
+   */
+  siblingHeldPings(platform: Platform, excludeSessionId: string): HeldPingRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT hp.* FROM held_pings hp
+         JOIN sessions s ON s.id = hp.session_id
+         WHERE s.platform = ? AND hp.session_id != ?
+           AND s.hook_verified = 1 AND s.app_session_id IS NOT NULL
+           AND hp.state = 'held' AND hp.kind = 'permission'
+         ORDER BY hp.id`,
+      )
+      .all(platform, excludeSessionId) as Row[];
+    return rows.map(toHeldPing);
+  }
+
+  /**
+   * Recently sent plain permission DMs (with `post_id` still set) on other
+   * hook-verified sessions of the same platform (#444).
+   */
+  siblingSentHeldPingsWithPost(
+    platform: Platform,
+    excludeSessionId: string,
+    since: Date,
+  ): HeldPingRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT hp.* FROM held_pings hp
+         JOIN sessions s ON s.id = hp.session_id
+         WHERE s.platform = ? AND hp.session_id != ?
+           AND s.hook_verified = 1 AND s.app_session_id IS NOT NULL
+           AND hp.state = 'sent' AND hp.kind = 'permission'
+           AND hp.post_id IS NOT NULL AND hp.created_at >= ?
+         ORDER BY hp.id`,
+      )
+      .all(platform, excludeSessionId, since.toISOString()) as Row[];
+    return rows.map(toHeldPing);
+  }
+
+  /**
    * Pings of a session cancelled or cleared since `since` without a matching
    * tool completion (superseded, Stop, a new prompt, an agent-bus call, etc.).
    * Their tool call may still be running even though no alert row is left for

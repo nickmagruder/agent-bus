@@ -74,7 +74,7 @@ import {
 } from './work-queue.ts';
 import { WORKER_HIBERNATE_TEXT } from './workers/supervisor.ts';
 
-export const SERVER_INFO = { name: 'agent-bus', version: '0.60.4' } as const;
+export const SERVER_INFO = { name: 'agent-bus', version: '0.60.5' } as const;
 
 export interface McpDeps {
   service: BusService;
@@ -202,7 +202,9 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
       title: 'Register with agent-bus',
       description:
         'Announce this session in Slack and get its agent-bus session ID. Call once near the start of a task. ' +
-        'If your startup context already gave you a session ID, pass it as `session`.',
+        'If your startup or prompt context already gave you a session ID and key (Claude Code, Codex, ' +
+        'Antigravity, Copilot CLI), always pass both as `session` and `key` (including when setting ' +
+        '`scope: "all"`): omitting `session` creates a separate unlinked session disconnected from hooks.',
       inputSchema: {
         purpose: z.string().min(1).max(200).describe('One line: what this session is working on.'),
         project: z
