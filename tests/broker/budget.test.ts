@@ -571,7 +571,15 @@ describe('BudgetPoller (Codex)', () => {
   it('gives callers who share a read the same outcome (#286)', async () => {
     const source = reader([[windowOf('30-day', 24)], new Error('boom')]);
     const poller = codexPoller({ budget, reader: source, log: silentLogger, now: () => now });
-    for (const outcome of ['refreshed', 'failed']) {
+    for (const outcome of [
+      'refreshed',
+      {
+        reason: 'failed',
+        retryAt: new Date(
+          now.getTime() + BUDGET_POLL.minGapMs + BUDGET_POLL.retryGapMs,
+        ).toISOString(),
+      },
+    ]) {
       const shared = await Promise.all([poller.refreshOutcome(), poller.refreshOutcome()]);
       expect(shared).toEqual([outcome, outcome]);
       now = new Date(now.getTime() + BUDGET_POLL.minGapMs);

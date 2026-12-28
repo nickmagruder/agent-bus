@@ -11,14 +11,18 @@ export interface BudgetReader {
 export const BUDGET_POLL = {
   /** How often the broker reads a platform's quota. */
   intervalMs: 30 * 60_000,
-  /** Minimum time between on-demand attempts, based on the last result. */
+  /** Minimum gap after a successful quota read. */
   minGapMs: 5 * 60_000,
+  /** Minimum gap after a failed quota read. */
   retryGapMs: 60_000,
   /** The shortest time between a read and one for a turn that ended after it began (#271). */
   turnEndGapMs: 60_000,
 } as const;
 
-/** Stopped reads can fail without a retry time. */
+/** A cooldown follows success. A missing reader returns not_polled.
+ * A failed attempt or skipped retry gives the earliest retry time in UTC.
+ * Stopping the broker can end a read without a retry time.
+ */
 export type RefreshOutcome =
   | 'refreshed'
   | 'cooldown'
@@ -93,6 +97,7 @@ export class BudgetPoller {
     return (await this.refreshOutcome()) === 'refreshed';
   }
 
+  /** Reports whether this call shared or started a read, or skipped one. */
   async refreshOutcome(): Promise<RefreshOutcome> {
     if (this.stopping.signal.aborted) return 'failed';
     // A clock set back puts the last read in the future: that's no cooldown (#391).
@@ -104,7 +109,9 @@ export class BudgetPoller {
     if (!this.failing) return 'cooldown';
     return {
       reason: skipped ? 'retry_skipped' : 'failed',
-      retryAt: new Date(this.lastAttempt + BUDGET_POLL.retryGapMs).toISOString(),
+      retryAt: new Date(
+        Math.max(this.now().getTime(), this.lastAttempt + BUDGET_POLL.retryGapMs),
+      ).toISOString(),
     };
   }
 

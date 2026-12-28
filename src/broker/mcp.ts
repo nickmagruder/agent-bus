@@ -1938,7 +1938,7 @@ function formatQuotaWindow(w: QuotaWindow): string {
 /** A platform a refresh got no new reading for (#286). */
 interface NotRefreshed {
   platform: Platform;
-  reason: Exclude<RefreshOutcome, object | 'refreshed'> | 'retry_skipped';
+  reason: Exclude<RefreshOutcome, object | 'refreshed'> | Extract<RefreshOutcome, object>['reason'];
   retryAt?: string;
   /** When its stored figures were read; null with none. */
   observedAt: string | null;
@@ -1946,7 +1946,7 @@ interface NotRefreshed {
 
 const NOT_REFRESHED_REASON: Record<NotRefreshed['reason'], string> = {
   cooldown: 'the broker read it less than 5 minutes ago',
-  failed: 'failed just now',
+  failed: 'refresh failed',
   retry_skipped: 'failed earlier, retry skipped',
   not_polled: "the broker can't read it",
 };
@@ -1955,7 +1955,7 @@ const NOT_REFRESHED_REASON: Record<NotRefreshed['reason'], string> = {
 function notRefreshedText(entries: readonly NotRefreshed[]): string {
   const lines = entries.map(
     ({ platform, reason, observedAt, retryAt }) =>
-      `Not refreshed: ${PLATFORM_STYLE[platform].label} (${NOT_REFRESHED_REASON[reason]}${retryAt ? `, retry at ${retryAt}` : ''}), ` +
+      `Not refreshed: ${PLATFORM_STYLE[platform].label} (${retryAt && reason === 'failed' ? 'failed just now' : NOT_REFRESHED_REASON[reason]}${retryAt ? `, retry at ${retryAt}` : ''}), ` +
       (observedAt ? `last read ${observedAt}` : 'no reading stored'),
   );
   return lines.length > 0 ? `${lines.join('\n')}\n\n` : '';
