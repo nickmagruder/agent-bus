@@ -172,7 +172,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
   if (process.env[HOOK_SKIP]) {
     log(
       'warn',
-      `${HOOK_SKIP} is set in the broker's own environment; it is only for spawned workers. Agent-bus hooks that inherit it can go silent: remove it and restart the broker`,
+      `${HOOK_SKIP} is set in the broker's own environment; it is only for spawned workers. Agent-bus hooks that inherit it can go silent: remove it, then restart the broker and any agent app or terminal that inherited it`,
     );
   }
   const now = deps.now ?? (() => new Date());
