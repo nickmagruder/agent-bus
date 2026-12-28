@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.60.3 · [MIT license](LICENSE)
+**Version:** 0.60.4 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1063,13 +1063,16 @@ are made.
 
 ## Changelog
 
-### 0.60.3 (2026-12-28)
+### 0.60.4 (2026-12-28)
 
 - Report missing or invalid worker executable resolution separately from
   unreadable managed policy across worker preflight, adapter launch, audit
   events, logs, and Slack ephemeral replies (`worker executable unavailable`),
   keeping local filesystem paths out of persistent audit and log records
   ([#442](https://github.com/nickmagruder/agent-bus/issues/442)).
+
+### 0.60.3 (2026-12-28)
+
 - **Shadow dispatcher Antigravity pool matching and `outside_work` reservations**
   ([#446](https://github.com/nickmagruder/agent-bus/issues/446)):
   `scoreRoutes` now matches Antigravity routes to their model's quota pool
