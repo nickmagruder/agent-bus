@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.60.0 · [MIT license](LICENSE)
+**Version:** 0.60.1 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1062,6 +1062,14 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.60.1 (2026-12-28)
+
+- **The broker warns when the worker-only hook switch is in its own environment**
+  (Part of [#173](https://github.com/nickmagruder/agent-bus/issues/173), P5-6).
+  `startBroker` logs one `warn` line when `AGENT_BUS_WORKER_HOOK_SKIP` is set
+  to any non-empty value, naming the variable but never its value. The hook,
+  `childEnv()` and `resume-worker.ts` behave as before.
 
 ### 2026-12-27
 
