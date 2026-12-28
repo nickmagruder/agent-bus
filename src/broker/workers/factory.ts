@@ -35,6 +35,14 @@ export function isVerifiedWorker(platform: Platform): platform is WorkerPlatform
   );
 }
 
+/** The worker executable or adapter could not be resolved into a launchable command. */
+export class WorkerExecutableError extends Error {
+  constructor(message = 'worker executable unavailable') {
+    super(message);
+    this.name = 'WorkerExecutableError';
+  }
+}
+
 /**
  * Both checks refuse an unverified platform before resolving anything
  * (#174) and build the same stripped worker environment (D-F).
@@ -42,7 +50,13 @@ export function isVerifiedWorker(platform: Platform): platform is WorkerPlatform
 async function workerLaunch(platform: WorkerPlatform, deps: WorkerDeps) {
   if (!isVerifiedWorker(platform)) throw new UnverifiedPlatformError(platform);
   const resolve = deps.resolve ?? resolveWorkerCommand;
-  const command = await resolve(platform, deps.from === undefined ? {} : { env: deps.from });
+  let command: WorkerCommand;
+  try {
+    command = await resolve(platform, deps.from === undefined ? {} : { env: deps.from });
+  } catch (error) {
+    if (error instanceof UnverifiedPlatformError) throw error;
+    throw new WorkerExecutableError('worker executable unavailable: worker resolution failed');
+  }
   if (!command.verified || command.platform !== platform) {
     throw new UnverifiedPlatformError(platform);
   }
@@ -72,16 +86,8 @@ export async function checkWorkerPolicy(
   deps: WorkerDeps = {},
 ): Promise<void> {
   if (platform !== 'claude') return;
-  try {
-    const { command, env } = await workerLaunch(platform, deps);
-    await checkPolicy(command, env, deps);
-  } catch (error) {
-    if (error instanceof ManagedPolicyError) throw error;
-    throw new ManagedPolicyError(
-      'unreadable',
-      'managed policy could not be read: worker resolution failed',
-    );
-  }
+  const { command, env } = await workerLaunch(platform, deps);
+  await checkPolicy(command, env, deps);
 }
 
 /** The sole production constructor for a worker adapter. */
