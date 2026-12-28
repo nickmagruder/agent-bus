@@ -9,6 +9,7 @@ import {
   checkWorkerPolicy,
   createWorkerAdapter,
   isVerifiedWorker,
+  WorkerExecutableError,
   type AdapterFactory,
 } from '../../../src/broker/workers/factory.ts';
 import {
@@ -132,6 +133,20 @@ describe('createWorkerAdapter for claude', () => {
     expect(spawn).not.toHaveBeenCalled();
   });
 
+  it('wraps executable resolution failure as WorkerExecutableError without local paths', async () => {
+    const spawn = vi.fn<SpawnWorker>();
+    const resolve = vi.fn(() =>
+      Promise.reject(new Error('AGENT_BUS_CLAUDE_EXE is not usable: C:\\Users\\nick\\claude.ps1')),
+    );
+    const result = createWorkerAdapter('claude', { spawn, resolve });
+    await expect(result).rejects.toBeInstanceOf(WorkerExecutableError);
+    await expect(result).rejects.not.toBeInstanceOf(ManagedPolicyError);
+    await expect(result).rejects.toMatchObject({
+      message: 'worker executable unavailable: worker resolution failed',
+    });
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
   it('resolves with the given env and builds the stripped worker env', async () => {
     const resolve = vi.fn(() => Promise.resolve(COMMAND));
     let seen: SpawnOptions | undefined;
@@ -225,12 +240,15 @@ describe('checkWorkerPolicy', () => {
     });
   });
 
-  it('fails closed on a resolution error without invoking the reader', async () => {
-    const resolve = () => Promise.reject(new Error('private path'));
+  it('fails closed on a resolution error as WorkerExecutableError without invoking the reader', async () => {
+    const resolve = () => Promise.reject(new Error('C:\\Users\\nick\\claude.ps1: refusing shim'));
     const readPolicy = vi.fn();
-    await expect(checkWorkerPolicy('claude', { resolve, readPolicy })).rejects.toMatchObject({
-      kind: 'unreadable',
-      message: 'managed policy could not be read: worker resolution failed',
+    const result = checkWorkerPolicy('claude', { resolve, readPolicy });
+    await expect(result).rejects.toBeInstanceOf(WorkerExecutableError);
+    await expect(result).rejects.not.toBeInstanceOf(ManagedPolicyError);
+    await expect(result).rejects.toMatchObject({
+      name: 'WorkerExecutableError',
+      message: 'worker executable unavailable: worker resolution failed',
     });
     expect(readPolicy).not.toHaveBeenCalled();
   });

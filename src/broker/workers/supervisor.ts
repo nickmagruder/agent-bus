@@ -33,7 +33,7 @@ import {
   type WorkerApprovalRequest,
 } from '../worker-approvals.ts';
 import { agentBusMcpServer } from './acp-adapter.ts';
-import { isVerifiedWorker, type AdapterFactory } from './factory.ts';
+import { isVerifiedWorker, WorkerExecutableError, type AdapterFactory } from './factory.ts';
 import { ManagedPolicyError } from './managed-policy.ts';
 import type { WorkerRepo, WorkerRepos } from './repos.ts';
 import type {
@@ -394,19 +394,28 @@ export class WorkerSupervisor {
   }
 
   /** Before approval: only the ephemeral reply may carry details from the typed refusal. */
-  async preflight(task: TaskRecord): Promise<{ refused: string } | undefined> {
+  async preflight(
+    task: TaskRecord,
+  ): Promise<{ kind: 'managed_policy' | 'worker_executable'; refused: string } | undefined> {
     if (this.stopping || !isVerifiedWorker(task.targetPlatform)) return undefined;
     try {
       await this.deps.checkPolicy(task.targetPlatform);
     } catch (error) {
       if (this.stopping) return undefined; // The store may already be closed.
+      if (error instanceof WorkerExecutableError) {
+        const reason = 'worker executable unavailable';
+        const data = { taskId: task.id, reason };
+        this.deps.store.appendEvent({ kind: 'worker.spawn_refused', data });
+        this.deps.log('warn', 'worker spawn refused', data);
+        return { kind: 'worker_executable', refused: error.message };
+      }
       const policy = error instanceof ManagedPolicyError ? error : undefined;
       const reason =
         policy?.kind === 'present' ? 'managed policy present' : 'managed policy unreadable';
       const data = { taskId: task.id, reason };
       this.deps.store.appendEvent({ kind: 'worker.spawn_refused', data });
       this.deps.log('warn', 'worker spawn refused', data);
-      return { refused: policy?.message ?? reason };
+      return { kind: 'managed_policy', refused: policy?.message ?? reason };
     }
     return undefined;
   }
@@ -1890,6 +1899,7 @@ function reasonOf(error: unknown): string {
 }
 
 function startFailureReason(error: unknown): string {
+  if (error instanceof WorkerExecutableError) return 'worker executable unavailable';
   if (!(error instanceof WorkerFailure) || error.reason !== 'refused') {
     return `worker start failed: ${reasonOf(error)}`;
   }

@@ -171,13 +171,15 @@ export function registerTaskActions(app: App, taskSlack: TaskSlack, log: Logger)
         click.message,
       );
       if (typeof outcome !== 'string') {
-        // A Slack response error may include its payload; keep the policy text
+        // A Slack response error may include its payload; keep the refusal text
         // ephemeral even if sending it fails.
         await respond({
           response_type: 'ephemeral',
           replace_original: false,
           text: escapeSlackText(outcome.text),
-        }).catch(() => log('warn', 'could not send worker policy refusal', { task: click.taskId }));
+        }).catch(() =>
+          log('warn', 'could not send worker preflight refusal', { task: click.taskId }),
+        );
         return;
       }
       const reply = TASK_CLICK_REPLIES[outcome];

@@ -91,7 +91,7 @@ export type SpawnEditRefusal =
 export type SpawnEditCallbackResult =
   | 'approved'
   | `spawn_refused:${SpawnRefusal}`
-  | { outcome: 'spawn_refused:managed_policy'; text: string };
+  | { outcome: 'spawn_refused:managed_policy' | 'spawn_refused:worker_executable'; text: string };
 
 /**
  * Optional Wave 3 edit-worker hook injected into `TaskSlack`.
@@ -156,7 +156,7 @@ type SpawnClickOutcome =
   | TaskClickOutcome
   | `spawn_refused:${SpawnRefusal}`
   | `spawn_edit_refused:${SpawnEditRefusal}`
-  | { outcome: 'spawn_refused:managed_policy'; text: string };
+  | { outcome: 'spawn_refused:managed_policy' | 'spawn_refused:worker_executable'; text: string };
 
 /**
  * Button `action_id`s on a flag DM (stuck: Cancel and Release; waiting:
@@ -568,9 +568,17 @@ export class TaskSlack implements TaskEvents {
 
     // The policy check can take up to 30 seconds. Never hold the database
     // transaction across it, and re-read the task and caps after it returns.
-    const policy = await workers.preflight(task);
+    const preflight = await workers.preflight(task);
     if (this.workers !== workers) return 'spawn_refused:unavailable';
-    if (policy) return { outcome: 'spawn_refused:managed_policy', text: policy.refused };
+    if (preflight) {
+      return {
+        outcome:
+          preflight.kind === 'worker_executable'
+            ? 'spawn_refused:worker_executable'
+            : 'spawn_refused:managed_policy',
+        text: preflight.refused,
+      };
+    }
     try {
       const outcome = this.store.transaction((): SpawnClickOutcome => {
         const current = this.tasks.getTask(task.id);

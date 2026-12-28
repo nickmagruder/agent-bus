@@ -10,6 +10,7 @@ import { TASK_SLACK, TaskSlack } from '../../../src/broker/task-slack.ts';
 import { TaskInbox } from '../../../src/broker/task-inbox.ts';
 import { TaskService } from '../../../src/broker/tasks.ts';
 import { WORKER_KEY_NAME, WORKER_SESSION_NAME } from '../../../src/broker/workers/acp-adapter.ts';
+import { WorkerExecutableError } from '../../../src/broker/workers/factory.ts';
 import { ManagedPolicyError } from '../../../src/broker/workers/managed-policy.ts';
 import { WorkerRepos } from '../../../src/broker/workers/repos.ts';
 import {
@@ -404,6 +405,27 @@ describe('spawn', () => {
     );
   });
 
+  it('records a WorkerExecutableError from factory as worker executable unavailable without details', async () => {
+    const factoryError = new WorkerExecutableError(`C:\\Users\\nick\\claude.ps1 ${ADAPTER_TEXT}`);
+    const local = new WorkerSupervisor({
+      ...deps,
+      factory: () => Promise.reject(factoryError),
+    });
+    try {
+      const task = approved(newTask());
+      const run = await settled(local.spawn(task).runId, 'failed');
+      expect(run.lastError).toBe('worker executable unavailable');
+      expect(records.getTask(task.id)?.statusMessage).toBe('worker executable unavailable');
+      expect(threadLines(task).join('\n')).toContain('worker executable unavailable');
+      const persisted = JSON.stringify([everything(), threadLines(task), logs.mock.calls]);
+      expect(persisted).not.toContain('managed policy unreadable');
+      expect(persisted).not.toContain('claude.ps1');
+      expect(persisted).not.toContain('secret.txt');
+    } finally {
+      await local.stopAll();
+    }
+  });
+
   it('a spawn whose first prompt fails goes to failed, never hibernated', async () => {
     scripts.push({ prompt: new WorkerFailure('exited', ADAPTER_TEXT) });
     const task = approved(newTask());
@@ -445,7 +467,10 @@ describe('preflight', () => {
   ] as const)('returns %s detail only for the click and audits %s', async (kind, reason) => {
     const task = newTask();
     checkPolicy.mockRejectedValueOnce(new ManagedPolicyError(kind, ADAPTER_TEXT));
-    expect(await supervisor.preflight(task)).toEqual({ refused: ADAPTER_TEXT });
+    expect(await supervisor.preflight(task)).toEqual({
+      kind: 'managed_policy',
+      refused: ADAPTER_TEXT,
+    });
     expect(checkPolicy).toHaveBeenCalledExactlyOnceWith('claude');
     expect(store.latestEventOfKind('worker.spawn_refused')?.data).toEqual({
       taskId: task.id,
@@ -459,6 +484,28 @@ describe('preflight', () => {
     expect(runs.forTask(task.id)).toEqual([]);
   });
 
+  it('audits executable resolution failures separately from managed policy without local paths', async () => {
+    const task = newTask();
+    const detail = `C:\\Users\\nick\\claude.ps1 ${ADAPTER_TEXT}`;
+    checkPolicy.mockRejectedValueOnce(new WorkerExecutableError(detail));
+    expect(await supervisor.preflight(task)).toEqual({
+      kind: 'worker_executable',
+      refused: detail,
+    });
+    expect(checkPolicy).toHaveBeenCalledExactlyOnceWith('claude');
+    expect(store.latestEventOfKind('worker.spawn_refused')?.data).toEqual({
+      taskId: task.id,
+      reason: 'worker executable unavailable',
+    });
+    expect(JSON.stringify(logs.mock.calls)).toContain('worker executable unavailable');
+    const persisted = JSON.stringify([everything(), threadLines(task), logs.mock.calls]);
+    expect(persisted).not.toContain('managed policy unreadable');
+    expect(persisted).not.toContain('claude.ps1');
+    expect(persisted).not.toContain('secret.txt');
+    expect(records.getTask(task.id)?.approval).toBe('pending');
+    expect(runs.forTask(task.id)).toEqual([]);
+  });
+
   it('returns undefined with no policy and records no refusal', async () => {
     expect(await supervisor.preflight(newTask())).toBeUndefined();
     expect(eventKinds()).not.toContain('worker.spawn_refused');
@@ -466,7 +513,10 @@ describe('preflight', () => {
 
   it('fails closed on an unexpected check failure without returning its detail', async () => {
     checkPolicy.mockRejectedValueOnce(new Error(ADAPTER_TEXT));
-    expect(await supervisor.preflight(newTask())).toEqual({ refused: 'managed policy unreadable' });
+    expect(await supervisor.preflight(newTask())).toEqual({
+      kind: 'managed_policy',
+      refused: 'managed policy unreadable',
+    });
     expect(JSON.stringify([everything(), logs.mock.calls])).not.toContain('secret.txt');
   });
 

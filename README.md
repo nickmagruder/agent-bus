@@ -1079,6 +1079,11 @@ are made.
   first on agent-bus own tools, and `register` / `docs/cross-project-sessions.md`
   remind hooked sessions to pass their hook-provided `session` and `key`.
   **Restart the broker after updating.**
+- Report missing or invalid worker executable resolution separately from
+  unreadable managed policy across worker preflight, adapter launch, audit
+  events, logs, and Slack ephemeral replies (`worker executable unavailable`),
+  keeping local filesystem paths out of persistent audit and log records
+  ([#442](https://github.com/nickmagruder/agent-bus/issues/442)).
 
 ### 0.60.3 (2026-12-28)
 
