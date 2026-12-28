@@ -85,6 +85,15 @@ while the leases belong to the extra ones. If the worker refreshes its **home**
 session with `scope: "all"`, using that session's ID and key, the leases and
 the hook share one session and the gap closes.
 
+**Guardrail for hooked sessions (especially Codex Desktop):** always pass the
+hook-provided `session` and `key` to `register` when enabling `scope: "all"` or
+updating `purpose`; calling `register` without `session` forks a separate
+unlinked session (`app_session_id: null`, `hook_verified: 0`) that receives no
+Stop-hook replies or prompt-hook lease notices. If an unlinked sibling session
+still calls a keyed agent-bus MCP tool whose `PermissionRequest` fired on the
+hook-verified session, the broker clears the matching held ping (and edits a
+recently sent plain DM if resolved late) ([#444](https://github.com/nickmagruder/agent-bus/issues/444)).
+
 A long turn has no prompt, so the worker still calls `check_inbox` before each
 commit and `claim_lease` before each push. A break is told once, to whichever
 call asks first, and all of them now reach the same agent.

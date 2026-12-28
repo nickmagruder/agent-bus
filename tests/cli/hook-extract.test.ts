@@ -565,6 +565,43 @@ describe('summarizeToolInput', () => {
   ])('summarises %j', (input, summary) => {
     expect(summarizeToolInput(input)).toBe(summary);
   });
+
+  it('prioritizes session first in agent-bus own-tool summaries even past 3 arguments (#444)', () => {
+    const req = extractHookRequest(
+      {
+        hook_event_name: 'PermissionRequest',
+        session_id: 'codex-1',
+        tool_name: 'mcp__agent_bus__create_task',
+        tool_input: {
+          title: 'Fix bug',
+          brief: 'Details',
+          to_platform: 'claude',
+          to_project: 'agent-bus',
+          session: 'codex/misc/1a2b',
+          key: 'abk_EXAMPLEKEY0123456789',
+        },
+      },
+      { platform: 'codex' },
+    );
+    expect(req?.toolSummary).toBe('session: codex/misc/1a2b; title: Fix bug; brief: Details');
+
+    // Non-own tools preserve their existing key order.
+    const other = extractHookRequest(
+      {
+        hook_event_name: 'PermissionRequest',
+        session_id: 'codex-1',
+        tool_name: 'mcp__other__run',
+        tool_input: {
+          a: '1',
+          b: '2',
+          c: '3',
+          session: 'codex/misc/1a2b',
+        },
+      },
+      { platform: 'codex' },
+    );
+    expect(other?.toolSummary).toBe('a: 1; b: 2; c: 3');
+  });
 });
 
 describe('extractHookRequest with a dialect', () => {

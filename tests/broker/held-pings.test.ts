@@ -200,3 +200,72 @@ it('reconciles a plain DM rewritten while postMessage is still in flight (#262)'
     await broker.stop();
   }
 });
+
+it('edits a sent plain permission DM once resolved late by an unlinked sibling MCP call (#444)', async () => {
+  let now = new Date('2026-12-28T19:08:00Z');
+  const slack = new FakeSlack();
+  const broker = await startBroker(
+    {
+      port: 0,
+      dataDir: dir,
+      tokens: TOKENS,
+      slack: { botToken: 'xoxb-test', appToken: 'xapp-test', userId: USER_ID },
+    },
+    {
+      now: () => now,
+      log: silentLogger,
+      slackApi: slack,
+      connection: null,
+      queueOptions: { minIntervalMs: 0 },
+      digest: null,
+    },
+  );
+  try {
+    broker.service.hook('codex', {
+      event: 'SessionStart',
+      appSessionId: 'codex-sibling-1',
+      project: 'misc',
+    });
+    const unlinked = broker.service.register({
+      platform: 'codex',
+      purpose: 'root worker: polling',
+      scope: 'all',
+    });
+    await broker.queue.idle();
+    const postsBefore = slack.posts.length;
+
+    broker.service.hook('codex', {
+      event: 'PermissionRequest',
+      appSessionId: 'codex-sibling-1',
+      project: 'misc',
+      toolName: 'mcp__agent_bus__claim_lease',
+      toolSummary: `session: ${unlinked.session.id}; repo: agent-bus`,
+    });
+    now = new Date(now.getTime() + 61_000);
+    expect(broker.service.flushHeldPings()).toBe(1);
+    await broker.queue.idle();
+    const dm = slack.posts.slice(postsBefore).find((post) => post.channel === `D_${USER_ID}`);
+    expect(dm?.text).toContain('Answer in the app.');
+
+    // Unlinked sibling resolves the call after grace expired.
+    broker.service.requireKeyedSession('codex', unlinked.session.id, unlinked.key, 'claim_lease');
+    await new Promise((resolve) => setImmediate(resolve));
+    await broker.queue.idle();
+    expect(slack.updates).toHaveLength(1);
+    expect(slack.updates[0]?.ts).toBe(dm?.ts);
+    expect(slack.updates[0]?.text).toContain('No longer waiting: the session moved on');
+    expect(slack.updates[0]?.text).not.toContain('Answer in the app.');
+
+    // Later Stop does not double-edit the DM.
+    broker.service.hook('codex', {
+      event: 'Stop',
+      appSessionId: 'codex-sibling-1',
+      project: 'misc',
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    await broker.queue.idle();
+    expect(slack.updates).toHaveLength(1);
+  } finally {
+    await broker.stop();
+  }
+});

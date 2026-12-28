@@ -1450,6 +1450,445 @@ describe("approval prompts for agent-bus's own tools (#107)", () => {
   });
 });
 
+describe('unlinked sibling session own-tool MCP correlation (#444)', () => {
+  function queuedEdits(): { target: string; edit_ts: string; text: string }[] {
+    return store.db
+      .prepare(
+        "SELECT target, edit_ts, text FROM outbox WHERE edit_ts IS NOT NULL AND state = 'queued' ORDER BY id",
+      )
+      .all() as { target: string; edit_ts: string; text: string }[];
+  }
+
+  function markLatestDmSent(channel = 'D_USER', ts = '1700000000.000444'): number {
+    const row = store.db
+      .prepare(
+        'SELECT id FROM outbox WHERE target = ? AND edit_ts IS NULL ORDER BY id DESC LIMIT 1',
+      )
+      .get(DM_TARGET) as { id: number };
+    store.markSent(row.id, channel, ts);
+    return row.id;
+  }
+
+  function codexPayload(
+    event: string,
+    toolName: string,
+    toolInput: Record<string, unknown>,
+    options: { appSessionId?: string; toolUseId?: string } = {},
+  ): Partial<HookInput> {
+    const request = extractHookRequest(
+      {
+        hook_event_name: event,
+        session_id: options.appSessionId ?? 'codex-hook-1',
+        tool_name: toolName,
+        tool_input: toolInput,
+        ...(options.toolUseId !== undefined ? { tool_use_id: options.toolUseId } : {}),
+      },
+      { platform: 'codex' },
+    );
+    expect(request).toBeDefined();
+    return request as Partial<HookInput>;
+  }
+
+  it('clears a Codex hook-verified held_ping with null tool_call_id when the unlinked sibling executes the MCP tool before grace expires', () => {
+    const hooked = hook({ event: 'SessionStart', appSessionId: 'codex-hook-1' }, 'codex');
+    const unlinked = service.register({
+      platform: 'codex',
+      purpose: 'root worker: polling',
+      scope: 'all',
+    });
+    expect(unlinked.session.appSessionId).toBeNull();
+    expect(unlinked.session.hookVerified).toBe(false);
+
+    // PermissionRequest lands on the hook-verified session with null tool_call_id.
+    const req = codexPayload('PermissionRequest', 'mcp__agent_bus__claim_lease', {
+      session: unlinked.session.id,
+      key: unlinked.key,
+      repo: 'agent-bus',
+    });
+    expect(req.toolCallId).toBeUndefined();
+    expect(hook(req, 'codex').action).toBe('held');
+    const [heldPing] = store.heldPings(hooked.session);
+    expect(heldPing?.toolCallId).toBeNull();
+
+    // The approved MCP call runs under the unlinked sibling session.
+    advance(5000);
+    service.requireKeyedSession('codex', unlinked.session.id, unlinked.key, 'claim_lease');
+
+    // Subsequent unrelated tool completions on the hook-verified session do not re-arm anything.
+    hook(
+      codexPayload(
+        'PostToolUse',
+        'Bash',
+        { command: 'git status' },
+        { toolUseId: 'call_next_bash' },
+      ),
+      'codex',
+    );
+
+    expect(pingStates()).toEqual(['cancelled']);
+    expect(elapse()).toBe(0);
+    expect(queued(DM_TARGET)).toEqual([]);
+    const [cancelled] = store.db
+      .prepare("SELECT data FROM events WHERE kind = 'ping.cancelled'")
+      .all() as { data: string }[];
+    expect(JSON.parse(cancelled?.data ?? '{}')).toMatchObject({ reason: 'mcp' });
+  });
+
+  it('edits a recently sent plain DM once when the unlinked sibling resolves the call after grace expires', () => {
+    hook({ event: 'SessionStart', appSessionId: 'codex-hook-1' }, 'codex');
+    const unlinked = service.register({ platform: 'codex', purpose: 'root worker' });
+
+    hook(
+      codexPayload('PermissionRequest', 'mcp__agent_bus__claim_lease', {
+        session: unlinked.session.id,
+        key: unlinked.key,
+        repo: 'agent-bus',
+      }),
+      'codex',
+    );
+    expect(elapse()).toBe(1);
+    markLatestDmSent('D_USER', '1700000000.000444');
+
+    // Late resolution via the unlinked sibling's MCP call edits the plain DM once.
+    advance(10_000);
+    service.requireKeyedSession('codex', unlinked.session.id, unlinked.key, 'claim_lease');
+    expect(queuedEdits()).toHaveLength(1);
+    expect(queuedEdits()[0]).toMatchObject({
+      target: 'D_USER',
+      edit_ts: '1700000000.000444',
+      text: expect.stringContaining('No longer waiting: the session moved on'),
+    });
+    expect(queuedEdits()[0]?.text).not.toContain('Answer in the app.');
+
+    // A later Stop does not queue a second edit.
+    store.db.prepare("UPDATE outbox SET state = 'sent' WHERE edit_ts IS NOT NULL").run();
+    hook({ event: 'Stop', appSessionId: 'codex-hook-1' }, 'codex');
+    expect(queuedEdits()).toEqual([]);
+  });
+
+  it('still clears the sibling held_ping when the own-tool summary has >3 args and clips a later arg', () => {
+    const hooked = hook({ event: 'SessionStart', appSessionId: 'codex-hook-1' }, 'codex');
+    const unlinked = service.register({ platform: 'codex', purpose: 'root worker' });
+
+    hook(
+      codexPayload('PermissionRequest', 'mcp__agent_bus__create_task', {
+        title: 'Review PR',
+        brief: 'x'.repeat(120),
+        to_platform: 'claude',
+        to_project: 'agent-bus',
+        session: unlinked.session.id,
+        key: unlinked.key,
+      }),
+      'codex',
+    );
+    // Clipped summary nulls held_pings.tool_summary, yet correlation still succeeds.
+    expect(store.heldPings(hooked.session)[0]?.toolSummary).toBeNull();
+
+    service.requireKeyedSession('codex', unlinked.session.id, unlinked.key, 'create_task');
+    expect(pingStates()).toEqual(['cancelled']);
+    expect(elapse()).toBe(0);
+  });
+
+  it('clears a repeated own-tool call even after an earlier identical ping was superseded (#398 interaction)', () => {
+    hook({ event: 'SessionStart', appSessionId: 'codex-hook-1' }, 'codex');
+    const unlinked = service.register({ platform: 'codex', purpose: 'root worker' });
+    const args = { session: unlinked.session.id, key: unlinked.key, repo: 'agent-bus' };
+
+    hook(codexPayload('PermissionRequest', 'mcp__agent_bus__claim_lease', args), 'codex');
+    hook(codexPayload('PermissionRequest', 'Bash', { command: 'git status' }), 'codex');
+    hook(
+      codexPayload('PostToolUse', 'Bash', { command: 'git status' }, { toolUseId: 'call_bash_1' }),
+      'codex',
+    );
+    expect(pingStates()).toEqual(['cancelled', 'cancelled']);
+
+    advance(5 * 60_000);
+    hook(codexPayload('PermissionRequest', 'mcp__agent_bus__claim_lease', args), 'codex');
+    service.requireKeyedSession('codex', unlinked.session.id, unlinked.key, 'claim_lease');
+    expect(pingStates()).toEqual(['cancelled', 'cancelled', 'cancelled']);
+    expect(elapse()).toBe(0);
+  });
+
+  it('maps the notify action alias to mcp__agent_bus__notify_human', () => {
+    hook({ event: 'SessionStart', appSessionId: 'codex-hook-1' }, 'codex');
+    const unlinked = service.register({ platform: 'codex', purpose: 'root worker' });
+
+    hook(
+      codexPayload('PermissionRequest', 'mcp__agent_bus__notify_human', {
+        session: unlinked.session.id,
+        key: unlinked.key,
+        text: 'done',
+        urgency: 'fyi',
+      }),
+      'codex',
+    );
+    service.notify({
+      platform: 'codex',
+      session: unlinked.session.id,
+      key: unlinked.key,
+      text: 'done',
+      urgency: 'fyi',
+    });
+    expect(pingStates()).toEqual(['cancelled']);
+    expect(elapse()).toBe(0);
+  });
+
+  it('does not suppress genuine waiting prompts on unrelated tools, different own tools, or spoofed arguments', () => {
+    const hooked = hook({ event: 'SessionStart', appSessionId: 'codex-hook-1' }, 'codex');
+    const unlinked = service.register({ platform: 'codex', purpose: 'root worker' });
+    const otherUnlinked = service.register({ platform: 'codex', purpose: 'other worker' });
+
+    // (a) Unrelated Bash prompt stays held when unlinked sibling calls claim_lease.
+    hook(codexPayload('PermissionRequest', 'Bash', { command: 'npm publish' }), 'codex');
+    service.requireKeyedSession('codex', unlinked.session.id, unlinked.key, 'claim_lease');
+    expect(store.heldPings(hooked.session)).toHaveLength(1);
+
+    // (b) Different own tool (create_task) stays held when unlinked sibling runs notify_human.
+    hook(
+      codexPayload('PermissionRequest', 'mcp__agent_bus__create_task', {
+        session: unlinked.session.id,
+        key: unlinked.key,
+        title: 'Task',
+      }),
+      'codex',
+    );
+    service.notify({
+      platform: 'codex',
+      session: unlinked.session.id,
+      key: unlinked.key,
+      text: 'parallel update',
+      urgency: 'fyi',
+    });
+    expect(store.heldPings(hooked.session)).toHaveLength(1);
+
+    // (c) Different target session stays held.
+    hook(
+      codexPayload('PermissionRequest', 'mcp__agent_bus__claim_lease', {
+        session: otherUnlinked.session.id,
+        key: otherUnlinked.key,
+        repo: 'agent-bus',
+      }),
+      'codex',
+    );
+    service.requireKeyedSession('codex', unlinked.session.id, unlinked.key, 'claim_lease');
+    expect(store.heldPings(hooked.session)).toHaveLength(1);
+
+    // (d) to_session or free-text mentioning unlinked session ID never matches.
+    hook(
+      codexPayload('PermissionRequest', 'mcp__agent_bus__create_task', {
+        session: hooked.session,
+        key: keyFor(hooked.session),
+        to_session: unlinked.session.id,
+        title: 'Task',
+      }),
+      'codex',
+    );
+    service.requireKeyedSession('codex', unlinked.session.id, unlinked.key, 'create_task');
+    expect(store.heldPings(hooked.session)).toHaveLength(1);
+
+    hook(
+      {
+        event: 'PermissionRequest',
+        appSessionId: 'codex-hook-1',
+        toolName: 'mcp__agent_bus__register',
+        toolSummary: `purpose: hi; session: ${unlinked.session.id}`,
+      },
+      'codex',
+    );
+    const updatedUnlinked = service.register({
+      platform: 'codex',
+      session: unlinked.session.id,
+      key: unlinked.key,
+      purpose: 'updated',
+    });
+    expect(store.heldPings(hooked.session)).toHaveLength(1);
+
+    // An unknown non-allowlisted prefix argument also cannot spoof `; session: <id>`.
+    hook(
+      {
+        event: 'PermissionRequest',
+        appSessionId: 'codex-hook-1',
+        toolName: 'mcp__agent_bus__claim_lease',
+        toolSummary: `custom_text: ok; session: ${updatedUnlinked.session.id}`,
+      },
+      'codex',
+    );
+    service.requireKeyedSession(
+      'codex',
+      updatedUnlinked.session.id,
+      updatedUnlinked.key,
+      'claim_lease',
+    );
+    expect(store.heldPings(hooked.session)).toHaveLength(1);
+
+    // An allowlisted scalar prefix (e.g. from an older hook CLI) still matches.
+    hook(
+      {
+        event: 'PermissionRequest',
+        appSessionId: 'codex-hook-1',
+        toolName: 'mcp__agent_bus__claim_lease',
+        toolSummary: `repo: agent-bus; session: ${updatedUnlinked.session.id}`,
+      },
+      'codex',
+    );
+    service.requireKeyedSession(
+      'codex',
+      updatedUnlinked.session.id,
+      updatedUnlinked.key,
+      'claim_lease',
+    );
+    expect(store.heldPings(hooked.session)).toHaveLength(0);
+
+    // (e) Refused call (bad key) does not cancel the held ping.
+    hook(
+      codexPayload('PermissionRequest', 'mcp__agent_bus__claim_lease', {
+        session: updatedUnlinked.session.id,
+        key: updatedUnlinked.key,
+        repo: 'agent-bus',
+      }),
+      'codex',
+    );
+    expect(() =>
+      service.requireKeyedSession(
+        'codex',
+        updatedUnlinked.session.id,
+        mintSessionKey(),
+        'claim_lease',
+      ),
+    ).toThrow(BusError);
+    expect(store.heldPings(hooked.session)).toHaveLength(1);
+
+    // (f) Another hook-verified (linked) session calling claim_lease does not cancel hooked's ping.
+    const otherHooked = hook({ event: 'SessionStart', appSessionId: 'codex-hook-2' }, 'codex');
+    const otherKey = keyFor(otherHooked.session);
+    hook(
+      codexPayload('PermissionRequest', 'mcp__agent_bus__claim_lease', {
+        session: otherHooked.session,
+        key: otherKey,
+        repo: 'agent-bus',
+      }),
+      'codex',
+    );
+    service.requireKeyedSession('codex', otherHooked.session, otherKey, 'claim_lease');
+    expect(store.heldPings(hooked.session)).toHaveLength(1);
+
+    // (g) Worker session calling notify_human never cancels an interactive session's held ping.
+    const worker = service.registerWorker({
+      platform: 'claude',
+      project: 'agent-bus',
+      taskId: 't-1',
+    });
+    const claudeHooked = hook({ event: 'SessionStart', appSessionId: 'claude-hook-1' }, 'claude');
+    hook(
+      {
+        event: 'PermissionRequest',
+        appSessionId: 'claude-hook-1',
+        toolName: 'mcp__agent-bus__notify_human',
+        toolSummary: `session: ${worker.session.id}; text: hi`,
+      },
+      'claude',
+    );
+    service.notify({
+      platform: 'claude',
+      session: worker.session.id,
+      key: worker.key,
+      text: 'hi',
+      urgency: 'fyi',
+    });
+    expect(store.heldPings(claudeHooked.session)).toHaveLength(1);
+
+    // Genuine waiting prompt on hooked still flushes after 60 s grace.
+    expect(elapse()).toBeGreaterThanOrEqual(1);
+  });
+
+  it('does not edit a stale sent plain DM older than APPROVAL.staleMs', () => {
+    hook({ event: 'SessionStart', appSessionId: 'codex-hook-1' }, 'codex');
+    const unlinked = service.register({ platform: 'codex', purpose: 'root worker' });
+
+    hook(
+      codexPayload('PermissionRequest', 'mcp__agent_bus__claim_lease', {
+        session: unlinked.session.id,
+        key: unlinked.key,
+        repo: 'agent-bus',
+      }),
+      'codex',
+    );
+    expect(elapse()).toBe(1);
+    markLatestDmSent('D_USER', '1700000000.000445');
+
+    advance(APPROVAL.staleMs + 1000);
+    service.requireKeyedSession('codex', unlinked.session.id, unlinked.key, 'claim_lease');
+    expect(queuedEdits()).toEqual([]);
+  });
+
+  it('cancels a waiting Phase 4 approval on the hook-verified session when the unlinked sibling executes the exact tool', () => {
+    const edits: { channel: string; ts: string; text: string; blocks: unknown }[] = [];
+    const approvals = new Approvals({
+      store,
+      clock: () => now,
+      enabled: new Set(['codex']),
+      queue: { kick: () => undefined },
+      humanUserId: USER_ID,
+      editor: {
+        update(channel, ts, text, blocks) {
+          edits.push({ channel, ts, text, blocks });
+        },
+      },
+    });
+    service.useApprovals(approvals);
+
+    hook({ event: 'SessionStart', appSessionId: 'codex-hook-1' }, 'codex');
+    const unlinked = service.register({ platform: 'codex', purpose: 'root worker' });
+
+    // During grace period: matching MCP execution cancels the waiting approval.
+    const first = hook(
+      codexPayload('PermissionRequest', 'mcp__agent_bus__claim_lease', {
+        session: unlinked.session.id,
+        key: unlinked.key,
+        repo: 'agent-bus',
+      }),
+      'codex',
+    );
+    expect(first.approvalId).toBeDefined();
+    service.requireKeyedSession('codex', unlinked.session.id, unlinked.key, 'claim_lease');
+    expect(store.getApproval(first.approvalId ?? '')).toMatchObject({
+      state: 'cancelled',
+      reason: 'mcp',
+    });
+
+    // After grace period (flushed approval DM): matching MCP execution cancels it and edits the DM.
+    const second = hook(
+      codexPayload('PermissionRequest', 'mcp__agent_bus__claim_lease', {
+        session: unlinked.session.id,
+        key: unlinked.key,
+        repo: 'agent-bus',
+      }),
+      'codex',
+    );
+    expect(second.approvalId).toBeDefined();
+    expect(elapse()).toBe(1);
+    const postId = store.getApproval(second.approvalId ?? '')?.postId ?? -1;
+    store.markSent(postId, 'D_USER', '1700000000.000446');
+
+    // Different tool call does not cancel the waiting approval.
+    service.notify({
+      platform: 'codex',
+      session: unlinked.session.id,
+      key: unlinked.key,
+      text: 'still waiting',
+      urgency: 'fyi',
+    });
+    expect(store.getApproval(second.approvalId ?? '')?.state).toBe('waiting');
+
+    // Exact matching tool cancels it.
+    service.requireKeyedSession('codex', unlinked.session.id, unlinked.key, 'claim_lease');
+    expect(store.getApproval(second.approvalId ?? '')).toMatchObject({
+      state: 'cancelled',
+      reason: 'mcp',
+    });
+  });
+});
+
 describe('Stop', () => {
   it('announces the session, then posts the turn-finished snippet in its thread', () => {
     const { session } = hook({ event: 'Stop', lastMessage: 'Done.\nTests pass <3' });
