@@ -12,7 +12,9 @@ Status (2026-12-10): #175's Claude-first plan is in [`plans/2026-12-10-phase-5-w
 
 Status (2026-12-12): #175 is built and live-checked for Claude: the stripped worker environment, the shim-refusing resolver, the Job Object spawner with tree teardown, and `AcpWorkerAdapter` with the #174 lockdowns, verified by the [live lockdown checks](#wave-2-live-lockdown-checks-2026-12-12-175-task-7a-claude-only) and the [secret route and teardown checks](#wave-2-secret-route-and-teardown-checks-2026-12-12-175-task-7b-claude-only). `agy` and `copilot` stay refused as unverified until #174's remaining spikes run. How #175 closes is Nick's call on the Task 7b PR.
 
-Status (2026-12-12): #177's Claude-only plan is in [#177](https://github.com/nickmagruder/agent-bus/issues/177) (and its sub-issues), to start once #175 closes. Nick decided on 2026-12-12 that Spawn Read-Only is offered only for verified (today Claude) workers, with the `agy` and `copilot` rows moving to a follow-up issue; that a worker's bus session ID and key reach only the agent-bus MCP bridge, like its token (D-H); and that a spawn click over a cap is refused, not queued. Reviewed 2026-12-12 by a separate Claude session (PR #222: 1 blocker, the run-state table missing moves later tasks need, plus 7 should-fix and 3 nits, all folded into the plan). Corrected the same day for the managed-policy refusal #175 added after the plan (D-T, Nick): the Spawn click checks the policy before approving, a refused resume isn't retried, and stretch limits start once the worker is ready.
+Status (2026-12-12): #177's Claude-only plan is in [#177](https://github.com/nickmagruder/agent-bus/issues/177) (and its sub-issues), to start once #175 closes. Nick decided on 2026-12-12 that Spawn Read-Only is offered only for verified (today Claude) workers, with the `agy` and `copilot` rows moving to a follow-up issue ([#228](https://github.com/nickmagruder/agent-bus/issues/228)); that a worker's bus session ID and key reach only the agent-bus MCP bridge, like its token (D-H); and that a spawn click over a cap is refused, not queued. Reviewed 2026-12-12 by a separate Claude session (PR #222: 1 blocker, the run-state table missing moves later tasks need, plus 7 should-fix and 3 nits, all folded into the plan). Corrected the same day for the managed-policy refusal #175 added after the plan (D-T, Nick): the Spawn click checks the policy before approving, a refused resume isn't retried, and stretch limits start once the worker is ready.
+
+Status (2026-12-27): Attended live checks ran on `nickmagruder/agent-bus` (broker `0.60.0`, `AGENT_BUS_WORKER_REPOS`, `AGENT_BUS_REVIEW_REPOS`, `AGENT_BUS_REVIEW_AUTHORS`, and `AGENT_BUS_GITHUB_APP_ID` set; `#337` skipped). Typed review auto-approval ([#200](https://github.com/nickmagruder/agent-bus/issues/200), [#316](https://github.com/nickmagruder/agent-bus/issues/316)) passed its refuse cases (`sha_mismatch`, `free_text_title`), silent auto-approval (`typed_review_v1`, no DM), 2-minute claim-timeout fallback (`claude` → `codex`, `copilot` skipped for quota), and `fyi` digest entries. Both Claude worker checks ([#312](https://github.com/nickmagruder/agent-bus/issues/312) **Spawn Read-Only** and [#326](https://github.com/nickmagruder/agent-bus/issues/326) headless GitHub App review post) failed closed with `worker.spawn_refused` (`managed policy unreadable`) because `AGENT_BUS_CLAUDE_EXE` was unset and `claude.exe` was not on `PATH` (`0` worker runs, `0` live PIDs). Attended Codex trials ([#275](https://github.com/nickmagruder/agent-bus/issues/275)) also passed CLI long-idle recovery, CLI pool `untrusted` labeling, and Desktop task completion, `ask_human`, and 62-minute long-idle recovery; Desktop session-end lease release remains unverified.
 
 Review (2026-12-12): A separate Claude Code session reviewed the [Codex integration plan (#238)](https://github.com/nickmagruder/agent-bus/issues/238) at baseline `b10816f` and found one blocker, five major issues and four minor issues. The revised draft requires a demonstrated in-memory bridge credential route and isolated authentication before native implementation (D). It separates the shared factory from Codex eligibility (E0/E1), specifies framing, effective policy and resolver checks (D–F), and clarifies quota storage, live checks and estimates. Credential feasibility remains unproven. See the [attended routing decision and native transport proposal](#codex-integration-240-2026-12-12).
 
@@ -56,9 +58,28 @@ From the [#175 plan](plans/2026-12-10-phase-5-wave-2-worker-adapter.md) "Decisio
 - **D-E Protocol violations fail closed.** A non-JSON or over-long stdout line, output over the cap, a response to an unknown id, a wrong `sessionId` or an ACP version other than 1 ends the run: pending requests reject and the tree is killed.
 - **D-F The worker's own bus token is never in the worker's environment.** It reaches only the agent-bus MCP server, as the `env` entry of its `mcpServers` item. Verified live by Task 7b (below).
 
+### Read-only worker decisions (#177, 2026-12-12)
+
+From [#177](https://github.com/nickmagruder/agent-bus/issues/177) "Decisions this plan makes" (continuing #175's lettering). D-G to D-K and D-T are Nick's decisions of 2026-12-12; D-L to D-S were accepted in the 2026-12-12 plan review (PR #222).
+
+- **D-G Claude only.** **Spawn Read-Only** is offered only when `isVerifiedWorker(task.targetPlatform)` is true (today `claude`). `antigravity` and `copilot` stay refused as unverified; their Wave 2 rows are tracked in [#228](https://github.com/nickmagruder/agent-bus/issues/228) behind [#174](https://github.com/nickmagruder/agent-bus/issues/174)'s remaining spikes.
+- **D-H Worker bus identity reaches only the bridge.** Each run mints a `surface = 'worker'` session (`hook_verified = 0`) and `abk_` key passed only via the `agent-bus` `mcpServers[].env` (`AGENT_BUS_WORKER_SESSION`, `AGENT_BUS_WORKER_KEY`), never in the worker's own env, argv, or brief. `src/cli/mcp-bridge.ts` stamps both onto every forwarded `tools/call` and refuses `register`.
+- **D-I One repo per project.** `AGENT_BUS_WORKER_REPOS` is comma-separated absolute repo paths, `realpath`ed at startup, refusing `isTooWideRoot()`, non-directories, or duplicate case-insensitive `projectSlug`s. Never reads `AGENT_BUS_LEASE_REPOS`.
+- **D-J Click spawns or refuses, never queues.** **Spawn Read-Only** approves and claims in one transaction, then starts the run. Failed eligibility, cap, or managed-policy preflight approves nothing, replies ephemerally with the reason, and leaves the DM buttons intact.
+- **D-K Resume input framing.** Nick's question answer, DM, and task-thread replies are framed as `verified-human`; a creator's `send_message` is framed as untrusted agent data.
+- **D-L Who may spawn.** Pool tasks only (`targetSession` null) on single-task approval DMs (not batched DMs from #188). Nick's button `action_id` is the binding authority (P5-7) and always runs read-only.
+- **D-M Caps.** Active runs (`starting`, `running`, `hibernating`, `resuming`; `hibernated` excluded) cap at 1 per repo, 2 global, and 6 process starts/hour across spawns and resumes. Cap-blocked resumes stay `hibernated` and retry on ticks without counting as resume attempts.
+- **D-N Worker tool policy.** `surface = 'worker'` sessions may call only `notify_human`, `ask_human`, `check_inbox`, `list_tasks`, `update_task`, and `send_message` (the last two on the held task only); all other tools fail with `worker_refused` and are audited.
+- **D-O Who records the result.** Workers finish via `update_task`. An `end_turn` with the task still `working` and no hibernation trigger completes the task with bounded turn text and extracted `https://` links (noted as broker-recorded); any other stop reason fails the task without the worker's text. Completion lines include `node scripts/resume-worker.ts <taskId>`, never `cli_session_id`.
+- **D-P Hibernation trigger.** A worker's `ask_human` or `update_task(input-required)` returns `WORKER_HIBERNATE_TEXT` immediately (never held; `wait_for_reply` refused). At turn end the supervisor closes the adapter and moves the run to `hibernated` (24 h TTL). Question expiry wakes the run with its default; an already-consumed wake leaves it `hibernated`.
+- **D-Q Time limits.** `wallClockMs` (20 min) and `idleMs` (5 min) apply per active stretch starting when `start()` returns ready (not at spawn, so the policy read does not count against it), excluding hibernated time.
+- **D-R Restart reconciliation.** At broker start, `starting`, `running`, `hibernating`, and `resuming` runs move to `failed` (`broker restarted`), keys are revoked, unconfirmed `worker_resume` inputs are untaken, and tasks point at `scripts/resume-worker.ts`. `hibernated` runs stay intact.
+- **D-S `cli_session_id` stays in two places (T14).** Only `WorkerRunStore.cliSessionId(runId)` reads it, called only by the supervisor and local `scripts/resume-worker.ts`. Never appears in events, logs, Slack posts, `AgentCard`, task results, or errors (verified by `tests/broker/workers/t14.test.ts`).
+- **D-T Managed-policy refusals.** The Spawn click awaits `WorkerSupervisor.preflight(task)` before approving; a present or unreadable policy refuses the click (ephemeral details only; persistent records say `managed policy present` or `managed policy unreadable`). Typed refusal-kind resume failures fail immediately without retrying or incrementing `resume_attempts`. `scripts/resume-worker.ts` is interactive and skips worker policy checks.
+
 ### Typed review auto-approval (#200)
 
-As built, in `src/broker/review-tasks.ts` (rules), `src/broker/tasks.ts` (`createReviewTask`) and `src/broker/review-router.ts` (choice and fallback). **Not checked live:** the live check in [#316](https://github.com/nickmagruder/agent-bus/issues/316) hasn't been done, so this describes the code and its tests, not an observed run.
+As built, in `src/broker/review-tasks.ts` (rules), `src/broker/tasks.ts` (`createReviewTask`) and `src/broker/review-router.ts` (choice and fallback). **Partially checked live (2026-12-27, [#316](https://github.com/nickmagruder/agent-bus/issues/316)):** refuse cases (`sha_mismatch`, `free_text_title`), silent auto-approval (`typed_review_v1`, no DM), 2-minute claim-timeout fallback (`claude` → `codex`, `copilot` `skipped_quota`), and `fyi` digest entries passed live; the headless Claude review worker handoff hit `worker.spawn_refused` (`managed policy unreadable`) because `AGENT_BUS_CLAUDE_EXE` was unset on the test host (details under [Wave live checks](#wave-live-checks-recorded-here-as-each-wave-lands)).
 
 `create_task` with `kind: "review"` and `review: { repo, pr_number, head_sha }` opens without Nick's approval only when all of these hold:
 
@@ -121,7 +142,7 @@ A worker can't post: `AcpWorkerAdapter` rejects every permission request except 
 - **Never twice:** a retry or a restarted broker finds the posted review on GitHub. After an unclear answer (a 5xx, or none) that worker's review is looked for but never sent again.
 - **A failed post** is logged as `worker.review_not_posted` with its reason (a status, never GitHub's text). The task stays with the worker until its turn ends, then passes on as `worker_failed`.
 - **The credential:** the app's key stays in the broker. Each post makes a new installation token for that one repo with `pull_requests: write`, kept in memory for the call.
-- **Not checked live:** the first real review under the app's name.
+- **Not checked live (blocked 2026-12-27):** the first real review under the app's name did not run because `AGENT_BUS_CLAUDE_EXE` was unset and `claude.exe` was not on `PATH`, so `takeUnclaimedReview` failed closed with `worker.spawn_refused` (`managed policy unreadable`) before spawning the worker.
 
 ### Whose review counts, and for which task (#321, 2026-12-22)
 
@@ -175,14 +196,14 @@ Reported broker events and database observations from disposable trials on
 
 The supplied report did not explicitly correlate MCP registration with each
 hook-verified trial session. The
-[later trials](#later-trials-2026-12-24-and-2026-12-25) matched MCP use to it
+[later trials](#later-trials-2026-12-24-to-2026-12-27) matched MCP use to it
 (`register` on Desktop, `check_inbox` on CLI). Surface-marker and
 Desktop-default fixtures are separate from these live observations.
 
 ##### Matrix after the fixes (2026-12-16)
 
 The closed follow-ups update the table above; no new live trial was run for
-this update. The [later trials](#later-trials-2026-12-24-and-2026-12-25) below
+this update. The [later trials](#later-trials-2026-12-24-to-2026-12-27) below
 closed some of its open cells.
 
 - **Surface label:** Desktop `desktop` for an app launch. CLI `cli` for the
@@ -199,25 +220,25 @@ closed some of its open cells.
   2 hours idle and another session then acquires it (the safe path). CLI sent
   `SessionEnd` on Ctrl-C and released the lease.
 
-##### Later trials (2026-12-24 and 2026-12-25)
+##### Later trials (2026-12-24 to 2026-12-27)
 
 One CLI session (Codex CLI 0.177.4 through the Windows launcher, agent-bus
-0.42.0) on 2026-12-24, with no pool task, and two Desktop sessions in
-different projects (agent-bus 0.45.0, Codex Desktop version not recorded) on
-2026-12-25, using test tasks with no real work. The evidence is in the
+0.42.0) on 2026-12-24, two Desktop sessions in different projects (agent-bus
+0.45.0) on 2026-12-25, a long-idle CLI check on 2026-12-26, and attended
+Desktop/CLI follow-ups on 2026-12-27 (broker 0.60.0). The evidence is in the
 comments on [#275](https://github.com/nickmagruder/agent-bus/issues/275).
 
-| Check                                             | Desktop, 2026-12-25                                                      | CLI, 2026-12-24                                                |
-| ------------------------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------- |
-| MCP use matched to the same hook-verified session | Passed. `register` used the session the `SessionStart` hook had created. | Passed. `check_inbox` used the ID and key the hook had issued. |
-| `untrusted` label on a pool brief                 | Passed. The session reported the label on the title and the brief.       | Untested.                                                      |
-| Claim and progress note                           | Passed.                                                                  | Not run in this trial.                                         |
-| Second claimant against a task this surface holds | Passed. Refused with `task_taken`.                                       | Not run in this trial.                                         |
-| Stop message                                      | Passed. Sent to the session's Slack thread.                              | Not run in this trial.                                         |
-| `check_inbox` after a long idle                   | Untested.                                                                | Untested.                                                      |
-| Completion                                        | Untested in this trial.                                                  | Not run in this trial.                                         |
-| `ask_human`                                       | Untested.                                                                | Not run in this trial.                                         |
-| Session end                                       | Lease release untested in this trial.                                    | Passed. Ctrl-C logged `SessionEnd`.                            |
+| Check                                             | Desktop (2026-12-25 & 2026-12-27)                                                                               | CLI (2026-12-24, 2026-12-26 & 2026-12-27)                                                                            |
+| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| MCP use matched to the same hook-verified session | Passed (2026-12-25). `register` used the session the `SessionStart` hook had created.                           | Passed (2026-12-24). `check_inbox` used the ID and key the hook had issued.                                          |
+| `untrusted` label on a pool brief                 | Passed (2026-12-25). The session reported the label on the title and the brief.                                 | Passed (2026-12-27). Hook-verified CLI claimed and completed a pool task and confirmed `untrusted` on title & brief. |
+| Claim and progress note                           | Passed (2026-12-25).                                                                                            | Claim passed (2026-12-27); progress note unverified.                                                                 |
+| Second claimant against a task this surface holds | Passed (2026-12-25). Refused with `task_taken`.                                                                 | Not run in this trial.                                                                                               |
+| Stop message                                      | Passed (2026-12-25). Sent to the session's Slack thread.                                                        | Not run in this trial.                                                                                               |
+| `check_inbox` after a long idle                   | Passed (2026-12-27). `task_inbox.delivered` after 62 min idle; same session moved task `working` → `completed`. | Passed (2026-12-26). Long-idle CLI session still used agent-bus tools without restarting.                            |
+| Completion                                        | Passed (2026-12-27). Hook-verified Desktop moved pool task `working` → `completed`, acknowledged by broker.     | Passed (2026-12-27).                                                                                                 |
+| `ask_human`                                       | Passed (2026-12-27). Verified Slack button reply logged `question.answered` and `question.delivered`.           | Not run in this trial.                                                                                               |
+| Session end                                       | Lease release still unverified (2026-12-27 disposable session had no `lease.claimed`; `Stop` ≠ `SessionEnd`).   | Passed (2026-12-24). Ctrl-C logged `SessionEnd`.                                                                     |
 
 - **`PostToolUse`:** both surfaces send it
   ([#262](https://github.com/nickmagruder/agent-bus/issues/262)).
@@ -226,11 +247,14 @@ comments on [#275](https://github.com/nickmagruder/agent-bus/issues/275).
   No approval was held in that turn, so it is still untested that a held
   approval ping clears when the approved tool completes, and what happens to
   the alert after a stopped turn.
-- **Still untested:** Desktop, a long-idle `check_inbox`, completion,
-  `ask_human` and lease release at session end. CLI, the pool brief's
-  `untrusted` label and a long-idle `check_inbox`. The 2026-12-13 trial did
-  record a Desktop completion, and a Desktop quit that sent no `SessionEnd`;
-  neither was repeated.
+- **Idle-question alert ([#341](https://github.com/nickmagruder/agent-bus/issues/341)):**
+  confirmed live on 2026-12-27 (Slack alert quoted the Desktop question after
+  five minutes of inactivity).
+- **Still untested:** Desktop lease release at session end (the 2026-12-27
+  disposable session logged `SessionStart` and `Stop` with no `lease.claimed`
+  because `AGENT_BUS_LEASE_REPOS` was unset, and `Stop` alone cannot establish
+  `SessionEnd` release). The 2026-12-13 trial recorded a Desktop quit that
+  sent no `SessionEnd`.
 
 **Verified attended paths:** the launches, lease lifecycle, resume and
 human-reply delivery above, plus the checks marked passed in the later
@@ -596,5 +620,9 @@ Each scenario ran in its own disposable scratch git repo with `CLAUDE_SESSION_ME
 ### Wave live checks (recorded here as each wave lands)
 
 - **Wave 1 (#173):** `claude`, `copilot`, and `agy` interactive CLI sessions get startup context/keys; Copilot CLI receives a named `to_session` task, `Stop` reply, and `SessionEnd` lease release while Copilot Desktop stays pool-only cleanly.
-- **Wave 2 (#177):** D2 **Spawn Read-Only** runs a PR review on `copilot --acp`, `agy acp`, and `claude-agent-acp`; `ask_human` hibernates the worker (`0` live PIDs, no 4 h stuck flag) and Nick's Slack reply auto-resumes the exact session to `completed`.
+- **Wave 2 (#177, #312; attended live check 2026-12-27, Claude only — blocked on host env):** D2 **Spawn Read-Only** on `t-e240fd` (`nickmagruder/agent-bus`, broker `0.60.0` with `AGENT_BUS_WORKER_REPOS` set and `workers/claude-acp/node_modules` installed) failed closed with `worker.spawn_refused` (`reason: "managed policy unreadable"`, event `50629`), leaving `t-e240fd` pending with `0` worker runs and `0` live worker PIDs; `t-e240fd` was canceled. Root cause: `AGENT_BUS_CLAUDE_EXE` was unset and `claude.exe` was not on `PATH` (`resolveWorkerCommand('claude')` threw before policy read, which `checkWorkerPolicy` maps to `managed policy unreadable` in audit/log records). End-to-end Slack **Spawn Read-Only** → `ask_human` hibernation (`0` live PIDs, no stuck flag) → Slack reply resume remains to be re-run once `AGENT_BUS_CLAUDE_EXE` is set on the broker host. `agy` and `copilot` Wave 2 rows stay tracked in [#228](https://github.com/nickmagruder/agent-bus/issues/228) (D-G).
+- **Typed review auto-approval & headless review post (#200, #316, #326; attended live check 2026-12-27, `#337` skipped):** Ran against open PR `nickmagruder/agent-bus#439` (`AGENT_BUS_REVIEW_REPOS`, `AGENT_BUS_REVIEW_AUTHORS`, `AGENT_BUS_WORKER_REPOS`, and `AGENT_BUS_GITHUB_APP_ID` set):
+  - **Refuse cases passed:** stale SHA (`t-b3da06`) and free-text title (`t-cbca46`) both refused auto-approval and fell back to Slack approval DMs (`pending`); both canceled.
+  - **Auto-approval & `fyi` digest passed:** valid typed review (`t-5657ae`, `claude` target, exact head SHA `686fa213b06b2adbe86cc8ee3334ba04829a1dfa`) auto-approved immediately with no Slack approval DM (`task.auto_approved`, rule `typed_review_v1`, event `50667`) and queued an `fyi` digest entry (`digest_items` id `1`).
+  - **Claim timeout & fallback passed; `#326` headless post blocked:** after the 2-minute claim window, `ReviewRouter` recorded `claude` `session` `claim_timeout`, invoked `takeUnclaimedReview` for the headless `claude` worker, which failed closed with the same `worker.spawn_refused` (`managed policy unreadable`, event `50689`, recorded as `worker_failed` due to unset `AGENT_BUS_CLAUDE_EXE`), skipped `copilot` (`skipped_quota`), advanced to `codex` (`task.review_fallback` event `50690`), and queued a second `fyi` digest entry (`digest_items` id `2`). `t-5657ae` was canceled before `codex` claimed it. Live posting of a real review under the GitHub App ([#326](https://github.com/nickmagruder/agent-bus/issues/326)) remains to be re-run once `AGENT_BUS_CLAUDE_EXE` is set on the broker host.
 - **Wave 3 (#179):** D2 **Spawn Edit Worker** edits inside `AGENT_BUS_DATA_DIR/worktrees/` without contending `AGENT_BUS_LEASE_REPOS`, pauses on `approvable` edit/test for Slack Approve, auto-denies `git push` (`deny_only`) with an `#agents` notice, and hands off cleanly via `node scripts/resume-worker.ts <taskId>`.
