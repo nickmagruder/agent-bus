@@ -1,5 +1,6 @@
 import type { Platform } from '../shared/platform.ts';
 import type { TaskWork, UsageEstimate } from '../shared/task-usage.ts';
+import type { AGY_POOLS } from './agy-limits.ts';
 import {
   BUDGET,
   type BudgetSource,
@@ -22,6 +23,11 @@ import { TASK_LIMITS } from './tasks.ts';
 const HOUR_MS = 60 * 60_000;
 const DAY_MS = 24 * HOUR_MS;
 const UNKNOWN = 'unknown';
+
+type AgyPool = (typeof AGY_POOLS)[number];
+
+const GEMINI_MODEL = /(?:^|[^a-z0-9])gemini(?:$|[^a-z])/i;
+const CLAUDE_OR_GPT_MODEL = /(?:^|[^a-z0-9])(?:claude|chatgpt|gpt|sonnet|opus|haiku)(?:$|[^a-z])/i;
 
 /** Thresholds for dispatcher route scoring (`docs/dispatcher.md` "Scoring"). */
 export const DISPATCH_SCORING = {
@@ -173,13 +179,15 @@ export function scoreRoutes(input: ScoreRoutesInput): ScoreRoutesResult {
   const triedKeys = new Set(tried.map(routeKey));
   const allowTriedFallback = mode === 'read_only' && isRetry;
   const windowStates = indexPlatformWindows(snapshot.platforms, reportRows);
-  const openLoadCache = new Map<Platform, PlatformOpenLoad>();
+  const openLoadCache = new Map<string, PlatformOpenLoad>();
 
   const ranked: RankedRoute[] = [];
   const skipped: SkippedRoute[] = [];
 
   routes.forEach((route, routeIndex) => {
-    const state = windowStates.get(route.platform) ?? emptyState();
+    const agyPool = route.platform === 'antigravity' ? agyPoolForModel(route.model) : null;
+    const platformState = windowStates.get(route.platform) ?? emptyState();
+    const state = agyPool === null ? platformState : filterAgyPoolState(platformState, agyPool);
     const openCount = openCounts[route.platform] ?? 0;
     if (openCount >= maxOpenPerTarget) {
       skipped.push({
@@ -206,10 +214,11 @@ export function scoreRoutes(input: ScoreRoutesInput): ScoreRoutesResult {
       return;
     }
 
+    const openLoadKey = `${route.platform}:${agyPool ?? 'all'}`;
     const openLoad =
-      openLoadCache.get(route.platform) ??
-      computeOpenLoad(route.platform, state.windowNames, openItems, usageGroups);
-    openLoadCache.set(route.platform, openLoad);
+      openLoadCache.get(openLoadKey) ??
+      computeOpenLoad(route.platform, state.windowNames, openItems, usageGroups, agyPool);
+    openLoadCache.set(openLoadKey, openLoad);
 
     const candidateCost = resolveCost(
       {
@@ -320,6 +329,30 @@ export function scoreRoutes(input: ScoreRoutesInput): ScoreRoutesResult {
 
 function emptyState(): PlatformWindowState {
   return { rows: [], rawByName: new Map(), windowNames: [] };
+}
+
+function agyPoolForModel(model: string | null | undefined): AgyPool | null {
+  if (typeof model !== 'string' || model.trim() === '') return null;
+  const isGemini = GEMINI_MODEL.test(model);
+  const isClaudeOrGpt = CLAUDE_OR_GPT_MODEL.test(model);
+  if (isGemini === isClaudeOrGpt) return null;
+  return isGemini ? 'Gemini' : 'Claude and GPT';
+}
+
+function windowInAgyPool(window: string | null, pool: AgyPool): boolean {
+  return window === pool || (window !== null && window.startsWith(`${pool} `));
+}
+
+function filterAgyPoolState(state: PlatformWindowState, pool: AgyPool): PlatformWindowState {
+  const rawByName = new Map<string, QuotaWindow>();
+  for (const [name, window] of state.rawByName) {
+    if (windowInAgyPool(name, pool)) rawByName.set(name, window);
+  }
+  return {
+    rows: state.rows.filter((row) => windowInAgyPool(row.window, pool)),
+    rawByName,
+    windowNames: state.windowNames.filter((name) => windowInAgyPool(name, pool)),
+  };
 }
 
 function indexPlatformWindows(
@@ -549,11 +582,16 @@ function computeOpenLoad(
   windowNames: readonly string[],
   openItems: readonly OpenItemLoad[],
   usageGroups: readonly UsageGroup[],
+  agyPool: AgyPool | null,
 ): PlatformOpenLoad {
   const byWindow = new Map<string, number>();
   let hasUnknownCost = false;
   for (const item of openItems) {
     if (item.platform !== platform) continue;
+    if (agyPool !== null) {
+      const itemPool = agyPoolForModel(item.model);
+      if (itemPool !== null && itemPool !== agyPool) continue;
+    }
     const resolved = resolveCost(item, windowNames, usageGroups);
     if (resolved.costUnknown) hasUnknownCost = true;
     for (const [window, entry] of resolved.byWindow) {
