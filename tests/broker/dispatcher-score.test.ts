@@ -1165,4 +1165,131 @@ describe('scoreRoutes', () => {
       expect(result.skipped[0]?.windows[0]?.projectedUsedPercent).toBe(100);
     });
   });
+
+  describe('Antigravity pool matching (#446)', () => {
+    it('does not block an Antigravity Gemini route when Claude and GPT weekly is exhausted but Gemini weekly has ample quota', () => {
+      const result = scoreRoutes(
+        makeInput({
+          routes: [
+            {
+              platform: 'antigravity',
+              model: 'gemini-4-neon-medium',
+              effort: 'medium',
+              estimate: { window: 'Gemini weekly', percent: 5 },
+            },
+            { platform: 'codex', estimate: { window: 'weekly', percent: 5 } },
+          ],
+          snapshot: makeSnapshot([
+            makePlatformQuota('antigravity', agyWindows(20, {}, 100, 'weekly')),
+            makePlatformQuota('codex', [makeWindow('weekly', 60)]),
+          ]),
+        }),
+      );
+
+      expect(result.skipped).toHaveLength(0);
+      expect(result.ranked.map((r) => r.route.platform)).toEqual(['antigravity', 'codex']);
+      // Gemini weekly: 80% left - 50% time left - 5% estimate = +25 pp.
+      expect(result.ranked[0]?.score).toBe(25);
+      expect(result.ranked[0]?.windows.map((w) => w.window)).toEqual(['Gemini weekly']);
+    });
+
+    it('matches Claude and GPT models to the Claude and GPT pool and isolates them from Gemini exhaustion', () => {
+      const result = scoreRoutes(
+        makeInput({
+          routes: [
+            {
+              platform: 'antigravity',
+              model: 'claude-sonnet-4-6',
+              estimate: { window: 'Claude and GPT weekly', percent: 5 },
+            },
+            {
+              platform: 'antigravity',
+              model: 'gpt-5',
+              estimate: { window: 'Claude and GPT weekly', percent: 5 },
+            },
+            {
+              platform: 'antigravity',
+              model: 'gemini-4-neon-medium',
+              estimate: { window: 'Gemini weekly', percent: 5 },
+            },
+          ],
+          snapshot: makeSnapshot([
+            // Gemini weekly is exhausted (100%), Claude and GPT weekly has ample quota (20% used).
+            makePlatformQuota('antigravity', agyWindows(100, {}, 20, 'weekly')),
+          ]),
+        }),
+      );
+
+      expect(result.ranked.map((r) => r.route.model)).toEqual(['claude-sonnet-4-6', 'gpt-5']);
+      expect(
+        result.ranked.every(
+          (r) =>
+            r.score === 25 &&
+            r.windows.length === 1 &&
+            r.windows[0]?.window === 'Claude and GPT weekly',
+        ),
+      ).toBe(true);
+      expect(result.skipped).toMatchObject([
+        { route: { platform: 'antigravity', model: 'gemini-4-neon-medium' }, reason: 'hard_stop' },
+      ]);
+    });
+
+    it('fails safe across all Antigravity pools when model is omitted, unknown, or ambiguous', () => {
+      const result = scoreRoutes(
+        makeInput({
+          routes: [
+            { platform: 'antigravity', estimate: { window: 'Gemini weekly', percent: 5 } },
+            {
+              platform: 'antigravity',
+              model: 'custom-unknown-model',
+              estimate: { window: 'Gemini weekly', percent: 5 },
+            },
+            {
+              platform: 'antigravity',
+              model: 'gemini-claude-hybrid',
+              estimate: { window: 'Gemini weekly', percent: 5 },
+            },
+          ],
+          snapshot: makeSnapshot([
+            makePlatformQuota('antigravity', agyWindows(20, {}, 100, 'weekly')),
+          ]),
+        }),
+      );
+
+      expect(result.ranked).toHaveLength(0);
+      expect(result.skipped).toHaveLength(3);
+      expect(result.skipped.every((s) => s.reason === 'hard_stop')).toBe(true);
+    });
+
+    it('isolates open-item loads between Antigravity pools while keeping unspecified-model loads conservative', () => {
+      const snapshot = makeSnapshot([
+        makePlatformQuota('antigravity', agyWindows(20, {}, 20, 'weekly')),
+      ]);
+
+      // An unknown-cost Claude/GPT open item must not conflict with an unknown-cost Gemini route.
+      const isolated = scoreRoutes(
+        makeInput({
+          routes: [{ platform: 'antigravity', model: 'gemini-4-neon-medium' }],
+          openItems: [{ platform: 'antigravity', model: 'claude-opus-4-6' }],
+          snapshot,
+        }),
+      );
+      expect(isolated.skipped).toHaveLength(0);
+      expect(isolated.ranked).toHaveLength(1);
+      expect(isolated.ranked[0]?.score).toBe(30);
+
+      // An unspecified-model Antigravity open item still conflicts conservatively with a Gemini route.
+      const conservative = scoreRoutes(
+        makeInput({
+          routes: [{ platform: 'antigravity', model: 'gemini-4-neon-medium' }],
+          openItems: [{ platform: 'antigravity' }],
+          snapshot,
+        }),
+      );
+      expect(conservative.ranked).toHaveLength(0);
+      expect(conservative.skipped).toMatchObject([
+        { route: { platform: 'antigravity' }, reason: 'unknown_cost_conflict' },
+      ]);
+    });
+  });
 });

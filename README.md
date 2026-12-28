@@ -1070,6 +1070,15 @@ are made.
   events, logs, and Slack ephemeral replies (`worker executable unavailable`),
   keeping local filesystem paths out of persistent audit and log records
   ([#442](https://github.com/nickmagruder/agent-bus/issues/442)).
+- **Shadow dispatcher Antigravity pool matching and `outside_work` reservations**
+  ([#446](https://github.com/nickmagruder/agent-bus/issues/446)):
+  `scoreRoutes` now matches Antigravity routes to their model's quota pool
+  (`Gemini *` for Gemini models, `Claude and GPT *` for Claude/GPT models),
+  falling back to checking all Antigravity pools only when the model is omitted,
+  unknown, or ambiguous. Shadow route scoring also excludes `outside_work`
+  items from active route reservations so `mark_outside` items do not reserve
+  quota on their shadow-selected platform while non-outside open task
+  reservations remain intact.
 
 ### 0.60.2 (2026-12-28)
 
