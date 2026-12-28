@@ -184,19 +184,12 @@ function buildOpenItemLoads(
 ): OpenItemLoad[] {
   const loads: OpenItemLoad[] = [];
   for (const item of items) {
-    if (!WORK_ITEM_OPEN_STATES.has(item.state)) continue;
-    let addedForTask = false;
+    if (!WORK_ITEM_OPEN_STATES.has(item.state) || item.outsideWork) continue;
     for (const link of workQueueStore.listTasks(item.id)) {
       const task = taskStore.getTask(link.taskId);
       if (!task || TERMINAL_TASK_STATES.has(task.state)) continue;
       loads.push(toOpenLoad(item, task.targetPlatform, link.model, link.effort));
-      addedForTask = true;
     }
-    const outsidePlatform =
-      !addedForTask && item.state === 'dispatched' && item.outsideWork
-        ? item.lastDecision?.selectedPlatform
-        : null;
-    if (outsidePlatform) loads.push(toOpenLoad(item, outsidePlatform));
   }
   return loads;
 }
