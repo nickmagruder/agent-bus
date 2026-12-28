@@ -74,7 +74,7 @@ import {
 } from './work-queue.ts';
 import { WORKER_HIBERNATE_TEXT } from './workers/supervisor.ts';
 
-export const SERVER_INFO = { name: 'agent-bus', version: '0.60.1' } as const;
+export const SERVER_INFO = { name: 'agent-bus', version: '0.60.2' } as const;
 
 export interface McpDeps {
   service: BusService;
@@ -322,7 +322,7 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
         'table as it is; compute nothing yourself. `platforms` has the stored windows behind it (window, ' +
         'usedPercent, windowMinutes, resetsAt, source, observedAt, stale, incomplete). Covers Claude Code, ' +
         'Codex, Copilot and Antigravity (both pools), even when no session of that platform is live. ' +
-        'Refreshes missing or stale polled platforms on demand (5-minute cooldown; ' +
+        'Refreshes missing or stale polled platforms on demand (5 minutes after success, 1 minute after failure; ' +
         'Claude relies on report_usage). `notRefreshed` names each platform a refresh got no new reading ' +
         'for, with the reason and when its figures were read: judge them by that time, not as new. ' +
         'Needs your session key. Self-reported window names (quoted) are ' +
@@ -338,7 +338,7 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
           .boolean()
           .optional()
           .describe(
-            'True to attempt refreshing polled platforms now (5-minute cooldown still applies); ' +
+            'True to attempt refreshing polled platforms now (wait 5 minutes after success, 1 minute after failure); ' +
               'false to skip polling; omit to refresh missing or stale readings.',
           ),
       },
@@ -376,7 +376,8 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
           if (reason === 'refreshed' || readSince) refreshed.push(p);
           // No poller is news only to a caller who asked for a refresh.
           else if (reason !== 'not_polled' || refresh === true) {
-            notRefreshed.push({ platform: p, reason, observedAt });
+            const detail = typeof reason === 'string' ? { reason } : reason;
+            notRefreshed.push({ platform: p, ...detail, observedAt });
           }
         }
         const { rows, table } = quotaReport(snapshot);
@@ -1937,22 +1938,24 @@ function formatQuotaWindow(w: QuotaWindow): string {
 /** A platform a refresh got no new reading for (#286). */
 interface NotRefreshed {
   platform: Platform;
-  reason: Exclude<RefreshOutcome, 'refreshed'>;
+  reason: Exclude<RefreshOutcome, object | 'refreshed'> | Extract<RefreshOutcome, object>['reason'];
+  retryAt?: string;
   /** When its stored figures were read; null with none. */
   observedAt: string | null;
 }
 
 const NOT_REFRESHED_REASON: Record<NotRefreshed['reason'], string> = {
   cooldown: 'the broker read it less than 5 minutes ago',
-  failed: "the broker's last read failed",
+  failed: 'refresh failed',
+  retry_skipped: 'failed earlier, retry skipped',
   not_polled: "the broker can't read it",
 };
 
 /** Goes above the figures, so an old reading isn't taken for a new one. */
 function notRefreshedText(entries: readonly NotRefreshed[]): string {
   const lines = entries.map(
-    ({ platform, reason, observedAt }) =>
-      `Not refreshed: ${PLATFORM_STYLE[platform].label} (${NOT_REFRESHED_REASON[reason]}), ` +
+    ({ platform, reason, observedAt, retryAt }) =>
+      `Not refreshed: ${PLATFORM_STYLE[platform].label} (${retryAt && reason === 'failed' ? 'failed just now' : NOT_REFRESHED_REASON[reason]}${retryAt ? `, retry at ${retryAt}` : ''}), ` +
       (observedAt ? `last read ${observedAt}` : 'no reading stored'),
   );
   return lines.length > 0 ? `${lines.join('\n')}\n\n` : '';

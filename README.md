@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.60.1 · [MIT license](LICENSE)
+**Version:** 0.60.2 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1062,6 +1062,13 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.60.2 (2026-12-28)
+
+- After a failed quota read, you can retry after one minute. A successful
+  read still has a five-minute cooldown. `list_quota` tells you whether
+  the read just failed or the broker skipped a retry and gives the next
+  retry time ([#441](https://github.com/nickmagruder/agent-bus/issues/441)).
 
 ### 0.60.1 (2026-12-28)
 

@@ -1216,14 +1216,23 @@ describe('list_quota over MCP (#265)', () => {
     const read42 = now.toISOString();
     failCodex = true;
     now = new Date(now.getTime() + 18 * 60_000);
-    // The second call is inside the cooldown, but the reason is still the failure.
+    const retryAt = new Date(now.getTime() + 60_000).toISOString();
     for (let i = 0; i < 2; i += 1) {
       const failed = await call({ platform: 'codex', refresh: true });
       expect(failed.structuredContent).toMatchObject({
         refreshed: [],
-        notRefreshed: [{ platform: 'codex', reason: 'failed', observedAt: read42 }],
+        notRefreshed: [
+          {
+            platform: 'codex',
+            reason: i === 0 ? 'failed' : 'retry_skipped',
+            retryAt,
+            observedAt: read42,
+          },
+        ],
         platforms: [{ headroom: { stale: false } }],
       });
+      expect(text(failed)).toContain(i === 0 ? 'failed just now' : 'failed earlier, retry skipped');
+      expect(text(failed)).toContain(retryAt);
       expect(text(failed)).toMatch(/^Not refreshed: Codex \(.*failed.*\), last read 2026-12-14T18/);
     }
     failCodex = false;

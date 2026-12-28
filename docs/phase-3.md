@@ -869,7 +869,8 @@ Decided with Nick, 2026-11-29:
   estimate from the local table would have shown plenty left on the day
   the quota ran out.
 - **Codex:** the broker reads it every 30 minutes, and again when a task
-  for Codex waits for approval (skipped within 5 minutes of the last read).
+  for Codex waits for approval. It waits 5 minutes after a successful read
+  and 1 minute after a failed read (#441).
   A reading older than 2 hours is shown as stale.
 
 Built (`src/broker/budget.ts`, `src/broker/codex-limits.ts`):
@@ -1002,7 +1003,8 @@ platform again (`/hook` in `src/broker/http.ts`, `BudgetPoller.turnEnded`):
 - **Codex, Copilot and Antigravity**, at most once a minute per platform,
   counted from the last read of any kind. A turn that ends inside the minute,
   or while a read is running, gets one read when the minute is up, shared by
-  all such turns. The other on-demand reads keep their 5-minute gap.
+  all such turns. Other on-demand reads wait 5 minutes after success
+  and 1 minute after failure (#441).
 - **No `Stop`, no turn-end read.** The Copilot desktop app has no hooks, and
   broker-run workers keep theirs silent, so both wait for the 30-minute read.
 - **The hook never waits.** The read starts once the response is closed, and

@@ -11,18 +11,24 @@ export interface BudgetReader {
 export const BUDGET_POLL = {
   /** How often the broker reads a platform's quota. */
   intervalMs: 30 * 60_000,
-  /** An on-demand read (a task-approval DM) is skipped within this long of the last. */
+  /** Minimum gap after a successful quota read. */
   minGapMs: 5 * 60_000,
+  /** Minimum gap after a failed quota read. */
+  retryGapMs: 60_000,
   /** The shortest time between a read and one for a turn that ended after it began (#271). */
   turnEndGapMs: 60_000,
 } as const;
 
-/**
- * What came of asking for a new reading (#286). `cooldown`: the last read
- * worked and began under `minGapMs` ago. `failed`: the last read, this one or
- * one in the cooldown, didn't work. `not_polled`: the broker has no reader.
+/** A cooldown follows success. A missing reader returns not_polled.
+ * A failed attempt or skipped retry gives the earliest retry time in UTC.
+ * Stopping the broker can end a read without a retry time.
  */
-export type RefreshOutcome = 'refreshed' | 'cooldown' | 'failed' | 'not_polled';
+export type RefreshOutcome =
+  | 'refreshed'
+  | 'cooldown'
+  | 'failed'
+  | 'not_polled'
+  | { reason: 'failed' | 'retry_skipped'; retryAt: string };
 
 /**
  * Reads one platform's quota every 30 minutes and on demand (a task for
@@ -84,23 +90,29 @@ export class BudgetPoller {
   }
 
   /**
-   * A read unless one ran in the last 5 minutes (or is running: it's shared).
+   * Shares a pending read. Wait five minutes after success or one after failure.
    * Resolves true when a new reading was recorded; never rejects.
    */
-  refresh(): Promise<boolean> {
-    if (this.inFlight) return this.inFlight;
-    // A clock set back puts the last read in the future: that's no cooldown (#391).
-    const sinceLastMs = this.now().getTime() - this.lastAttempt;
-    if (sinceLastMs >= 0 && sinceLastMs < BUDGET_POLL.minGapMs) {
-      return Promise.resolve(false);
-    }
-    return this.read();
+  async refresh(): Promise<boolean> {
+    return (await this.refreshOutcome()) === 'refreshed';
   }
 
-  /** `refresh`, with the reason when no new reading was recorded (#286). */
+  /** Reports whether this call shared or started a read, or skipped one. */
   async refreshOutcome(): Promise<RefreshOutcome> {
-    if (await this.refresh()) return 'refreshed';
-    return this.failing || this.stopping.signal.aborted ? 'failed' : 'cooldown';
+    if (this.stopping.signal.aborted) return 'failed';
+    // A clock set back puts the last read in the future: that's no cooldown (#391).
+    const sinceLastMs = this.now().getTime() - this.lastAttempt;
+    const gapMs = this.failing ? BUDGET_POLL.retryGapMs : BUDGET_POLL.minGapMs;
+    const skipped = !this.inFlight && sinceLastMs >= 0 && sinceLastMs < gapMs;
+    if (!skipped && (await this.read())) return 'refreshed';
+    if (this.stopping.signal.aborted) return 'failed';
+    if (!this.failing) return 'cooldown';
+    return {
+      reason: skipped ? 'retry_skipped' : 'failed',
+      retryAt: new Date(
+        Math.max(this.now().getTime(), this.lastAttempt + BUDGET_POLL.retryGapMs),
+      ).toISOString(),
+    };
   }
 
   /**

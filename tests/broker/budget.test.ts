@@ -538,6 +538,23 @@ describe('BudgetPoller (Codex)', () => {
     expect(source.calls).toBe(2);
   });
 
+  it('limits failed retries to one per minute and restores the successful cooldown (#441)', async () => {
+    const source = reader([new Error('offline'), new Error('offline'), [windowOf('30-day', 24)]]);
+    const poller = codexPoller({ budget, reader: source, log: silentLogger, now: () => now });
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const retryAt = new Date(now.getTime() + 60_000).toISOString();
+      await expect(poller.refreshOutcome()).resolves.toEqual({ reason: 'failed', retryAt });
+      now = new Date(now.getTime() + 59_999);
+      await expect(poller.refreshOutcome()).resolves.toEqual({ reason: 'retry_skipped', retryAt });
+      expect(source.calls).toBe(attempt);
+      now = new Date(now.getTime() + 1);
+    }
+    await expect(poller.refresh()).resolves.toBe(true);
+    now = new Date(now.getTime() + 60_000);
+    await expect(poller.refreshOutcome()).resolves.toBe('cooldown');
+    expect(source.calls).toBe(3);
+  });
+
   it('shares a read in flight', async () => {
     const source = reader([[windowOf('30-day', 24)]]);
     const poller = codexPoller({
@@ -554,7 +571,15 @@ describe('BudgetPoller (Codex)', () => {
   it('gives callers who share a read the same outcome (#286)', async () => {
     const source = reader([[windowOf('30-day', 24)], new Error('boom')]);
     const poller = codexPoller({ budget, reader: source, log: silentLogger, now: () => now });
-    for (const outcome of ['refreshed', 'failed']) {
+    for (const outcome of [
+      'refreshed',
+      {
+        reason: 'failed',
+        retryAt: new Date(
+          now.getTime() + BUDGET_POLL.minGapMs + BUDGET_POLL.retryGapMs,
+        ).toISOString(),
+      },
+    ]) {
       const shared = await Promise.all([poller.refreshOutcome(), poller.refreshOutcome()]);
       expect(shared).toEqual([outcome, outcome]);
       now = new Date(now.getTime() + BUDGET_POLL.minGapMs);
