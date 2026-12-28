@@ -114,12 +114,15 @@ describe('Spawn Edit Worker task click', () => {
     }
   });
 
-  it('keeps spawn_edit managed_policy details ephemeral and out of logs', async () => {
+  it.each([
+    [
+      'spawn_refused:managed_policy',
+      'managed policy present: C:/settings/example.json (permissions)',
+    ],
+    ['spawn_refused:worker_executable', 'worker executable unavailable: worker resolution failed'],
+  ] as const)('keeps spawn_edit %s details ephemeral and out of logs', async (outcome, details) => {
     const action = vi.fn();
-    const details = 'managed policy present: C:/settings/example.json (permissions)';
-    const decideByButton = vi.fn(() =>
-      Promise.resolve({ outcome: 'spawn_refused:managed_policy', text: details }),
-    );
+    const decideByButton = vi.fn(() => Promise.resolve({ outcome, text: details }));
     const log = vi.fn<Logger>();
     registerTaskActions(
       { action } as unknown as App,

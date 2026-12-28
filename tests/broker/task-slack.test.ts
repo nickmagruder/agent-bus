@@ -22,6 +22,7 @@ import {
 import { TaskStore, type TaskRecord } from '../../src/broker/task-store.ts';
 import { TaskService, type TaskTarget } from '../../src/broker/tasks.ts';
 import type { Platform } from '../../src/shared/platform.ts';
+import { WorkerExecutableError } from '../../src/broker/workers/factory.ts';
 import { ManagedPolicyError } from '../../src/broker/workers/managed-policy.ts';
 import { WorkerRepos } from '../../src/broker/workers/repos.ts';
 import { WorkerRunStore, type WorkerRunRecord } from '../../src/broker/workers/run-store.ts';
@@ -1010,6 +1011,24 @@ describe('Spawn Read-Only approval', () => {
       expect(persisted).not.toContain('managed setting permissions');
     },
   );
+
+  it('refuses missing/invalid worker executable separately from managed policy and keeps paths out of persistence', async () => {
+    const task = eligible();
+    const details = 'worker executable unavailable: C:/Users/nick/claude.ps1';
+    preflight.mockRejectedValue(new WorkerExecutableError(details));
+    expect(await click(task)).toEqual({
+      outcome: 'spawn_refused:worker_executable',
+      text: details,
+    });
+    expect(fresh(task).approval).toBe('pending');
+    expect(buttons(task)).toContain(spawnAction);
+    expect(runs.active()).toEqual([]);
+    const events = store.db.prepare('SELECT data FROM events').all();
+    const persisted = JSON.stringify([fresh(task), threadLines(task), events]);
+    expect(persisted).toContain('worker executable unavailable');
+    expect(persisted).not.toContain('managed policy unreadable');
+    expect(persisted).not.toContain('C:/Users/nick/claude.ps1');
+  });
 
   it('rolls back the approval if spawn refuses in the transaction', async () => {
     const task = eligible();
