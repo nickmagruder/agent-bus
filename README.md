@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.60.3 · [MIT license](LICENSE)
+**Version:** 0.60.4 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1063,7 +1063,7 @@ are made.
 
 ## Changelog
 
-### 0.60.3 (2026-12-28)
+### 0.60.4 (2026-12-28)
 
 - **Calling an agent-bus tool under an unlinked sibling session no longer leaves a false approval DM armed on the hook-verified session**
   ([#444](https://github.com/nickmagruder/agent-bus/issues/444)). When a hooked
@@ -1079,6 +1079,8 @@ are made.
   first on agent-bus own tools, and `register` / `docs/cross-project-sessions.md`
   remind hooked sessions to pass their hook-provided `session` and `key`.
   **Restart the broker after updating.**
+
+### 0.60.3 (2026-12-28)
 
 - **Shadow dispatcher Antigravity pool matching and `outside_work` reservations**
   ([#446](https://github.com/nickmagruder/agent-bus/issues/446)):
