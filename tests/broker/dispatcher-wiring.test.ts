@@ -494,4 +494,94 @@ describe('startBroker shadow dispatcher wiring', () => {
     expect(tickSpy).not.toHaveBeenCalled();
     expect(countShadowEvents(reopened)).toBe(1);
   });
+
+  it('excludes mark_outside shadow items from active route reservations while keeping non-outside reservations intact (#446)', async () => {
+    const dir = await makeTempDir();
+    const now = () => new Date(BASE_TIME);
+    const store = new Store(path.join(dir, 'bus.db'), { now });
+    cleanup.push(() => store.close());
+    const lock = new OrchestratorLock(store, NOOP_QUEUE, now);
+    const caller = seedLock(store, lock, 'claude');
+    const { taskStore, budget, wqStore, wq } = makeQueue(store, lock, now);
+    // 5-hour window at 20% used, 4h left (80% time left) -> raw balance = 80 - 80 = 0 pp.
+    const resetsAt = new Date(BASE_TIME + 4 * 60 * 60_000).toISOString();
+    budget.record('codex', 'codex-app-server', [
+      { window: '5-hour', usedPercent: 20, windowMinutes: 300, resetsAt },
+    ]);
+    budget.record('copilot', 'github-billing', [
+      { window: '5-hour', usedPercent: 20, windowMinutes: 300, resetsAt },
+    ]);
+
+    const dispatcher = createShadowDispatcher({
+      mode: 'shadow',
+      store,
+      workQueue: wq,
+      workQueueStore: wqStore,
+      taskStore,
+      budget,
+      now,
+    });
+
+    // Item 1: shadow selects codex, then Orchestrator marks it outside_work.
+    const outsideItem = addWork(wq, caller, 'outside-item', {
+      routes: [
+        {
+          platform: 'codex',
+          model: 'gpt-5',
+          effort: 'medium',
+          estimate: { window: '5-hour', percent: 25 },
+        },
+      ],
+    });
+    await dispatcher.tickOnce();
+    expect(wqStore.getById(outsideItem.id)?.lastDecision?.selectedPlatform).toBe('codex');
+    wq.updateWork(caller, { id: outsideItem.id, action: 'mark_outside' });
+    expect(wqStore.getById(outsideItem.id)).toMatchObject({
+      state: 'dispatched',
+      reasonCode: 'outside_work',
+      outsideWork: true,
+    });
+
+    // Item 2: non-outside dispatched item with an open linked task on copilot (reserves 15%).
+    const activeItem = addWork(wq, caller, 'active-copilot', {
+      routes: [
+        {
+          platform: 'copilot',
+          model: 'claude-sonnet',
+          effort: 'low',
+          estimate: { window: '5-hour', percent: 15 },
+        },
+      ],
+    });
+    const activeTask = taskStore.insertTask({
+      createdBy: caller.session,
+      title: 'Active copilot task',
+      brief: 'Running.',
+      targetSession: null,
+      targetPlatform: 'copilot',
+      targetProject: 'agent-bus',
+      approvalExpiresAt: new Date(BASE_TIME + 8 * 60 * 60_000),
+    });
+    wq.dispatchTask(activeItem.id, { taskId: activeTask.id, platform: 'copilot' });
+
+    // Item 3: subsequent queued item scored against codex and copilot (each 5% estimate).
+    const laterItem = addWork(wq, caller, 'later-item', {
+      routes: [
+        { platform: 'codex', estimate: { window: '5-hour', percent: 5 } },
+        { platform: 'copilot', estimate: { window: '5-hour', percent: 5 } },
+      ],
+    });
+    await dispatcher.tickOnce();
+
+    // codex must NOT carry outsideItem's 25% reservation: 0 - 5 = -5 pp.
+    // copilot MUST still carry activeItem's 15% reservation: 0 - 15 - 5 = -20 pp.
+    const decision = wqStore.getById(laterItem.id)?.lastDecision;
+    expect(decision?.selectedPlatform).toBe('codex');
+    expect(decision?.scores).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ platform: 'codex', balance: -5 }),
+        expect.objectContaining({ platform: 'copilot', balance: -20 }),
+      ]),
+    );
+  });
 });
