@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.60.1 · [MIT license](LICENSE)
+**Version:** 0.60.2 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1063,6 +1063,13 @@ are made.
 
 ## Changelog
 
+### 0.60.2 (2026-12-28)
+
+- After a failed quota read, you can retry after one minute. A successful
+  read still has a five-minute cooldown. `list_quota` tells you whether
+  the read just failed or the broker skipped a retry and gives the next
+  retry time ([#441](https://github.com/nickmagruder/agent-bus/issues/441)).
+
 ### 0.60.1 (2026-12-28)
 
 - **The broker warns when the worker-only hook switch is in its own environment**
@@ -1086,13 +1093,6 @@ are made.
   spawn for `#312` and `#326` failed closed with `managed policy unreadable`
   because `AGENT_BUS_CLAUDE_EXE` was unset on the host) alongside the
   2026-12-26 and 2026-12-27 Codex Desktop/CLI trial results from `#275`.
-
-### 0.60.1 (2026-12-28)
-
-- After a failed quota read, you can retry after one minute. A successful
-  read still has a five-minute cooldown. `list_quota` tells you whether
-  the read just failed or the broker skipped a retry and gives the next
-  retry time ([#441](https://github.com/nickmagruder/agent-bus/issues/441)).
 
 ### 0.60.0 (2026-12-27)
 
