@@ -4,6 +4,7 @@
  */
 import path from 'node:path';
 import { defaultDataDir, loadBrokerConfig, type BrokerConfig } from '../shared/config.ts';
+import { HOOK_SKIP } from '../shared/child-env.ts';
 import type { Platform } from '../shared/platform.ts';
 import { startHttpServer, type RunningHttpServer } from './http.ts';
 import { createAgyLimitsReader } from './agy-limits.ts';
@@ -166,6 +167,13 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     deps.holdMs ?? (config.holdSeconds === undefined ? undefined : config.holdSeconds * 1000);
   if (config.holdSeconds !== undefined) {
     log('info', 'hold limit set by AGENT_BUS_HOLD_SECONDS', { seconds: config.holdSeconds });
+  }
+  // Worker-only (P5-6): never log the value, only that it is set.
+  if (process.env[HOOK_SKIP]) {
+    log(
+      'warn',
+      `${HOOK_SKIP} is set in the broker's own environment; it is only for spawned workers. Agent-bus hooks that inherit it can go silent: remove it, then restart the broker and any agent app or terminal that inherited it`,
+    );
   }
   const now = deps.now ?? (() => new Date());
   const dbFile = deps.dbFile ?? path.join(config.dataDir, 'bus.db');

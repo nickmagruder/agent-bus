@@ -1063,6 +1063,14 @@ are made.
 
 ## Changelog
 
+### 0.60.1 (2026-12-28)
+
+- **The broker warns when the worker-only hook switch is in its own environment**
+  (Part of [#173](https://github.com/nickmagruder/agent-bus/issues/173), P5-6).
+  `startBroker` logs one `warn` line when `AGENT_BUS_WORKER_HOOK_SKIP` is set
+  to any non-empty value, naming the variable but never its value. The hook,
+  `childEnv()` and `resume-worker.ts` behave as before.
+
 ### 2026-12-27
 
 - **Recorded attended Phase 5 live checks and Codex trial evidence**
