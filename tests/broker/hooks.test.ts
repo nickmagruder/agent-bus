@@ -1721,13 +1721,13 @@ describe('unlinked sibling session own-tool MCP correlation (#444)', () => {
     );
     expect(store.heldPings(hooked.session)).toHaveLength(1);
 
-    // An allowlisted scalar prefix (e.g. from an older hook CLI) still matches.
+    // Any preceding argument (even `repo` or `to_session`) cannot inject `; session: <id>`.
     hook(
       {
         event: 'PermissionRequest',
         appSessionId: 'codex-hook-1',
         toolName: 'mcp__agent_bus__claim_lease',
-        toolSummary: `repo: agent-bus; session: ${updatedUnlinked.session.id}`,
+        toolSummary: `repo: x; session: ${updatedUnlinked.session.id}`,
       },
       'codex',
     );
@@ -1737,7 +1737,7 @@ describe('unlinked sibling session own-tool MCP correlation (#444)', () => {
       updatedUnlinked.key,
       'claim_lease',
     );
-    expect(store.heldPings(hooked.session)).toHaveLength(0);
+    expect(store.heldPings(hooked.session)).toHaveLength(1);
 
     // (e) Refused call (bad key) does not cancel the held ping.
     hook(
@@ -1797,6 +1797,25 @@ describe('unlinked sibling session own-tool MCP correlation (#444)', () => {
     });
     expect(store.heldPings(claudeHooked.session)).toHaveLength(1);
 
+    // (h) Cross-platform isolation: a Claude unlinked session never cancels a Codex held ping.
+    const claudeUnlinked = service.register({ platform: 'claude', purpose: 'claude root worker' });
+    hook(
+      {
+        event: 'PermissionRequest',
+        appSessionId: 'codex-hook-1',
+        toolName: 'mcp__agent_bus__claim_lease',
+        toolSummary: `session: ${claudeUnlinked.session.id}; repo: agent-bus`,
+      },
+      'codex',
+    );
+    service.requireKeyedSession(
+      'claude',
+      claudeUnlinked.session.id,
+      claudeUnlinked.key,
+      'claim_lease',
+    );
+    expect(store.heldPings(hooked.session)).toHaveLength(1);
+
     // Genuine waiting prompt on hooked still flushes after 60 s grace.
     expect(elapse()).toBeGreaterThanOrEqual(1);
   });
@@ -1821,7 +1840,7 @@ describe('unlinked sibling session own-tool MCP correlation (#444)', () => {
     expect(queuedEdits()).toEqual([]);
   });
 
-  it('cancels a waiting Phase 4 approval on the hook-verified session when the unlinked sibling executes the exact tool', () => {
+  it('cancels a waiting Phase 4 approval on the hook-verified session when the unlinked sibling executes the exact tool', async () => {
     const edits: { channel: string; ts: string; text: string; blocks: unknown }[] = [];
     const approvals = new Approvals({
       store,
@@ -1879,13 +1898,26 @@ describe('unlinked sibling session own-tool MCP correlation (#444)', () => {
       urgency: 'fyi',
     });
     expect(store.getApproval(second.approvalId ?? '')?.state).toBe('waiting');
+    await Promise.resolve();
+    expect(edits).toHaveLength(0);
 
-    // Exact matching tool cancels it.
+    // Exact matching tool cancels it and edits the flushed DM to remove buttons.
     service.requireKeyedSession('codex', unlinked.session.id, unlinked.key, 'claim_lease');
     expect(store.getApproval(second.approvalId ?? '')).toMatchObject({
       state: 'cancelled',
       reason: 'mcp',
     });
+    await Promise.resolve();
+    expect(edits).toHaveLength(1);
+    expect(edits[0]).toMatchObject({
+      channel: 'D_USER',
+      ts: '1700000000.000446',
+      text: expect.stringContaining('No longer waiting: the session moved on'),
+    });
+    expect(edits[0]?.blocks).toEqual([
+      expect.objectContaining({ type: 'section' }),
+      expect.objectContaining({ type: 'context' }),
+    ]);
   });
 });
 

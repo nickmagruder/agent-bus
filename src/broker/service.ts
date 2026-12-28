@@ -2122,64 +2122,24 @@ interface ToolScope {
 const REDACTED_MARKER = 'abk_[hidden]';
 const OWN_TOOL_NAME = /^mcp__agent[-_]bus__([a-z0-9_]+)$/i;
 
-/**
- * Non-free-text agent-bus scalar arguments that may safely precede `session:`
- * in a tool summary from an older hook CLI (new hooks put `session` first).
- * Allowlisted so free-text fields (`purpose`, `text`, `brief`, or any future
- * argument) can never spoof `"; session: <id>"` (#444).
- */
-const SAFE_OWN_TOOL_PREFIX_ARGS: ReadonlySet<string> = new Set([
-  'action',
-  'branch',
-  'days',
-  'effort',
-  'epoch',
-  'for_task',
-  'id',
-  'issue',
-  'kind',
-  'limit',
-  'mode',
-  'model',
-  'platform',
-  'priority',
-  'project',
-  'question_id',
-  'refresh',
-  'repo',
-  'request_id',
-  'scope',
-  'state',
-  'task',
-  'tier',
-  'timeout_minutes',
-  'timeout_seconds',
-  'to_platform',
-  'to_project',
-  'to_session',
-  'urgency',
-  'work_type',
-]);
-
-const SAFE_PREFIX_ARG = /^([a-z_]+): [^\s;]+$/i;
-
 function ownToolName(toolName: string | null): string | undefined {
   return toolName === null ? undefined : OWN_TOOL_NAME.exec(toolName)?.[1]?.toLowerCase();
 }
 
+/**
+ * Extracts the caller `session` argument from the start of an agent-bus
+ * own-tool summary (`summarizeToolInput` puts `session` first on own tools).
+ * Requiring `session:` at index 0 guarantees no preceding argument value
+ * (including `repo` or `to_session`) can inject `"; session: <id>"` (#444).
+ */
 function parseSessionArg(summary: string): string | undefined {
-  for (const part of summary.split('; ')) {
-    if (part.startsWith('session: ')) {
-      const value = part.slice('session: '.length).trim();
-      if (value.length > 0 && !value.endsWith('…') && !value.includes(REDACTED_MARKER)) {
-        return value;
-      }
-      return undefined;
-    }
-    const match = SAFE_PREFIX_ARG.exec(part);
-    if (!match || !SAFE_OWN_TOOL_PREFIX_ARGS.has((match[1] ?? '').toLowerCase())) return undefined;
+  const first = summary.split('; ')[0] ?? '';
+  if (!first.startsWith('session: ')) return undefined;
+  const value = first.slice('session: '.length).trim();
+  if (value.length === 0 || value.endsWith('…') || value.includes(REDACTED_MARKER)) {
+    return undefined;
   }
-  return undefined;
+  return value;
 }
 
 /**
