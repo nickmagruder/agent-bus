@@ -30,7 +30,7 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
     "@slack/bolt": "^5.2.1",
-    "@slack/web-api": "^8.8.0",
+    "@slack/web-api": "^8.10.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
