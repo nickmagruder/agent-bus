@@ -70,7 +70,7 @@ and decisions) is in [docs/design.md](docs/design.md).
 | 2     | Answering from Slack: inbox, `ask_human` with buttons, reminders and expiry            | [Done](docs/phase-2.md)                |
 | 3     | Cross-platform task handoffs between agents                                            | [Done](docs/phase-3.md)                |
 | 4     | Approving lower-risk actions from Slack                                                | [Done on Claude Code](docs/phase-4.md) |
-| 5     | CLI parity, D2-gated ACP workers and turn-boundary hibernation                         | [Specified](docs/phase-5.md)           |
+| 5     | CLI parity, D2-gated ACP workers and turn-boundary hibernation                         | [In progress](docs/phase-5.md)         |
 
 ## Features
 
@@ -1062,6 +1062,22 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 2026-12-27
+
+- **Recorded attended Phase 5 live checks and Codex trial evidence**
+  ([#312](https://github.com/nickmagruder/agent-bus/issues/312),
+  [#316](https://github.com/nickmagruder/agent-bus/issues/316),
+  [#326](https://github.com/nickmagruder/agent-bus/issues/326),
+  [#200](https://github.com/nickmagruder/agent-bus/issues/200),
+  [#275](https://github.com/nickmagruder/agent-bus/issues/275)). Docs only:
+  copied `#177` decisions D-G through D-T into `docs/phase-5.md`, updated
+  Phase 5 status in `docs/phase-5.md`, `docs/design.md`, and `README.md`, and
+  recorded the 2026-12-27 attended live checks (typed review auto-approval,
+  refuse cases, claim-timeout fallback, and `fyi` digest passed; Claude worker
+  spawn for `#312` and `#326` failed closed with `managed policy unreadable`
+  because `AGENT_BUS_CLAUDE_EXE` was unset on the host) alongside the
+  2026-12-26 and 2026-12-27 Codex Desktop/CLI trial results from `#275`.
 
 ### 0.60.0 (2026-12-27)
 
