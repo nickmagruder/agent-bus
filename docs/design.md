@@ -168,9 +168,10 @@ the auto-approval rules waits for my approval like any other task; one sent to
 the asking platform itself is refused. The rules, limits and fallback are in
 [phase-5.md](phase-5.md#typed-review-auto-approval-200). Auto-approval, refuse
 cases, claim-timeout fallback and `fyi` digest entries passed a live check on
-2026-12-27 ([#316](https://github.com/nickmagruder/agent-bus/issues/316)); the
-headless worker review post ([#326](https://github.com/nickmagruder/agent-bus/issues/326))
-remains blocked on `AGENT_BUS_CLAUDE_EXE` being set on the broker host.
+2026-12-27 ([#316](https://github.com/nickmagruder/agent-bus/issues/316)). On
+2026-12-28 the broker posted two read-only Claude worker reviews on behalf of
+Codex through the GitHub App ([#445](https://github.com/nickmagruder/agent-bus/pull/445),
+[#326](https://github.com/nickmagruder/agent-bus/issues/326)).
 
 ## Safety rules
 
@@ -216,14 +217,14 @@ Enforced in the broker, not left to agent instructions:
 
 ## Phases
 
-| Phase | Scope                                                                                                                                                                                                                                         | Status                                                                   |
-| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| 0     | Spikes: MCP, hooks and timeouts on each desktop app                                                                                                                                                                                           | Done                                                                     |
-| 1     | Outbound pings: broker, `register`, `notify_human`, hook pings, start at login; verified on all three apps                                                                                                                                    | Done                                                                     |
-| 2     | I answer from Slack: inbox, `ask_human` with buttons, reminders and expiry, Stop-hook inbox check, digest                                                                                                                                     | Done                                                                     |
-| 3     | Cross-platform tasks and handoffs: agent cards, task board, provenance (no signing, D4), per-session key, hop and rate limits                                                                                                                 | Done                                                                     |
-| 4     | Remote approvals for lower-risk actions via `PermissionRequest`; risky actions stay app-only                                                                                                                                                  | Done on Claude Code; off on Codex (#167)                                 |
-| 5     | Hybrid CLI parity (`HookDialect`, Copilot CLI graduation), D2-gated ACP headless workers (read-only Wave 2, worktree-isolated edit Wave 3) & turn-boundary hibernation ([spec](phase-5.md), [CLI investigation](spikes/cli-orchestration.md)) | In progress (Waves 1–2 & typed reviews built; live checks partial, #170) |
+| Phase | Scope                                                                                                                                                                                                                                         | Status                                                                                                                                                                    |
+| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0     | Spikes: MCP, hooks and timeouts on each desktop app                                                                                                                                                                                           | Done                                                                                                                                                                      |
+| 1     | Outbound pings: broker, `register`, `notify_human`, hook pings, start at login; verified on all three apps                                                                                                                                    | Done                                                                                                                                                                      |
+| 2     | I answer from Slack: inbox, `ask_human` with buttons, reminders and expiry, Stop-hook inbox check, digest                                                                                                                                     | Done                                                                                                                                                                      |
+| 3     | Cross-platform tasks and handoffs: agent cards, task board, provenance (no signing, D4), per-session key, hop and rate limits                                                                                                                 | Done                                                                                                                                                                      |
+| 4     | Remote approvals for lower-risk actions via `PermissionRequest`; risky actions stay app-only                                                                                                                                                  | Done on Claude Code; off on Codex (#167)                                                                                                                                  |
+| 5     | Hybrid CLI parity (`HookDialect`, Copilot CLI graduation), D2-gated ACP headless workers (read-only Wave 2, worktree-isolated edit Wave 3) & turn-boundary hibernation ([spec](phase-5.md), [CLI investigation](spikes/cli-orchestration.md)) | In progress (Claude read-only spawn, hibernation and Slack resume passed [live](phase-5.md#wave-live-checks-recorded-here-as-each-wave-lands); other checks remain, #170) |
 
 ## Decisions
 
