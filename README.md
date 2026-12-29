@@ -1096,6 +1096,16 @@ are made.
 
 ### 2026-12-29
 
+- Docs only: recorded Wave 3 Antigravity (`agy acp` `1.6.5`) ACP permission
+  payload shapes, `classifyAcpApproval()` extraction rules, and Windows
+  `--sandbox` limits in [`docs/phase-5.md`](docs/phase-5.md) (Part of
+  [#178](https://github.com/nickmagruder/agent-bus/issues/178); `antigravity`
+  stays `deny_only` until [#228](https://github.com/nickmagruder/agent-bus/issues/228)
+  closes).
+- Docs only: `docs/claude-approval-signal-research.md` has the results of a live
+  trial ([#435](https://github.com/nickmagruder/agent-bus/issues/435)). In the
+  terminal and Desktop, a mod's `tool.run` event reports an in-app approval before
+  the command runs. A denial sends no event. A broker change is worth designing.
 - Recorded the remaining Antigravity live checks: headless `agy` MCP tool-call
   permissions (`--settings` `permissions.allow` `mcp(<server>/<tool>)`,
   [#191](https://github.com/nickmagruder/agent-bus/issues/191)) in [`docs/phase-5.md`](docs/phase-5.md) and
