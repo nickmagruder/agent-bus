@@ -1070,6 +1070,8 @@ are made.
 
 ### 2026-12-29
 
+- Compared [Antigravity worker lockdown options](docs/antigravity-lockdown.md) for [#228](https://github.com/nickmagruder/agent-bus/issues/228).
+
 - Recorded Nick's decision to allow same-platform tasks and reviews whenever
   that platform is the better choice
   ([dispatcher design](docs/dispatcher.md#the-orchestrators-own-platform), Q3).
