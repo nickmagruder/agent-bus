@@ -328,7 +328,7 @@ beforeAll(async () => {
   await writeFile(path.join(templateRepo, 'README.md'), 'hello\n', 'utf8');
   await gitIn(templateRepo, 'add', 'README.md');
   await gitIn(templateRepo, 'commit', '-m', 'init');
-});
+}, 30_000);
 afterAll(() => rm(templateRepo, { recursive: true, force: true }));
 
 async function initRepoWithWorktree(

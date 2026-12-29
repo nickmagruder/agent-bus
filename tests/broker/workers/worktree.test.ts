@@ -52,7 +52,7 @@ beforeAll(async () => {
   await writeFile(path.join(templateRepo, 'README.md'), '# temp repo\n', 'utf8');
   await git(templateRepo, ['add', '.gitignore', 'README.md']);
   await git(templateRepo, ['commit', '-m', 'Initial commit']);
-});
+}, 30_000);
 afterAll(() => rm(templateRepo, { recursive: true, force: true }));
 
 async function initRepo(repoDir: string, withNodeModules = true): Promise<string> {

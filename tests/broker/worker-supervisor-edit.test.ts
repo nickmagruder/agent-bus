@@ -107,7 +107,7 @@ let templateRepo: string;
 beforeAll(async () => {
   templateRepo = await mkdtemp(path.join(tmpdir(), 'agent-bus-sup-edit-template-'));
   await initRepo(templateRepo);
-});
+}, 30_000);
 afterAll(() => rm(templateRepo, { recursive: true, force: true }));
 
 async function createHarness() {
