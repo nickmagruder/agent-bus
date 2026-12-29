@@ -212,7 +212,7 @@ function attemptOutcome(move: TaskMove): AttemptOutcome | undefined {
 
 /** The fixed notices the broker writes (D3, Q21): never agent text. */
 export type TaskNotice =
-  'approved' | 'canceled' | 'input-required' | 'completed' | 'failed' | 'rejected';
+  'approved' | 'canceled' | 'input-required' | 'completed' | 'failed' | 'rejected' | 'unclaimed';
 
 export type TaskMessageSender = 'agent' | 'human';
 

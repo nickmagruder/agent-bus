@@ -324,6 +324,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
       dispatcher.tickSoon();
     },
   );
+  const dispatchMode = parseDispatchMode(config.dispatchMode, (message) => log('warn', message));
   const dispatchTasks = new DispatchTasks({
     store,
     orchestrator: service.orchestrator,
@@ -331,9 +332,12 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     workQueueStore,
     taskStore,
     tasks,
+    on: dispatchMode === 'on',
+    startedAt: service.clock(),
+    now: service.clock,
+    wake: (sessionId) => notifier.notify(sessionId),
     log,
   });
-  const dispatchMode = parseDispatchMode(config.dispatchMode, (message) => log('warn', message));
   const dispatcher = createShadowDispatcher({
     mode: dispatchMode,
     store,

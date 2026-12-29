@@ -21,7 +21,7 @@ import {
   type ShadowDecisionReasonCode,
   type ShadowDecisionStore,
 } from './dispatcher.ts';
-import type { Logger } from './log.ts';
+import { errorMessage, type Logger } from './log.ts';
 import { AGENT_CARDS } from './service.ts';
 import type { SessionRecord, Store } from './store.ts';
 import { TaskAttempts } from './task-attempts.ts';
@@ -348,6 +348,86 @@ export function createShadowDispatcher(deps: ShadowDispatcherDeps): Dispatcher {
     await Promise.allSettled(stale.map(async (platform) => live?.refreshQuota(platform)));
   };
 
+  /** Scores an item's routes; `allowTried` lets a retried read use a tried route again. */
+  const scoreItem = (workItem: WorkItem, ctx: TickContext, allowTried = true) => {
+    const creatorPlatform = deps.store.getSession(workItem.createdBy)?.platform;
+    const routes: DispatchRoute[] = workItem.routes.map((r) => {
+      const estimate = r.estimate ?? workItem.work.estimate ?? undefined;
+      return {
+        platform: r.platform,
+        ...(r.model !== undefined && { model: r.model }),
+        ...(r.effort !== undefined && { effort: r.effort }),
+        ...(estimate !== undefined && { estimate }),
+      };
+    });
+
+    const openCounts: Partial<Record<Platform, number>> = {};
+    const recentSessions: Partial<Record<Platform, boolean>> = {};
+    for (const route of routes) {
+      if (creatorPlatform !== undefined) {
+        openCounts[route.platform] = deps.taskStore.countOpenForTarget(
+          { platform: route.platform, project: workItem.project },
+          creatorPlatform,
+        );
+      }
+      recentSessions[route.platform] = ctx.recentSessions.some(
+        (s) =>
+          s.id !== workItem.createdBy &&
+          s.surface !== 'worker' &&
+          s.platform === route.platform &&
+          (s.project === workItem.project || s.crossProject),
+      );
+    }
+
+    const links = deps.workQueueStore.listTasks(workItem.id);
+    const tried: TriedRoute[] = links.map((l) => ({
+      platform: l.platform,
+      model: l.model,
+      effort: l.effort,
+    }));
+    // Routes Nick moved a task away from.
+    for (const from of deps.workQueueStore.reroutedFrom(workItem.id)) {
+      const platform = parseSessionId(from)?.platform ?? from;
+      for (const route of routes.filter((r) => r.platform === platform)) {
+        tried.push({
+          platform: route.platform,
+          model: route.model ?? null,
+          effort: route.effort ?? null,
+        });
+      }
+    }
+    return scoreRoutes({
+      mode: workItem.mode,
+      workType: workItem.work.workType,
+      tier: workItem.work.workTier,
+      routes,
+      snapshot: ctx.snapshot,
+      openCounts,
+      openItems: ctx.openItems,
+      usageGroups: ctx.usageGroups,
+      tried,
+      isRetry: allowTried && workItem.mode === 'read_only' && links.length > 0,
+      recentSessions,
+    });
+  };
+
+  /** Moves on tasks nobody claimed. One item that throws doesn't stop the others. */
+  const endClaimWindows = (tickNow: Date, overdue: readonly WorkItem[]): void => {
+    for (const { id } of overdue) {
+      try {
+        live?.tasks.endClaimWindow(id, () => {
+          const items = deps.workQueueStore.list();
+          const item = items.find((found) => found.id === id);
+          if (!item) return false;
+          return scoreItem(item, loadTickContext(tickNow, items), false).ranked.length > 0;
+        });
+      } catch (error) {
+        const data = { itemId: id, error: errorMessage(error) };
+        deps.log?.('error', 'could not end a claim window', data);
+      }
+    }
+  };
+
   return new Dispatcher({
     mode: deps.mode,
     tickMs: deps.tickMs,
@@ -368,7 +448,10 @@ export function createShadowDispatcher(deps: ShadowDispatcherDeps): Dispatcher {
         if (live) {
           live.tasks.followAll();
           if (!live.hasLiveLock()) return [];
-          await refreshStaleQuota(readEligible().eligible.filter(isReady), tickNow);
+          const overdue = live.tasks.checkClaimWindows();
+          const ready = readEligible().eligible.filter(isReady);
+          await refreshStaleQuota([...ready, ...overdue], tickNow);
+          endClaimWindows(tickNow, overdue);
         }
         const { items, eligible: waiting } = readEligible();
         const eligible = waiting.filter(isReady);
@@ -383,64 +466,7 @@ export function createShadowDispatcher(deps: ShadowDispatcherDeps): Dispatcher {
         const workItem = ctx.itemsById.get(item.id);
         if (!workItem) throw new Error(`Work item ${item.id} missing from tick snapshot.`);
 
-        const routes: DispatchRoute[] = workItem.routes.map((r) => {
-          const estimate = r.estimate ?? workItem.work.estimate ?? undefined;
-          return {
-            platform: r.platform,
-            ...(r.model !== undefined && { model: r.model }),
-            ...(r.effort !== undefined && { effort: r.effort }),
-            ...(estimate !== undefined && { estimate }),
-          };
-        });
-
-        const openCounts: Partial<Record<Platform, number>> = {};
-        const recentSessions: Partial<Record<Platform, boolean>> = {};
-        for (const route of routes) {
-          if (item.creatorPlatform !== undefined) {
-            openCounts[route.platform] = deps.taskStore.countOpenForTarget(
-              { platform: route.platform, project: workItem.project },
-              item.creatorPlatform,
-            );
-          }
-          recentSessions[route.platform] = ctx.recentSessions.some(
-            (s) =>
-              s.id !== workItem.createdBy &&
-              s.surface !== 'worker' &&
-              s.platform === route.platform &&
-              (s.project === workItem.project || s.crossProject),
-          );
-        }
-
-        const links = deps.workQueueStore.listTasks(workItem.id);
-        const tried: TriedRoute[] = links.map((l) => ({
-          platform: l.platform,
-          model: l.model,
-          effort: l.effort,
-        }));
-        // Routes Nick moved a task away from.
-        for (const from of deps.workQueueStore.reroutedFrom(workItem.id)) {
-          const platform = parseSessionId(from)?.platform ?? from;
-          for (const route of routes.filter((r) => r.platform === platform)) {
-            tried.push({
-              platform: route.platform,
-              model: route.model ?? null,
-              effort: route.effort ?? null,
-            });
-          }
-        }
-        const scored = scoreRoutes({
-          mode: workItem.mode,
-          workType: workItem.work.workType,
-          tier: workItem.work.workTier,
-          routes,
-          snapshot: ctx.snapshot,
-          openCounts,
-          openItems: ctx.openItems,
-          usageGroups: ctx.usageGroups,
-          tried,
-          isRetry: workItem.mode === 'read_only' && links.length > 0,
-          recentSessions,
-        });
+        const scored = scoreItem(workItem, ctx);
         pendingScores.set(workItem.id, toWorkScores(scored));
 
         return {

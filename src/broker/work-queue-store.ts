@@ -185,6 +185,17 @@ export class SqliteWorkQueueStore implements WorkQueueStore {
     return row ? String(row.work_item_id) : undefined;
   }
 
+  /** How many of the item's tasks someone has claimed, given back or not. */
+  countClaimedTasks(workItemId: string): number {
+    const row = this.store.db
+      .prepare(
+        `SELECT COUNT(DISTINCT task_id) AS n FROM task_attempts
+         WHERE task_id IN (SELECT task_id FROM work_item_tasks WHERE work_item_id = ?)`,
+      )
+      .get(workItemId) as Row;
+    return Number(row.n);
+  }
+
   /** Where Nick moved the item's tasks from: platforms, or sessions they were named to. */
   reroutedFrom(workItemId: string): string[] {
     const rows = this.store.db
@@ -277,7 +288,7 @@ export function createWorkTaskGateway(
             setImmediate(() => wake(target));
           }
         }
-        events?.moved(after, 'submitted', ACTOR.broker, 'Withdrawn by work queue release.');
+        events?.moved(after, 'submitted', ACTOR.broker, 'Withdrawn by the work queue.');
         return 'withdrawn';
       });
     },

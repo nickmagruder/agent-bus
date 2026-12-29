@@ -230,7 +230,7 @@ describe('Store migrations', () => {
       const store = new Store(file);
       try {
         expect(store.schemaVersion).toBe(SCHEMA_VERSION);
-        expect(SCHEMA_VERSION).toBe(25);
+        expect(SCHEMA_VERSION).toBe(26);
         const [legacy] = store.heldPings('codex/x/0001');
         expect(legacy).toMatchObject({
           toolName: null,
@@ -271,6 +271,42 @@ describe('Store migrations', () => {
           },
         ]);
         expect(new TaskAttempts(store).since(new Date(0), 10)).toEqual([]);
+      } finally {
+        store.close();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("v26 keeps the inbox as it was and takes the 'unclaimed' notice", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'agent-bus-inbox-'));
+    try {
+      const file = path.join(dir, 'bus.db');
+      const at = '2026-12-29T12:00:00.000Z';
+      const insert = (id: number, notice: string) =>
+        `INSERT INTO task_inbox (id, session_id, task_id, kind, notice, created_at, delivered_at, delivered_via)
+         VALUES (${id}, 'codex/x/0001', 't-000001', 'notice', '${notice}', '${at}', '${at}', 'hook');`;
+      const seeded = seedTasks([['t-000001', 'completed']]) + insert(7, 'completed');
+      oldDatabase(file, 25, seeded);
+      const store = new Store(file);
+      try {
+        const rows = () => store.db.prepare('SELECT * FROM task_inbox ORDER BY id').all();
+        const row = {
+          session_id: 'codex/x/0001',
+          task_id: 't-000001',
+          kind: 'notice',
+          message_id: null,
+          created_at: at,
+          delivered_at: at,
+          delivered_via: 'hook',
+        };
+        expect(rows()).toEqual([{ ...row, id: 7, notice: 'completed' }]);
+        store.db.exec(insert(8, 'unclaimed'));
+        expect(rows()).toHaveLength(2);
+        expect(() => {
+          store.db.exec(insert(9, 'other'));
+        }).toThrow(/CHECK/);
       } finally {
         store.close();
       }

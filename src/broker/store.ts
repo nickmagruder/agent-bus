@@ -554,6 +554,32 @@ export const MIGRATIONS: readonly string[] = [
   );
   CREATE INDEX work_item_tasks_by_item ON work_item_tasks (work_item_id, created_at, task_id);
   `,
+  // v26 (Dispatcher Step 6, #410): the 'unclaimed' notice. SQLite can't change
+  // a CHECK, so the table is rebuilt; nothing refers to it.
+  `
+  CREATE TABLE task_inbox_v26 (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL REFERENCES sessions (id),
+    task_id TEXT NOT NULL REFERENCES tasks (id),
+    kind TEXT NOT NULL CHECK (kind IN ('offer', 'message', 'notice')),
+    message_id INTEGER REFERENCES task_messages (id),
+    notice TEXT CHECK (notice IN ('approved', 'canceled', 'input-required', 'completed',
+      'failed', 'rejected', 'unclaimed')),
+    created_at TEXT NOT NULL,
+    delivered_at TEXT,
+    delivered_via TEXT,
+    CHECK ((kind = 'message') = (message_id IS NOT NULL)),
+    CHECK ((kind = 'notice') = (notice IS NOT NULL)),
+    FOREIGN KEY (message_id, task_id) REFERENCES task_messages (id, task_id)
+  );
+  INSERT INTO task_inbox_v26 (id, session_id, task_id, kind, message_id, notice, created_at,
+      delivered_at, delivered_via)
+    SELECT id, session_id, task_id, kind, message_id, notice, created_at, delivered_at,
+      delivered_via FROM task_inbox;
+  DROP TABLE task_inbox;
+  ALTER TABLE task_inbox_v26 RENAME TO task_inbox;
+  CREATE INDEX task_inbox_undelivered ON task_inbox (session_id, delivered_at, id);
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

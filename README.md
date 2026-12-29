@@ -1068,6 +1068,24 @@ are made.
 
 ## Changelog
 
+### 0.63.0 (2026-12-29)
+
+- **The dispatcher follows up unclaimed and failed tasks** (step 6 of the
+  [dispatcher design](docs/dispatcher.md#build-order), part of
+  [#410](https://github.com/nickmagruder/agent-bus/issues/410)). Dispatch is
+  still off by default. The Orchestrator gets a notice when nobody has claimed
+  an approved task for 15 minutes. After 45, the task is withdrawn and the work
+  tried on another route, which asks me again. If no other route fits, the item
+  is `held` and its task stays open for a late claim. A task given back gets a
+  full window, and time with the broker off doesn't count.
+- **One retry for failed read-only work**, on another route if one fits. Failed
+  work that edits code, a second failure, and a task I cancel or don't approve
+  in time make the item `held`. An item gets at most two claimed tasks, and
+  nothing is retried or re-routed without a live Orchestrator lock.
+- **Canceling a work item now withdraws its unclaimed task.** A claimed task goes
+  on.
+- Schema v26 adds the `unclaimed` task notice.
+
 ### 0.62.0 (2026-12-29)
 
 - **The dispatcher can create tasks** (step 5 of the

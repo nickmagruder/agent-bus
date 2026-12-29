@@ -75,7 +75,7 @@ import {
 } from './work-queue.ts';
 import { WORKER_HIBERNATE_TEXT } from './workers/supervisor.ts';
 
-export const SERVER_INFO = { name: 'agent-bus', version: '0.62.0' } as const;
+export const SERVER_INFO = { name: 'agent-bus', version: '0.63.0' } as const;
 
 export interface McpDeps {
   service: BusService;
@@ -1702,6 +1702,8 @@ export function noticeText(notice: TaskNotice, taskId: string, autoApproved = fa
       return `${taskId} failed: read why with list_tasks (the other agent's words).`;
     case 'rejected':
       return `${taskId} was rejected: read why with list_tasks (the other agent's words).`;
+    case 'unclaimed':
+      return `${taskId} is approved, but nobody has claimed it for 15 minutes. It stays open: check that a session on its platform is polling.`;
   }
 }
 
