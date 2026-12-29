@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.60.6 · [MIT license](LICENSE)
+**Version:** 0.60.7 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -98,6 +98,11 @@ and decisions) is in [docs/design.md](docs/design.md).
 | `update_work(session, key, id, action, ...)`                                      | Live Orchestrator lock holder only (#407): `accept`, `reject`, `hold`, `release` (take over or withdraw an unclaimed task), `cancel`, `update` (`priority`, `routes`, `depends_on`), `mark_outside` or `report_outside_done`.                                                                                                                                                                                      |
 | `list_work(session, key, state?, project?, limit?)`                               | List dispatcher work items with state, reason, last decision and linked tasks (#407). Non-holders never receive briefs; the live lock holder sees briefs on open items and its own closed items.                                                                                                                                                                                                                   |
 | `claim_lease(session, key, repo?)`, `release_lease(session, key, repo?)`          | Claims (or keeps) the lease on a leased repo, or lets it go. `repo` is any project in `AGENT_BUS_LEASE_REPOS`, default the session's own, or with scope `all` the project of its one open task (#301); naming another grants its lease and nothing else; a second claimant is told who holds it, and a holder whose lease I broke is told that instead (Phase 3)                                                   |
+
+If Codex cuts off a poll result, copy the task ID from the offer and call
+`list_tasks` with the same session and key and `task` set to that ID.
+Read the full brief before claiming. This excludes unrelated results and keeps
+the usual visibility checks. The app's display limit is unknown.
 
 Questions get one reminder at 15 minutes. At the timeout (default 60) the
 question expires and the agent takes its own `default_action`. The first
@@ -1062,6 +1067,12 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.60.7 (2026-12-28)
+
+- Documented how to recover a long brief by task ID when Codex clips a poll
+  and tested that only authorized sessions can retrieve it
+  ([#286](https://github.com/nickmagruder/agent-bus/issues/286)).
 
 ### 0.60.6 (2026-12-28)
 

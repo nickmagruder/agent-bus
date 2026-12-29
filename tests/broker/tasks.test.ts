@@ -858,6 +858,36 @@ describe('over MCP', () => {
 
   const connect = (platform: Platform) => connectMcp(http.port, platform);
 
+  it('recovers one full long brief by ID only for a visible task', async () => {
+    const sender = agent('claude');
+    const target = agent('codex');
+    const other = agent('codex');
+    const first = create(sender, { session: target.id }, { brief: 'a'.repeat(3900) });
+    const second = create(sender, { session: target.id }, { brief: 'b'.repeat(3900) + ' end' });
+    approve(first);
+    approve(second);
+    const client = await connect('codex');
+    const read = (who: Agent, task?: string) =>
+      client.callTool({ name: 'list_tasks', arguments: { session: who.id, key: who.key, task } });
+
+    try {
+      const all = textOf(await read(target));
+      expect(all).toContain(first.brief);
+      expect(all).toContain(second.brief);
+      const one = await read(target, second.id);
+      expect(textOf(one)).toContain(second.brief);
+      expect(textOf(one)).not.toContain(first.brief);
+      expect(one.structuredContent).toMatchObject({
+        tasks: [{ id: second.id, brief: second.brief }],
+      });
+      const hidden = await read(other, second.id);
+      expect(hidden.isError).toBe(true);
+      expect(JSON.stringify(hidden)).not.toContain(second.brief);
+    } finally {
+      await client.close();
+    }
+  });
+
   it('creates a task and lists it with untrusted labels in text and structuredContent', async () => {
     const codex = agent('codex');
     const client = await connect('claude');
