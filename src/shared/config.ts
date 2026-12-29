@@ -150,13 +150,13 @@ const remoteApprovalList = z
   )
   .transform((platforms) => [...new Set(platforms)] as Platform[]);
 
-/** Supported `AGENT_BUS_DISPATCH` modes (live `on` stays absent until Step 5, #409). */
-export const DISPATCH_MODES = ['off', 'shadow'] as const;
+/** `AGENT_BUS_DISPATCH` modes (docs/dispatcher.md): only `on` creates tasks (#409). */
+export const DISPATCH_MODES = ['off', 'shadow', 'on'] as const;
 export type DispatchMode = (typeof DISPATCH_MODES)[number];
 
 /**
- * `AGENT_BUS_DISPATCH` (#408): `'off'` (default) or `'shadow'`. Live `'on'`
- * and unknown values fail closed at startup without echoing the raw value.
+ * `AGENT_BUS_DISPATCH` (#408, #409): `'off'` (default), `'shadow'` or `'on'`.
+ * Unknown values fail closed at startup without echoing the raw value.
  */
 const dispatchMode = z
   .string()
@@ -167,7 +167,7 @@ const dispatchMode = z
   })
   .refine(
     (value): value is DispatchMode => (DISPATCH_MODES as readonly string[]).includes(value),
-    'AGENT_BUS_DISPATCH must be "off" or "shadow" (live "on" is not enabled yet)',
+    'AGENT_BUS_DISPATCH must be "off", "shadow" or "on"',
   );
 
 const platformToken = (name: string) =>
@@ -303,7 +303,7 @@ export interface BrokerConfig {
    * not yet resolved. Empty: no worker can start.
    */
   workerRepos?: readonly string[];
-  /** Dispatcher loop mode (#408); defaults to `'off'`. Live `'on'` is rejected. */
+  /** Dispatcher loop mode (#408); defaults to `'off'`. */
   dispatchMode?: DispatchMode;
   /**
    * Copilot's quota from GitHub's billing API (#121): a token with the "Plan"

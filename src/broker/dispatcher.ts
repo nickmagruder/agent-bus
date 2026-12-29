@@ -4,15 +4,15 @@ import { DISPATCH_MODES, type DispatchMode } from '../shared/config.ts';
 import { PLATFORMS, type Platform } from '../shared/platform.ts';
 import { errorMessage, silentLogger, type Logger } from './log.ts';
 
-/** Supported `AGENT_BUS_DISPATCH` modes (live `on` stays absent until Step 5). */
+/** Supported `AGENT_BUS_DISPATCH` modes. */
 export { DISPATCH_MODES, type DispatchMode };
 
-/** Timing and error thresholds for the shadow dispatcher loop. */
+/** Timing and error thresholds for the dispatcher loop. */
 export const DISPATCH_DEFAULTS = { tickMs: 30_000, maxConsecutiveErrors: 3 } as const;
 
 const MAX_REASON_LENGTH = 240;
 const INVALID_MODE_WARNING =
-  'Invalid AGENT_BUS_DISPATCH value; falling back to "off". Expected "off" or "shadow".';
+  'Invalid AGENT_BUS_DISPATCH value; falling back to "off". Expected "off", "shadow" or "on".';
 
 const nonEmpty = z.string().refine((v) => v.trim().length > 0);
 const platformSchema = z.enum(PLATFORMS);
@@ -48,7 +48,7 @@ const scoreResultSchema = z.object({
 
 /**
  * Parses `AGENT_BUS_DISPATCH` fail-closed: unset, blank, `'off'` and any
- * invalid/unsupported value return `'off'`. Omits the raw value from warnings.
+ * unknown value return `'off'`. Omits the raw value from warnings.
  */
 export function parseDispatchMode(
   envValue?: string,
@@ -57,7 +57,7 @@ export function parseDispatchMode(
   if (envValue === undefined) return 'off';
   const normalized = envValue.trim().toLowerCase();
   if (normalized === '' || normalized === 'off') return 'off';
-  if (normalized === 'shadow') return 'shadow';
+  if (normalized === 'shadow' || normalized === 'on') return normalized;
   warn(INVALID_MODE_WARNING);
   return 'off';
 }
@@ -90,7 +90,7 @@ export type ShadowDecisionReasonCode =
 export interface ShadowDecision {
   readonly id: string;
   readonly itemId: string;
-  readonly mode: 'shadow';
+  readonly mode: 'shadow' | 'on';
   readonly outcome: ShadowDecisionOutcome;
   readonly chosenPlatform: Platform | null;
   readonly chosenModel: string | null;
@@ -125,6 +125,8 @@ interface DispatcherOptions {
   queue: WorkQueueReader;
   scorer: RouteScorer;
   store: ShadowDecisionStore;
+  /** Makes a recorded choice a task (#409). Called in `on` mode only. */
+  dispatch?: ((decision: ShadowDecision) => void) | undefined;
   tickMs?: number;
   maxConsecutiveErrors?: number;
   now?: () => Date;
@@ -216,6 +218,7 @@ export class Dispatcher {
   private readonly queue: WorkQueueReader;
   private readonly scorer: RouteScorer;
   private readonly store: ShadowDecisionStore;
+  private readonly dispatch: DispatcherOptions['dispatch'];
   private readonly tickMs: number;
   private readonly maxConsecutiveErrors: number;
   private readonly now: () => Date;
@@ -223,6 +226,8 @@ export class Dispatcher {
   private readonly consecutiveErrors = new Map<string, number>();
   private timer: NodeJS.Timeout | undefined;
   private inFlight = false;
+  private soon = false;
+  private again = false;
   private stopped = false;
 
   constructor(options: DispatcherOptions) {
@@ -239,24 +244,42 @@ export class Dispatcher {
     this.queue = options.queue;
     this.scorer = options.scorer;
     this.store = options.store;
+    this.dispatch = options.dispatch;
     this.tickMs = tickMs;
     this.maxConsecutiveErrors = maxConsecutiveErrors;
     this.now = options.now ?? (() => new Date());
     this.log = options.log ?? silentLogger;
   }
 
-  /** Runs an immediate tick followed by a repeating interval in `shadow` mode. */
+  /** Runs an immediate tick followed by a repeating interval, unless `off`. */
   start(): void {
     if (this.mode === 'off' || this.timer !== undefined) return;
     this.stopped = false;
-    const safeTick = () => {
-      this.tickOnce().catch((error: unknown) => {
-        this.log('error', 'dispatcher tick failed', { error: sanitizeText(errorMessage(error)) });
-      });
-    };
-    safeTick();
-    this.timer = setInterval(safeTick, this.tickMs);
+    this.safeTick();
+    this.timer = setInterval(() => {
+      this.safeTick();
+    }, this.tickMs);
     this.timer.unref();
+  }
+
+  /**
+   * An item, a task or the lock changed: ticks once the current call is done,
+   * and once more after a tick that is still running. `on` mode only.
+   */
+  tickSoon(): void {
+    if (this.mode !== 'on' || this.timer === undefined || this.soon) return;
+    this.soon = true;
+    setImmediate(() => {
+      this.soon = false;
+      if (this.inFlight) this.again = true;
+      else this.safeTick();
+    });
+  }
+
+  private safeTick(): void {
+    this.tickOnce().catch((error: unknown) => {
+      this.log('error', 'dispatcher tick failed', { error: sanitizeText(errorMessage(error)) });
+    });
   }
 
   /** Stops the interval and halts remaining work in any active tick. */
@@ -317,6 +340,10 @@ export class Dispatcher {
       return this.result(true, evaluated, recorded, errors, false);
     } finally {
       this.inFlight = false;
+      if (this.again) {
+        this.again = false;
+        this.tickSoon();
+      }
     }
   }
 
@@ -372,8 +399,14 @@ export class Dispatcher {
         const field = parsedScore.error.issues[0]?.path.join('.') || 'result';
         throw new Error(`Route scorer returned invalid ${field}.`);
       }
+      const decision = this.buildDecision(item, parsedScore.data, tickNow);
+      const recorded = await this.tryRecord(decision);
+      if (recorded && this.mode === 'on' && decision.outcome === 'would_dispatch') {
+        // Stopping or Break during the write above is caught here or by `dispatch`.
+        if (this.stopped) return 'stopped';
+        this.dispatch?.(decision);
+      }
       this.consecutiveErrors.delete(item.id);
-      const recorded = await this.tryRecord(this.buildDecision(item, parsedScore.data, tickNow));
       return { recorded, error: !recorded };
     } catch (error) {
       if (this.stopped) return 'stopped';
@@ -444,7 +477,7 @@ export class Dispatcher {
 
   private async tryRecord(decision: ShadowDecision): Promise<boolean> {
     try {
-      await this.store.record(decision);
+      await this.store.record(this.mode === 'on' ? { ...decision, mode: 'on' } : decision);
       return true;
     } catch (error) {
       this.log('error', 'dispatcher failed to record decision', {

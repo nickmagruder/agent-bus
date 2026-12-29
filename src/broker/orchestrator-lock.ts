@@ -17,11 +17,17 @@ export class OrchestratorLock {
   private readonly store: Store;
   private readonly queue: { kick(): void };
   private readonly now: () => Date;
+  private changed: () => void = () => undefined;
 
   constructor(store: Store, queue: { kick(): void }, now: () => Date) {
     this.store = store;
     this.queue = queue;
     this.now = now;
+  }
+
+  /** Called after the lock is taken, released or broken (#409). */
+  onChange(listener: () => void): void {
+    this.changed = listener;
   }
 
   private row(): LockRow {
@@ -73,6 +79,7 @@ export class OrchestratorLock {
       return this.acquire(session, row.epoch, now);
     });
     this.queue.kick();
+    this.changed();
     return result;
   }
 
@@ -91,14 +98,15 @@ export class OrchestratorLock {
   }
 
   release(session: string, epoch: number): boolean {
-    return (
+    const released =
       this.store.db
         .prepare(
           `UPDATE orchestrator_lock SET holder = NULL WHERE holder = ? AND epoch = ? AND last_active_at > ?`,
         )
         .run(session, epoch, new Date(this.now().getTime() - LEASE_IDLE_MS).toISOString())
-        .changes === 1
-    );
+        .changes === 1;
+    this.changed();
+    return released;
   }
 
   /** Only fixed reason codes go in the audit trail. */
@@ -139,6 +147,7 @@ export class OrchestratorLock {
       return 'This button is stale.';
     });
     this.queue.kick();
+    this.changed();
     return changed;
   }
 

@@ -50,31 +50,31 @@ afterEach(() => {
 });
 
 describe('parseDispatchMode', () => {
-  it('defaults to off and accepts only off and shadow', () => {
+  it('defaults to off and accepts only off, shadow and on', () => {
     const warn = vi.fn();
-    expect(DISPATCH_MODES).toEqual(['off', 'shadow']);
+    expect(DISPATCH_MODES).toEqual(['off', 'shadow', 'on']);
     expect([undefined, '', '   '].map((v) => parseDispatchMode(v, warn))).toEqual([
       'off',
       'off',
       'off',
     ]);
     expect(
-      ['off', 'OFF', ' off ', 'shadow', 'Shadow', ' SHADOW '].map((v) =>
+      ['off', 'OFF', ' off ', 'shadow', 'Shadow', ' SHADOW ', 'on', ' On '].map((v) =>
         parseDispatchMode(v, warn),
       ),
-    ).toEqual(['off', 'off', 'off', 'shadow', 'shadow', 'shadow']);
+    ).toEqual(['off', 'off', 'off', 'shadow', 'shadow', 'shadow', 'on', 'on']);
     expect(warn).not.toHaveBeenCalled();
   });
 
   it('fails closed to off without echoing invalid values', () => {
     const warn = vi.fn();
-    for (const bad of ['on', 'live', 'true', '1', 'abk_secret_sentinel']) {
+    for (const bad of ['yes', 'live', 'true', '1', 'abk_secret_sentinel']) {
       expect(parseDispatchMode(bad, warn)).toBe('off');
     }
     expect(warn).toHaveBeenCalledTimes(5);
     expect(String(warn.mock.calls[4]?.[0])).not.toContain('abk_secret_sentinel');
     const spy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    expect(parseDispatchMode('on')).toBe('off');
+    expect(parseDispatchMode('live')).toBe('off');
     expect(spy).toHaveBeenCalledTimes(1);
   });
 });

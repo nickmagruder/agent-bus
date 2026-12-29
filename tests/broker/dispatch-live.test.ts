@@ -1,11 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_LIVE_DISPATCH_MODE,
-  executeLiveDispatch,
   LIVE_DISPATCH_LIMITS,
   LIVE_DISPATCH_MODES,
   planLiveDispatch,
-  type LiveDispatchExecuteDeps,
   type LiveDispatchLimits,
   type LiveDispatchLock,
   type LiveDispatchMode,
@@ -14,7 +12,6 @@ import {
   type LiveDispatchSkipReason,
   type LiveDispatchTaskPayload,
   type LiveDispatchWorkItem,
-  type TaskCreator,
 } from '../../src/broker/dispatch-live.ts';
 
 const SECRET = 'abk_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234';
@@ -58,15 +55,7 @@ const input = (o: Partial<LiveDispatchPlanInput> = {}): LiveDispatchPlanInput =>
   rankedRoutes: routes(),
   ...o,
 });
-const makeDeps = () => ({
-  createTask: vi.fn<TaskCreator>(() => Promise.resolve({ taskId: 't-abc123' })),
-  store: {
-    getOpenTaskId: vi.fn(() => null as string | null),
-    recordCreatedTask: vi.fn(() => undefined),
-  },
-});
-const run = (ov: Partial<LiveDispatchPlanInput> = {}, deps: LiveDispatchExecuteDeps = makeDeps()) =>
-  executeLiveDispatch(input(ov), deps);
+const plan = (ov: Partial<LiveDispatchPlanInput> = {}) => planLiveDispatch(input(ov));
 const ownRoute = { rankedRoutes: route({ platform: 'claude' }) };
 const rawItem = (o: Record<string, unknown>) =>
   ({ ...item(), ...o }) as unknown as LiveDispatchWorkItem;
@@ -74,77 +63,53 @@ const itm = (o: Partial<LiveDispatchWorkItem>) => ({ item: item(o) });
 const lk = (o: Partial<LiveDispatchLock>) => ({ lock: lock(o) });
 const lim = (o: LiveDispatchLimits) => ({ limits: o });
 const rt = (o: Partial<LiveDispatchRoute>) => ({ rankedRoutes: route(o) });
-const errOf = (stage: string, errorCode: string, errorMessage?: string) => ({
-  status: 'error',
-  stage,
-  errorCode,
-  ...(errorMessage ? { errorMessage } : {}),
-});
 const skipOf = (reason: LiveDispatchSkipReason, existingTaskId?: string) => ({
-  status: 'skipped',
+  action: 'skip',
   itemId: 'w-001',
   reason,
   ...(existingTaskId ? { existingTaskId } : {}),
 });
 
-describe('dispatch-live planner and executor (#409 Part 1)', () => {
-  it('defaults mode to off and gates creation strictly to on', async () => {
+describe('dispatch-live planner (#409)', () => {
+  it('defaults mode to off and gates creation strictly to on', () => {
     expect(DEFAULT_LIVE_DISPATCH_MODE).toBe('off');
     expect(LIVE_DISPATCH_MODES).toEqual(['off', 'shadow', 'on']);
     expect(LIVE_DISPATCH_LIMITS.maxWriters).toBe(3);
 
     const modes: readonly LiveDispatchMode[] = ['off', 'shadow', 'live' as LiveDispatchMode];
     for (const mode of modes) {
-      const deps = makeDeps();
-      expect(await run({ mode }, deps)).toEqual(skipOf('mode_disabled'));
-      expect(deps.createTask).not.toHaveBeenCalled();
+      expect(plan({ mode })).toEqual(skipOf('mode_disabled'));
     }
-    expect(await run({ mode: 'off', ...itm({ id: SECRET }) })).toEqual({
-      status: 'skipped',
+    expect(plan({ mode: 'off', ...itm({ id: SECRET }) })).toEqual({
+      action: 'skip',
       itemId: '[redacted]',
       reason: 'mode_disabled',
     });
   });
 
-  it('creates the task when the winner is the creator’s or the Orchestrator’s platform (#455)', async () => {
-    const deps = makeDeps();
-    expect(await run(ownRoute, deps)).toMatchObject({ status: 'created', taskId: 't-abc123' });
-    expect(deps.createTask).toHaveBeenCalledTimes(1);
-    expect(deps.store.recordCreatedTask).toHaveBeenCalledTimes(1);
+  it('plans the task when the winner is the creator’s or the Orchestrator’s platform (#455)', () => {
+    expect(plan(ownRoute)).toMatchObject({
+      action: 'create_task',
+      payload: { to_platform: 'claude' },
+    });
     const creatorWin = {
       ...lk({ holderSessionId: 'antigravity/clankers/b2c3', holderPlatform: 'antigravity' }),
       ...itm({ createdBy: 'codex/clankers/c3d4' }),
       ...rt({}),
     };
-    expect(planLiveDispatch(input(creatorWin)).action).toBe('create_task');
-
-    const raced = makeDeps();
-    raced.store.getOpenTaskId.mockReturnValueOnce('t-existing');
-    expect(await run(ownRoute, raced)).toEqual(skipOf('already_has_open_task', 't-existing'));
-    const lockRaced = { ...makeDeps(), readLock: () => lock({ epoch: 8 }) };
-    expect(await run(ownRoute, lockRaced)).toEqual(skipOf('lock_changed'));
-    for (const { createTask } of [raced, lockRaced]) expect(createTask).not.toHaveBeenCalled();
+    expect(plan(creatorWin).action).toBe('create_task');
   });
 
-  it('skips idempotently when item or store already has an open task', async () => {
-    expect(planLiveDispatch(input(itm({ openTaskId: 't-old' })))).toEqual({
+  it('skips idempotently when the item already has an open task', () => {
+    expect(plan(itm({ openTaskId: 't-old' }))).toEqual({
       action: 'skip',
       itemId: 'w-001',
       reason: 'already_has_open_task',
       existingTaskId: 't-old',
     });
-    const deps = makeDeps();
-    deps.store.getOpenTaskId.mockReturnValueOnce('t-race');
-    expect(await run({}, deps)).toEqual(skipOf('already_has_open_task', 't-race'));
-    expect(deps.createTask).not.toHaveBeenCalled();
-
-    deps.store.getOpenTaskId.mockReturnValueOnce(SECRET);
-    const leaked = await run({}, deps);
-    expect(leaked.status).toBe('refused');
-    if (leaked.status === 'refused') expect(leaked.message).not.toContain(SECRET);
   });
 
-  it('skips fail-closed for state, lock, limits, routes, and post-await lock mutation', async () => {
+  it('skips fail-closed for state, lock, limits and routes', () => {
     const bogusPlat = 'bogus' as LiveDispatchLock['holderPlatform'];
     const cases: Array<[Partial<LiveDispatchPlanInput>, LiveDispatchSkipReason]> = [
       [itm({ state: 'held' }), 'item_not_queued'],
@@ -173,48 +138,17 @@ describe('dispatch-live planner and executor (#409 Part 1)', () => {
       [rt({ platform: bogusPlat }), 'invalid_route'],
     ];
     for (const [ov, reason] of cases) {
-      expect(planLiveDispatch(input(ov))).toEqual({ action: 'skip', itemId: 'w-001', reason });
+      expect(plan(ov)).toEqual({ action: 'skip', itemId: 'w-001', reason });
     }
     const readOnly = {
       ...itm({ mode: 'read_only' }),
       ...lim({ activeWriters: 3, activeWriterProjects: new Set(['Agent Bus']) }),
     };
-    expect(planLiveDispatch(input(readOnly)).action).toBe('create_task');
-    expect(planLiveDispatch(input(lim({ activeWriters: 1, maxWriters: 2 }))).action).toBe(
-      'create_task',
-    );
-
-    // Mutate input.lock during getOpenTaskId await: snapshot must still trigger readLock().
-    const mutableLock = lock();
-    const mutDeps = makeDeps();
-    mutDeps.store.getOpenTaskId.mockImplementationOnce(() => {
-      mutableLock.live = false;
-      mutableLock.epoch = 99;
-      return null;
-    });
-    const readLock = vi.fn(() => lock({ epoch: 99 }));
-    expect(await run({ lock: mutableLock }, { ...mutDeps, readLock })).toEqual(
-      skipOf('lock_changed'),
-    );
-    expect(readLock).toHaveBeenCalledTimes(1);
-    expect(mutDeps.createTask).not.toHaveBeenCalled();
-
-    const holderSwap = makeDeps();
-    const swaps = [
-      lock({ holderSessionId: 'claude/other/9999' }),
-      lock({ holderSessionId: 'codex/clankers/a1b2', holderPlatform: 'codex' }),
-      null,
-    ];
-    for (const next of swaps) {
-      expect(await run({}, { ...holderSwap, readLock: () => next })).toEqual(
-        skipOf('lock_changed'),
-      );
-    }
-    expect(holderSwap.createTask).not.toHaveBeenCalled();
+    expect(plan(readOnly).action).toBe('create_task');
+    expect(plan(lim({ activeWriters: 1, maxWriters: 2 })).action).toBe('create_task');
   });
 
-  it('creates once with a frozen sanitized payload and never auto-approves', async () => {
-    const deps = makeDeps();
+  it('plans a frozen sanitized payload that never auto-approves', () => {
     const dirty = rawItem({
       title: '  Add planner  ',
       auto_approved: true,
@@ -235,27 +169,23 @@ describe('dispatch-live planner and executor (#409 Part 1)', () => {
       estimate: { window: '5-hour', percent: 25, tokens: 12000 },
     };
     const rankedRoutes = [{ platform: 'copilot' as const, eligible: false }, ...routes()];
-    expect(await run({ item: dirty, rankedRoutes }, deps)).toEqual({
-      status: 'created',
+    const planned = plan({ item: dirty, rankedRoutes });
+    expect(planned).toEqual({
+      action: 'create_task',
       itemId: 'w-001',
-      taskId: 't-abc123',
       lockEpoch: 7,
+      createdBy: 'claude/clankers/a1b2',
       payload: expected,
     });
-    const [sent, ctx] = deps.createTask.mock.calls[0] ?? [];
+    const sent = planned.action === 'create_task' ? planned.payload : undefined;
     expect(Object.isFrozen(sent)).toBe(true);
     expect(Object.isFrozen(sent?.estimate)).toBe(true);
     expect(sent).not.toHaveProperty('auto_approved');
     expect(sent).not.toHaveProperty('spawn_worker');
     expect(sent).not.toHaveProperty('to_session');
-    expect(ctx).toEqual({ itemId: 'w-001', lockEpoch: 7, createdBy: 'claude/clankers/a1b2' });
-    expect(deps.store.recordCreatedTask).toHaveBeenCalledWith('w-001', 't-abc123', {
-      platform: 'codex',
-      lockEpoch: 7,
-    });
   });
 
-  it('refuses secrets and invalid payloads before limits without echoing', async () => {
+  it('refuses secrets and invalid payloads before limits without echoing', () => {
     const secretCases: Array<Partial<LiveDispatchPlanInput>> = [
       itm({ id: SECRET }),
       itm({ openTaskId: SECRET }),
@@ -269,15 +199,13 @@ describe('dispatch-live planner and executor (#409 Part 1)', () => {
       rt({ estimate: { window: SECRET, percent: 1 } }),
     ];
     for (const ov of secretCases) {
-      const deps = makeDeps();
-      const res = await run(ov, deps);
-      expect(res.status).toBe('refused');
-      if (res.status === 'refused') {
+      const res = plan(ov);
+      expect(res.action).toBe('refuse');
+      if (res.action === 'refuse') {
         expect(res.reason).toBe('secret_in_text');
         expect(res.message).not.toContain(SECRET);
         expect(res.itemId).not.toContain(SECRET);
       }
-      expect(deps.createTask).not.toHaveBeenCalled();
     }
 
     const badCases: Array<Partial<LiveDispatchPlanInput>> = [
@@ -304,7 +232,7 @@ describe('dispatch-live planner and executor (#409 Part 1)', () => {
       rt({ estimate: { tokens: -1 } }),
     ];
     for (const ov of badCases) {
-      const act = planLiveDispatch(input(ov));
+      const act = plan(ov);
       expect(act.action).toBe('refuse');
       if (act.action === 'refuse') expect(act.reason).toBe('invalid_payload');
     }
@@ -312,59 +240,6 @@ describe('dispatch-live planner and executor (#409 Part 1)', () => {
       ...itm({ project: 'misc', workType: null, workTier: null, issueRef: null }),
       ...rt({ estimate: { tokens: 0 } }),
     };
-    expect(planLiveDispatch(input(okMisc)).action).toBe('create_task');
-  });
-
-  it('returns sanitized errors across open-task, lock, creator, task-ID, and store failures', async () => {
-    const openErr = makeDeps();
-    openErr.store.getOpenTaskId.mockImplementationOnce(() => {
-      throw new Error(`db ${SECRET}`);
-    });
-    const openMsg = 'Failed to check existing open task.';
-    expect(await run({}, openErr)).toMatchObject(errOf('check_open_task', 'store_error', openMsg));
-    expect(openErr.createTask).not.toHaveBeenCalled();
-
-    const lockErr = makeDeps();
-    const lockThrow = () => {
-      throw new Error('lock down');
-    };
-    expect(await run({}, { ...lockErr, readLock: lockThrow })).toMatchObject(
-      errOf('check_lock', 'lock_error', 'lock down'),
-    );
-    expect(lockErr.createTask).not.toHaveBeenCalled();
-
-    const errCases: Array<[unknown, string]> = [
-      [new Error('   '), 'Task creator failed.'],
-      [42, 'Task creator failed.'],
-      [new Error('x'.repeat(250)), 'x'.repeat(200)],
-    ];
-    for (const [thrown, expectedMsg] of errCases) {
-      const d = makeDeps();
-      d.createTask.mockRejectedValueOnce(thrown as Error);
-      expect(await run({}, d)).toMatchObject(errOf('create_task', 'creator_error', expectedMsg));
-    }
-
-    const badIds = [
-      null,
-      { taskId: '' },
-      { taskId: 'bad id' },
-      { taskId: 'a\x00b' },
-      { taskId: 't'.repeat(65) },
-      { taskId: SECRET },
-    ];
-    for (const badResult of badIds) {
-      const d = makeDeps();
-      d.createTask.mockResolvedValueOnce(badResult as unknown as { taskId: string });
-      expect(await run({}, d)).toMatchObject(errOf('create_task', 'invalid_task_id'));
-      expect(d.store.recordCreatedTask).not.toHaveBeenCalled();
-    }
-    const t4 = makeDeps();
-    t4.store.recordCreatedTask.mockImplementationOnce(() => {
-      throw new Error('SQLITE_BUSY');
-    });
-    expect(await run({}, t4)).toMatchObject({
-      ...errOf('record_task', 'store_error'),
-      taskId: 't-abc123',
-    });
+    expect(plan(okMisc).action).toBe('create_task');
   });
 });

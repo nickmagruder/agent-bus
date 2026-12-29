@@ -1,7 +1,9 @@
 import type { DispatchMode } from '../shared/config.ts';
 import type { Platform } from '../shared/platform.ts';
+import { parseSessionId } from '../shared/session-id.ts';
 import { TERMINAL_TASK_STATES } from '../shared/task-states.ts';
 import type { Budget } from './budget.ts';
+import type { DispatchTasks } from './dispatch-tasks.ts';
 import {
   scoreRoutes,
   type DispatchRoute,
@@ -36,6 +38,8 @@ import type { SqliteWorkQueueStore } from './work-queue-store.ts';
 
 /** Lookback window for `list_task_usage` history medians fed into `scoreRoutes`. */
 const USAGE_LOOKBACK_DAYS = 30;
+/** A quota reading older than this, or stale, is read again before scoring in `on` mode. */
+const QUOTA_FRESH_MS = 15 * 60_000;
 const SHADOW_REASON_CODES: ReadonlySet<string> = new Set([
   'route_selected',
   'own_platform',
@@ -44,6 +48,13 @@ const SHADOW_REASON_CODES: ReadonlySet<string> = new Set([
   'evaluation_error',
   'internal_error',
 ]);
+
+/** What `on` mode needs besides the shadow parts (#409). */
+export interface LiveDispatchDeps {
+  tasks: DispatchTasks;
+  hasLiveLock: () => boolean;
+  refreshQuota: (platform: Platform) => Promise<unknown>;
+}
 
 export interface ShadowDispatcherDeps {
   mode: DispatchMode;
@@ -55,6 +66,7 @@ export interface ShadowDispatcherDeps {
   now?: (() => Date) | undefined;
   tickMs?: number | undefined;
   log?: Logger | undefined;
+  live?: LiveDispatchDeps | undefined;
 }
 
 interface TickContext {
@@ -166,7 +178,8 @@ function toOpenLoad(
   const route = (Array.isArray(item.routes) ? item.routes : []).find(
     (r) => isObj(r) && r.platform === platform,
   );
-  const estimate = route?.estimate ?? item.work.estimate ?? undefined;
+  // Nick can re-route to a platform the item doesn't list: its cost is unknown.
+  const estimate = route && (route.estimate ?? item.work.estimate ?? undefined);
   return {
     platform,
     model: model ?? route?.model ?? null,
@@ -195,12 +208,14 @@ function buildOpenItemLoads(
 }
 
 /**
- * Wires the shadow-mode `Dispatcher` (#408 Part 2) to SQLite work items,
- * `scoreRoutes`, live `Budget`, `TaskUsage` history medians, and recent
- * sessions. Holds no task-creation, approval, or worker-start dependency.
+ * Wires the `Dispatcher` (#408 Part 2) to SQLite work items, `scoreRoutes`,
+ * live `Budget`, `TaskUsage` history medians, and recent sessions. Tasks are
+ * created only through `live`, in `on` mode; it can't approve one or start a
+ * worker.
  */
 export function createShadowDispatcher(deps: ShadowDispatcherDeps): Dispatcher {
   const now = deps.now ?? (() => new Date());
+  const live = deps.mode === 'on' ? deps.live : undefined;
   const taskUsage = new TaskUsage({
     store: deps.store,
     budget: deps.budget,
@@ -241,6 +256,10 @@ export function createShadowDispatcher(deps: ShadowDispatcherDeps): Dispatcher {
             reason: decision.reason,
             scores,
           });
+          // Three errors in a row: the Orchestrator looks at it before another try.
+          if (live && decision.reasonCode === 'internal_error') {
+            deps.workQueue.holdQueued(decision.itemId, 'internal_error', decision.reason);
+          }
           persisted = true;
         }
         latestByItem.set(decision.itemId, decision);
@@ -248,7 +267,7 @@ export function createShadowDispatcher(deps: ShadowDispatcherDeps): Dispatcher {
 
       // Metadata-only audit event: IDs, codes, platforms and scores, never text.
       deps.store.appendEvent({
-        kind: 'dispatcher.shadow_decision',
+        kind: live ? 'dispatcher.decision' : 'dispatcher.shadow_decision',
         data: {
           item: decision.itemId,
           outcome: decision.outcome,
@@ -287,23 +306,72 @@ export function createShadowDispatcher(deps: ShadowDispatcherDeps): Dispatcher {
     },
   };
 
+  const readEligible = () => {
+    const items = deps.workQueueStore.list();
+    const byId = new Map(items.map((item) => [item.id, item]));
+    const eligible = items.filter((item) => {
+      if (item.state !== 'queued') return false;
+      // Pass malformed dependency lists through so Dispatcher isolates the item.
+      if (!Array.isArray(item.dependsOn)) return true;
+      return item.dependsOn.every((depId) => byId.get(depId)?.state === 'accepted');
+    });
+    return { items, eligible };
+  };
+
+  const isReady = (item: WorkItem): boolean => {
+    try {
+      return live?.tasks.isReady(item) ?? true;
+    } catch {
+      return true; // Malformed: Dispatcher isolates it and counts the error.
+    }
+  };
+
+  const refreshStaleQuota = async (items: readonly WorkItem[], at: Date): Promise<void> => {
+    const listed = new Set(
+      items.flatMap((item) =>
+        (Array.isArray(item.routes) ? item.routes : []).map((r) => r.platform),
+      ),
+    );
+    const fresh = new Set(
+      deps.budget
+        .snapshot()
+        .platforms.filter(
+          ({ windows }) =>
+            windows.some((w) => Date.parse(w.observedAt) > at.getTime() - QUOTA_FRESH_MS) &&
+            // `stale` also covers a window that has reset since the reading.
+            !windows.some((w) => w.stale),
+        )
+        .map(({ platform }) => platform),
+    );
+    const stale = [...listed].filter((platform) => !fresh.has(platform));
+    // A failed read isn't an error here: scoring treats an old reading as unknown.
+    await Promise.allSettled(stale.map(async (platform) => live?.refreshQuota(platform)));
+  };
+
   return new Dispatcher({
     mode: deps.mode,
     tickMs: deps.tickMs,
     now,
     log: deps.log,
     store: decisionStore,
+    dispatch:
+      live &&
+      ((decision) => {
+        live.tasks.create(decision);
+        // The next item is scored with this task counted.
+        tickContext = null;
+      }),
     queue: {
-      listEligible(tickNow) {
+      async listEligible(tickNow) {
         pendingScores.clear();
-        const items = deps.workQueueStore.list();
-        const byId = new Map(items.map((item) => [item.id, item]));
-        const eligible = items.filter((item) => {
-          if (item.state !== 'queued') return false;
-          // Pass malformed dependency lists through so Dispatcher isolates the item.
-          if (!Array.isArray(item.dependsOn)) return true;
-          return item.dependsOn.every((depId) => byId.get(depId)?.state === 'accepted');
-        });
+        tickContext = null;
+        if (live) {
+          live.tasks.followAll();
+          if (!live.hasLiveLock()) return [];
+          await refreshStaleQuota(readEligible().eligible.filter(isReady), tickNow);
+        }
+        const { items, eligible: waiting } = readEligible();
+        const eligible = waiting.filter(isReady);
         tickContext = eligible.length > 0 ? loadTickContext(tickNow, items) : null;
         return eligible.map((item) => toQueuedWorkItem(item, deps.store));
       },
@@ -349,6 +417,17 @@ export function createShadowDispatcher(deps: ShadowDispatcherDeps): Dispatcher {
           model: l.model,
           effort: l.effort,
         }));
+        // Routes Nick moved a task away from.
+        for (const from of deps.workQueueStore.reroutedFrom(workItem.id)) {
+          const platform = parseSessionId(from)?.platform ?? from;
+          for (const route of routes.filter((r) => r.platform === platform)) {
+            tried.push({
+              platform: route.platform,
+              model: route.model ?? null,
+              effort: route.effort ?? null,
+            });
+          }
+        }
         const scored = scoreRoutes({
           mode: workItem.mode,
           workType: workItem.work.workType,

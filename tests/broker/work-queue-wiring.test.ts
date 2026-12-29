@@ -301,6 +301,23 @@ describe('work-queue MCP wiring', () => {
     );
   });
 
+  it('lists the open items, without their text, to the session that takes the lock', async () => {
+    const env = await setupMcp();
+    const [claude, copilot] = [await env.connect('claude'), await env.connect('copilot')];
+    const [a, c] = [await env.register(claude), await env.register(copilot)];
+    const epoch = await env.take(claude, a);
+    const item = itemOf(await call(claude, 'queue_work', qArgs(a)));
+    const busy = await call(copilot, 'orchestrator_lock', { ...c, action: 'take' });
+    expect(busy.structuredContent).toMatchObject({ status: 'busy', open_items: [] });
+    await call(claude, 'orchestrator_lock', { ...a, action: 'release', epoch });
+    const taken = await call(copilot, 'orchestrator_lock', { ...c, action: 'take' });
+    expect(taken.structuredContent).toMatchObject({
+      open_items: [{ id: item.id, state: 'queued', project: 'agent-bus', task: null }],
+    });
+    expect(textOf(taken)).toContain(`${item.id} queued agent-bus no task`);
+    expect(textOf(taken)).not.toContain('TOP-SECRET-BRIEF');
+  });
+
   it('exercises dependencies, release withdrawal/race, outcomes, and handover in every state', async () => {
     const env = await setupMcp();
     const [claude, codex, copilot] = [
