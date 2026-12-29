@@ -1078,6 +1078,7 @@ are made.
   same-turn subagent + `Stop` continuation, and non-`NO_TOOL_CALL` terminations
   ([#169](https://github.com/nickmagruder/agent-bus/issues/169)) in
   [`docs/antigravity.md`](docs/antigravity.md).
+- Compared [Antigravity worker lockdown options](docs/antigravity-lockdown.md) for [#228](https://github.com/nickmagruder/agent-bus/issues/228).
 - Recorded Nick's decision to allow same-platform tasks and reviews whenever
   that platform is the better choice
   ([dispatcher design](docs/dispatcher.md#the-orchestrators-own-platform), Q3).
