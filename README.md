@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.60.5 · [MIT license](LICENSE)
+**Version:** 0.60.6 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1062,6 +1062,12 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.60.6 (2026-12-28)
+
+- The [Windows account check](docs/spikes/codex-app-server.md) found no
+  subscription in either disposable profile. Codex stays attended
+  ([#241](https://github.com/nickmagruder/agent-bus/issues/241)).
 
 ### 0.60.5 (2026-12-28)
 
