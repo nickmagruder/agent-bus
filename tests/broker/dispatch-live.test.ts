@@ -6,7 +6,6 @@ import {
   LIVE_DISPATCH_MODES,
   planLiveDispatch,
   type LiveDispatchExecuteDeps,
-  type LiveDispatchItemStore,
   type LiveDispatchLimits,
   type LiveDispatchLock,
   type LiveDispatchMode,
@@ -64,7 +63,6 @@ const makeDeps = () => ({
   store: {
     getOpenTaskId: vi.fn(() => null as string | null),
     recordCreatedTask: vi.fn(() => undefined),
-    holdItem: vi.fn(() => undefined),
   },
 });
 const run = (ov: Partial<LiveDispatchPlanInput> = {}, deps: LiveDispatchExecuteDeps = makeDeps()) =>
@@ -108,53 +106,24 @@ describe('dispatch-live planner and executor (#409 Part 1)', () => {
     });
   });
 
-  it('hands back own-platform winners with race checks and required holdItem', async () => {
+  it('creates the task when the winner is the creator’s or the Orchestrator’s platform (#455)', async () => {
     const deps = makeDeps();
-    expect(await run(ownRoute, deps)).toEqual({
-      status: 'handed_back',
-      itemId: 'w-001',
-      reason: 'own_platform',
-      platform: 'claude',
-      targetState: 'held',
-    });
-    expect(deps.createTask).not.toHaveBeenCalled();
-    expect(deps.store.holdItem).toHaveBeenCalledWith('w-001', 'own_platform', {
-      platform: 'claude',
-      lockEpoch: 7,
-    });
+    expect(await run(ownRoute, deps)).toMatchObject({ status: 'created', taskId: 't-abc123' });
+    expect(deps.createTask).toHaveBeenCalledTimes(1);
+    expect(deps.store.recordCreatedTask).toHaveBeenCalledTimes(1);
     const creatorWin = {
       ...lk({ holderSessionId: 'antigravity/clankers/b2c3', holderPlatform: 'antigravity' }),
       ...itm({ createdBy: 'codex/clankers/c3d4' }),
       ...rt({}),
     };
-    expect(planLiveDispatch(input(creatorWin)).action).toBe('hand_back');
+    expect(planLiveDispatch(input(creatorWin)).action).toBe('create_task');
 
-    const racedDeps = makeDeps();
-    racedDeps.store.getOpenTaskId.mockReturnValueOnce('t-existing');
-    expect(await run(ownRoute, racedDeps)).toEqual(skipOf('already_has_open_task', 't-existing'));
-    expect(racedDeps.store.holdItem).not.toHaveBeenCalled();
-
-    const lockRaced = makeDeps();
-    const lockRes = await run(ownRoute, { ...lockRaced, readLock: () => lock({ epoch: 8 }) });
-    expect(lockRes).toEqual(skipOf('lock_changed'));
-    expect(lockRaced.store.holdItem).not.toHaveBeenCalled();
-
-    const noHold = makeDeps();
-    const storeWithoutHold = {
-      getOpenTaskId: noHold.store.getOpenTaskId,
-      recordCreatedTask: noHold.store.recordCreatedTask,
-    } as unknown as LiveDispatchItemStore;
-    const missingRes = await run(ownRoute, {
-      createTask: noHold.createTask,
-      store: storeWithoutHold,
-    });
-    expect(missingRes).toMatchObject(errOf('hold_item', 'store_error'));
-
-    deps.store.holdItem.mockImplementationOnce(() => {
-      throw new Error(`hold failed ${SECRET}`);
-    });
-    const failRes = await run(ownRoute, deps);
-    expect(failRes).toMatchObject(errOf('hold_item', 'store_error', 'Failed to hold work item.'));
+    const raced = makeDeps();
+    raced.store.getOpenTaskId.mockReturnValueOnce('t-existing');
+    expect(await run(ownRoute, raced)).toEqual(skipOf('already_has_open_task', 't-existing'));
+    const lockRaced = { ...makeDeps(), readLock: () => lock({ epoch: 8 }) };
+    expect(await run(ownRoute, lockRaced)).toEqual(skipOf('lock_changed'));
+    for (const { createTask } of [raced, lockRaced]) expect(createTask).not.toHaveBeenCalled();
   });
 
   it('skips idempotently when item or store already has an open task', async () => {
@@ -286,7 +255,7 @@ describe('dispatch-live planner and executor (#409 Part 1)', () => {
     });
   });
 
-  it('refuses secrets and invalid payloads before limits/hand_back without echoing', async () => {
+  it('refuses secrets and invalid payloads before limits without echoing', async () => {
     const secretCases: Array<Partial<LiveDispatchPlanInput>> = [
       itm({ id: SECRET }),
       itm({ openTaskId: SECRET }),

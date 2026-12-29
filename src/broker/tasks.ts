@@ -1,5 +1,5 @@
 import { REPO_PATTERN } from '../shared/config.ts';
-import { PLATFORMS, type Platform } from '../shared/platform.ts';
+import type { Platform } from '../shared/platform.ts';
 import { NO_PROJECT, projectSlug } from '../shared/session-id.ts';
 import { Budget } from './budget.ts';
 import type { GitHubApi, PullRequestHead } from './github.ts';
@@ -21,6 +21,7 @@ import {
   reviewIdsIn,
   TASK_MODES,
   TaskStore,
+  chainCreators,
   inPool,
   type ReviewMetadata,
   type TaskKind,
@@ -382,10 +383,10 @@ export class TaskService {
   }
 
   /**
-   * Opens a task for another platform's session or pool. It waits for my
-   * approval (D2) before the target can see or claim it. The parent is the
-   * task the caller holds (Q4); a third hop or a loop back to an earlier
-   * creator is refused (D5, Q18).
+   * Opens a task for another session or a pool, on any platform, the
+   * caller's own included (#455). It waits for my approval (D2) before the
+   * target can see or claim it. The parent is the task the caller holds (Q4);
+   * a third hop or a loop back to an earlier creator is refused (D5, Q18).
    */
   createTask(input: CreateTaskInput): TaskRecord {
     const caller = this.service.requireKeyedSession(
@@ -477,8 +478,6 @@ export class TaskService {
     const task = this.store.transaction(() => {
       const target = this.resolveTarget(caller, input.to, refuse);
       const decision = evaluateReviewAutoApproval({
-        callerPlatform: caller.platform,
-        targetPlatform: target.platform,
         targetProject: target.project,
         mode: input.mode ?? 'read_only',
         review: reviewRef,
@@ -489,12 +488,7 @@ export class TaskService {
         githubError,
       });
       const choice = decision.approved
-        ? this.reviewRouter.selectInitialTarget(
-            target,
-            caller.platform,
-            target.project,
-            this.loopingPlatforms(caller, input.forTask, target.project, refuse),
-          )
+        ? this.reviewRouter.selectInitialTarget(target, caller.platform, target.project)
         : { target, attempts: [] };
       const draft = this.prepare(
         caller,
@@ -561,22 +555,11 @@ export class TaskService {
       from: 'submitted',
       to: 'failed',
       by: ACTOR.broker,
-      statusMessage: 'No reviewer is available: every other platform is full or low on quota.',
+      statusMessage: 'No reviewer is available: every platform is full or low on quota.',
     });
     if (!failed) throw new Error(`Could not fail exhausted review ${created.id}`);
     this.events?.reviewExhausted(failed);
     return failed;
-  }
-
-  /** Platforms whose pool for `project` would hand work back up the caller's task chain (Q18). */
-  private loopingPlatforms(
-    caller: SessionRecord,
-    forTask: string | undefined,
-    project: string,
-    refuse: (code: BusErrorCode, message: string) => never,
-  ): ReadonlySet<Platform> {
-    const parent = this.parentFor(caller, forTask, refuse);
-    return loopingPlatforms(this.store, this.tasks, parent, project);
   }
 
   /**
@@ -658,7 +641,7 @@ export class TaskService {
             'level of sub-task. Finish it, or set it to input-required and ask its creator.',
         );
       }
-      if (loopsBack(this.store, this.tasks, parent, target)) {
+      if ('session' in target && chainCreators(this.tasks, parent).has(target.session)) {
         refuse(
           'task_loop',
           `That would hand work back to a session earlier in ${parent.id}'s chain. ` +
@@ -788,8 +771,8 @@ export class TaskService {
   /**
    * Claims an approved, unclaimed task: a named target its own task, or a
    * pool member (`inPool`) a pool task. Of two racing claims exactly one
-   * wins; the other is told who has it (T13). A session never claims work
-   * that came from a task it created itself (`task_loop`, #301).
+   * wins; the other is told who has it (T13). A session never claims a task
+   * it created itself (#455), nor work that came from one (#301): `task_loop`.
    */
   claimTask(input: ClaimTaskInput): TaskRecord {
     // An approved task aimed at the caller stays visible to claim_task once
@@ -803,12 +786,12 @@ export class TaskService {
       refuse('bad_state', `${task.id} still waits for Nick's approval.`);
     }
     checkSettings(input, refuse);
-    // Creating the sub-task only compared home projects (loopsBack), and a
-    // session's scope can change later, so the claimer itself is checked here.
-    if (task.state === 'submitted' && ancestorCreators(this.tasks, task).has(caller.id)) {
+    // A pool may hold the task's own creators, so the claimer itself is
+    // checked here: this is what keeps a review from its requester (#455).
+    if (task.state === 'submitted' && chainCreators(this.tasks, task).has(caller.id)) {
       refuse(
         'task_loop',
-        `${task.id} is part of work you handed out yourself, so you can't take it. ` +
+        `${task.id} is work you handed out yourself, or part of it, so you can't take it. ` +
           'Leave it for another session and go on to other tasks.',
       );
     }
@@ -1393,9 +1376,9 @@ export class TaskService {
   }
 
   /**
-   * Checks a target against D1 (cross-platform only) and Q13 (Copilot only
-   * as a pool, unless it's a verified CLI session that has used its ID, P5-3),
-   * returning it with the platform and project filled in.
+   * Checks a target: never the caller itself (#455), and Copilot only as a
+   * pool, unless it's a verified CLI session that has used its ID (Q13, P5-3).
+   * Returns it with the platform and project filled in.
    */
   private resolveTarget(
     caller: SessionRecord,
@@ -1407,10 +1390,10 @@ export class TaskService {
     if ('session' in to) {
       const target = this.store.getSession(to.session);
       if (!target) return refuse('unknown_target', `Unknown session "${to.session.slice(0, 80)}".`);
-      if (target.platform === caller.platform) {
+      if (target.id === caller.id) {
         return refuse(
-          'same_platform',
-          'Tasks go to another platform only; use your own app to work with sessions on yours.',
+          'task_loop',
+          "You can't hand a task to yourself: name another session, or use to_platform and to_project.",
         );
       }
       if (target.platform === 'copilot' && !this.service.isNamedCopilotTarget(target)) {
@@ -1422,12 +1405,6 @@ export class TaskService {
         );
       }
       return { session: target.id, platform: target.platform, project: target.project };
-    }
-    if (to.platform === caller.platform) {
-      return refuse(
-        'same_platform',
-        'Tasks go to another platform only; use your own app to work with sessions on yours.',
-      );
     }
     const project = projectSlug(to.project);
     if (project === NO_PROJECT && to.project.trim().toLowerCase() !== NO_PROJECT) {
@@ -1447,58 +1424,6 @@ export class TaskService {
       data: { action, reason },
     });
   }
-}
-
-/**
- * Whether `target` is a session (or a pool holding one) that created a task
- * earlier in `held`'s chain: A → B → A (Q18).
- */
-function loopsBack(
-  store: Pick<Store, 'getSession'>,
-  tasks: Pick<TaskStore, 'getTask'>,
-  held: TaskRecord,
-  target: ResolvedTarget,
-): boolean {
-  for (let task: TaskRecord | undefined = held; task;) {
-    const creator = store.getSession(task.createdBy);
-    if (
-      'session' in target
-        ? target.session === task.createdBy
-        : creator && creator.platform === target.platform && creator.project === target.project
-    ) {
-      return true;
-    }
-    task = task.parentId ? tasks.getTask(task.parentId) : undefined;
-  }
-  return false;
-}
-
-/** The sessions that created a task above this one in its chain: none of them may claim it (#301). */
-export function ancestorCreators(
-  tasks: Pick<TaskStore, 'getTask'>,
-  task: TaskRecord,
-): ReadonlySet<string> {
-  const creators = new Set<string>();
-  for (let id = task.parentId; id;) {
-    const above = tasks.getTask(id);
-    if (!above) break;
-    creators.add(above.createdBy);
-    id = above.parentId;
-  }
-  return creators;
-}
-
-/** Platforms whose pool for `project` would hand a sub-task of `parent` back up its chain (Q18). */
-export function loopingPlatforms(
-  store: Pick<Store, 'getSession'>,
-  tasks: Pick<TaskStore, 'getTask'>,
-  parent: TaskRecord | undefined,
-  project: string,
-): ReadonlySet<Platform> {
-  if (!parent) return new Set();
-  return new Set(
-    PLATFORMS.filter((platform) => loopsBack(store, tasks, parent, { platform, project })),
-  );
 }
 
 /** Whether a task is for this session: named for it, or in its pool. */

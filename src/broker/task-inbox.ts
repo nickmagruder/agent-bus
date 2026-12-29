@@ -4,6 +4,7 @@ import { FALLBACK_CHANNEL } from './slack/directory.ts';
 import type { DeliveryVia, SessionRecord, Store } from './store.ts';
 import {
   TaskStore,
+  chainCreators,
   inPool,
   POOL_SQL,
   poolParams,
@@ -87,7 +88,8 @@ export class TaskInbox {
    * Takes a session's undelivered pointers, oldest first, marking them
    * delivered via `via`. First it offers the session, once each, the
    * approved and unclaimed tasks in its pool (`inPool`; D7, Q13):
-   * a pool has no session to address until one checks in. `stopSafe` limits
+   * a pool has no session to address until one checks in. A session that
+   * created the task, or one above it, gets no offer (#455). `stopSafe` limits
    * what's taken to what may ride the Stop hook (notices and my replies,
    * never agent text, D3), skipping all notices when the session has no
    * active key and skipping terminal notices older than
@@ -363,18 +365,22 @@ export class TaskInbox {
       .prepare(
         `SELECT id FROM tasks
          WHERE ${POOL_SQL}
-           AND approval = 'approved' AND state = 'submitted' AND created_by != ?
+           AND approval = 'approved' AND state = 'submitted'
            AND NOT EXISTS (SELECT 1 FROM task_inbox
                            WHERE task_inbox.task_id = tasks.id AND task_inbox.session_id = ?
                              AND task_inbox.kind = 'offer')
          ORDER BY created_at, id`,
       )
-      .all(...poolParams(session), session.id, session.id) as Row[];
+      .all(...poolParams(session), session.id) as Row[];
     const at = this.now().toISOString();
     const insert = this.store.db.prepare(
       `INSERT INTO task_inbox (session_id, task_id, kind, created_at) VALUES (?, ?, 'offer', ?)`,
     );
-    for (const row of rows) insert.run(session.id, String(row.id), at);
+    for (const row of rows) {
+      const task = this.tasks.getTask(String(row.id));
+      if (!task || chainCreators(this.tasks, task).has(session.id)) continue;
+      insert.run(session.id, task.id, at);
+    }
   }
 
   /**

@@ -266,18 +266,15 @@ later, once `list_task_usage` has medians to base it on.
 
 It's scored like the others, with no handicap. If it wins, the dispatcher
 creates a normal task for that platform, which waits for Nick's approval like
-any other (Q3, changed 2026-12-29). A session may not claim a task it created
-itself, so another session on that platform has to take it.
+any other (Q3, changed 2026-12-29, built in 0.61.0,
+[#455](https://github.com/nickmagruder/agent-bus/issues/455)). `claim_task`
+refuses a task's own creator, so another session on that platform has to take
+it.
 
-**Not built yet.** `create_task` still refuses a task for the creator's own
-platform (`resolveTarget` in `src/broker/tasks.ts`). Shadow mode records an
-`own_platform` decision and leaves the item `queued`; the live planner, not wired
-in yet, would hand it back as `held`.
-[#455](https://github.com/nickmagruder/agent-bus/issues/455) removes these
-before step 5 goes live, and makes `claim_task` refuse a task's own creator,
-which today only the same-platform refusal prevents. Until then the Orchestrator starts a session in its own
-app and marks the item as being done outside the bus, and its estimate counts
-until it closes.
+Shadow mode records such a win as `would_dispatch`, and the live planner, not
+wired in yet, plans a task for it. Decisions recorded before 0.61.0 still read
+as `hold_own_platform`, and the Orchestrator can still hold an item by hand
+with the reason `own_platform`.
 
 ## Timeouts and retries
 
@@ -491,6 +488,6 @@ Nick answered these on 2026-12-26, and changed Q3 on 2026-12-29.
 | --- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
 | Q1  | May one click approve a task for a list of platforms shown on the DM?                          | Yes, as a separate button, **Approve with fallbacks**, built last. Until then each re-route asks again |
 | Q2  | Does taking a free Orchestrator lock need a click?                                             | No: a Slack post with **Break**, and a click only after a **Break**                                    |
-| Q3  | If the Orchestrator's own platform wins, hand the item back, or allow same-platform bus tasks? | Allow them, reviews included, when it's the better choice. First answer: hand it back                  |
+| Q3  | If the Orchestrator's own platform wins, hand the item back, or allow same-platform bus tasks? | Allow them, reviews included (built in 0.61.0, #455). First answer: hand it back                       |
 | Q4  | Should dispatch pause at night, or when Nick is away?                                          | No setting: at most three tasks wait for approval, and the lock lapses after 2 idle hours              |
 | Q5  | Build it now, or finish the open worker checks (#312) first?                                   | Steps 1 to 4 now, since they start nothing. Step 5 after the shadow results and #312                   |

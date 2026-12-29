@@ -10,6 +10,7 @@ import { startBroker, type Broker } from '../../src/broker/main.ts';
 import { REVIEW_THRESHOLDS } from '../../src/broker/review-router.ts';
 import { BusError, BusService } from '../../src/broker/service.ts';
 import { DM_TARGET, Store } from '../../src/broker/store.ts';
+import { TaskInbox } from '../../src/broker/task-inbox.ts';
 import { TaskSlack } from '../../src/broker/task-slack.ts';
 import {
   ACTOR,
@@ -18,7 +19,7 @@ import {
   type TaskRecord,
 } from '../../src/broker/task-store.ts';
 import { TASK_LIMITS, TaskService, type CreateReviewTaskInput } from '../../src/broker/tasks.ts';
-import type { Platform } from '../../src/shared/platform.ts';
+import { PLATFORMS, type Platform } from '../../src/shared/platform.ts';
 import { FakeSlack, TOKENS, USER_ID } from './fakes.ts';
 import { connectMcp, textOf } from './mcp-harness.ts';
 
@@ -304,14 +305,44 @@ describe('TaskService.createReviewTask', () => {
     expect(woken).toEqual([]);
   });
 
-  it('refuses same_platform without calling GitHub', async () => {
+  it('auto-approves a review for the author’s platform, but never gives it to its requester (#455)', async () => {
+    const claude = agent('claude');
+    const reviewer = agent('claude');
+    const tasks = makeTasks(() => Promise.resolve(OPEN_PR));
+    const task = await tasks.createReviewTask(
+      reviewReq(claude, { to: { platform: 'claude', project: 'agent-bus' } }),
+    );
+    expect(task).toMatchObject({
+      approval: 'approved',
+      autoApproved: true,
+      targetPlatform: 'claude',
+      review: { authorPlatform: 'claude', rule: 'typed_review_v1' },
+    });
+    expect(dmCount()).toBe(0);
+    const inbox = new TaskInbox(store, () => now);
+    const offered = (who: Agent) => {
+      const session = store.getSession(who.id);
+      if (!session) throw new Error('no session');
+      return inbox.take(session, 'check_inbox').items.map((item) => item.task.id);
+    };
+    const claimAs = (who: Agent) =>
+      tasks.claimTask({ platform: 'claude', session: who.id, key: who.key, task: task.id });
+    expect(offered(claude)).toEqual([]);
+    expect(() => claimAs(claude)).toThrow(expect.objectContaining({ code: 'task_loop' }));
+    const denied = store.db.prepare("SELECT data FROM events WHERE kind = 'denied'").all();
+    expect(denied.map((row) => JSON.parse(String(row.data)) as unknown)).toEqual([
+      { action: 'claim_task', reason: 'task_loop' },
+    ]);
+    expect(offered(reviewer)).toEqual([task.id]);
+    expect(claimAs(reviewer).holder).toBe(reviewer.id);
+  });
+
+  it('refuses a review that names its own requester, without calling GitHub', async () => {
     const claude = agent('claude');
     const getPr = vi.fn(() => Promise.resolve(OPEN_PR));
     await expect(
-      makeTasks(getPr).createReviewTask(
-        reviewReq(claude, { to: { platform: 'claude', project: 'agent-bus' } }),
-      ),
-    ).rejects.toMatchObject({ code: 'same_platform' });
+      makeTasks(getPr).createReviewTask(reviewReq(claude, { to: { session: claude.id } })),
+    ).rejects.toMatchObject({ code: 'task_loop' });
     expect(getPr).not.toHaveBeenCalled();
   });
 
@@ -551,10 +582,24 @@ describe('initial-target fallback (#313)', () => {
     expect(records.notices(agy.id)).toHaveLength(1);
   });
 
-  it('fails the task and tells the creator when nobody fits, never picking the author', async () => {
+  it('picks the author’s platform when only that one has room (#455)', async () => {
     const claude = agent('claude');
     quota('claude', 0);
     for (const platform of ['codex', 'copilot', 'antigravity'] as const) quota(platform, 95);
+    const task = await makeTasks(() => Promise.resolve(OPEN_PR)).createReviewTask(
+      reviewReq(claude),
+    );
+    expect(task).toMatchObject({ state: 'submitted', targetPlatform: 'claude', holder: null });
+    expect(task.review?.attempts.map((a) => [a.platform, a.outcome])).toEqual([
+      ['antigravity', 'skipped_quota'],
+      ['codex', 'skipped_quota'],
+      ['copilot', 'skipped_quota'],
+    ]);
+  });
+
+  it('fails the task and tells the creator when nobody fits', async () => {
+    const claude = agent('claude');
+    for (const platform of PLATFORMS) quota(platform, 95);
     const tasks = makeTasks(() => Promise.resolve(OPEN_PR));
     const task = await tasks.createReviewTask(reviewReq(claude));
     expect(task).toMatchObject({
@@ -567,6 +612,7 @@ describe('initial-target fallback (#313)', () => {
     expect(task.review?.attempts.map((a) => a.platform)).toEqual([
       'antigravity',
       'codex',
+      'claude',
       'copilot',
     ]);
     expect(threadLines(task)).toEqual([expect.stringContaining('Review exhausted')]);
@@ -622,7 +668,7 @@ describe('initial-target fallback (#313)', () => {
     ).rejects.toMatchObject({ code: 'too_many_tasks' });
   });
 
-  it("doesn't fall back to the pool that asked for the work (task loop)", async () => {
+  it('can fall back to the pool that asked for the work, but not to the session that did', async () => {
     const codex = agent('codex');
     const claude = agent('claude');
     const tasks = makeTasks(() => Promise.resolve(OPEN_PR));
@@ -641,7 +687,7 @@ describe('initial-target fallback (#313)', () => {
       key: claude.key,
       task: parent.id,
     });
-    // Another Codex session, asked for by name, isn't the one that asked: still allowed.
+    // Another Codex session, asked for by name, isn't the one that asked.
     const reviewer = agent('codex');
     expect(
       await tasks.createReviewTask(reviewReq(claude, { to: { session: reviewer.id } })),
@@ -650,11 +696,14 @@ describe('initial-target fallback (#313)', () => {
     quota('antigravity', 95);
     quota('codex', 0);
     const task = await tasks.createReviewTask(reviewReq(claude));
-    expect(task).toMatchObject({ parentId: parent.id, targetPlatform: 'copilot' });
+    expect(task).toMatchObject({ parentId: parent.id, targetPlatform: 'codex' });
     expect(task.review?.attempts).toEqual([
       expect.objectContaining({ platform: 'antigravity', outcome: 'skipped_quota' }),
-      expect.objectContaining({ platform: 'codex', outcome: 'skipped_unavailable' }),
     ]);
+    const claimAs = (who: Agent) =>
+      tasks.claimTask({ platform: 'codex', session: who.id, key: who.key, task: task.id });
+    expect(() => claimAs(codex)).toThrow(expect.objectContaining({ code: 'task_loop' }));
+    expect(claimAs(reviewer).holder).toBe(reviewer.id);
   });
 
   it('rolls the fallback back with its task when the Slack record fails', async () => {
@@ -782,7 +831,7 @@ describe('MCP & broker wiring for typed reviews', () => {
         const first = add(broker);
         const second = add(broker);
         now = new Date(now.getTime() + REVIEW_THRESHOLDS.claimWindowMs + 1);
-        // Wait for the loser to advance to copilot before restarting; on the
+        // Wait for the loser to advance to claude before restarting; on the
         // first tick both tasks see review #7, so the loser hits reviewTaken
         // and moves on only on the next tick (#400).
         await vi.waitFor(() => {
@@ -790,12 +839,17 @@ describe('MCP & broker wiring for typed reviews', () => {
           const completed = tasks.find((task) => task?.state === 'completed');
           const remaining = tasks.find((task) => task?.id !== completed?.id);
           expect(completed?.state).toBe('completed');
-          expect(remaining).toMatchObject({ state: 'submitted', targetPlatform: 'copilot' });
+          expect(remaining).toMatchObject({ state: 'submitted', targetPlatform: 'claude' });
         }, ROUTER_WAIT);
         const other = read(first)?.state === 'completed' ? second : first;
         await broker.stop();
         broker = await start(['octocat']);
-        now = new Date(now.getTime() + 2 * REVIEW_THRESHOLDS.claimWindowMs + 1);
+        now = new Date(now.getTime() + REVIEW_THRESHOLDS.claimWindowMs + 1);
+        await vi.waitFor(
+          () => expect(read(other)).toMatchObject({ targetPlatform: 'copilot' }),
+          ROUTER_WAIT,
+        );
+        now = new Date(now.getTime() + REVIEW_THRESHOLDS.claimWindowMs + 1);
         await vi.waitFor(() => expect(read(other)?.state).toBe('failed'), ROUTER_WAIT);
         expect(logged.join()).not.toContain('AGENT_BUS_REVIEW_AUTHORS');
         await broker.stop();
@@ -947,15 +1001,20 @@ describe('MCP & broker wiring for typed reviews', () => {
           },
         };
         expect((await reportQuota(claude, regC.session, regC.key, 80.4)).isError).toBeFalsy();
+        const full = { window: 'weekly', usedPercent: 95, windowMinutes: null, resetsAt: null };
+        new Budget(broker.store).record('antigravity', 'self-reported', [full]);
         const rerouted = await agy.callTool(agyReview);
         const reroutedText = textOf(rerouted);
         expect(reroutedText).toContain('for any codex session');
-        expect(reroutedText).toContain('Skipped: claude (over 80% of its quota used)');
+        expect(reroutedText).toContain('claude (over 80% of its quota used)');
         expect(rerouted.structuredContent).toMatchObject({
           state: 'submitted',
           autoApproved: true,
           target: 'codex/agent-bus',
-          skipped: [{ platform: 'claude', outcome: 'skipped_quota' }],
+          skipped: [
+            { platform: 'claude', outcome: 'skipped_quota' },
+            { platform: 'antigravity', outcome: 'skipped_quota' },
+          ],
         });
 
         // Codex's queue is full too, and Copilot's quota is unknown, so it's next; then nobody.

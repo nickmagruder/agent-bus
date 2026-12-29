@@ -95,7 +95,9 @@ Below, the author is the session that asked for the review and its platform: the
 **What happens otherwise:**
 
 - **A failed rule waits for Nick:** the task opens pending with the usual approval DM. It is never rerouted by quota and has no claim window or review deadline. As for any task, a target that already has 3 open tasks from the author's platform is refused.
-- **The author's own platform is refused outright** (`same_platform`), as for every task: nothing is created and Nick isn't asked. So are a malformed repo, PR number or SHA (`bad_option`; the SHA must be 40 lowercase hex characters), and `kind: "review"` in `create_tasks`. Nick decided on 2026-12-29 to allow the author's platform, by a session other than the author's, whenever it's the better choice; [#455](https://github.com/nickmagruder/agent-bus/issues/455) will change it.
+- **Refused outright:** a malformed repo, PR number or SHA (`bad_option`; the SHA must be 40 lowercase hex characters), a review sent to the requester itself (`task_loop`), and `kind: "review"` in `create_tasks`. Nothing is created and Nick isn't asked.
+
+**The author's own platform** can review too, under the same rules (#455, 0.61.0). The session that asked never does: the review isn't offered to it and `claim_task` refuses it (`task_loop`), so another session of that platform, or a worker the broker runs, reviews. The same goes for every session that created a task further up the chain.
 
 An auto-approved review sends no approval DM. It gets a thread in `#agents`, a `task.auto_approved` event and a digest line.
 
@@ -109,11 +111,11 @@ An auto-approved review sends no approval DM. It gets a thread in `#agents`, a `
 | Review deadline   | 15 minutes from the claim; progress notes don't extend it                                     |
 | How often checked | Every 30 seconds and when the broker starts, so a review can move on slightly after its limit |
 
-**Choosing the reviewer:** the requested target is kept when it has room, even if its quota is unknown. Otherwise the review goes to the pool, for the same project, of the platform with the most left in its tightest window. Unknown or stale quota ranks after every known fit, and ties go Antigravity, Codex, Claude, Copilot. The author's platform is never chosen, nor one whose pool would hand the work back up the task chain (`skipped_unavailable`).
+**Choosing the reviewer:** the requested target is kept when it has room, even if its quota is unknown. Otherwise the review goes to the pool, for the same project, of the platform with the most left in its tightest window. Unknown or stale quota ranks after every known fit, and ties go Antigravity, Codex, Claude, Copilot. The author's platform ranks like the others.
 
 **Fallback:**
 
-- **Unclaimed after 2 minutes:** the broker first tries a read-only worker on that platform ([below](#workers-for-auto-approved-reviews-315-2026-12-21)). If none starts, the review goes to the next platform's pool.
+- **Unclaimed after 2 minutes** (as when the requester is the only session in that pool): the broker first tries a read-only worker on that platform ([below](#workers-for-auto-approved-reviews-315-2026-12-21)). If none starts, the review goes to the next platform's pool.
 - **Claimed but not completed after 15 minutes:** the broker completes the task if a review that counts is on GitHub at that commit ([whose does](#whose-review-counts-and-for-which-task-321-2026-12-22)). If not, it takes the task back and passes it on. If GitHub can't be asked, it keeps asking until 30 minutes after the claim.
 - **A late review still counts:** if an earlier reviewer posts after losing the task, its review completes the task at the next check: when the current claim window ends unclaimed, or at the current holder's deadline (or when its worker ends).
 - **A reviewer can end the task itself:** a session that holds the review can set it to `failed`, and a session it was sent to by name can reject it before it's claimed. Either closes the task, with no fallback. A broker-run worker can't set `failed`.
@@ -125,7 +127,7 @@ An auto-approved review sends no approval DM. It gets a thread in `#agents`, a `
 
 The one exception to P5-7's click: a typed review that the broker approved itself (#200) and nobody claimed for 2 minutes gets a read-only worker without one.
 
-- **Same gates:** `WorkerSupervisor.takeUnclaimedReview` applies the verified-platform check, `AGENT_BUS_WORKER_REPOS`, the managed-policy check and the D-M caps. The review must be auto-approved, its PR from another platform, and each platform's worker gets one try per review.
+- **Same gates:** `WorkerSupervisor.takeUnclaimedReview` applies the verified-platform check, `AGENT_BUS_WORKER_REPOS`, the managed-policy check and the D-M caps. The review must be auto-approved, and each platform's worker, the author's included, gets one try per review.
 - **A refusal never waits:** the router records `skipped_unavailable` or `worker_failed` and passes the review on in the same tick. The whole step has 90 s; a later answer starts nothing.
 - **Completion is checked:** `update_task(completed)` posts the review first (below); the turn's end only asks GitHub for the marked review at the task's commit (`findPostedReview`), by a trusted author and not another task's (#321, below). The worker can't set such a task to `failed` or `submitted`.
 - **A run that ends any other way** (no review, a crash, a refused start, a broker restart) leaves the task held. The router's next tick completes it if the review is on GitHub, else passes it on as `worker_failed`. If GitHub can't be asked, it asks again for up to two review deadlines.
@@ -357,7 +359,8 @@ the [#259 result](https://github.com/nickmagruder/agent-bus/issues/259#issuecomm
 3. Confirm the client holds a test lease, then close and reopen it. Require
    an audited release on SessionEnd or natural expiry before reacquisition. Refuse any
    competing claim while the original lease is active.
-4. Require same-platform task creation to fail before an approval is queued.
+4. Require a claim by the task's own creator to fail with `task_loop`
+   (before 0.61.0: same-platform task creation to fail).
    Record fixture results separately from the broker observations.
 
 ## Design across dimensions

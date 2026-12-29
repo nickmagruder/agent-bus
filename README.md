@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.60.7 · [MIT license](LICENSE)
+**Version:** 0.61.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -83,10 +83,10 @@ and decisions) is in [docs/design.md](docs/design.md).
 | `list_quota(session, key, platform?, refresh?)`                                   | The finished quota report, as rows and a ready-to-paste Markdown table (quota left, time left, balance, status color, reset, estimated exhaustion), plus the stored windows behind it, for Claude Code, Codex, Copilot and Antigravity (both pools), even with no live sessions; refreshes stale polled platforms first, and names any it could not refresh                                                        |
 | `list_task_usage(session, key, platform?, days?)`                                 | What recent tasks used of each quota window, to help estimate the next one: groups by platform, model, effort, type and tier, plus the newest 20 attempts on tasks the session can already see. Each window, and the session's own tokens (#360), is observed, shared (everyone's total, never split) or unknown with a reason. Looks back 30 days, 90 at most (#273)                                              |
 | `report_usage(session, key, windows)`                                             | Claude Code only: a session passes its plan windows (label, percent used, reset) from the desktop app's `get_usage`, so cards and approval DMs show Claude Code's quota left, marked self-reported. Plain-text labels, at most 6 windows, 12 reports per session per hour (Phase 3)                                                                                                                                |
-| `create_task(session, key, title, brief, to_session or to_platform + to_project)` | Hands a task to another platform's session, or to any session of a platform in a project (the only way to reach Copilot Desktop, or a Copilot CLI session that hasn't used its bus ID yet). Waits for my approval; hop, loop, cap, size and secret checks (Phase 3). Optional `work_type`, `tier`, `issue` and `estimate` describe the work for usage statistics (#273)                                            |
+| `create_task(session, key, title, brief, to_session or to_platform + to_project)` | Hands a task to another session, or to any session of a platform in a project, the caller's own platform included (#455) (the only way to reach Copilot Desktop, or a Copilot CLI session that hasn't used its bus ID yet). Waits for my approval; hop, loop, cap, size and secret checks (Phase 3). Optional `work_type`, `tier`, `issue` and `estimate` describe the work for usage statistics (#273)            |
 | `create_tasks(session, key, tasks)`                                               | Opens 1 to 5 tasks in one call, each as `create_task` would (same checks, counting the earlier ones against the caps; if one is refused none is created). I get one approval DM for the set, with a row per task and Approve all / Cancel all. **An Orchestrator round that dispatches more than one task should use this, so I tap once** (#188)                                                                  |
 | `list_tasks(session, key, task?)`                                                 | Tasks the session created or holds, approved ones sent to it, and approved unclaimed ones in its pool (every project's with scope `all`), open tasks first; agent-written text labelled untrusted (Phase 3)                                                                                                                                                                                                        |
-| `claim_task(session, key, task, model?, effort?)`                                 | Takes on an approved task named for the session or in its pool; the loser of a race is told who has it (Phase 3). A sub-task of work the session handed out itself is refused with `task_loop` (#301). `model` and `effort` are the claimer's own, for usage statistics (#273)                                                                                                                                     |
+| `claim_task(session, key, task, model?, effort?)`                                 | Takes on an approved task named for the session or in its pool; the loser of a race is told who has it (Phase 3). A task the session created, or a sub-task of one, is refused with `task_loop` (#301, #455). `model` and `effort` are the claimer's own, for usage statistics (#273)                                                                                                                              |
 | `update_task(session, key, task, state?, note?, result_text?, links?)`            | The holder notes progress, asks its creator (`input-required`), completes with a result (`https:` links only), fails or gives it back; a named target rejects; the creator cancels (Phase 3)                                                                                                                                                                                                                       |
 | `notify_human(session, key, text, urgency)`                                       | `urgent` → DM to me, `normal` → the session's thread, `fyi` → the daily digest in `#agents` (08:00 local). Per-session and per-platform hourly caps stop loops                                                                                                                                                                                                                                                     |
 | `check_inbox(session, key)`                                                       | Returns my Slack replies to the session and the outcomes of its questions, task offers, messages and notices from other agents in their own labelled list, and news that I broke its lease                                                                                                                                                                                                                         |
@@ -1068,13 +1068,31 @@ are made.
 
 ## Changelog
 
+### 0.61.0 (2026-12-29)
+
+- **Tasks and typed reviews can go to the creator's own platform**
+  ([#455](https://github.com/nickmagruder/agent-bus/issues/455)).
+  `create_task` and `create_tasks` accept another session of it, or its pool.
+  Tasks still wait for my approval; a typed review auto-approves under the same
+  rules as before, and the router, fallback and Re-route treat that platform
+  like the others.
+- **A session never gets its own work.** It isn't offered a task it created and
+  can't claim it (`task_loop`, audited), so a review's requester never reviews
+  it: another session or a broker-run worker does.
+- **The loop check compares sessions, not platform and project.** A pool that
+  holds an earlier creator is now allowed, because its other sessions may take
+  the work; every creator up the chain is still refused at the claim. The hop,
+  hourly and open-task limits are unchanged.
+- The dispatcher no longer holds an item because the Orchestrator's own
+  platform won ([dispatcher design](docs/dispatcher.md#the-orchestrators-own-platform)).
+
 ### 2026-12-29
 
 - Recorded Nick's decision to allow same-platform tasks and reviews whenever
   that platform is the better choice
   ([dispatcher design](docs/dispatcher.md#the-orchestrators-own-platform), Q3).
-  The broker still refuses them until
-  [#455](https://github.com/nickmagruder/agent-bus/issues/455) ships.
+  The broker refused them until 0.61.0
+  ([#455](https://github.com/nickmagruder/agent-bus/issues/455)).
 
 ### 0.60.7 (2026-12-28)
 

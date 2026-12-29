@@ -158,6 +158,11 @@ project could try to steer work in another. Root workers have this risk today.
 Approval by Nick, or by the fixed review rules, stays the control, and briefs
 stay labeled as untrusted.
 
+**Since 0.61.0** (#455) `loopsBack` and `loopingPlatforms` are gone: a pool is
+never refused at creation, and the claim check below, which now also covers the
+task's own creator, is what stops a loop. The rest of this section is the
+design as it was approved.
+
 **One check would break if left alone.** `loopsBack` stops a session from
 handing a sub-task to a pool that holds the creator of a task further up the
 chain (`src/broker/tasks.ts:1414-1435`). It runs when the sub-task is created,

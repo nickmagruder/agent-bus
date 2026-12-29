@@ -7,6 +7,10 @@ records, agent cards, tasks, delivery, tasks in Slack and repo leases
 across Claude Code, Codex and Copilot
 ([#63](https://github.com/nickmagruder/agent-bus/issues/63); see "Live
 check"). Open follow-ups stay in the milestone.
+**Changed since (0.61.0, [#455](https://github.com/nickmagruder/agent-bus/issues/455)):**
+D1's "cross-platform only" is gone. A task can go to another session of the
+creator's platform, and Q18's loop check compares sessions, not pools: a pool
+is allowed, and no session that created a task in the chain can claim it.
 Planned 2026-11-19 and grilled the same day (see "Grilling outcomes").
 Decisions settled (below); the work is
 tracked in the [Phase 3 milestone](https://github.com/nickmagruder/agent-bus/milestone/4). Design:
