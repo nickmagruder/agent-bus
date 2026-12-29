@@ -23,6 +23,7 @@ import {
   TaskStore,
   chainCreators,
   inPool,
+  type NewTask,
   type ReviewMetadata,
   type TaskKind,
   type TaskMessageRecord,
@@ -382,6 +383,38 @@ export class TaskService {
     this.postReview = post;
   }
 
+  private lockHolder(): string | null {
+    return this.service.orchestrator.current().holder;
+  }
+
+  /**
+   * The lock holder, when `task` belongs to an open work item: it may read and
+   * message on the task and hears what becomes of it, until its lock ends
+   * (docs/dispatcher.md "Handover"). Never a right to claim or change the task.
+   */
+  overseer(task: TaskRecord): string | null {
+    const holder = this.lockHolder();
+    return holder !== null && this.tasks.hasOpenWorkItem(task.id) ? holder : null;
+  }
+
+  /**
+   * The dispatcher's only way to a task (#409): opened in `createdBy`'s name
+   * with every check and limit of create_task, always waiting for my approval.
+   * Runs in the caller's transaction; a refusal throws BusError out of it.
+   */
+  createDispatched(createdBy: string, input: TaskDraft): TaskRecord {
+    const caller = this.store.getSession(createdBy);
+    if (!caller) throw new BusError('unknown_session', 'The item has no known creator.');
+    const refuse = (code: BusErrorCode, message: string): never => {
+      throw new BusError(code, message);
+    };
+    const task = this.insert(caller, this.prepare(caller, input, refuse, []), {
+      dispatched: true,
+    });
+    this.events?.created(task);
+    return task;
+  }
+
   /**
    * Opens a task for another session or a pool, on any platform, the
    * caller's own included (#455). It waits for my approval (D2) before the
@@ -514,11 +547,7 @@ export class TaskService {
         ...(decision.approved ? { rule: decision.rule } : {}),
         attempts: choice.attempts,
       };
-      const created = this.insert(caller, draft, {
-        kind: 'review',
-        review,
-        autoApproved: decision.approved,
-      });
+      const created = this.insert(caller, draft, { kind: 'review', review }, decision.approved);
       if (decision.approved) {
         this.events?.autoApproved(created, decision.rule);
         if (!choice.target) return this.failExhausted(created);
@@ -700,7 +729,8 @@ export class TaskService {
   private insert(
     caller: SessionRecord,
     draft: PreparedTask,
-    extra?: { kind: 'review'; review: ReviewMetadata; autoApproved: boolean },
+    extra: Partial<Pick<NewTask, 'kind' | 'review' | 'dispatched'>> = {},
+    autoApproved = false,
   ): TaskRecord {
     const { target } = draft;
     const row = {
@@ -716,11 +746,9 @@ export class TaskService {
       ...(draft.model !== undefined && { model: draft.model }),
       ...(draft.effort !== undefined && { effort: draft.effort }),
       work: draft.work,
-      ...(extra ? { kind: extra.kind, review: extra.review } : {}),
+      ...extra,
     };
-    return extra?.autoApproved
-      ? this.tasks.insertAutoApprovedTask(row)
-      : this.tasks.insertTask(row);
+    return autoApproved ? this.tasks.insertAutoApprovedTask(row) : this.tasks.insertTask(row);
   }
 
   /**
@@ -735,9 +763,12 @@ export class TaskService {
       input.key,
       'list_tasks',
     );
-    if (input.task === undefined) return this.tasks.visibleTasks(caller, TASK_LIMITS.listMax);
+    if (input.task === undefined) {
+      const overseer = this.lockHolder() === caller.id;
+      return this.tasks.visibleTasks(caller, TASK_LIMITS.listMax, overseer);
+    }
     const task = this.tasks.getTask(input.task);
-    if (!task || !canSee(task, caller)) {
+    if (!task || !(canSee(task, caller) || this.overseer(task) === caller.id)) {
       this.deny(caller, 'unknown_task', 'list_tasks');
       throw new BusError('unknown_task', `Unknown task "${input.task.slice(0, 20)}".`);
     }
@@ -758,7 +789,7 @@ export class TaskService {
     });
     const visible = items.filter(({ attempt }) => {
       const task = this.tasks.getTask(attempt.taskId);
-      return task !== undefined && canSee(task, caller);
+      return task !== undefined && (canSee(task, caller) || this.overseer(task) === caller.id);
     });
     return {
       groups: summarizeTaskUsage(items),
@@ -908,7 +939,7 @@ export class TaskService {
     if (task.state !== 'working' && (to === 'completed' || task.state !== 'input-required')) {
       return undefined;
     }
-    let recipient: string | undefined;
+    let recipients: string[] = [];
     const moved = this.store.transaction(() => {
       if (
         result &&
@@ -926,12 +957,12 @@ export class TaskService {
         ...(result ? { result } : {}),
       });
       if (after) {
-        recipient = this.notify(after, to, sessionId);
+        recipients = this.notify(after, to, sessionId);
         this.events?.moved(after, task.state, ACTOR.broker, note);
       }
       return after;
     });
-    if (moved && recipient) this.wake?.(recipient);
+    if (moved) for (const recipient of recipients) this.wake?.(recipient);
     return moved;
   }
 
@@ -1076,7 +1107,7 @@ export class TaskService {
     }
 
     // The move and its notice commit together, so a notice is never lost.
-    let recipient: string | undefined;
+    let recipients: string[] = [];
     const moved = this.movingWorker(caller, to, () => {
       const after = this.tasks.moveTask(task.id, {
         from,
@@ -1087,12 +1118,12 @@ export class TaskService {
         ...(result ? { result } : {}),
       });
       if (after) {
-        recipient = this.notify(after, to, task.holder);
+        recipients = this.notify(after, to, task.holder);
         this.events?.moved(after, from, caller.id, note);
       }
       return after;
     });
-    if (moved && recipient) this.wake?.(recipient);
+    if (moved) for (const recipient of recipients) this.wake?.(recipient);
     return moved ?? lost();
   }
 
@@ -1122,7 +1153,8 @@ export class TaskService {
   /**
    * A message on a task, between its creator and the session working on it
    * (#60): each side's goes to the other's task inbox and the task's thread.
-   * Only while someone holds the task; at most 20 per task (Q17); the same
+   * On a work item's task the lock holder writes as the creator would, and
+   * hears the worker too (#409). Only while someone holds the task; at most 20 per task (Q17); the same
    * size and secret checks as everything else (T10, T11). The sender is the
    * keyed caller, never an argument (T1, T3).
    */
@@ -1137,11 +1169,16 @@ export class TaskService {
       this.checkText(input.body, this.refuser(who, 'send_message'));
       this.service.checkWorkerText(who, 'send_message', [input.body]);
     };
-    const { caller, task } = this.visibleTask(input, 'send_message', { workerText: checkBody });
+    const { caller, task } = this.visibleTask(input, 'send_message', {
+      workerText: checkBody,
+      also: (found, who) => this.overseer(found) === who.id,
+    });
     checkBody(caller);
     const refuse = this.refuser(caller, 'send_message');
-    const isCreator = task.createdBy === caller.id;
-    if (!isCreator && task.holder !== caller.id) {
+    const overseer = this.overseer(task);
+    const isHolder = task.holder === caller.id;
+    const isCreator = task.createdBy === caller.id || (overseer === caller.id && !isHolder);
+    if (!isCreator && !isHolder) {
       return refuse(
         'not_allowed',
         `Only ${task.id}'s creator and the session working on it can message on it.`,
@@ -1159,7 +1196,9 @@ export class TaskService {
         `${task.id} has had its ${TASK_LIMITS.messagesPerTask} messages.`,
       );
     }
-    const to = isCreator ? task.holder : task.createdBy;
+    const others = new Set([task.createdBy, ...(overseer ? [overseer] : [])]);
+    others.delete(caller.id);
+    const recipients = isCreator ? [task.holder] : [...others];
     const message = this.store.transaction(() => {
       const added = this.tasks.addTaskMessage({
         taskId: task.id,
@@ -1168,34 +1207,32 @@ export class TaskService {
         role: isCreator ? 'user' : 'agent',
         body: input.body,
       });
-      this.tasks.addMessagePointer(to, task.id, added.id);
+      for (const to of recipients) this.tasks.addMessagePointer(to, task.id, added.id);
       this.events?.messaged(task, added);
       return added;
     });
-    this.wake?.(to);
+    for (const to of recipients) this.wake?.(to);
     return message;
   }
 
   /**
-   * The fixed notices for a move (Q21): the creator hears input-required,
-   * completed, failed and rejected; whoever held it, or the named target of
+   * The fixed notices for a move (Q21): the creator, and the lock holder for a
+   * work item's task, hear input-required, completed, failed and rejected; whoever held it, or the named target of
    * an approved task, hears it was canceled. Delivery is #60's.
    */
-  private notify(
-    task: TaskRecord,
-    to: TaskState,
-    previousHolder: string | null,
-  ): string | undefined {
+  private notify(task: TaskRecord, to: TaskState, previousHolder: string | null): string[] {
     if (to === 'input-required' || to === 'completed' || to === 'failed' || to === 'rejected') {
-      this.tasks.addNotice(task.createdBy, task.id, to);
-      return task.createdBy;
+      const overseer = this.overseer(task);
+      const recipients = [...new Set([task.createdBy, ...(overseer ? [overseer] : [])])];
+      for (const recipient of recipients) this.tasks.addNotice(recipient, task.id, to);
+      return recipients;
     } else if (to === 'canceled') {
       // A named target hears only of a task it could see (approved, T7).
       const target = previousHolder ?? (task.approval === 'approved' ? task.targetSession : null);
       if (target) this.tasks.addNotice(target, task.id, 'canceled');
-      return target ?? undefined;
+      return target ? [target] : [];
     }
-    return undefined;
+    return [];
   }
 
   /**

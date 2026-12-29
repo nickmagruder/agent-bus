@@ -14,6 +14,7 @@ import { createCodexLimitsReader, type CodexLimitsReader } from './codex-limits.
 import { createCopilotBillingReader } from './copilot-billing.ts';
 import { Digest } from './digest.ts';
 import { DISPATCH_DEFAULTS, parseDispatchMode, type Dispatcher } from './dispatcher.ts';
+import { DispatchTasks } from './dispatch-tasks.ts';
 import { createShadowDispatcher } from './dispatcher-wiring.ts';
 import { createGitHubApi, type GitHubApi } from './github.ts';
 import { Approvals } from './approvals.ts';
@@ -312,14 +313,26 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     (sessionId) => notifier.notify(sessionId),
     { github, reviewRepos: config.reviewRepos, prAuthorApp },
   );
-  const taskInbox = new TaskInbox(store, service.clock);
+  const taskInbox = new TaskInbox(store, service.clock, (task) => tasks.overseer(task));
   const workQueueStore = new SqliteWorkQueueStore(store);
   const workQueue = createWorkQueue(
     store,
     service.orchestrator,
     createWorkTaskGateway(store, taskStore, taskSlack, (sessionId) => notifier.notify(sessionId)),
     service.clock,
+    () => {
+      dispatcher.tickSoon();
+    },
   );
+  const dispatchTasks = new DispatchTasks({
+    store,
+    orchestrator: service.orchestrator,
+    workQueue,
+    workQueueStore,
+    taskStore,
+    tasks,
+    log,
+  });
   const dispatchMode = parseDispatchMode(config.dispatchMode, (message) => log('warn', message));
   const dispatcher = createShadowDispatcher({
     mode: dispatchMode,
@@ -331,6 +344,19 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     now: service.clock,
     tickMs: deps.dispatchTickMs,
     log,
+    live: {
+      tasks: dispatchTasks,
+      hasLiveLock: () => service.orchestrator.current().holder !== null,
+      refreshQuota: refreshBudget,
+    },
+  });
+  // In every mode, so turning dispatch off never loses an outcome.
+  taskStore.onChange((taskId) => {
+    dispatchTasks.followTask(taskId);
+    dispatcher.tickSoon();
+  }, log);
+  service.orchestrator.onChange(() => {
+    dispatcher.tickSoon();
   });
   const leases = new Leases({
     store,
@@ -506,9 +532,10 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     },
   });
   reviewRouter.start(deps.tickMs);
+  dispatchTasks.followAll();
   dispatcher.start();
-  if (dispatchMode === 'shadow') {
-    log('info', 'shadow dispatcher started', {
+  if (dispatchMode !== 'off') {
+    log('info', dispatchMode === 'on' ? 'dispatcher started' : 'shadow dispatcher started', {
       tickMs: deps.dispatchTickMs ?? DISPATCH_DEFAULTS.tickMs,
     });
   }

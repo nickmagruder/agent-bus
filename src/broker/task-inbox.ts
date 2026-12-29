@@ -77,8 +77,15 @@ export class TaskInbox {
   private readonly store: Store;
   private readonly tasks: TaskStore;
   private readonly now: () => Date;
+  private readonly overseer: (task: TaskRecord) => string | null;
 
-  constructor(store: Store, now: () => Date = () => new Date()) {
+  /** `overseer`: the lock holder, for a work item's task (TaskService.overseer). */
+  constructor(
+    store: Store,
+    now: () => Date = () => new Date(),
+    overseer: (task: TaskRecord) => string | null = () => null,
+  ) {
+    this.overseer = overseer;
     this.store = store;
     this.tasks = new TaskStore(store, now);
     this.now = now;
@@ -389,7 +396,8 @@ export class TaskInbox {
    * had taken can be put back later.
    */
   private reroutedAway(task: TaskRecord, sessionId: string, at: string): boolean {
-    if ([task.createdBy, task.holder, task.targetSession].includes(sessionId)) return false;
+    const own = [task.createdBy, task.holder, task.targetSession, this.overseer(task)];
+    if (own.includes(sessionId)) return false;
     const row = this.store.db
       .prepare(
         // The event has no platform; saying so lets the query use an index.
@@ -423,6 +431,17 @@ export class TaskInbox {
     ) {
       return undefined;
     }
+    // What only the lock holder's oversight of a work item's task gave it ends
+    // with the lock (#409): these notices otherwise go to the creator alone.
+    if (
+      kind === 'notice' &&
+      row.notice !== 'approved' &&
+      row.notice !== 'canceled' &&
+      task.createdBy !== session.id &&
+      this.overseer(task) !== session.id
+    ) {
+      return undefined;
+    }
     // A message put back after its task was re-routed (#382). The pointer goes,
     // as the re-route's unread ones did: left as a Stop-hook delivery nobody
     // confirms, it would hold back the reply's ✅ for good.
@@ -435,7 +454,10 @@ export class TaskInbox {
       const message = this.tasks
         .taskMessages(task.id)
         .find((candidate) => candidate.id === Number(row.message_id));
-      return message ? { ...base, message } : undefined;
+      // A worker's own words, which only the creator and the lock holder get (#409).
+      const reply = message?.sender === 'agent' && message.role === 'agent';
+      const mayRead = task.createdBy === session.id || this.overseer(task) === session.id;
+      return message && (!reply || mayRead) ? { ...base, message } : undefined;
     }
     if (kind === 'notice') return { ...base, notice: row.notice as TaskNotice };
     return base;

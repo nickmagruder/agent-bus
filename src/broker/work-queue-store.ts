@@ -173,9 +173,28 @@ export class SqliteWorkQueueStore implements WorkQueueStore {
 
   listTasks(workItemId: string): WorkItemTask[] {
     const rows = this.store.db
-      .prepare('SELECT * FROM work_item_tasks WHERE work_item_id = ? ORDER BY created_at, task_id')
+      .prepare('SELECT * FROM work_item_tasks WHERE work_item_id = ? ORDER BY created_at, rowid')
       .all(workItemId) as Row[];
     return rows.map(toWorkItemTask);
+  }
+
+  itemOfTask(taskId: string): string | undefined {
+    const row = this.store.db
+      .prepare('SELECT work_item_id FROM work_item_tasks WHERE task_id = ?')
+      .get(taskId) as Row | undefined;
+    return row ? String(row.work_item_id) : undefined;
+  }
+
+  /** Where Nick moved the item's tasks from: platforms, or sessions they were named to. */
+  reroutedFrom(workItemId: string): string[] {
+    const rows = this.store.db
+      .prepare(
+        `SELECT json_extract(data, '$.from') AS origin FROM events
+         WHERE kind = 'task.rerouted' AND json_extract(data, '$.task') IN
+           (SELECT task_id FROM work_item_tasks WHERE work_item_id = ?) ORDER BY id`,
+      )
+      .all(workItemId) as Row[];
+    return rows.map((row) => String(row.origin));
   }
 
   addTaskLink(link: WorkItemTask): void {
@@ -204,6 +223,20 @@ export class SqliteWorkQueueStore implements WorkQueueStore {
       kind: 'work_item.task_linked',
       sessionId: null,
       data: { item: link.workItemId, task: link.taskId, platform: link.platform },
+    });
+  }
+
+  moveTaskLink(workItemId: string, taskId: string, platform: Platform): void {
+    const { changes } = this.store.db
+      .prepare(
+        'UPDATE work_item_tasks SET platform = ?, model = NULL, effort = NULL WHERE work_item_id = ? AND task_id = ?',
+      )
+      .run(platform, workItemId, taskId);
+    if (Number(changes) !== 1) throw new WorkQueueError('not_found', 'Unknown task link.');
+    this.store.appendEvent({
+      kind: 'work_item.task_moved',
+      sessionId: null,
+      data: { item: workItemId, task: taskId, platform },
     });
   }
 
@@ -257,6 +290,7 @@ export function createWorkQueue(
   orchestrator: OrchestratorLock,
   tasks: WorkTaskGateway,
   now?: () => Date,
+  onChange?: () => void,
 ): WorkQueue {
   return new WorkQueue({
     store: new SqliteWorkQueueStore(store),
@@ -268,5 +302,6 @@ export function createWorkQueue(
     },
     tasks,
     now,
+    onChange,
   });
 }

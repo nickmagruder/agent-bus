@@ -139,12 +139,12 @@ describe('loadBrokerConfig: AGENT_BUS_DISPATCH', () => {
     }
   });
 
-  it.each(['on', 'live', 'true', '1', 'abk_secret_sentinel'])(
+  it.each(['yes', 'live', 'true', '1', 'abk_secret_sentinel'])(
     'rejects invalid value %j fail-closed without echoing it',
     (value) => {
       const load = () => loadBrokerConfig({ ...validEnv, AGENT_BUS_DISPATCH: value });
       expect(load).toThrow(
-        'Invalid environment:\n✖ AGENT_BUS_DISPATCH must be "off" or "shadow" (live "on" is not enabled yet)\n  → at AGENT_BUS_DISPATCH',
+        'Invalid environment:\n✖ AGENT_BUS_DISPATCH must be "off", "shadow" or "on"\n  → at AGENT_BUS_DISPATCH',
       );
       expect(load).not.toThrow(/abk_secret_sentinel/);
     },
@@ -157,7 +157,7 @@ describe('startBroker shadow dispatcher wiring', () => {
     const log = vi.fn<Logger>();
     const broker = await startTestBroker(dir, {
       dbFile: path.join(dir, 'bus.db'),
-      dispatchMode: 'on' as never,
+      dispatchMode: 'live' as never,
       log,
     });
     const caller = seedLock(broker.store, broker.service.orchestrator);

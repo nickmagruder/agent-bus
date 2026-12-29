@@ -65,6 +65,7 @@ import { TASK_LIMITS, type TaskService, type TaskTarget, type TaskUsageResult } 
 import type { TokenUsage } from './task-attribution.ts';
 import {
   WORK_ITEM_STATES,
+  WORK_ITEM_OPEN_STATES,
   WORK_QUEUE_LIMITS,
   WorkQueueError,
   type WorkItemDecision,
@@ -1109,10 +1110,31 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
                   epoch !== undefined && lock.release(caller.id, epoch) ? 'released' : 'refused',
                 ...lock.current(),
               };
-        const text = `Orchestrator: ${result.status}. Holder: ${result.holder ?? 'none'}. Epoch: ${result.epoch}.`;
+        // A new holder starts from what is open (docs/dispatcher.md, "When the holder changes").
+        const open =
+          result.status === 'held'
+            ? deps.workQueue
+                .listWork({ session: caller.id }, { state: [...WORK_ITEM_OPEN_STATES] })
+                .map(({ id, state, project, tasks }) => ({
+                  id,
+                  state,
+                  project,
+                  task: tasks.at(-1)?.taskId ?? null,
+                }))
+            : [];
+        const text = [
+          `Orchestrator: ${result.status}. Holder: ${result.holder ?? 'none'}. Epoch: ${result.epoch}.`,
+          ...open.map((i) => `- ${i.id} ${i.state} ${i.project} ${i.task ?? 'no task'}`),
+        ].join('\n');
         return {
           content: [{ type: 'text', text }],
-          structuredContent: { ...result, text, from: FROM.broker, trust: TRUST.broker },
+          structuredContent: {
+            ...result,
+            open_items: open,
+            text,
+            from: FROM.broker,
+            trust: TRUST.broker,
+          },
         };
       }),
   );

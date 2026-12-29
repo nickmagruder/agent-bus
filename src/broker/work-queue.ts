@@ -49,6 +49,8 @@ export const WORK_QUEUE_LIMITS = { maxRoutes: 4, requestIdMax: 120, listMax: 100
 export type WorkItemReasonCode =
   | 'waiting_dependency'
   | 'waiting_quota'
+  | 'waiting_limit'
+  | 'waiting_release'
   | 'own_platform'
   | 'held_by_orchestrator'
   | 'rejected_by_orchestrator'
@@ -58,6 +60,9 @@ export type WorkItemReasonCode =
   | 'task_completed'
   | 'task_failed'
   | 'task_refused'
+  | 'task_canceled'
+  | 'task_expired'
+  | 'rerouted_by_nick'
   | 'unclaimed'
   | 'requeued'
   | 'claimed_late'
@@ -172,6 +177,8 @@ export interface WorkQueueStore {
   update(item: WorkItem): void;
   listTasks(workItemId: string): WorkItemTask[];
   addTaskLink(link: WorkItemTask): void;
+  /** Points a link at the platform its task moved to; model and effort were the old one's. */
+  moveTaskLink(workItemId: string, taskId: string, platform: Platform): void;
   transaction<T>(fn: () => T): T;
 }
 export type QueueWorkInput = Pick<
@@ -206,10 +213,21 @@ export interface WorkQueueOptions {
   tasks?: WorkTaskGateway | undefined;
   now?: (() => Date) | undefined;
   idGenerator?: (() => string) | undefined;
+  /** Told after the lock holder queues or updates an item (#409). */
+  onChange?: (() => void) | undefined;
 }
 export const canMoveWorkItem = (from: WorkItemState, to: WorkItemState): boolean =>
   WORK_ITEM_TRANSITIONS[from].includes(to);
 export const newWorkItemId = (): string => `w-${randomBytes(3).toString('hex')}`;
+
+/** Ends of a task that hold its item, with the reason each leaves. */
+const HELD_OUTCOMES = {
+  failed: 'task_failed',
+  refused: 'task_refused',
+  canceled: 'task_canceled',
+  expired: 'task_expired',
+  unclaimed: 'unclaimed',
+} as const satisfies Record<string, WorkItemReasonCode>;
 
 const REQUEST_ID_RE = /^[^\s\p{C}]{1,120}$/u;
 const bad = (c: WorkQueueErrorCode, m: string) => new WorkQueueError(c, m);
@@ -266,6 +284,11 @@ export class InMemoryWorkQueueStore implements WorkQueueStore {
       ...(this.links.get(link.workItemId) ?? []),
       structuredClone(link),
     ]);
+  }
+  moveTaskLink(id: string, taskId: string, platform: Platform) {
+    const link = this.links.get(id)?.find((l) => l.taskId === taskId);
+    if (!link) throw bad('not_found', 'Unknown task link.');
+    Object.assign(link, { platform, model: null, effort: null });
   }
   transaction<T>(fn: () => T): T {
     const snap = structuredClone([this.items, this.reqs, this.links] as const);
@@ -340,12 +363,14 @@ export class WorkQueue {
   private readonly now: () => Date;
   private readonly idGen: () => string;
   private readonly customIdGen: boolean;
+  private readonly onChange: (() => void) | undefined;
 
   constructor(opts: WorkQueueOptions) {
     this.store = opts.store;
     this.lock = opts.lock;
     this.tasks = opts.tasks;
     this.now = opts.now ?? (() => new Date());
+    this.onChange = opts.onChange;
     this.customIdGen = opts.idGenerator !== undefined;
     this.idGen = opts.idGenerator ?? newWorkItemId;
   }
@@ -404,7 +429,7 @@ export class WorkQueue {
     if (!cond) throw bad(code, msg);
   }
   queueWork(caller: LockCaller, input: QueueWorkInput): WorkItemView {
-    return this.store.transaction(() => {
+    const out = this.store.transaction(() => {
       const holder = this.needLock(caller);
       this.must(
         input.requestId.length <= WORK_QUEUE_LIMITS.requestIdMax,
@@ -472,6 +497,8 @@ export class WorkQueue {
       this.store.insert(item);
       return this.view(item, holder);
     });
+    this.onChange?.();
+    return out;
   }
 
   updateWork(caller: LockCaller, input: UpdateWorkInput): WorkItemView {
@@ -539,6 +566,7 @@ export class WorkQueue {
       } else throw bad('bad_state', `Cannot ${input.action} while ${i.state}.`);
       return this.view(this.touch(i), h);
     });
+    this.onChange?.();
     // Commit `held -> dispatched` before surfacing the refusal.
     if (conflict) throw bad('task_claimed', 'Cannot release: open task was already claimed.');
     return out;
@@ -661,10 +689,43 @@ export class WorkQueue {
     });
   }
 
+  /** Says why a queued item waits; writes only when that changed. */
+  noteWaiting(itemId: string, reasonCode: WorkItemReasonCode, reason: string): void {
+    this.store.transaction(() => {
+      const i = this.itemOrThrow(itemId);
+      if (i.state !== 'queued' || (i.reasonCode === reasonCode && i.reason === reason)) return;
+      this.touch(Object.assign(i, { reasonCode, reason }));
+    });
+  }
+
+  /** Holds a queued item the dispatcher can't go on with. Needs no live lock. */
+  holdQueued(itemId: string, reasonCode: WorkItemReasonCode, reason: string): void {
+    this.store.transaction(() => {
+      const i = this.itemOrThrow(itemId);
+      if (i.state !== 'queued') return;
+      this.touch(transitionItem(i, 'held', reasonCode, reason, false));
+    });
+  }
+
+  /**
+   * Nick moved an item's task to another platform: the link records it, and an
+   * item held meanwhile follows its task again. Needs no live lock.
+   */
+  recordReroute(itemId: string, taskId: string, platform: Platform): void {
+    this.store.transaction(() => {
+      const i = this.itemOrThrow(itemId);
+      this.store.moveTaskLink(itemId, taskId, platform);
+      if (i.outsideWork || (i.state !== 'held' && i.state !== 'dispatched')) return;
+      if (!this.tasks?.isOpen(taskId)) return;
+      const reason = `Nick re-routed the task to ${platform}.`;
+      this.touch(transitionItem(i, 'dispatched', 'rerouted_by_nick', reason, false));
+    });
+  }
+
   /** Terminal/hold outcomes need no live lock; requeue requires the owning lock term. */
   recordTaskOutcome(
     itemId: string,
-    kind: 'completed' | 'claimed_late' | 'requeue' | 'failed' | 'refused' | 'unclaimed',
+    kind: 'completed' | 'claimed_late' | 'requeue' | keyof typeof HELD_OUTCOMES,
   ): WorkItem {
     return this.store.transaction(() => {
       const i = this.itemOrThrow(itemId);
@@ -683,17 +744,9 @@ export class WorkQueue {
           'Cannot requeue now.',
         );
         transitionItem(i, 'queued', 'requeued', 'Requeued.', false);
-      } else if (
-        (kind === 'failed' || kind === 'refused' || kind === 'unclaimed') &&
-        i.state === 'dispatched'
-      ) {
-        transitionItem(
-          i,
-          'held',
-          kind === 'failed' ? 'task_failed' : kind === 'refused' ? 'task_refused' : 'unclaimed',
-          `Task ${kind}.`,
-          false,
-        );
+      } else if (kind in HELD_OUTCOMES && i.state === 'dispatched') {
+        const code = HELD_OUTCOMES[kind as keyof typeof HELD_OUTCOMES];
+        transitionItem(i, 'held', code, `Task ${kind}.`, false);
       } else throw bad('bad_state', `Cannot record ${kind} while ${i.state}.`);
       return this.touch(i);
     });

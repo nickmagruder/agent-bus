@@ -12,16 +12,14 @@ import { TASK_MODES, type TaskMode } from './task-store.ts';
 import { holdsSecret, TASK_LIMITS } from './tasks.ts';
 
 /**
- * Standalone Step 5 live-dispatch planner & safety guard (Part 1 of #409,
- * docs/dispatcher.md). Not wired into SQLite, the broker tick, or
- * `AGENT_BUS_DISPATCH` (stays `off`; Part 2 waits on #408, clankers#295, #312).
+ * Step 5 live-dispatch planner & safety guard (#409, docs/dispatcher.md).
+ * The broker calls `planLiveDispatch` through `dispatch-tasks.ts`, inside one
+ * SQLite transaction; `executeLiveDispatch` is the async form, not wired in.
  * Never sets `auto_approved` or starts a worker; creates tasks only in `'on'`
  * mode under a snapshotted live lock. An own-platform winner is a task like any
- * other (Q3, #455): its creator can't claim it. Part 1 split: if
- * `recordCreatedTask` fails after `createTask` succeeds, callers must
+ * other (Q3, #455): its creator can't claim it. With
+ * `executeLiveDispatch`, if `recordCreatedTask` fails after `createTask` succeeds, callers must
  * reconcile/hold using the returned `taskId` before retrying.
- * Part 2 must collapse both into one SQLite transaction and always supply
- * `getOpenTaskId`, `readLock`, and `limits`.
  */
 
 export const LIVE_DISPATCH_MODES = ['off', 'shadow', 'on'] as const;

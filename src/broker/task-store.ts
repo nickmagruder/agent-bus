@@ -159,11 +159,17 @@ export interface NewTask {
   effort?: string;
   /** Checked by create_task (#273). */
   work?: TaskWorkInput;
+  /** Created by the dispatcher in the creator's name (#409); only marks the audit entry. */
+  dispatched?: boolean;
 }
 
-/** Who made a change: a session ID, me, or the broker (expiry, stuck flags). */
+/** Who made a change: a session ID, me, the broker (expiry, stuck flags) or its dispatcher. */
 export type TaskActor = string;
-export const ACTOR = { nick: 'nick', broker: 'agent-bus' } as const;
+export const ACTOR = {
+  nick: 'nick',
+  broker: 'agent-bus',
+  dispatcher: 'agent-bus-dispatcher',
+} as const;
 
 export interface TaskMove {
   from: TaskState;
@@ -254,6 +260,15 @@ type AttemptListener = (platform: Platform) => void;
  */
 const attemptListeners = new WeakMap<Store, { listener: AttemptListener; log: Logger }[]>();
 
+type ChangeListener = (taskId: string) => void;
+/** Who is told when a task's state, approval or target changes (#409); per database, as above. */
+const changeListeners = new WeakMap<Store, { listener: ChangeListener; log: Logger }[]>();
+
+/** The tasks of work items that aren't finished: what the lock holder may read (#409). */
+const OPEN_WORK_TASKS_SQL = `SELECT task_id FROM work_item_tasks
+  JOIN work_items ON work_items.id = work_item_tasks.work_item_id
+  WHERE work_items.state IN ('queued', 'dispatched', 'reported', 'held')`;
+
 /** What decides a session's pool: its platform, and its project unless it takes every project's tasks. */
 export type PoolMember = Pick<SessionRecord, 'platform' | 'project' | 'crossProject'>;
 
@@ -322,6 +337,26 @@ export class TaskStore {
         listener(platform);
       } catch (error) {
         log('warn', 'could not follow up a task attempt', { platform, error: errorMessage(error) });
+      }
+    }
+  }
+
+  /**
+   * Calls `listener` after a task's state, approval or target changes, inside
+   * the change's transaction, so what it writes commits or rolls back with the
+   * change. It can't undo or fail the change.
+   */
+  onChange(listener: ChangeListener, log: Logger): void {
+    const listeners = changeListeners.get(this.store) ?? [];
+    changeListeners.set(this.store, [...listeners, { listener, log }]);
+  }
+
+  private tellChange(task: string): void {
+    for (const { listener, log } of changeListeners.get(this.store) ?? []) {
+      try {
+        listener(task);
+      } catch (error) {
+        log('warn', 'could not follow up a task change', { task, error: errorMessage(error) });
       }
     }
   }
@@ -395,6 +430,7 @@ export class TaskStore {
           target: task.targetSession ?? `${task.targetPlatform}/${task.targetProject}`,
           parent: parent?.id ?? null,
           hops: parent ? parent.hops + 1 : 0,
+          ...(task.dispatched && { by: ACTOR.dispatcher }),
         },
       });
       if (autoApproved) {
@@ -494,6 +530,7 @@ export class TaskStore {
       if (outcome && move.expectedHolder) {
         this.attempts.end(id, move.expectedHolder, at, outcome);
       }
+      this.tellChange(id);
       return task;
     });
     if (moved && (claim || outcome)) this.tellAttempt(moved.targetPlatform);
@@ -704,6 +741,7 @@ export class TaskStore {
           data: { task: id, from: 'submitted', to: 'canceled', by },
         });
       }
+      this.tellChange(id);
       return found(this.getTask(id), id);
     });
   }
@@ -768,6 +806,7 @@ export class TaskStore {
           by,
         },
       });
+      this.tellChange(id);
       return found(this.getTask(id), id);
     });
   }
@@ -1026,18 +1065,32 @@ export class TaskStore {
    * it created or holds; approved ones named for it; and approved, unclaimed
    * ones in its pool (POOL_SQL). Nothing else. Open tasks come before closed
    * ones, so old closed work can't push an open task past `limit` (#301).
+   * `overseer`: also every task of an open work item, for the holder of the
+   * Orchestrator lock (#409).
    */
-  visibleTasks(session: PoolMember & { id: string }, limit: number): TaskRecord[] {
+  visibleTasks(
+    session: PoolMember & { id: string },
+    limit: number,
+    overseer = false,
+  ): TaskRecord[] {
     const rows = this.store.db
       .prepare(
         `SELECT * FROM tasks WHERE created_by = ? OR holder = ?
            OR (approval = 'approved' AND (target_session = ?
              OR (${POOL_SQL} AND state = 'submitted')))
+           ${overseer ? `OR id IN (${OPEN_WORK_TASKS_SQL})` : ''}
          ORDER BY state NOT IN ('submitted', 'working', 'input-required'),
            updated_at DESC, id LIMIT ?`,
       )
       .all(session.id, session.id, session.id, ...poolParams(session), limit) as Row[];
     return rows.map(toTask);
+  }
+
+  /** Whether the task belongs to a work item that isn't finished (#409). */
+  hasOpenWorkItem(id: string): boolean {
+    return (
+      this.store.db.prepare(`${OPEN_WORK_TASKS_SQL} AND task_id = ? LIMIT 1`).get(id) !== undefined
+    );
   }
 
   /**
