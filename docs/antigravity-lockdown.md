@@ -3,9 +3,13 @@
 **Recommendation for Nick — 2026-12-29.** Wait for upstream on the Antigravity
 part of [#228](https://github.com/nickmagruder/agent-bus/issues/228).
 Keep [the profile](../src/broker/workers/profiles.ts) unverified and
-[the factory](../src/broker/workers/factory.ts) closed to it. A successful
-resume can restore a conversation that contains credentials, and a worker
-can change files without ever asking the broker. Either finding alone
+[the factory](../src/broker/workers/factory.ts) closed to it. On `1.6.4`, a
+successful resume can restore a conversation that contains credentials, and a
+worker can change files without ever asking the broker. (Update 2026-12-29: in
+the [`1.6.5` Wave 3 spike](phase-5.md#wave-3-permission-payload--sandbox-results-2026-12-29-178-antigravity-agy-acp-165),
+`write_file` and tested `edit_file` calls prompted `session/request_permission`
+in `mode: "default"`, while `edit_file` outside the worktree, `plan` mode, and
+the other three blockers remain untested or open.) Either finding alone
 disqualifies this build for read-only work.
 
 ## Evidence and scope
