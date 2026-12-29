@@ -442,8 +442,9 @@ describe('work that comes back to the session that handed it out (task_loop)', (
   it('is refused at claim, while another cross-project session can take it', () => {
     const root = agent('codex', undefined, 'all');
     const child = subTaskOf(root);
-    // It stays listed and offered: only claiming is refused.
+    // It stays listed, but it's never offered, and claiming it is refused.
     expect(listed(root)).toContain(child.id);
+    expect(offers(root).join()).not.toContain(child.id);
     expectBusError(() => claim(root, child), 'task_loop');
     expect(records.getTask(child.id)).toMatchObject({ state: 'submitted', holder: null });
     expect(eventData('denied', root.id)).toEqual([{ action: 'claim_task', reason: 'task_loop' }]);

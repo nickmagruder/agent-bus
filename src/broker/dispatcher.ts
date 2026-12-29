@@ -77,6 +77,7 @@ export interface RouteScorer {
   ): RouteScoreResult | Promise<RouteScoreResult>;
 }
 
+/** `hold_own_platform` (`own_platform`) is only read back from decisions made before #455. */
 export type ShadowDecisionOutcome = 'would_dispatch' | 'wait' | 'hold_own_platform' | 'error';
 export type ShadowDecisionReasonCode =
   | 'route_selected'
@@ -426,14 +427,6 @@ export class Dispatcher {
       skipped,
       earliestResetAt,
     };
-    if (item.creatorPlatform !== undefined && top.platform === item.creatorPlatform) {
-      return makeDecision(item.id, tickNow, {
-        ...chosen,
-        outcome: 'hold_own_platform',
-        reasonCode: 'own_platform',
-        reason: 'Top route matches creator platform; hand item back for own-platform handling.',
-      });
-    }
     const scoreNote = top.score !== undefined && top.score !== null ? ` (score ${top.score})` : '';
     return makeDecision(item.id, tickNow, {
       ...chosen,

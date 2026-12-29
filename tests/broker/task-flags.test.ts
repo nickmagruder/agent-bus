@@ -325,9 +325,10 @@ describe('the waiting flag (Q23)', () => {
     later(2 * 60_000);
     slackTasks.tick();
     expect(fresh(task)).toMatchObject({ flagKind: 'waiting' });
-    // Not to its creator's platform (D1), nor back to the pool it waits in.
+    // To every platform, its creator's too (#455), but the pool it waits in.
     expect(buttons(flagDm(task))).toEqual([
       'agentbus_flag_cancel',
+      'agentbus_flag_reroute_claude',
       'agentbus_flag_reroute_codex',
       'agentbus_flag_reroute_antigravity',
     ]);
@@ -768,7 +769,7 @@ describe('re-routing a waiting task (#202)', () => {
     expect(offers(codex)).toEqual([`offer ${task.id}`]);
   });
 
-  it('never offers a pool that holds a creator further up its chain (Q18)', () => {
+  it('can go to a pool that holds a creator up its chain, but never to that creator (Q18)', () => {
     const claude = agent('claude');
     const codex = agent('codex');
     claimed(claude, codex);
@@ -776,10 +777,21 @@ describe('re-routing a waiting task (#202)', () => {
     expect(sub.parentId).not.toBeNull();
     expect(buttons(flagDm(sub))).toEqual([
       'agentbus_flag_cancel',
+      'agentbus_flag_reroute_claude',
+      'agentbus_flag_reroute_codex',
       'agentbus_flag_reroute_antigravity',
     ]);
-    expect(slackTasks.flagByButton(sub.id, 'reroute_claude', USER_ID)).toBe('not_offered');
-    expect(fresh(sub)).toMatchObject({ targetPlatform: 'copilot', approval: 'approved' });
+    expect(slackTasks.flagByButton(sub.id, 'reroute_claude', USER_ID)).toBe('rerouted');
+    // It waits for Nick again, like any re-route.
+    expect(fresh(sub)).toMatchObject({ targetPlatform: 'claude', approval: 'pending' });
+    slackTasks.decideByButton(sub.id, 'approve', USER_ID);
+    const other = agent('claude');
+    expect(offers(claude)).toEqual([]);
+    expect(offers(other)).toEqual([`offer ${sub.id}`]);
+    const claimAs = (by: typeof claude) =>
+      tasks.claimTask({ platform: 'claude', session: by.id, key: by.key, task: sub.id });
+    expectBusError(() => claimAs(claude), 'task_loop');
+    expect(claimAs(other).holder).toBe(other.id);
   });
 
   it('does nothing on a stuck task, a claimed one, or another user’s click', () => {

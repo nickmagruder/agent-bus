@@ -277,6 +277,23 @@ export function poolParams(session: PoolMember): [string, number, string] {
   return [session.platform, session.crossProject ? 1 : 0, session.project];
 }
 
+/**
+ * Every session that created `task` or a task above it in its chain. None of
+ * them is offered it or may claim it (#301, #455): work never comes back to a
+ * session that handed it out.
+ */
+export function chainCreators(
+  tasks: Pick<TaskStore, 'getTask'>,
+  task: TaskRecord,
+): ReadonlySet<string> {
+  const creators = new Set<string>();
+  for (let above: TaskRecord | undefined = task; above;) {
+    creators.add(above.createdBy);
+    above = above.parentId ? tasks.getTask(above.parentId) : undefined;
+  }
+  return creators;
+}
+
 export class TaskStore {
   private readonly store: Store;
   private readonly now: () => Date;
@@ -569,7 +586,7 @@ export class TaskStore {
   }
 
   /**
-   * Sends an unclaimed auto-approved review to another platform's pool and
+   * Sends an unclaimed auto-approved review to the next platform's pool and
    * records why (#200, Task 4b): `attempts` holds the one that ended and any
    * platform skipped on the way. The same compare and swap as
    * `recordReviewAttempts`. The claim clock starts over, and the named
@@ -585,9 +602,6 @@ export class TaskStore {
     return this.store.transaction(() => {
       const task = this.getTask(id);
       if (task?.state !== 'submitted') return undefined;
-      if (task.review?.authorPlatform === nextPlatform) {
-        throw new Error("A review can't go to its author's platform");
-      }
       if (!this.recordReviewAttempts(id, expectedAttemptCount, ...attempts)) return undefined;
       const at = this.timestamp();
       this.store.db

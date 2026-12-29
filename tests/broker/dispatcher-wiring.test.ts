@@ -275,7 +275,7 @@ describe('startBroker shadow dispatcher wiring', () => {
     );
     expect(wqStore.getById(ownWins.id)?.lastDecision).toMatchObject({
       selectedPlatform: 'claude',
-      reasonCode: 'own_platform',
+      reasonCode: 'route_selected',
     });
     expect(wqStore.getById(waiting.id)?.lastDecision).toMatchObject({
       selectedPlatform: null,
@@ -333,6 +333,19 @@ describe('startBroker shadow dispatcher wiring', () => {
       chosenPlatform: 'codex',
       reasonCode: 'route_selected',
     });
+    expect(reopenedDispatcher.latestDecision(ownWins.id)).toMatchObject({
+      outcome: 'would_dispatch',
+      chosenPlatform: 'claude',
+      reasonCode: 'route_selected',
+    });
+    // A decision made before #455 still reads as the hold it was.
+    reopened.db
+      .prepare(
+        `UPDATE work_items
+         SET last_decision_json = json_set(last_decision_json, '$.reasonCode', 'own_platform')
+         WHERE id = ?`,
+      )
+      .run(ownWins.id);
     expect(reopenedDispatcher.latestDecision(ownWins.id)).toMatchObject({
       outcome: 'hold_own_platform',
       chosenPlatform: 'claude',

@@ -147,9 +147,20 @@ beforeEach(() => {
     ),
   };
   supervisor = new WorkerSupervisor(deps);
+  // After Claude, Codex is asked, then Copilot, then Antigravity: a fixed clock keeps these fresh.
+  const startedAt = now;
+  const budget = new Budget(store, () => startedAt);
+  for (const [platform, usedPercent] of [
+    ['codex', 10],
+    ['copilot', 20],
+  ] as const) {
+    budget.record(platform, 'self-reported', [
+      { window: 'weekly', usedPercent, windowMinutes: null, resetsAt: null },
+    ]);
+  }
   router = new ReviewRouter({
     tasks: records,
-    budget: new Budget(store, () => now),
+    budget,
     now: () => now,
     followUp: {
       store,
@@ -505,17 +516,17 @@ describe('an unclaimed auto-approved review', () => {
     expect(attempts(task)).toEqual([]);
   });
 
-  it('never starts a Claude worker for a Claude-authored PR', async () => {
-    const task = review({ targetPlatform: 'antigravity' }, 'claude');
-    for (let i = 0; i < 5; i++) {
-      pass(claimWindowMs + 1);
-      await router.tick();
-    }
-    expect(get(task).state).toBe('failed');
-    expect(attempts(task)?.map(([platform]) => platform)).not.toContain('claude');
-    const forced = { ...review(), review: { ...task.review, authorPlatform: 'claude' } };
-    expect(supervisor.canSpawnApproved(forced as TaskRecord)).toBe('own_platform');
-    expect(adapters).toEqual([]);
+  it('gets a separate Claude worker when a Claude session wrote the PR (#455)', async () => {
+    const claude = service.register({ platform: 'claude', purpose: 'x', project: 'agent-bus' });
+    const task = review({ createdBy: claude.session.id }, 'claude');
+    expect(supervisor.canSpawnApproved(task)).toBeUndefined();
+    scripts.push({ prompt: 'hang' });
+    pass(claimWindowMs + 1);
+    await router.tick();
+    const { sessionId } = onlyRun(task);
+    expect(get(task)).toMatchObject({ state: 'working', holder: sessionId });
+    expect(sessionId).not.toBe(claude.session.id);
+    expect(adapters).toHaveLength(1);
   });
 
   it('only an auto-approved review may get a worker without a click', () => {

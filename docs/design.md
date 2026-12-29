@@ -80,9 +80,10 @@ spikes (issues #171 and #174):
   in-app prompt. That's Phase 4 (checked live on both; use it on Claude Code only, #167;
   off unless `AGENT_BUS_REMOTE_APPROVALS` is set); otherwise hooks only notify.
 - **Use native features where they exist.** Claude ↔ Claude coordination
-  stays on Claude Code's own features; the bus is for **cross-platform**
-  traffic and for **me**. Same-platform tasks and reviews join it once
-  [#455](https://github.com/nickmagruder/agent-bus/issues/455) ships.
+  mostly stays on Claude Code's own features; the bus is for **cross-platform**
+  traffic and for **me**. It also takes tasks and reviews for another session
+  of the same platform, when that platform is the better choice
+  ([#455](https://github.com/nickmagruder/agent-bus/issues/455)).
 
 ## Architecture
 
@@ -162,12 +163,10 @@ choose the platform by quota and re-route unclaimed tasks is designed, not built
 
 **One kind of task can skip my approval:** a typed, read-only review of an open
 PR, at its current head commit, in a repo listed in `AGENT_BUS_REVIEW_REPOS`,
-by another platform than the one asking (#200). The broker writes the title and
-brief. It then chooses the reviewer by quota and open tasks, and passes the
+by any session but the one asking, on any platform (#200, #455). The broker
+writes the title and brief. It then chooses the reviewer by quota and open tasks, and passes the
 review on when nobody claims or finishes it in time. A review that fails one of
-the auto-approval rules waits for my approval like any other task; one sent to
-the asking platform itself is refused, until
-[#455](https://github.com/nickmagruder/agent-bus/issues/455) allows it.
+the auto-approval rules waits for my approval like any other task.
 The rules, limits and fallback are in
 [phase-5.md](phase-5.md#typed-review-auto-approval-200). Auto-approval, refuse
 cases, claim-timeout fallback and `fyi` digest entries passed a live check on
@@ -189,6 +188,11 @@ Enforced in the broker, not left to agent instructions:
   its own token and the broker stamps the sender; an agent can't claim to be
   me or another platform's agent. Within one platform, sessions are told
   apart by a per-session key, required by Phase 3 tools first (#65, #66).
+- **Nobody takes back their own work.** A session is never offered, and can't
+  claim, a task it created or one further down that task's chain (#301, #455).
+  This compares session IDs, so between two sessions of one platform it's only
+  as strong as the session key: an agent that registers a second session gets a
+  second ID.
 - **Trust labels travel in both text and the structured result.** Codex and
   VS Code Copilot show the model only `structuredContent` when it's present
   (#64), whereas Antigravity shows only `content` text (AG3/spike), so who a

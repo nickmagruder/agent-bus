@@ -213,19 +213,48 @@ describe('create_task', () => {
     expect(create(claude, { session: codex.id }).createdBy).toBe(claude.id);
   });
 
-  it('refuses a target on the caller’s own platform, named or pool (D1)', () => {
-    const codex = agent('codex');
-    const otherCodex = agent('codex');
-    expectBusError(() => create(codex, { session: otherCodex.id }), 'same_platform');
-    expectBusError(
-      () => create(codex, { platform: 'codex', project: 'clankers' }),
-      'same_platform',
-    );
-    expect(taskCount()).toBe(0);
-    expect(denials()).toEqual([
-      { action: 'create_task', reason: 'same_platform' },
-      { action: 'create_task', reason: 'same_platform' },
-    ]);
+  describe('on the creator’s own platform (#455)', () => {
+    const claimTask = (by: Agent, task: TaskRecord) =>
+      tasks.claimTask({ platform: by.platform, session: by.id, key: by.key, task: task.id });
+
+    it.each<[string, (other: Agent) => TaskTarget]>([
+      ['a named session', (other) => ({ session: other.id })],
+      ['the pool', () => ({ platform: 'codex', project: 'clankers' })],
+    ])('goes to %s: Nick approves it, and another session claims it', (_, target) => {
+      const creator = agent('codex');
+      const other = agent('codex');
+      const task = create(creator, target(other));
+      expect(task).toMatchObject({ approval: 'pending', targetPlatform: 'codex' });
+      expectBusError(() => claimTask(other, task), 'unknown_task');
+      approve(task);
+      expect(claimTask(other, task)).toMatchObject({ holder: other.id, state: 'working' });
+    });
+
+    it('refuses a session that names itself, and audits it', () => {
+      const codex = agent('codex');
+      const error = expectBusError(() => create(codex, { session: codex.id }), 'task_loop');
+      expect(error.message).toContain('yourself');
+      expect(taskCount()).toBe(0);
+      expect(denials()).toEqual([{ action: 'create_task', reason: 'task_loop' }]);
+    });
+
+    it('refuses the creator’s own claim, and audits it', () => {
+      const creator = agent('codex');
+      const other = agent('codex');
+      const pooled = create(creator, { platform: 'codex', project: 'clankers' });
+      const named = create(creator, { session: other.id });
+      approve(pooled);
+      approve(named);
+      expectBusError(() => claimTask(creator, pooled), 'task_loop');
+      expectBusError(() => claimTask(creator, named), 'not_allowed');
+      expect(denials()).toEqual([
+        { action: 'claim_task', reason: 'task_loop' },
+        { action: 'claim_task', reason: 'not_allowed' },
+      ]);
+      for (const task of [pooled, named]) {
+        expect(records.getTask(task.id)).toMatchObject({ state: 'submitted', holder: null });
+      }
+    });
   });
 
   it('reaches Copilot only as a pool (Q13)', () => {
@@ -625,32 +654,60 @@ describe('create_task', () => {
       expectBusError(back('t-ffffff', pool), 'which_task');
     });
 
-    it('refuses a pool that holds the earlier creator, too', () => {
+    it('lets a pool that holds the earlier creator take it, but not that creator', () => {
       const claude = agent('claude', 'crashmap');
       const codex = agent('codex', 'crashmap');
       const parent = create(claude, { session: codex.id });
       approve(parent);
       claim(parent, codex);
-      expectBusError(() => create(codex, { platform: 'claude', project: 'crashmap' }), 'task_loop');
-      // A Claude pool in another project is a different set of sessions.
-      expect(create(codex, { platform: 'claude', project: 'clankers' }).parentId).toBe(parent.id);
+      const child = create(codex, { platform: 'claude', project: 'crashmap' });
+      expect(child.parentId).toBe(parent.id);
+      approve(child);
+      const claimAs = (by: Agent) =>
+        tasks.claimTask({ platform: by.platform, session: by.id, key: by.key, task: child.id });
+      expectBusError(() => claimAs(claude), 'task_loop');
+      expect(denials()).toEqual([{ action: 'claim_task', reason: 'task_loop' }]);
+      const other = agent('claude', 'crashmap');
+      expect(claimAs(other).holder).toBe(other.id);
+    });
+
+    it('compares sessions, not platforms: A → B → C on one platform, never back to A', () => {
+      const [a, b, c] = [agent('codex'), agent('codex'), agent('codex')];
+      const parent = create(a, { session: b.id });
+      approve(parent);
+      claim(parent, b);
+      expectBusError(() => create(b, { session: a.id }), 'task_loop');
+      expectBusError(() => create(b, { session: b.id }), 'task_loop');
+      expect(create(b, { session: c.id })).toMatchObject({ parentId: parent.id, hops: 1 });
+    });
+
+    it('refuses a third hop within one platform', () => {
+      const [a, b, c, d] = [agent('codex'), agent('codex'), agent('codex'), agent('codex')];
+      const first = create(a, { session: b.id });
+      approve(first);
+      claim(first, b);
+      const second = create(b, { session: c.id });
+      approve(second);
+      claim(second, c);
+      expectBusError(() => create(c, { session: d.id }), 'hop_limit');
+      expectBusError(() => create(c, { platform: 'codex', project: 'other' }), 'hop_limit');
     });
   });
 
   describe('caps (D5, Q17, T11)', () => {
-    it(`allows ${TASK_LIMITS.createdPerSessionPerHour} new tasks per session per hour`, () => {
-      const claude = agent('claude');
-      for (let i = 0; i < TASK_LIMITS.createdPerSessionPerHour; i++) {
-        const task = create(claude, { platform: 'codex', project: `p${i}` });
-        approve(task); // Keep under the awaiting-approval cap.
-      }
-      expectBusError(
-        () => create(claude, { platform: 'codex', project: 'more' }),
-        'too_many_tasks',
-      );
-      now = new Date(now.getTime() + 60 * 60_000 + 1);
-      expect(create(claude, { platform: 'codex', project: 'later' }).state).toBe('submitted');
-    });
+    it.each<Platform>(['codex', 'claude'])(
+      `allows ${TASK_LIMITS.createdPerSessionPerHour} new tasks per session per hour, to %s`,
+      (platform) => {
+        const claude = agent('claude');
+        for (let i = 0; i < TASK_LIMITS.createdPerSessionPerHour; i++) {
+          const task = create(claude, { platform, project: `p${i}` });
+          approve(task); // Keep under the awaiting-approval cap.
+        }
+        expectBusError(() => create(claude, { platform, project: 'more' }), 'too_many_tasks');
+        now = new Date(now.getTime() + 60 * 60_000 + 1);
+        expect(create(claude, { platform: 'codex', project: 'later' }).state).toBe('submitted');
+      },
+    );
 
     it(`allows ${TASK_LIMITS.openPerTarget} open tasks per target, named or pool`, () => {
       const claude = agent('claude');

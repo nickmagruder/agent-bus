@@ -1,5 +1,4 @@
 import { REPO_PATTERN } from '../shared/config.ts';
-import type { Platform } from '../shared/platform.ts';
 import { projectSlug } from '../shared/session-id.ts';
 import type { PullRequestHead } from './github.ts';
 import type { TaskMode } from './task-store.ts';
@@ -80,15 +79,12 @@ export type ReviewRefusal =
   | 'pr_not_found'
   | 'pr_closed'
   | 'sha_mismatch'
-  | 'same_platform'
   | 'github_unavailable';
 
 export type ReviewDecision =
   { approved: true; rule: 'typed_review_v1' } | { approved: false; reason: ReviewRefusal };
 
 export interface ReviewEvaluationParams {
-  callerPlatform: Platform;
-  targetPlatform: Platform;
   targetProject: string;
   mode: TaskMode;
   review: ReviewRef;
@@ -111,7 +107,6 @@ export function evaluateReviewAutoApproval(params: ReviewEvaluationParams): Revi
   if (params.hasFreeTextTitle) return refuse('free_text_title');
   if (params.hasFreeTextBrief) return refuse('free_text_brief');
   if (params.mode !== 'read_only') return refuse('workspace_edit_mode');
-  if (params.callerPlatform === params.targetPlatform) return refuse('same_platform');
 
   const repo = params.review.repo.toLowerCase();
   if (!REPO_PATTERN.test(params.review.repo)) return refuse('repo_not_allowlisted');

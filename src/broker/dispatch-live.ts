@@ -16,9 +16,10 @@ import { holdsSecret, TASK_LIMITS } from './tasks.ts';
  * docs/dispatcher.md). Not wired into SQLite, the broker tick, or
  * `AGENT_BUS_DISPATCH` (stays `off`; Part 2 waits on #408, clankers#295, #312).
  * Never sets `auto_approved` or starts a worker; creates tasks only in `'on'`
- * mode under a snapshotted live lock; hands own-platform winners back as `held`
- * (Q3). Part 1 split: if `recordCreatedTask` fails after `createTask` succeeds,
- * callers must reconcile/hold using the returned `taskId` before retrying.
+ * mode under a snapshotted live lock. An own-platform winner is a task like any
+ * other (Q3, #455): its creator can't claim it. Part 1 split: if
+ * `recordCreatedTask` fails after `createTask` succeeds, callers must
+ * reconcile/hold using the returned `taskId` before retrying.
  * Part 2 must collapse both into one SQLite transaction and always supply
  * `getOpenTaskId`, `readLock`, and `limits`.
  */
@@ -109,19 +110,13 @@ export type LiveDispatchSkipReason =
 export type LiveDispatchRefusalReason = 'secret_in_text' | 'invalid_payload';
 
 type SkipData = { itemId: string; reason: LiveDispatchSkipReason; existingTaskId?: string };
-type HandBackData = {
-  itemId: string;
-  reason: 'own_platform';
-  platform: Platform;
-  targetState: 'held';
-};
 type RefuseData = { itemId: string; reason: LiveDispatchRefusalReason; message: string };
 type CreatedData = { itemId: string; lockEpoch: number; payload: LiveDispatchTaskPayload };
-type ErrorStage = 'check_open_task' | 'check_lock' | 'create_task' | 'record_task' | 'hold_item';
+type ErrorStage = 'check_open_task' | 'check_lock' | 'create_task' | 'record_task';
 type ErrorCode = 'creator_error' | 'invalid_task_id' | 'store_error' | 'lock_error';
 type LockMeta = { platform: Platform; lockEpoch: number };
 type Check<T> = { ok: true; value: T } | { ok: false; action: LiveDispatchAction };
-type ItemFields = { creatorPlatform: Platform; project: string; issue: string | undefined };
+type ItemFields = { project: string; issue: string | undefined };
 type ErrBuilder = (
   stage: ErrorStage,
   errorCode: ErrorCode,
@@ -132,7 +127,6 @@ type ErrBuilder = (
 
 export type LiveDispatchAction =
   | ({ readonly action: 'skip' } & Readonly<SkipData>)
-  | ({ readonly action: 'hand_back'; readonly lock: LockSnapshot } & Readonly<HandBackData>)
   | ({ readonly action: 'refuse' } & Readonly<RefuseData>)
   | ({
       readonly action: 'create_task';
@@ -154,7 +148,6 @@ export type TaskCreator = (
 export interface LiveDispatchItemStore {
   getOpenTaskId?(itemId: string): Promise<string | null | undefined> | string | null | undefined;
   recordCreatedTask(itemId: string, taskId: string, meta: LockMeta): Promise<void> | void;
-  holdItem(itemId: string, reason: 'own_platform', meta: LockMeta): Promise<void> | void;
 }
 export interface LiveDispatchExecuteDeps {
   createTask: TaskCreator;
@@ -164,7 +157,6 @@ export interface LiveDispatchExecuteDeps {
 }
 export type LiveDispatchExecuteResult =
   | ({ readonly status: 'skipped' } & Readonly<SkipData>)
-  | ({ readonly status: 'handed_back' } & Readonly<HandBackData>)
   | ({ readonly status: 'refused' } & Readonly<RefuseData>)
   | ({ readonly status: 'created'; readonly taskId: string } & Readonly<CreatedData>)
   | {
@@ -366,7 +358,7 @@ function validateItemFields(itemId: string, item: LiveDispatchWorkItem): Check<I
   if (bad) return bad;
   return {
     ok: true,
-    value: { creatorPlatform: creator.platform, project, issue },
+    value: { project, issue },
   };
 }
 
@@ -423,20 +415,6 @@ export function planLiveDispatch(input: LiveDispatchPlanInput): LiveDispatchActi
   if (!isPlatform(winner.platform)) return skip(itemId, 'invalid_route');
   const routeCheck = validateRouteFields(itemId, winner);
   if (!routeCheck.ok) return routeCheck.action;
-  // Same-platform tasks remain refused (Nick's 2026-12-26 decision Q3).
-  if (
-    winner.platform === snapshot.holderPlatform ||
-    fields.value.creatorPlatform === winner.platform
-  ) {
-    return {
-      action: 'hand_back',
-      itemId,
-      reason: 'own_platform',
-      platform: winner.platform,
-      targetState: 'held',
-      lock: snapshot,
-    };
-  }
   // Explicit allowlist: never spreads input, so auto_approved/spawn cannot leak in.
   const payload: LiveDispatchTaskPayload = Object.freeze({
     to_platform: winner.platform,
@@ -516,18 +494,6 @@ export async function executeLiveDispatch(
   }
   const raced = await recheckBeforeMutate(plan.itemId, plan.lock, deps, onErr);
   if (raced) return raced;
-  if (plan.action === 'hand_back') {
-    const { itemId, reason, platform, targetState } = plan;
-    if (typeof deps.store.holdItem !== 'function') {
-      return onErr('hold_item', 'store_error', 'Failed to hold work item.');
-    }
-    try {
-      await deps.store.holdItem(itemId, reason, { platform, lockEpoch: plan.lock.epoch });
-    } catch (err) {
-      return onErr('hold_item', 'store_error', 'Failed to hold work item.', err);
-    }
-    return { status: 'handed_back', itemId, reason, platform, targetState };
-  }
   let created: { readonly taskId: string } | null | undefined;
   try {
     created = await deps.createTask(plan.payload, {

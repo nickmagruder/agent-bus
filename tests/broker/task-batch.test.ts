@@ -272,7 +272,7 @@ describe('create_tasks', () => {
     const bad: TaskDraft[][] = [
       [draft('alpha'), draft('beta', { title: 'x'.repeat(TASK_LIMITS.titleMax + 1) })],
       [draft('alpha'), draft('beta', { brief: 'token ghp_abcdefghijklmnopqrstuvwxyz0123456789' })],
-      [draft('alpha'), draft('beta', { to: { platform: 'claude', project: 'beta' } })],
+      [draft('alpha'), draft('beta', { to: { session: claude.id } })],
       [draft('alpha'), draft('beta', { to: { session: 'codex/none/0000' } })],
       [],
       Array.from({ length: TASK_LIMITS.batchMax + 1 }, (_, i) => draft(`p${i}`)),

@@ -50,26 +50,26 @@ const window = (usedPercent: number, over: Partial<BudgetWindow> = {}): BudgetWi
 });
 const read = (platform: Platform, ...windows: BudgetWindow[]) =>
   budget.record(platform, 'self-reported', windows);
-const rank = (
-  author: Platform,
-  tried: Platform[] = [],
-  openCounts: Partial<Record<Platform, number>> = {},
-) => rankReviewCandidates(author, new Set(tried), budget, openCounts);
+const rank = (tried: Platform[] = [], openCounts: Partial<Record<Platform, number>> = {}) =>
+  rankReviewCandidates(new Set(tried), budget, openCounts);
 
 describe('rankReviewCandidates', () => {
   it('ranks by the tightest window, not the average, with the most room first', () => {
     read('codex', window(10), window(70, { window: '5-hour' }));
     read('antigravity', window(50), window(50, { window: '5-hour' }));
     read('copilot', window(60));
-    expect(rank('claude')).toEqual({ ranked: ['antigravity', 'copilot', 'codex'], skipped: [] });
+    expect(rank()).toEqual({
+      ranked: ['antigravity', 'copilot', 'codex', 'claude'],
+      skipped: [],
+    });
   });
 
   it('decides on unrounded percentages: 80.0% fits, 80.4% does not', () => {
     read('codex', window(80.0));
     read('antigravity', window(80.4));
     read('copilot', window(100));
-    expect(rank('claude')).toEqual({
-      ranked: ['codex'],
+    expect(rank()).toEqual({
+      ranked: ['codex', 'claude'],
       skipped: [
         { platform: 'antigravity', outcome: 'skipped_quota' },
         { platform: 'copilot', outcome: 'skipped_quota' },
@@ -80,14 +80,17 @@ describe('rankReviewCandidates', () => {
   it('compares unrounded percentages between candidates', () => {
     read('antigravity', window(50.4));
     read('codex', window(50.3));
-    expect(rank('claude', ['copilot']).ranked).toEqual(['codex', 'antigravity']);
+    expect(rank(['copilot']).ranked).toEqual(['codex', 'antigravity', 'claude']);
   });
 
   it('ranks unknown and stale quota behind every known fit, however full the stale one was', () => {
     read('antigravity', window(95));
     now = new Date(now.getTime() + BUDGET.staleMs['self-reported'] + 1);
     read('copilot', window(80));
-    expect(rank('claude')).toEqual({ ranked: ['copilot', 'antigravity', 'codex'], skipped: [] });
+    expect(rank()).toEqual({
+      ranked: ['copilot', 'antigravity', 'codex', 'claude'],
+      skipped: [],
+    });
   });
 
   it('ignores a window that reset since it was read, and keeps the live ones', () => {
@@ -96,38 +99,37 @@ describe('rankReviewCandidates', () => {
     read('antigravity', window(99, { resetsAt }));
     read('copilot', window(40));
     now = new Date(now.getTime() + 120_000);
-    expect(rank('claude').ranked).toEqual(['codex', 'copilot', 'antigravity']);
+    expect(rank().ranked).toEqual(['codex', 'copilot', 'antigravity', 'claude']);
   });
 
   it('breaks ties, and orders all-unknown candidates, by REVIEW_PLATFORM_TIEBREAK', () => {
-    expect(rank('claude').ranked).toEqual(['antigravity', 'codex', 'copilot']);
+    const order = ['antigravity', 'codex', 'claude', 'copilot'];
+    expect(rank().ranked).toEqual(order);
     for (const platform of PLATFORMS) read(platform, window(20));
-    expect(rank('copilot').ranked).toEqual(['antigravity', 'codex', 'claude']);
+    expect(rank().ranked).toEqual(order);
     expect([...REVIEW_PLATFORM_TIEBREAK].sort()).toEqual([...PLATFORMS].sort());
   });
 
   it('skips a platform at the open-task cap, before looking at its quota', () => {
     read('codex', window(99));
     expect(
-      rank('claude', [], {
+      rank([], {
         codex: TASK_LIMITS.openPerTarget,
         antigravity: TASK_LIMITS.openPerTarget - 1,
       }),
     ).toEqual({
-      ranked: ['antigravity', 'copilot'],
+      ranked: ['antigravity', 'claude', 'copilot'],
       skipped: [{ platform: 'codex', outcome: 'skipped_queue' }],
     });
   });
 
-  it.each(PLATFORMS)('never returns the author platform %s or one already tried', (author) => {
-    read(author, window(0));
-    const all = rank(author);
-    expect(all.ranked).toHaveLength(PLATFORMS.length - 1);
-    expect(all.ranked).not.toContain(author);
-    const [first] = all.ranked;
-    if (!first) throw new Error('no candidate');
-    expect(rank(author, [first]).ranked).toEqual(all.ranked.slice(1));
-    expect(rank(author, [...PLATFORMS])).toEqual({ ranked: [], skipped: [] });
+  it('ranks every platform once, whoever wrote the PR, and leaves out one already tried', () => {
+    for (const platform of PLATFORMS) {
+      const all = rank().ranked;
+      expect([...all].sort()).toEqual([...PLATFORMS].sort());
+      expect(rank([platform]).ranked).toEqual(all.filter((other) => other !== platform));
+    }
+    expect(rank([...PLATFORMS])).toEqual({ ranked: [], skipped: [] });
   });
 });
 
@@ -188,27 +190,43 @@ describe('ReviewRouter.selectInitialTarget', () => {
     });
   });
 
-  it('records every platform it passed over, and never picks a barred one', () => {
+  it('records every platform it passed over', () => {
     read('antigravity', window(80.4));
     read('codex', window(81));
-    const selection = router().selectInitialTarget(
-      pool('antigravity'),
-      'claude',
-      'agent-bus',
-      new Set<Platform>(['copilot']),
-    );
-    expect(selection).toEqual({
-      target: null,
+    read('claude', window(90));
+    expect(router().selectInitialTarget(pool('antigravity'), 'claude', 'agent-bus')).toEqual({
+      target: pool('copilot'),
       attempts: [
         skipped('antigravity', 'skipped_quota'),
-        skipped('copilot', 'skipped_unavailable'),
         skipped('codex', 'skipped_quota'),
+        skipped('claude', 'skipped_quota'),
       ],
     });
   });
 
-  it('is exhausted, never the author, when every other platform is full or over quota', () => {
-    read('claude', window(0));
+  it.each(PLATFORMS)('treats %s like any other platform when it wrote the PR', (author) => {
+    const [other] = PLATFORMS.filter((platform) => platform !== author);
+    if (!other) throw new Error('no other platform');
+    for (const platform of PLATFORMS) read(platform, window(platform === author ? 0 : 50));
+    // Asked for, it's kept; and with the most room, it's the fallback.
+    expect(router().selectInitialTarget(pool(author), author, 'agent-bus')).toEqual({
+      target: pool(author),
+      attempts: [],
+    });
+    read(other, window(95));
+    expect(router().selectInitialTarget(pool(other), author, 'agent-bus')).toEqual({
+      target: pool(author),
+      attempts: [skipped(other, 'skipped_quota')],
+    });
+    // Over quota, it's skipped like the rest.
+    read(author, window(95));
+    const { target, attempts } = router().selectInitialTarget(pool(author), author, 'agent-bus');
+    expect(target?.platform).not.toBe(author);
+    expect(attempts).toContainEqual(skipped(author, 'skipped_quota'));
+  });
+
+  it('is exhausted when every platform is full or over quota', () => {
+    read('claude', window(95));
     fill('claude', 'antigravity');
     read('codex', window(90));
     read('copilot', window(100));
@@ -217,11 +235,9 @@ describe('ReviewRouter.selectInitialTarget', () => {
     expect(attempts.map((a) => [a.platform, a.outcome])).toEqual([
       ['codex', 'skipped_quota'],
       ['antigravity', 'skipped_queue'],
+      ['claude', 'skipped_quota'],
       ['copilot', 'skipped_quota'],
     ]);
-    expect(
-      router().selectInitialTarget(pool('claude'), 'claude', 'agent-bus').attempts[0],
-    ).toMatchObject({ platform: 'claude', outcome: 'skipped_unavailable' });
   });
 });
 
@@ -259,7 +275,7 @@ describe('ReviewRouter.tick', () => {
       now: () => now,
     });
     author = session('claude');
-    // Antigravity is asked first, then Codex, then Copilot.
+    // Antigravity is asked first, then Codex, then Copilot, then Claude (its quota is unknown).
     read('antigravity', window(10));
     read('codex', window(20));
     read('copilot', window(30));
@@ -416,6 +432,7 @@ describe('ReviewRouter.tick', () => {
   });
 
   it('drops that notice too when the review failed with nobody else to try', async () => {
+    read('claude', window(95));
     read('codex', window(95));
     read('copilot', window(95));
     const agy = session('antigravity');
@@ -427,7 +444,7 @@ describe('ReviewRouter.tick', () => {
     expect(new TaskInbox(store, () => now).take(agy, 'check_inbox').items).toEqual([]);
   });
 
-  it('tries each platform once, never the author, then fails and tells the creator', async () => {
+  it('tries each platform once, the author’s too, then fails and tells the creator', async () => {
     read('claude', window(0));
     const task = review();
     const router = ticker();
@@ -437,6 +454,7 @@ describe('ReviewRouter.tick', () => {
     }
     expect(outcomes(task)).toEqual([
       ['antigravity', 'claim_timeout'],
+      ['claude', 'claim_timeout'],
       ['codex', 'claim_timeout'],
       ['copilot', 'claim_timeout'],
     ]);
@@ -444,7 +462,7 @@ describe('ReviewRouter.tick', () => {
     expect(get(task).closedAt).not.toBeNull();
     expect(records.notices(author.id)).toEqual([{ taskId: task.id, notice: 'failed' }]);
     expect(woken).toEqual([author.id]);
-    expect(events('task.review_fallback')).toBe(2);
+    expect(events('task.review_fallback')).toBe(3);
     const lines = store.db
       .prepare("SELECT text FROM outbox WHERE session_id = ? AND text LIKE '%Review exhausted%'")
       .all(author.id);
@@ -468,9 +486,20 @@ describe('ReviewRouter.tick', () => {
     expect(get(task)).toMatchObject({ state: 'submitted', targetPlatform: 'codex' });
   });
 
-  it("never passes a review to a pool that would hand work back up the author's chain", async () => {
+  it("passes a review to the author's own pool, but never to the author (#455)", async () => {
+    read('claude', window(0));
+    const task = review();
+    pass(claimWindowMs + 1);
+    await ticker().tick();
+    expect(get(task).targetPlatform).toBe('claude');
+    expect(offers(author)).toEqual([]);
+    expect(offers(session('claude'))).toEqual([task.id]);
+  });
+
+  it("offers a review to nobody up its author's chain, though their pool may get it", async () => {
+    const asker = session('codex');
     const parent = records.insertTask({
-      createdBy: session('codex').id,
+      createdBy: asker.id,
       title: 'Build it',
       brief: 'Open a PR.',
       targetSession: author.id,
@@ -481,11 +510,10 @@ describe('ReviewRouter.tick', () => {
     const task = review({ parentId: parent.id });
     pass(claimWindowMs + 1);
     await ticker().tick();
-    expect(get(task).targetPlatform).toBe('copilot');
-    expect(outcomes(task)).toEqual([
-      ['antigravity', 'claim_timeout'],
-      ['codex', 'skipped_unavailable'],
-    ]);
+    expect(get(task).targetPlatform).toBe('codex');
+    expect(outcomes(task)).toEqual([['antigravity', 'claim_timeout']]);
+    expect(offers(asker)).toEqual([]);
+    expect(offers(session('codex'))).toEqual([task.id]);
   });
 
   describe.each(['working', 'input-required'] as const)('a review left %s', (state) => {
@@ -547,6 +575,7 @@ describe('ReviewRouter.tick', () => {
     });
 
     it('fails when nobody else is left', async () => {
+      read('claude', window(95));
       read('codex', window(95));
       read('copilot', window(95));
       const { task } = held();
@@ -556,6 +585,7 @@ describe('ReviewRouter.tick', () => {
       expect(outcomes(task)).toEqual([
         ['antigravity', 'review_timeout'],
         ['codex', 'skipped_quota'],
+        ['claude', 'skipped_quota'],
         ['copilot', 'skipped_quota'],
       ]);
       expect(records.notices(author.id)).toEqual([{ taskId: task.id, notice: 'failed' }]);
@@ -791,6 +821,7 @@ describe('ReviewRouter.tick', () => {
     describe('with nobody left and GitHub not answering (#321)', () => {
       async function lastOne(router = ticker()): Promise<TaskRecord> {
         const task = await takenBack();
+        read('claude', window(95));
         read('copilot', window(95));
         listReviews.mockRejectedValue(new Error('GitHub answered 503'));
         await router.tick();
@@ -828,6 +859,7 @@ describe('ReviewRouter.tick', () => {
 
       it('counts that window from the first error, however late the tick', async () => {
         const task = await takenBack();
+        read('claude', window(95));
         read('copilot', window(95));
         listReviews.mockRejectedValue(new Error('GitHub answered 503'));
         pass(10 * claimWindowMs);
@@ -1045,10 +1077,11 @@ describe('ReviewRouter.tick', () => {
       expect(get(task)).toEqual(claimed);
     });
 
-    it("refuses the author's platform", () => {
+    it("takes the author's platform (#455)", () => {
       const task = review();
-      expect(() => records.advanceReviewTarget(task.id, 0, 'claude', attempt)).toThrow('author');
-      expect(get(task)).toEqual(task);
+      expect(records.advanceReviewTarget(task.id, 0, 'claude', attempt)?.targetPlatform).toBe(
+        'claude',
+      );
     });
   });
 });

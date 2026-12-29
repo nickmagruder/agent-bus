@@ -11,12 +11,13 @@ import { DM_TARGET, type Store } from './store.ts';
 import {
   ACTOR,
   TaskStore,
+  chainCreators,
   type ReviewAttempt,
   type TaskFlag,
   type TaskMessageRecord,
   type TaskRecord,
 } from './task-store.ts';
-import { ancestorCreators, loopingPlatforms, TASK_LIMITS } from './tasks.ts';
+import { TASK_LIMITS } from './tasks.ts';
 import { isVerifiedWorker } from './workers/factory.ts';
 import type { WorkerRepos } from './workers/repos.ts';
 import {
@@ -876,20 +877,14 @@ export class TaskSlack implements TaskEvents {
   }
 
   /**
-   * The platforms whose pool a waiting task may go to (#202), by the rules it
-   * was created under: not its creator's own platform (D1), nor one that
-   * would hand it back up its chain (Q18). Its own platform only when it
-   * waits for one named session: then the pool there is somewhere new.
+   * The platforms whose pool a waiting task may go to (#202), its creator's
+   * included (#455): nobody who handed it out can claim it there. The one it
+   * waits on now only when that's for a named session: then the pool there is
+   * somewhere new.
    */
   private reroutes(task: TaskRecord): Platform[] {
-    const creator = this.store.getSession(task.createdBy)?.platform;
-    const parent = task.parentId ? this.tasks.getTask(task.parentId) : undefined;
-    const looping = loopingPlatforms(this.store, this.tasks, parent, task.targetProject);
     return PLATFORMS.filter(
-      (platform) =>
-        platform !== creator &&
-        !looping.has(platform) &&
-        (platform !== task.targetPlatform || task.targetSession !== null),
+      (platform) => platform !== task.targetPlatform || task.targetSession !== null,
     );
   }
 
@@ -1121,7 +1116,7 @@ export class TaskSlack implements TaskEvents {
    * Why no live session can take the task now, or undefined when one can: a
    * named target seen in the last 2 hours, or any session seen in that time
    * (the window `list_agents` uses) that takes the pool's tasks. A session that
-   * created a task further up the chain doesn't count: its claim is refused (#301).
+   * created it, or a task up its chain, doesn't count: its claim is refused (#301, #455).
    */
   private noRecipientGap(task: TaskRecord): string | undefined {
     const since = new Date(this.now().getTime() - AGENT_CARDS.seenWithinMs);
@@ -1133,7 +1128,7 @@ export class TaskSlack implements TaskEvents {
     }
     const pool = this.store.sessionsSeenFiltered({
       since,
-      excludeIds: [...ancestorCreators(this.tasks, task)],
+      excludeIds: [...chainCreators(this.tasks, task)],
       project: task.targetProject,
       platform: task.targetPlatform,
       limit: 1,

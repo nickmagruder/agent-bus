@@ -72,7 +72,6 @@ export type SpawnRefusal =
   | 'unavailable'
   // Only for a review started without a click (#315):
   | 'not_review'
-  | 'own_platform'
   | 'already_ran';
 
 /** Why a Wave 3 edit worker can't start now (fail-closed, #179). */
@@ -291,15 +290,14 @@ export class WorkerSupervisor {
   /**
    * Why an unclaimed auto-approved review can't get a worker now, if it
    * can't (#315). No click stands behind it, so it must be a typed review
-   * the broker approved itself, of another platform's PR, and each platform's
-   * worker gets one try. A named session it was sent to doesn't count: its
-   * claim window is over.
+   * the broker approved itself, and each platform's worker gets one try. The
+   * author's platform counts too (#455): a worker is never the requester. A
+   * named session it was sent to doesn't count: its claim window is over.
    */
   canSpawnApproved(task: TaskRecord): SpawnRefusal | undefined {
     // With no GitHub App, nothing could post its review (#326).
     if (this.stopping || !this.deps.reviews) return 'unavailable';
     if (!task.autoApproved || !task.review) return 'not_review';
-    if (task.review.authorPlatform === task.targetPlatform) return 'own_platform';
     if (this.deps.runs.forTask(task.id).some((run) => run.platform === task.targetPlatform)) {
       return 'already_ran';
     }

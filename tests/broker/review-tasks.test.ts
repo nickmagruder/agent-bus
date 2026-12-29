@@ -22,8 +22,6 @@ type Params = Parameters<typeof evaluateReviewAutoApproval>[0];
 
 function params(over: Partial<Params> = {}): Params {
   return {
-    callerPlatform: 'claude',
-    targetPlatform: 'antigravity',
     targetProject: 'agent-bus',
     mode: 'read_only',
     review: REVIEW,
@@ -137,7 +135,6 @@ describe('evaluateReviewAutoApproval', () => {
     ['free_text_title', { hasFreeTextTitle: true }],
     ['free_text_brief', { hasFreeTextBrief: true }],
     ['workspace_edit_mode', { mode: 'workspace_edit' }],
-    ['same_platform', { targetPlatform: 'claude' }],
     ['project_mismatch', { targetProject: 'other-repo' }],
     ['repo_not_allowlisted', { allowlist: [] }],
     ['repo_not_allowlisted', { allowlist: ['octo/agent-bus-evil'] }],

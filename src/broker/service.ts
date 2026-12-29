@@ -155,7 +155,6 @@ export type BusErrorCode =
   | 'unknown_task'
   | 'unknown_target'
   | 'invalid_target'
-  | 'same_platform'
   | 'hop_limit'
   | 'task_loop'
   | 'too_many_tasks'

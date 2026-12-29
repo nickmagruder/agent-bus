@@ -114,7 +114,7 @@ describe('Dispatcher config and off mode', () => {
 });
 
 describe('Dispatcher shadow decisions and restart continuity', () => {
-  it('never calls task-creation side effects and records decision, wait, and own_platform', async () => {
+  it('never calls task-creation side effects and records decision, wait, and an own-platform winner', async () => {
     const createTask = vi.fn();
     const approveTask = vi.fn();
     const spawnWorker = vi.fn();
@@ -189,10 +189,10 @@ describe('Dispatcher shadow decisions and restart continuity', () => {
       earliestResetAt: '2026-12-28T00:00:00.000Z',
     });
     expect(store.latestForItem('wi-own')).toMatchObject({
-      outcome: 'hold_own_platform',
+      outcome: 'would_dispatch',
       chosenPlatform: 'claude',
       fallbackOrder: ['codex'],
-      reasonCode: 'own_platform',
+      reasonCode: 'route_selected',
     });
   });
 

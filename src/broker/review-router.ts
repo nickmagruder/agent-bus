@@ -13,13 +13,15 @@ import {
   type TaskStore,
 } from './task-store.ts';
 // Cyclic with tasks.ts, so read only when called, never while loading.
-import { loopingPlatforms, TASK_LIMITS } from './tasks.ts';
+import { TASK_LIMITS } from './tasks.ts';
 
 /**
  * Picks who reviews an auto-approved PR review (#200): the reviewer its
  * author asked for when that one has room, else the platform with the most
- * quota left. Never the author's own platform. `tick` then moves on a review
- * nobody claims or finishes in time.
+ * quota left. The author's own platform ranks like the others (#455): the
+ * requesting session can't claim it (`TaskService.claimTask`), so a separate
+ * session or a worker reviews. `tick` then moves on a review nobody claims or
+ * finishes in time.
  */
 export const REVIEW_THRESHOLDS = {
   /** A platform with any window used more than this (unrounded) is skipped. */
@@ -43,7 +45,7 @@ export const REVIEW_PLATFORM_TIEBREAK: readonly Platform[] = [
 
 type SkipOutcome = Extract<
   NonNullable<ReviewAttempt['outcome']>,
-  'skipped_queue' | 'skipped_quota' | 'skipped_unavailable'
+  'skipped_queue' | 'skipped_quota'
 >;
 
 interface SkippedCandidate {
@@ -75,11 +77,10 @@ function skipReason(openCount: number, used: number | null): SkipOutcome | undef
 /**
  * Orders the platforms that could take a review: known quota first, by the
  * most left in the tightest window, then unknown or stale quota; ties go by
- * `REVIEW_PLATFORM_TIEBREAK`. The author's platform and those in `tried` are
- * left out; `skipped` holds the rest with no room, and why.
+ * `REVIEW_PLATFORM_TIEBREAK`. Those in `tried` are left out;
+ * `skipped` holds the rest with no room, and why.
  */
 export function rankReviewCandidates(
-  authorPlatform: Platform,
   tried: ReadonlySet<Platform>,
   budget: QuotaReader,
   openCounts: OpenCounts,
@@ -87,7 +88,7 @@ export function rankReviewCandidates(
   const fits: { platform: Platform; used: number }[] = [];
   const skipped: SkippedCandidate[] = [];
   for (const platform of REVIEW_PLATFORM_TIEBREAK) {
-    if (platform === authorPlatform || tried.has(platform)) continue;
+    if (tried.has(platform)) continue;
     const used = tightestUsed(platform, budget);
     const outcome = skipReason(openCounts[platform] ?? 0, used);
     if (outcome) skipped.push({ platform, outcome });
@@ -521,12 +522,10 @@ export class ReviewRouter {
       const { authorPlatform, attempts } = current.review;
       const from = current.targetPlatform;
       const spent = attempts.filter((attempt) => SPENT.has(attempt.outcome));
-      const parent = current.parentId ? this.tasks.getTask(current.parentId) : undefined;
       const { next, skipped } = this.nextReviewer(
         authorPlatform,
         current.targetProject,
         new Set([from, ...spent.map((attempt) => attempt.platform)]),
-        loopingPlatforms(followUp.store, this.tasks, parent, current.targetProject),
       );
       if (!next && askAgain) return false;
       const ended = [
@@ -561,7 +560,7 @@ export class ReviewRouter {
         by,
         ...held,
         statusMessage:
-          'No reviewer completed it: every other platform was tried, is full or is low on quota.',
+          'No reviewer completed it: every platform was tried, is full or is low on quota.',
       });
       if (!failed) throw new Error(`Could not fail exhausted review ${task.id}`);
       this.tasks.addNotice(task.createdBy, task.id, 'failed');
@@ -609,34 +608,21 @@ export class ReviewRouter {
 
   /**
    * The best platform left for a review, and an attempt for each one passed
-   * over. `spent`: platforms already considered; `barred`: ones whose pool
-   * the task rules forbid (Q18).
+   * over. `spent`: platforms already considered.
    */
   private nextReviewer(
     authorPlatform: Platform,
     project: string,
     spent: ReadonlySet<Platform>,
-    barred: ReadonlySet<Platform>,
   ): { next: Platform | undefined; skipped: ReviewAttempt[] } {
-    const unavailable = REVIEW_PLATFORM_TIEBREAK.filter(
-      (platform) => barred.has(platform) && !spent.has(platform) && platform !== authorPlatform,
-    );
     const openCounts: Partial<Record<Platform, number>> = {};
     for (const platform of REVIEW_PLATFORM_TIEBREAK) {
       openCounts[platform] = this.tasks.countOpenForTarget({ platform, project }, authorPlatform);
     }
-    const { ranked, skipped } = rankReviewCandidates(
-      authorPlatform,
-      new Set([...spent, ...unavailable]),
-      this.budget,
-      openCounts,
-    );
+    const { ranked, skipped } = rankReviewCandidates(spent, this.budget, openCounts);
     return {
       next: ranked[0],
-      skipped: [
-        ...unavailable.map((platform) => this.skippedAttempt(platform, 'skipped_unavailable')),
-        ...skipped.map((skip) => this.skippedAttempt(skip.platform, skip.outcome)),
-      ],
+      skipped: skipped.map((skip) => this.skippedAttempt(skip.platform, skip.outcome)),
     };
   }
 
@@ -656,33 +642,22 @@ export class ReviewRouter {
 
   /**
    * The requested target when it has room, else the best other platform's
-   * pool for `project`. `barred`: platforms whose pool the task rules forbid
-   * here (a hand-back up the task chain, Q18); the requested target has had
-   * that check, and a named session may pass where its pool doesn't. Run it in the transaction that stores
-   * the task, so the open-task counts can't change in between.
+   * pool for `project`. Run it in the transaction that stores the task, so
+   * the open-task counts can't change in between.
    */
   selectInitialTarget<Target extends ReviewTarget>(
     initialTarget: Target,
     authorPlatform: Platform,
     project: string,
-    barred: ReadonlySet<Platform> = new Set(),
   ): InitialSelection<Target> {
     const requested = initialTarget.platform;
-    const outcome =
-      requested === authorPlatform
-        ? 'skipped_unavailable'
-        : skipReason(
-            this.tasks.countOpenForTarget(initialTarget, authorPlatform),
-            tightestUsed(requested, this.budget),
-          );
+    const outcome = skipReason(
+      this.tasks.countOpenForTarget(initialTarget, authorPlatform),
+      tightestUsed(requested, this.budget),
+    );
     if (!outcome) return { target: initialTarget, attempts: [] };
 
-    const { next, skipped } = this.nextReviewer(
-      authorPlatform,
-      project,
-      new Set([requested]),
-      barred,
-    );
+    const { next, skipped } = this.nextReviewer(authorPlatform, project, new Set([requested]));
     return {
       target: next ? { platform: next, project } : null,
       attempts: [this.skippedAttempt(requested, outcome), ...skipped],
