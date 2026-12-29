@@ -34,6 +34,11 @@ const WAITS: Partial<Record<LiveDispatchSkipReason, [WorkItemReasonCode, string]
   lock_epoch_mismatch: ['waiting_release', 'Waiting for the Orchestrator to release it.'],
 };
 
+const BROKEN_ROUTES: ReadonlySet<LiveDispatchSkipReason> = new Set([
+  'invalid_route',
+  'no_eligible_route',
+]);
+
 const isOpen = (task: TaskRecord): boolean => !TERMINAL_TASK_STATES.has(task.state);
 
 export interface DispatchTasksDeps {
@@ -62,6 +67,8 @@ export class DispatchTasks {
   isReady(item: WorkItem): boolean {
     const plan = this.plan(item, item.routes);
     if (plan.action === 'create_task') return true;
+    // Broken routes go on to the Dispatcher, which counts the error and then holds the item.
+    if (plan.action === 'skip' && BROKEN_ROUTES.has(plan.reason)) return true;
     this.explain(item.id, plan);
     return false;
   }

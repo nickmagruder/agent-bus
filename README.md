@@ -93,7 +93,7 @@ and decisions) is in [docs/design.md](docs/design.md).
 | `ask_human(session, key, question, options?, default_action, timeout_minutes?)`   | DMs me the question with buttons for up to five options (a reply in its thread works too) and waits up to 150 s (default), then returns `pending` with a question ID. A pointer goes in the session thread                                                                                                                                                                                                         |
 | `wait_for_reply(session, key, question_id?, task?)`                               | Waits again, for one question, for anything new (task items too), or for items about one task                                                                                                                                                                                                                                                                                                                      |
 | `send_message(session, key, task, body)`                                          | A message on a task between its creator and the session working on it, to the other's inbox and the task's thread (Phase 3)                                                                                                                                                                                                                                                                                        |
-| `orchestrator_lock(session, key, action, epoch?)`                                 | Take or release the Orchestrator lock. Supply the epoch on release. A Break requires human approval for the next holder (#405).                                                                                                                                                                                                                                                                                    |
+| `orchestrator_lock(session, key, action, epoch?)`                                 | Take or release the Orchestrator lock. Supply the epoch on release. Taking it lists the open work items (#409). A Break requires human approval for the next holder (#405).                                                                                                                                                                                                                                        |
 | `queue_work(session, key, request_id, title, brief, project, routes, ...)`        | Queue one dispatcher work item by idempotent `request_id`; live Orchestrator lock holder only (#407). Same secret, size and dependency checks as `create_task`. Optional `epoch` pins the lock term.                                                                                                                                                                                                               |
 | `update_work(session, key, id, action, ...)`                                      | Live Orchestrator lock holder only (#407): `accept`, `reject`, `hold`, `release` (take over or withdraw an unclaimed task), `cancel`, `update` (`priority`, `routes`, `depends_on`), `mark_outside` or `report_outside_done`.                                                                                                                                                                                      |
 | `list_work(session, key, state?, project?, limit?)`                               | List dispatcher work items with state, reason, last decision and linked tasks (#407). Non-holders never receive briefs; the live lock holder sees briefs on open items and its own closed items.                                                                                                                                                                                                                   |
@@ -402,7 +402,7 @@ User environment variables, never files:
 | `AGENT_BUS_WORKER_REPOS`           | Optional; comma-separated absolute folder paths (up to 20) read-only workers may run in, one repo per project: a task maps to the repo whose folder name slugs to its project. Unset: none. The broker refuses to start on a missing path, a file, a drive root, the home folder or above, or two entries with one project |
 | `AGENT_BUS_HOLD_SECONDS`           | Optional, 30-900; how long `ask_human`/`wait_for_reply` hold a call (default 150). Live checks only: above a client's timeout a reply can be lost                                                                                                                                                                          |
 | `AGENT_BUS_REMOTE_APPROVALS`       | Optional; comma-separated `claude`, `codex`: platforms whose permission prompts can be answered from Slack. Unset: none. Needs the 720 s hook timeout (step 5)                                                                                                                                                             |
-| `AGENT_BUS_DISPATCH`               | Optional; `off` (default) or `shadow`: enables the 30-second shadow-mode dispatcher loop (#408), which scores queued items and records decisions without creating tasks, changing approvals, or starting workers. Live `on` and unknown values fail closed at startup                                                      |
+| `AGENT_BUS_DISPATCH`               | Optional; `off` (default), `shadow` (every 30 seconds, score queued items and record the choices, #408) or `on` (also create a task for each choice while an Orchestrator holds the lock; each waits for my approval, #409). Any other value stops the broker at startup                                                   |
 
 The hook CLI and MCP bridge read `AGENT_BUS_TOKEN_<PLATFORM>` and
 `AGENT_BUS_PORT` too.
@@ -1067,6 +1067,28 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.62.0 (2026-12-29)
+
+- **The dispatcher can create tasks** (step 5 of the
+  [dispatcher design](docs/dispatcher.md#build-order), part of
+  [#409](https://github.com/nickmagruder/agent-bus/issues/409)). It's off by
+  default. With `AGENT_BUS_DISPATCH=on`, a recorded choice becomes a normal
+  bus task that waits for my approval, the Orchestrator's own platform
+  included. It needs a live Orchestrator lock, and the task and its link are
+  made in one transaction that checks the lock, the item and the limits again.
+- **Limits:** three items that edit code at once and one per project, and three
+  dispatched tasks waiting for me, on top of the usual task limits. A waiting
+  item says which limit it waits for.
+- **Work items follow their tasks**, with or without a live lock: completed
+  means `reported`; failed, refused, canceled or not approved in time means
+  `held`. A late claim or my Re-route moves the item along. Nothing is retried
+  yet ([#410](https://github.com/nickmagruder/agent-bus/issues/410)).
+- **Handover:** a session that takes the Orchestrator lock gets a list of the
+  open items, can read their tasks, and gets workers' questions and notices
+  alongside the session that queued them.
+- Releasing a held item withdraws its unclaimed task. If a worker claimed it
+  first, the release is refused. An item never has two open tasks.
 
 ### 0.61.1 (2026-12-29)
 

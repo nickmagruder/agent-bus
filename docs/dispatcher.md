@@ -1,7 +1,9 @@
 # Dispatcher
 
-Status (2026-12-26): **designed; nothing here is built**. Nick has answered the
-five open questions, and "(Q1)" and so on point to the answers under
+Status (2026-12-29): **steps 1 to 5 of the build order are built**, and dispatch is
+off by default (`AGENT_BUS_DISPATCH`). Claim windows, withdrawal and retries
+(step 6) and the closed-PR check (step 7) aren't wired in yet. Nick has answered
+the five open questions, and "(Q1)" and so on point to the answers under
 "Decisions" at the end. Issue: [#189](https://github.com/nickmagruder/agent-bus/issues/189).
 Related: read-only workers ([#177](https://github.com/nickmagruder/agent-bus/issues/177)),
 typed reviews ([#200](https://github.com/nickmagruder/agent-bus/issues/200)),
@@ -271,8 +273,8 @@ any other (Q3, changed 2026-12-29, built in 0.61.0,
 refuses a task's own creator, so another session on that platform has to take
 it.
 
-Shadow mode records such a win as `would_dispatch`, and the live planner, not
-wired in yet, plans a task for it. Decisions recorded before 0.61.0 still read
+Shadow mode records such a win as `would_dispatch`, and live mode creates the
+task. Decisions recorded before 0.61.0 still read
 as `hold_own_platform`, and the Orchestrator can still hold an item by hand
 with the reason `own_platform`.
 
@@ -470,6 +472,19 @@ estimates of changed lines. Migrations start at schema 23, or the next free one.
 
 **Step 5 has no retries yet.** Until step 6, a failed or refused task makes its item
 `held`, and an unclaimed one stays open until someone claims or cancels it.
+Canceling an item leaves its unclaimed task open too, so cancel that task as well.
+
+**As built in step 5:**
+
+- The transaction that creates the task also checks that the chosen route is still
+  on the item. If the routes changed after the scores, the next tick scores again.
+- A refusal that passes with time, such as the hourly limit or five open approvals,
+  leaves the item `queued` with `waiting_limit`. Any other makes it `held` with
+  `task_refused`.
+- An item whose stored routes can't be used counts as one that throws: after three
+  ticks it's `held` with `internal_error`.
+- An item that was queued under an earlier lock term isn't dispatched until the new
+  holder releases it (`waiting_release`).
 
 **After steps 4 and 8a, stop and look.** Run shadow mode for two Orchestrator blocks or
 20 decisions, whichever is later. Compare each choice with the Orchestrator's, and
