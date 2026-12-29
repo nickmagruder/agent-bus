@@ -1068,6 +1068,14 @@ are made.
 
 ## Changelog
 
+### 2026-12-29
+
+- Recorded Nick's decision to allow same-platform tasks and reviews whenever
+  that platform is the better choice
+  ([dispatcher design](docs/dispatcher.md#the-orchestrators-own-platform), Q3).
+  The broker still refuses them until
+  [#455](https://github.com/nickmagruder/agent-bus/issues/455) ships.
+
 ### 0.60.7 (2026-12-28)
 
 - Documented how to recover a long brief by task ID when Codex clips a poll
