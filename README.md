@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.61.1 · [MIT license](LICENSE)
+**Version:** 0.63.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -481,7 +481,10 @@ Slack connection state.
 
 Open `http://127.0.0.1:<port>/dashboard` (the broker's port, `AGENT_BUS_PORT`)
 for the same figures as `list_quota`: quota left, time left, balance, status,
-reset, estimated exhaustion and when each was read, for every platform. The
+reset, estimated exhaustion and how long ago each was read (the exact time
+shows on hover), for every platform. Weekly and monthly windows come first,
+then shorter ones; within each group the row with the most quota left is first,
+and unknown or stale ones are last. `list_quota` uses the same order. The
 page refreshes itself once a minute while it's visible, with a button to pause
 that. `GET /api/quota` returns the rows as JSON. Both show the broker's stored
 readings and never ask a platform for a new one.
@@ -1067,6 +1070,15 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.63.0 (2026-12-29)
+
+- **The quota dashboard shows each reading's age and sorts by quota left**
+  ([#468](https://github.com/nickmagruder/agent-bus/issues/468)). The Read
+  column says how long ago a reading was taken, with the exact time on hover.
+  Within each group, the row with the most quota left now comes first, with
+  unknown and stale rows last, on the dashboard, `GET /api/quota` and
+  `list_quota` alike.
 
 ### 0.62.0 (2026-12-29)
 

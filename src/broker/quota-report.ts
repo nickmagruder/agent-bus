@@ -76,18 +76,23 @@ export function quotaReport(snapshot: QuotaSnapshot): QuotaReport {
       entries.push({ row: emptyRow(platform, window), lengthMs: null });
     }
   }
-  // Weekly and monthly windows, by platform; then shorter ones, by length;
-  // then windows of unknown length. A platform or pool with no reading goes first.
+  // Weekly and monthly windows, and platforms or pools with no reading; then
+  // shorter ones; then windows of unknown length. In each group the most quota
+  // left goes first and unknown or stale last. Ties go by platform then length
+  // (by length then platform for shorter windows), then by name.
   const group = ({ row, lengthMs }: (typeof entries)[number]) => {
     if (row.source === null || /^monthly\b/i.test(row.window ?? '')) return 0;
     if (lengthMs === null) return 2;
     return lengthMs >= DAY_MS ? 0 : 1;
   };
+  const left = ({ row }: (typeof entries)[number]) => row.quotaLeftPercent ?? -Infinity;
   entries.sort((a, b) => {
     const byLength = (a.lengthMs ?? 0) - (b.lengthMs ?? 0);
     const byPlatform = PLATFORMS.indexOf(a.row.platform) - PLATFORMS.indexOf(b.row.platform);
     return (
       group(a) - group(b) ||
+      // Two unknowns give NaN, which falls through to the tie-breaks.
+      left(b) - left(a) ||
       (group(a) === 1 ? byLength || byPlatform : byPlatform || byLength) ||
       (a.row.window ?? '').localeCompare(b.row.window ?? '')
     );

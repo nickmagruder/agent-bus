@@ -14,7 +14,8 @@ import { Store } from '../../src/broker/store.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { TOKENS, USER_ID } from './fakes.ts';
 
-const HOUR = 60 * 60_000;
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 const START = new Date('2026-12-23T08:00:00Z');
 const PATHS = ['/api/quota', '/dashboard'];
@@ -96,6 +97,11 @@ function tableRows(page: string): string[][] {
     .map((row) => [...row.matchAll(/<t[hd][^>]*>(.*?)<\/t[hd]>/g)].map((cell) => cell[1] ?? ''));
 }
 
+/** The Read cell: the age, with the exact local time on hover. */
+function age(at: Date, local: string, shown: string): string {
+  return `<time datetime="${at.toISOString()}" title="${local} (America/Los_Angeles)">${shown}</time>`;
+}
+
 /** A status cell: the icon is hidden from screen readers, so the words must be there. */
 function statusCell(icon: string, words: string): string {
   return `<span aria-hidden="true">${icon}</span> ${words}`;
@@ -161,7 +167,7 @@ describe('GET /dashboard (#272)', () => {
       '−65 pp',
       '4 h',
       'Unknown',
-      '2026-12-23 00:00',
+      age(START, '2026-12-23 00:00', 'just now'),
     ]);
     expect(rows[named('Weekly')]?.[1]).toBe(statusCell('🟢', 'On pace or ahead'));
     expect(named('Weekly')).toBeLessThan(named('5-hour limit'));
@@ -187,7 +193,34 @@ describe('GET /dashboard (#272)', () => {
     for (const window of snapshot.platforms[0]?.windows ?? []) window.stale = true;
     const row = tableRows(dashboardPage(snapshot))[0];
     expect(row?.[1]).toBe(statusCell('⚪', 'Unknown'));
-    expect(row?.[7]).toBe('2026-12-23 00:00 (stale)');
+    expect(row?.[7]).toBe(`${age(START, '2026-12-23 00:00', 'just now')} (stale)`);
+  });
+
+  it.each([
+    [-MINUTE, 'just now'],
+    [0, 'just now'],
+    [MINUTE - 1, 'just now'],
+    [MINUTE, '1 minute ago'],
+    [2 * MINUTE, '2 minutes ago'],
+    [HOUR - 1, '59 minutes ago'],
+    [HOUR, '1 hour ago'],
+    [2 * HOUR, '2 hours ago'],
+    [DAY - 1, '23 hours ago'],
+    [DAY, '1 day ago'],
+    [2 * DAY - 1, '1 day ago'],
+    [2 * DAY, '2 days ago'],
+  ])('shows a reading %i ms old as "%s", with the exact time on hover', (ms, shown) => {
+    read('claude', 'self-reported', win('Weekly', 50, 30 * DAY));
+    now = new Date(START.getTime() + ms);
+    const snapshot = budget.snapshot(['claude']);
+    for (const window of snapshot.platforms[0]?.windows ?? []) window.stale = false;
+    expect(tableRows(dashboardPage(snapshot))[0]?.[7]).toBe(age(START, '2026-12-23 00:00', shown));
+  });
+
+  it('says the order rows are in', () => {
+    expect(dashboardPage(budget.snapshot())).toContain(
+      'Weekly and monthly windows first, then shorter ones; in each group, the most quota left first, with unknown and stale readings last.',
+    );
   });
 
   it('says when a platform may have more windows', () => {
