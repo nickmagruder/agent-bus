@@ -185,6 +185,17 @@ export class SqliteWorkQueueStore implements WorkQueueStore {
     return row ? String(row.work_item_id) : undefined;
   }
 
+  /** How many of the item's tasks someone has claimed, given back or not. */
+  countClaimedTasks(workItemId: string): number {
+    const row = this.store.db
+      .prepare(
+        `SELECT COUNT(DISTINCT task_id) AS n FROM task_attempts
+         WHERE task_id IN (SELECT task_id FROM work_item_tasks WHERE work_item_id = ?)`,
+      )
+      .get(workItemId) as Row;
+    return Number(row.n);
+  }
+
   /** Where Nick moved the item's tasks from: platforms, or sessions they were named to. */
   reroutedFrom(workItemId: string): string[] {
     const rows = this.store.db
@@ -195,6 +206,21 @@ export class SqliteWorkQueueStore implements WorkQueueStore {
       )
       .all(workItemId) as Row[];
     return rows.map((row) => String(row.origin));
+  }
+
+  /** Whether the Orchestrator released the item from `held` after its last task was made. */
+  releasedSinceLastTask(workItemId: string): boolean {
+    const row = this.store.db
+      .prepare(
+        `SELECT kind FROM events WHERE session_id IS NULL
+           AND kind IN ('work_item.task_linked', 'work_item.updated')
+           AND json_extract(data, '$.item') = ?
+           AND (kind = 'work_item.task_linked' OR
+             (json_extract(data, '$.from') = 'held' AND json_extract(data, '$.to') = 'queued'))
+         ORDER BY id DESC LIMIT 1`,
+      )
+      .get(workItemId) as Row | undefined;
+    return row?.kind === 'work_item.updated';
   }
 
   addTaskLink(link: WorkItemTask): void {
@@ -277,7 +303,7 @@ export function createWorkTaskGateway(
             setImmediate(() => wake(target));
           }
         }
-        events?.moved(after, 'submitted', ACTOR.broker, 'Withdrawn by work queue release.');
+        events?.moved(after, 'submitted', ACTOR.broker, 'Withdrawn by the work queue.');
         return 'withdrawn';
       });
     },

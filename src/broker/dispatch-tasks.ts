@@ -39,6 +39,15 @@ const BROKEN_ROUTES: ReadonlySet<LiveDispatchSkipReason> = new Set([
   'no_eligible_route',
 ]);
 
+/** Claim times and the cap on tries, all in one place (docs/dispatcher.md, "Timeouts and retries"). */
+export const CLAIM_WINDOW = {
+  noticeMs: 15 * 60_000,
+  /** Longer than the longest gap between polls of a worker running `work-bus-tasks` (44 minutes). */
+  withdrawMs: 45 * 60_000,
+  /** So a failed read gets one retry. */
+  maxClaimedTasks: 2,
+} as const;
+
 const isOpen = (task: TaskRecord): boolean => !TERMINAL_TASK_STATES.has(task.state);
 
 export interface DispatchTasksDeps {
@@ -49,15 +58,25 @@ export interface DispatchTasksDeps {
   taskStore: TaskStore;
   /** Only this method: nothing here can approve a task or start a worker. */
   tasks: Pick<TaskService, 'createDispatched'>;
+  /** Whether dispatch is `on`: otherwise nothing would pick up a retry, so there is none. */
+  on: boolean;
+  /** When this broker started: time before it doesn't count as waiting for a claim. */
+  startedAt: Date;
+  now: () => Date;
+  /** Tells a session it has something to read. */
+  wake?: ((sessionId: string) => void) | undefined;
   log: Logger;
 }
 
 /**
- * Step 5 of docs/dispatcher.md (#409): makes a recorded choice a normal
- * `pending` task, and keeps each work item in step with its task.
+ * Steps 5 and 6 of docs/dispatcher.md (#409, #410): makes a recorded choice a
+ * normal `pending` task, keeps each work item in step with its task, and
+ * follows up a task nobody claims or one that failed.
  */
 export class DispatchTasks {
   private readonly deps: DispatchTasksDeps;
+  /** Notices sent for claim windows still running. A restart starts new windows. */
+  private noticed = new Set<string>();
 
   constructor(deps: DispatchTasksDeps) {
     this.deps = deps;
@@ -65,6 +84,11 @@ export class DispatchTasks {
 
   /** Whether an item may be scored now; if not, says why on the item. */
   isReady(item: WorkItem): boolean {
+    if (this.isUsedUp(item.id)) {
+      const reason = 'Two of its tasks were claimed already. Queue new work to try again.';
+      this.deps.workQueue.holdQueued(item.id, 'task_refused', reason);
+      return false;
+    }
     const plan = this.plan(item, item.routes);
     if (plan.action === 'create_task') return true;
     // Broken routes go on to the Dispatcher, which counts the error and then holds the item.
@@ -76,7 +100,8 @@ export class DispatchTasks {
   /**
    * Creates the chosen task and links it, in one transaction that reads the
    * lock, the item and the limits again. A refused task throws out of that
-   * transaction, so nothing of it stays.
+   * transaction, so nothing of it stays. The task nobody claimed is withdrawn
+   * in the same transaction, so it stays open unless its replacement exists.
    */
   create(decision: ShadowDecision): void {
     const { workQueue, workQueueStore, store, tasks, log } = this.deps;
@@ -87,6 +112,8 @@ export class DispatchTasks {
         if (!item?.dependsOn.every((id) => workQueueStore.getById(id)?.state === 'accepted')) {
           return undefined;
         }
+        const unclaimed = this.overdueTask(item);
+        if (item.state === 'dispatched' && !unclaimed) return undefined;
         // The routes may have changed since the scores: then the next tick scores again.
         const chosen = item.routes.filter(
           (route) =>
@@ -94,7 +121,7 @@ export class DispatchTasks {
             (route.model ?? null) === decision.chosenModel &&
             (route.effort ?? null) === decision.chosenEffort,
         );
-        const planned = this.plan(item, chosen);
+        const planned = unclaimed ? this.planNext(item, chosen) : this.plan(item, chosen);
         if (planned.action !== 'create_task') return planned;
         const { payload } = planned;
         const task = tasks.createDispatched(planned.createdBy, {
@@ -111,6 +138,7 @@ export class DispatchTasks {
             estimate: payload.estimate,
           },
         });
+        if (unclaimed) workQueue.withdrawAndRequeue(itemId, unclaimed.id);
         workQueue.dispatchTask(itemId, {
           taskId: task.id,
           platform: payload.to_platform,
@@ -126,6 +154,8 @@ export class DispatchTasks {
       log('info', 'dispatched task refused', { itemId, code: error.code });
       if (PASSING_REFUSALS.has(error.code)) {
         workQueue.noteWaiting(itemId, 'waiting_limit', `Waiting: ${error.message}`);
+      } else if (workQueueStore.getById(itemId)?.state === 'dispatched') {
+        workQueue.recordTaskOutcome(itemId, 'unclaimed');
       } else {
         workQueue.holdQueued(itemId, 'task_refused', `Task refused: ${error.code}.`);
       }
@@ -153,6 +183,101 @@ export class DispatchTasks {
     }
   }
 
+  /**
+   * Tells the lock holder once about each task that has waited 15 minutes for a
+   * claim. Returns the items whose task has waited 45, for `endClaimWindow`.
+   */
+  checkClaimWindows(): WorkItem[] {
+    const { store, orchestrator, workQueueStore, taskStore, wake, log } = this.deps;
+    const { holder } = orchestrator.current();
+    if (holder === null) return [];
+    const running = new Set<string>();
+    const overdue: WorkItem[] = [];
+    for (const item of workQueueStore.list()) {
+      try {
+        const waiting = this.waitingForClaim(item);
+        if (!waiting || waiting.ms < CLAIM_WINDOW.noticeMs) continue;
+        const { task, since, ms } = waiting;
+        const key = `${task.id} ${since} ${holder}`;
+        if (ms >= CLAIM_WINDOW.withdrawMs) overdue.push(item);
+        else if (!this.noticed.has(key)) {
+          store.transaction(() => {
+            taskStore.addNotice(holder, task.id, 'unclaimed');
+          });
+          wake?.(holder);
+        }
+        running.add(key);
+      } catch (error) {
+        const data = { itemId: item.id, error: errorMessage(error) };
+        log('error', 'could not check a claim window', data);
+      }
+    }
+    this.noticed = running;
+    return overdue;
+  }
+
+  /**
+   * After 45 minutes: whether the item may be scored for another route now, for
+   * `create` to replace its task. If no other route fits, holds the item with
+   * its task open for a late claim. At a limit the task stays open meanwhile.
+   */
+  endClaimWindow(itemId: string, anotherRouteFits: () => boolean): boolean {
+    const { store, orchestrator, workQueue, workQueueStore } = this.deps;
+    return store.transaction(() => {
+      const item = workQueueStore.getById(itemId);
+      if (!item || !this.overdueTask(item) || orchestrator.current().holder === null) return false;
+      if (this.ownedByHolder(item) && !this.isUsedUp(itemId) && anotherRouteFits()) {
+        const next = this.planNext(item, item.routes);
+        if (next.action === 'create_task') return true;
+        if (next.action === 'skip' && WAITS[next.reason]) return false;
+      }
+      workQueue.recordTaskOutcome(itemId, 'unclaimed');
+      return false;
+    });
+  }
+
+  /** The item's task if it has waited the whole claim window. */
+  private overdueTask(item: WorkItem): TaskRecord | undefined {
+    const waiting = this.waitingForClaim(item);
+    return waiting && waiting.ms >= CLAIM_WINDOW.withdrawMs ? waiting.task : undefined;
+  }
+
+  /** The plan for an item as if its unclaimed task were withdrawn already. */
+  private planNext(item: WorkItem, routes: readonly WorkRoute[]): LiveDispatchAction {
+    return this.plan({ ...item, state: 'queued' }, routes, null);
+  }
+
+  /** The item's approved task that nobody holds, and how long this broker has seen it wait. */
+  private waitingForClaim(
+    item: WorkItem,
+  ): { task: TaskRecord; since: string; ms: number } | undefined {
+    if (item.state !== 'dispatched' || item.outsideWork) return undefined;
+    const [task] = this.openTasks(item.id);
+    if (task?.state !== 'submitted' || task.approval !== 'approved') return undefined;
+    const open = Date.parse(task.openSince ?? task.approvedAt ?? task.updatedAt);
+    const since = Math.max(open, this.deps.startedAt.getTime());
+    return { task, since: new Date(since).toISOString(), ms: this.deps.now().getTime() - since };
+  }
+
+  private ownedByHolder(item: WorkItem): boolean {
+    const { holder, epoch } = this.deps.orchestrator.current();
+    return holder !== null && item.createdBy === holder && item.lockEpoch === epoch;
+  }
+
+  private isUsedUp(itemId: string): boolean {
+    return this.deps.workQueueStore.countClaimedTasks(itemId) >= CLAIM_WINDOW.maxClaimedTasks;
+  }
+
+  /** Only a failed read, only once, and only while the term that owns the item is live. */
+  private mayRetry(item: WorkItem): boolean {
+    return (
+      this.deps.on &&
+      item.mode === 'read_only' &&
+      this.ownedByHolder(item) &&
+      !this.isUsedUp(item.id)
+    );
+  }
+
   private follow(itemId: string): void {
     const { store, workQueue, workQueueStore, taskStore } = this.deps;
     store.transaction(() => {
@@ -173,7 +298,8 @@ export class DispatchTasks {
       }
       if (item.state !== 'dispatched') return;
       if (task.state === 'completed') workQueue.recordTaskOutcome(itemId, 'completed');
-      else if (task.state === 'failed') workQueue.recordTaskOutcome(itemId, 'failed');
+      else if (task.state === 'failed')
+        workQueue.recordTaskOutcome(itemId, this.mayRetry(item) ? 'requeue' : 'failed');
       else if (task.state === 'rejected') workQueue.recordTaskOutcome(itemId, 'refused');
       else if (task.state === 'canceled') {
         const expired = task.approval === 'expired';
@@ -182,7 +308,11 @@ export class DispatchTasks {
     });
   }
 
-  private plan(item: WorkItem, routes: readonly WorkRoute[]): LiveDispatchAction {
+  private plan(
+    item: WorkItem,
+    routes: readonly WorkRoute[],
+    openTaskId: string | null = this.openTasks(item.id)[0]?.id ?? null,
+  ): LiveDispatchAction {
     const { holder, epoch } = this.deps.orchestrator.current();
     const platform = holder === null ? undefined : parseSessionId(holder)?.platform;
     return planLiveDispatch({
@@ -193,7 +323,7 @@ export class DispatchTasks {
           : { holderSessionId: holder, holderPlatform: platform, epoch, live: true },
       item: {
         ...item,
-        openTaskId: this.openTasks(item.id)[0]?.id ?? null,
+        openTaskId,
         workType: item.work.workType,
         workTier: item.work.workTier,
         issueRef: item.work.issueRef,

@@ -431,6 +431,10 @@ export class TaskInbox {
     ) {
       return undefined;
     }
+    // Someone claimed or closed it before the holder read this (#410).
+    if (kind === 'notice' && row.notice === 'unclaimed' && task.state !== 'submitted') {
+      return undefined;
+    }
     // What only the lock holder's oversight of a work item's task gave it ends
     // with the lock (#409): these notices otherwise go to the creator alone.
     if (

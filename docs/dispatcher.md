@@ -1,8 +1,8 @@
 # Dispatcher
 
-Status (2026-12-29): **steps 1 to 5 of the build order are built**, and dispatch is
-off by default (`AGENT_BUS_DISPATCH`). Claim windows, withdrawal and retries
-(step 6) and the closed-PR check (step 7) aren't wired in yet. Nick has answered
+Status (2026-12-29): **steps 1 to 6 of the build order are built**, and dispatch is
+off by default (`AGENT_BUS_DISPATCH`). The live Windows check of steps 5 and 6 is
+still to do, and the closed-PR check (step 7) isn't wired in yet. Nick has answered
 the five open questions, and "(Q1)" and so on point to the answers under
 "Decisions" at the end. Issue: [#189](https://github.com/nickmagruder/agent-bus/issues/189).
 Related: read-only workers ([#177](https://github.com/nickmagruder/agent-bus/issues/177)),
@@ -159,7 +159,9 @@ the choice. A task's own state stays in `tasks` and is never copied.
 
 **An item never has two open tasks.** Releasing a `held` item withdraws its
 unclaimed task in the same transaction. If the task was claimed first, the release
-is refused and the item goes to `dispatched`.
+is refused and the item goes to `dispatched`. Canceling an item also withdraws
+its unclaimed task, pending or approved, in the same transaction. A claimed task
+goes on, and its outcome no longer changes the item.
 
 | State        | Meaning                                                                                 |
 | ------------ | --------------------------------------------------------------------------------------- |
@@ -237,9 +239,10 @@ highest score wins.
 - **Hard stop:** 95%, or 90% for a `hard` item whose window won't reset before it
   ends. A `hard` item is assumed to take five hours. The tier stands in for the
   clankers cost classes C3 and C4, which the broker doesn't know.
-- **Also skipped:** a platform with a full queue, and a route already tried. The one
-  exception is the retry of a failed `read_only` task, which may use the same route
-  when no other fits.
+- **Also skipped:** a platform with a full queue, and a route already tried. Two
+  cases may use the last task's route again when no other fits: the retry of a
+  failed `read_only` task, and an item the Orchestrator released from `held`.
+  Neither uses a route Nick moved the task away from.
 - **Unknown quota** ranks after every known one, and the decision says so.
 - **Ties:** the earlier reset, then a platform with a session seen recently that
   can claim the task, then the order of `routes`. Being seen is only a tie-break:
@@ -296,7 +299,8 @@ The 45 minutes is longer than the longest gap between polls of a worker running
 clankers' `work-bus-tasks` (44 minutes). A shorter limit would withdraw tasks that
 a polling worker was about to take. Both claim times are guesses to check in
 shadow mode. The window starts at the task's `open_since`, so a task that
-a worker gives back, or that Nick releases, gets a full one. If no other route
+a worker gives back, or that Nick releases, gets a full one. Time before the
+broker started doesn't count, so a restart starts the window again. If no other route
 fits, the item becomes `held` and its task stays open
 for a late claim.
 
@@ -325,8 +329,8 @@ that PR is merged or closed, an unclaimed task is withdrawn and the item is
 ## Orchestrator lock
 
 Step 1 (#405) stores the holder, epoch, acquisition and activity timestamps
-and any outstanding approval request in one row. Steps 3 to 5 built the queue
-operations below, except withdrawing after a claim window and retrying (step 6).
+and any outstanding approval request in one row. Steps 3 to 6 built the queue
+operations below.
 
 - **Taking it** is one compare-and-swap that also raises the epoch.
 - **Every decision checks it.** `queue_work`, `update_work` and the tick compare
@@ -471,10 +475,6 @@ estimates of changed lines. Migrations start at schema 23, or the next free one.
 | 8    | 8a: [clankers#295](https://github.com/nickmagruder/clankers/issues/295), 8b: [clankers#296](https://github.com/nickmagruder/clankers/issues/296) | clankers, in two PRs. 8a, before the shadow run: take the bus lock and queue work as well as dispatching by hand, marking each item as done outside the bus. 8b: dispatch through the queue, and an ADR updating its ADR 0005 | 200   | 8a: 4. 8b: 6, live check                                                              | clankers' own checks                                                                                                                                                                                                                                                                   |
 | 9    | [#412](https://github.com/nickmagruder/agent-bus/issues/412)                                                                                     | **Approve with fallbacks** (Q1)                                                                                                                                                                                               | 450   | 6                                                                                     | Any edit cancels it; an unlisted platform is refused; no worker starts; expiry; one retry                                                                                                                                                                                              |
 
-**Step 5 has no retries yet.** Until step 6, a failed or refused task makes its item
-`held`, and an unclaimed one stays open until someone claims or cancels it.
-Canceling an item leaves its unclaimed task open too, so cancel that task as well.
-
 **As built in step 5:**
 
 - The transaction that creates the task also checks that the chosen route is still
@@ -486,6 +486,28 @@ Canceling an item leaves its unclaimed task open too, so cancel that task as wel
   ticks it's `held` with `internal_error`.
 - An item that was queued under an earlier lock term isn't dispatched until the new
   holder releases it (`waiting_release`).
+
+**As built in step 6:**
+
+- The claim times and the limit of two claimed tasks are `CLAIM_WINDOW` in
+  `src/broker/dispatch-tasks.ts`. The tick checks them, so they run only with
+  dispatch `on` and a live lock. With dispatch off or in shadow mode, a failed
+  task makes its item `held`.
+- The 15-minute notice is a task notice, `unclaimed`, to the lock holder. It's sent
+  once per window and dropped if someone claims the task before it's read.
+- At 45 minutes, "another route fits" means one the item hasn't tried, by the same
+  scoring as a new choice. A platform that is full or out of quota doesn't fit.
+- Creating the next task and withdrawing the unclaimed one are one transaction. If a
+  worker claimed the task first, nothing changes. If the next task would have to wait
+  for a limit, such as three tasks waiting for Nick or the hourly task limit, the
+  unclaimed one stays open until there is room.
+- Items whose window ended are scored with the queued ones, in the queue's order.
+- Only the retry of a failed read may use a route again, and only the one that just
+  failed: never one nobody claimed, or one Nick moved the task away from.
+- An item from an earlier lock term isn't retried or re-routed: it becomes `held`
+  until the new holder releases it.
+- An item with two claimed tasks can't be dispatched again, even after a release:
+  it goes back to `held`. Queue new work instead.
 
 **After steps 4 and 8a, stop and look.** Run shadow mode for two Orchestrator blocks or
 20 decisions, whichever is later. Compare each choice with the Orchestrator's, and

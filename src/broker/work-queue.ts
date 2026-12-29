@@ -510,9 +510,15 @@ export class WorkQueue {
         transitionItem(i, 'accepted', 'accepted_by_orchestrator', 'Accepted.', false);
       else if (input.action === 'reject' && i.state === 'reported')
         transitionItem(i, 'held', 'rejected_by_orchestrator', 'Rejected.', false);
-      else if (input.action === 'cancel' && canMoveWorkItem(i.state, 'canceled'))
-        transitionItem(i, 'canceled', 'canceled_by_orchestrator', 'Canceled.', false);
-      else if (input.action === 'report_outside_done' && i.state === 'dispatched' && i.outsideWork)
+      else if (input.action === 'cancel' && canMoveWorkItem(i.state, 'canceled')) {
+        // Stored first: the task's own change is followed at once, inside this transaction.
+        this.touch(transitionItem(i, 'canceled', 'canceled_by_orchestrator', 'Canceled.', false));
+        for (const { taskId } of this.store.listTasks(i.id)) this.tasks?.withdrawUnclaimed(taskId);
+      } else if (
+        input.action === 'report_outside_done' &&
+        i.state === 'dispatched' &&
+        i.outsideWork
+      )
         transitionItem(i, 'reported', 'outside_work_finished', 'Outside work finished.', false);
       else if (input.action === 'hold' && i.state === 'queued') {
         const c = input.reasonCode ?? 'held_by_orchestrator';
@@ -719,6 +725,24 @@ export class WorkQueue {
       if (!this.tasks?.isOpen(taskId)) return;
       const reason = `Nick re-routed the task to ${platform}.`;
       this.touch(transitionItem(i, 'dispatched', 'rerouted_by_nick', reason, false));
+    });
+  }
+
+  /**
+   * Nobody claimed the item's task: withdraws it and queues the item again, in
+   * one transaction. If a claim came first, throws and changes nothing. Call it
+   * in the transaction that links the next task, so that the approval isn't lost.
+   */
+  withdrawAndRequeue(itemId: string, taskId: string): void {
+    this.store.transaction(() => {
+      const h = this.lock.current();
+      const i = this.itemOrThrow(itemId);
+      this.must(h !== null && this.owns(i, h), 'not_lock_holder', 'Requeue needs owning term.');
+      this.must(i.state === 'dispatched' && !i.outsideWork, 'bad_state', 'Cannot requeue now.');
+      // Stored first: following the withdrawn task must not hold the item.
+      this.touch(transitionItem(i, 'queued', 'requeued', 'Nobody claimed its task.', false));
+      if (this.tasks?.withdrawUnclaimed(taskId) !== 'withdrawn')
+        throw bad('task_claimed', 'Cannot withdraw: the task was claimed or closed first.');
     });
   }
 

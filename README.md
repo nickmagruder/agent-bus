@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.63.0 · [MIT license](LICENSE)
+**Version:** 0.64.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1070,6 +1070,27 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.64.0 (2026-12-29)
+
+- **The dispatcher follows up unclaimed and failed tasks** (step 6 of the
+  [dispatcher design](docs/dispatcher.md#build-order), part of
+  [#410](https://github.com/nickmagruder/agent-bus/issues/410)). Dispatch is
+  still off by default. The Orchestrator gets a notice when nobody has claimed
+  an approved task for 15 minutes. After 45, the task is withdrawn and the work
+  tried on another route, which asks me again. If no other route fits, the item
+  is `held` and its task stays open for a late claim. The task also stays open
+  while a limit leaves no room for the next one. A task given back gets a full
+  window, and time with the broker off doesn't count.
+- **One retry for failed read-only work**, on another route if one fits. Failed
+  work that edits code, a second failure, and a task I cancel or don't approve
+  in time make the item `held`. An item gets at most two claimed tasks, and
+  nothing is retried or re-routed without a live Orchestrator lock.
+- **Releasing a held work item may ask again on its last task's route** when no
+  other fits, but never on a route I moved the task away from.
+- **Canceling a work item now withdraws its unclaimed task.** A claimed task goes
+  on.
+- Schema v26 adds the `unclaimed` task notice.
 
 ### 0.63.0 (2026-12-29)
 
