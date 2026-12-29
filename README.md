@@ -1072,7 +1072,7 @@ are made.
 
 - Recorded the remaining Antigravity live checks: headless `agy` MCP tool-call
   permissions (`--settings` `permissions.allow` `mcp(<server>/<tool>)`,
-  `#191`) in [`docs/phase-5.md`](docs/phase-5.md) and
+  [#191](https://github.com/nickmagruder/agent-bus/issues/191)) in [`docs/phase-5.md`](docs/phase-5.md) and
   [`docs/spikes/cli-orchestration.md`](docs/spikes/cli-orchestration.md), and
   `SessionStart` repo-lease claiming (`AGENT_BUS_LEASE_REPOS=lease-test`),
   same-turn subagent + `Stop` continuation, and non-`NO_TOOL_CALL` terminations
