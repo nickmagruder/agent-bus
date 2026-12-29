@@ -201,7 +201,8 @@ items in order and applies these steps:
 4. **Approvals.** At most three of its tasks may wait for Nick at once, leaving
    room for others under the cap of five.
 5. **Refresh.** Ask for a new reading for any listed platform whose reading is
-   over 15 minutes old. A wrong choice was once made on an old one (#286).
+   over 15 minutes old, or has a window that has reset since. A wrong choice was
+   once made on an old one (#286).
 6. **Score** the routes and create a task on the best, in one transaction that
    checks steps 1 to 4 again.
 
@@ -324,8 +325,8 @@ that PR is merged or closed, an unclaimed task is withdrawn and the item is
 ## Orchestrator lock
 
 Step 1 (#405) stores the holder, epoch, acquisition and activity timestamps
-and any outstanding approval request in one row. The remaining queue
-operations below are planned.
+and any outstanding approval request in one row. Steps 3 to 5 built the queue
+operations below, except withdrawing after a claim window and retrying (step 6).
 
 - **Taking it** is one compare-and-swap that also raises the epoch.
 - **Every decision checks it.** `queue_work`, `update_work` and the tick compare

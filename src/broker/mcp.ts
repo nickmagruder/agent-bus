@@ -1110,7 +1110,7 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
                   epoch !== undefined && lock.release(caller.id, epoch) ? 'released' : 'refused',
                 ...lock.current(),
               };
-        // A new holder starts from what is open (docs/dispatcher.md, "When the holder changes").
+        // A new holder starts from what is open (docs/dispatcher.md, "Handover").
         const open =
           result.status === 'held'
             ? deps.workQueue

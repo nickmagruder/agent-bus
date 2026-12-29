@@ -3,8 +3,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Platform } from '../../src/shared/platform.ts';
+import { Budget } from '../../src/broker/budget.ts';
 import { DispatchTasks } from '../../src/broker/dispatch-tasks.ts';
 import type { ShadowDecision } from '../../src/broker/dispatcher.ts';
+import { createShadowDispatcher } from '../../src/broker/dispatcher-wiring.ts';
 import { silentLogger } from '../../src/broker/log.ts';
 import { startBroker } from '../../src/broker/main.ts';
 import { LEASE_IDLE_MS } from '../../src/broker/store.ts';
@@ -549,6 +551,79 @@ describe('AGENT_BUS_DISPATCH', () => {
     for (let i = 0; i < 3; i++) await t.tick();
     expect(t.tasksOf(good)).toHaveLength(1);
     expect(t.item(bad)).toMatchObject({ state: 'held', reasonCode: 'internal_error' });
+  });
+
+  describe('reading quota again before scoring (#286)', () => {
+    const MIN = 60_000;
+    /** An `on` dispatcher whose refresh is `refresh`; both platforms start with a 5-hour window. */
+    async function quotaSetup(resetsInMin: number) {
+      const t = await setup();
+      const budget = new Budget(t.store, t.clock);
+      const read = (platform: Platform, usedPercent: number, resetsIn = 280) => {
+        const resetsAt = new Date(t.clock().getTime() + resetsIn * MIN).toISOString();
+        const source = platform === 'codex' ? 'codex-app-server' : 'agy-usage';
+        budget.record(platform, source, [
+          { window: '5-hour', usedPercent, windowMinutes: 300, resetsAt },
+        ]);
+      };
+      read('codex', 10, resetsInMin);
+      const refreshQuota = vi.fn<(platform: Platform) => Promise<unknown>>(() =>
+        Promise.resolve(false),
+      );
+      const dispatcher = createShadowDispatcher({
+        mode: 'on',
+        store: t.store,
+        workQueue: t.queue,
+        workQueueStore: t.items,
+        taskStore: t.records,
+        budget,
+        now: t.clock,
+        log: silentLogger,
+        live: { tasks: t.live, hasLiveLock: () => t.lock.current().holder !== null, refreshQuota },
+      });
+      const id = t.add({ routes: [{ platform: 'codex' }, { platform: 'antigravity' }] });
+      return { ...t, id, read, refreshQuota, tick: () => dispatcher.tickOnce() };
+    }
+
+    it('reads a reading over 15 minutes old again, and scores with the new one', async () => {
+      const t = await quotaSetup(280);
+      t.advance(16 * MIN);
+      t.read('antigravity', 50);
+      t.refreshQuota.mockImplementation((platform) => {
+        t.read(platform, 97);
+        return Promise.resolve(true);
+      });
+      await t.tick();
+      expect(t.refreshQuota.mock.calls).toEqual([['codex']]);
+      // At the old 10% used, Codex would have won.
+      expect(t.tasksOf(t.id)).toMatchObject([{ targetPlatform: 'antigravity' }]);
+    });
+
+    it("doesn't read a fresh one again", async () => {
+      const t = await quotaSetup(280);
+      t.read('antigravity', 50);
+      t.advance(14 * MIN);
+      await t.tick();
+      expect(t.refreshQuota).not.toHaveBeenCalled();
+      expect(t.tasksOf(t.id)).toMatchObject([{ targetPlatform: 'codex' }]);
+    });
+
+    it('reads a recent one again when its window has reset since', async () => {
+      const t = await quotaSetup(4);
+      t.read('antigravity', 50);
+      t.advance(6 * MIN);
+      await t.tick();
+      expect(t.refreshQuota.mock.calls).toEqual([['codex']]);
+    });
+
+    it('goes on with the tick when a read fails', async () => {
+      const t = await quotaSetup(280);
+      t.advance(16 * MIN);
+      t.refreshQuota.mockRejectedValue(new Error('no answer'));
+      await t.tick();
+      expect(t.refreshQuota.mock.calls.flat().sort()).toEqual(['antigravity', 'codex']);
+      expect(t.tasksOf(t.id)).toHaveLength(1);
+    });
   });
 
   it.each(['off', 'shadow'] as const)('%s: creates no task', async (mode) => {

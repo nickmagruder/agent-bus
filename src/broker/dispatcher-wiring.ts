@@ -38,7 +38,7 @@ import type { SqliteWorkQueueStore } from './work-queue-store.ts';
 
 /** Lookback window for `list_task_usage` history medians fed into `scoreRoutes`. */
 const USAGE_LOOKBACK_DAYS = 30;
-/** A quota reading older than this is read again before scoring in `on` mode. */
+/** A quota reading older than this, or stale, is read again before scoring in `on` mode. */
 const QUOTA_FRESH_MS = 15 * 60_000;
 const SHADOW_REASON_CODES: ReadonlySet<string> = new Set([
   'route_selected',
@@ -335,8 +335,11 @@ export function createShadowDispatcher(deps: ShadowDispatcherDeps): Dispatcher {
     const fresh = new Set(
       deps.budget
         .snapshot()
-        .platforms.filter(({ windows }) =>
-          windows.some((w) => Date.parse(w.observedAt) > at.getTime() - QUOTA_FRESH_MS),
+        .platforms.filter(
+          ({ windows }) =>
+            windows.some((w) => Date.parse(w.observedAt) > at.getTime() - QUOTA_FRESH_MS) &&
+            // `stale` also covers a window that has reset since the reading.
+            !windows.some((w) => w.stale),
         )
         .map(({ platform }) => platform),
     );
