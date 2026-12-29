@@ -168,9 +168,10 @@ the auto-approval rules waits for my approval like any other task; one sent to
 the asking platform itself is refused. The rules, limits and fallback are in
 [phase-5.md](phase-5.md#typed-review-auto-approval-200). Auto-approval, refuse
 cases, claim-timeout fallback and `fyi` digest entries passed a live check on
-2026-12-27 ([#316](https://github.com/nickmagruder/agent-bus/issues/316)); the
-headless worker review post ([#326](https://github.com/nickmagruder/agent-bus/issues/326))
-remains blocked on `AGENT_BUS_CLAUDE_EXE` being set on the broker host.
+2026-12-27 ([#316](https://github.com/nickmagruder/agent-bus/issues/316)). On
+2026-12-28 the broker posted two read-only Claude worker reviews on behalf of
+Codex through the GitHub App ([#445](https://github.com/nickmagruder/agent-bus/pull/445),
+[#326](https://github.com/nickmagruder/agent-bus/issues/326)).
 
 ## Safety rules
 
