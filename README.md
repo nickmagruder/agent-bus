@@ -1088,6 +1088,10 @@ are made.
 
 ### 2026-12-29
 
+- Docs only: `docs/claude-approval-signal-research.md` has the results of a live
+  trial ([#435](https://github.com/nickmagruder/agent-bus/issues/435)). In the
+  terminal and Desktop, a mod's `tool.run` event reports an in-app approval before
+  the command runs. A denial sends no event. A broker change is worth designing.
 - Recorded the remaining Antigravity live checks: headless `agy` MCP tool-call
   permissions (`--settings` `permissions.allow` `mcp(<server>/<tool>)`,
   [#191](https://github.com/nickmagruder/agent-bus/issues/191)) in [`docs/phase-5.md`](docs/phase-5.md) and
