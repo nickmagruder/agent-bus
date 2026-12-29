@@ -70,7 +70,7 @@ and decisions) is in [docs/design.md](docs/design.md).
 | 2     | Answering from Slack: inbox, `ask_human` with buttons, reminders and expiry            | [Done](docs/phase-2.md)                |
 | 3     | Cross-platform task handoffs between agents                                            | [Done](docs/phase-3.md)                |
 | 4     | Approving lower-risk actions from Slack                                                | [Done on Claude Code](docs/phase-4.md) |
-| 5     | CLI parity and ACP workers. Claude read-only workers passed the Slack resume check      | [In progress](docs/phase-5.md)         |
+| 5     | CLI parity and ACP workers. Claude read-only workers passed the Slack resume check     | [In progress](docs/phase-5.md)         |
 
 ## Features
 
