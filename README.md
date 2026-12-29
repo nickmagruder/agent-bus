@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.63.0 · [MIT license](LICENSE)
+**Version:** 0.64.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1071,7 +1071,7 @@ are made.
 
 ## Changelog
 
-### 0.63.0 (2026-12-29)
+### 0.64.0 (2026-12-29)
 
 - **The dispatcher follows up unclaimed and failed tasks** (step 6 of the
   [dispatcher design](docs/dispatcher.md#build-order), part of
@@ -1089,6 +1089,9 @@ are made.
 - **Canceling a work item now withdraws its unclaimed task.** A claimed task goes
   on.
 - Schema v26 adds the `unclaimed` task notice.
+
+### 0.63.0 (2026-12-29)
+
 - **The quota dashboard shows each reading's age and sorts by quota left**
   ([#468](https://github.com/nickmagruder/agent-bus/issues/468)). The Read
   column says how long ago a reading was taken, with the exact time on hover.

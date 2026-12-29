@@ -75,7 +75,7 @@ import {
 } from './work-queue.ts';
 import { WORKER_HIBERNATE_TEXT } from './workers/supervisor.ts';
 
-export const SERVER_INFO = { name: 'agent-bus', version: '0.63.0' } as const;
+export const SERVER_INFO = { name: 'agent-bus', version: '0.64.0' } as const;
 
 export interface McpDeps {
   service: BusService;
