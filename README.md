@@ -70,7 +70,7 @@ and decisions) is in [docs/design.md](docs/design.md).
 | 2     | Answering from Slack: inbox, `ask_human` with buttons, reminders and expiry            | [Done](docs/phase-2.md)                |
 | 3     | Cross-platform task handoffs between agents                                            | [Done](docs/phase-3.md)                |
 | 4     | Approving lower-risk actions from Slack                                                | [Done on Claude Code](docs/phase-4.md) |
-| 5     | CLI parity, D2-gated ACP workers and turn-boundary hibernation                         | [In progress](docs/phase-5.md)         |
+| 5     | CLI parity and ACP workers. Claude read-only workers passed the Slack resume check      | [In progress](docs/phase-5.md)         |
 
 ## Features
 
@@ -1062,6 +1062,13 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 2026-12-28
+
+- [Wave 2 live check](docs/phase-5.md#wave-live-checks-recorded-here-as-each-wave-lands)
+  ([#312](https://github.com/nickmagruder/agent-bus/issues/312)). A Claude
+  read-only worker asked a question, released its processes while waiting
+  and finished the task after a Slack thread reply.
 
 ### 0.60.5 (2026-12-28)
 
