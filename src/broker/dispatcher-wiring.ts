@@ -5,6 +5,7 @@ import { TERMINAL_TASK_STATES } from '../shared/task-states.ts';
 import type { Budget } from './budget.ts';
 import type { DispatchTasks } from './dispatch-tasks.ts';
 import {
+  routeKey,
   scoreRoutes,
   type DispatchRoute,
   type OpenItemLoad,
@@ -380,14 +381,17 @@ export function createShadowDispatcher(deps: ShadowDispatcherDeps): Dispatcher {
 
     const links = deps.workQueueStore.listTasks(workItem.id);
     const toTried = ({ platform, model, effort }: TriedRoute) => ({ platform, model, effort });
-    // Only the route that just failed may be used again, and only by a failed read.
+    // Only the last task's route may be used again: by a failed read, or once the
+    // Orchestrator releases the item.
     const last = links.at(-1);
     const isRetry =
       workItem.mode === 'read_only' &&
       last !== undefined &&
       deps.taskStore.getTask(last.taskId)?.state === 'failed';
-    const tried = isRetry ? [toTried(last)] : [];
-    const barred: TriedRoute[] = (isRetry ? links.slice(0, -1) : links).map(toTried);
+    const isReleased = deps.workQueueStore.releasedSinceLastTask(workItem.id);
+    const reusable = last && (isRetry || isReleased) ? routeKey(last) : null;
+    const tried = links.filter((link) => routeKey(link) === reusable).map(toTried);
+    const barred: TriedRoute[] = links.filter((link) => routeKey(link) !== reusable).map(toTried);
     // Routes Nick moved a task away from.
     for (const from of deps.workQueueStore.reroutedFrom(workItem.id)) {
       const platform = parseSessionId(from)?.platform ?? from;
@@ -410,6 +414,7 @@ export function createShadowDispatcher(deps: ShadowDispatcherDeps): Dispatcher {
       usageGroups: ctx.usageGroups,
       tried,
       isRetry,
+      isReleased,
       barred,
       recentSessions,
     });

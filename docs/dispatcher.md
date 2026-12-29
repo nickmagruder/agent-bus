@@ -239,9 +239,10 @@ highest score wins.
 - **Hard stop:** 95%, or 90% for a `hard` item whose window won't reset before it
   ends. A `hard` item is assumed to take five hours. The tier stands in for the
   clankers cost classes C3 and C4, which the broker doesn't know.
-- **Also skipped:** a platform with a full queue, and a route already tried. The one
-  exception is the retry of a failed `read_only` task, which may use the same route
-  when no other fits.
+- **Also skipped:** a platform with a full queue, and a route already tried. Two
+  cases may use the last task's route again when no other fits: the retry of a
+  failed `read_only` task, and an item the Orchestrator released from `held`.
+  Neither uses a route Nick moved the task away from.
 - **Unknown quota** ranks after every known one, and the decision says so.
 - **Ties:** the earlier reset, then a platform with a session seen recently that
   can claim the task, then the order of `routes`. Being seen is only a tie-break:

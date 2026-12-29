@@ -1086,6 +1086,8 @@ are made.
   work that edits code, a second failure, and a task I cancel or don't approve
   in time make the item `held`. An item gets at most two claimed tasks, and
   nothing is retried or re-routed without a live Orchestrator lock.
+- **Releasing a held work item may ask again on its last task's route** when no
+  other fits, but never on a route I moved the task away from.
 - **Canceling a work item now withdraws its unclaimed task.** A claimed task goes
   on.
 - Schema v26 adds the `unclaimed` task notice.

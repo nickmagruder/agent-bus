@@ -208,6 +208,21 @@ export class SqliteWorkQueueStore implements WorkQueueStore {
     return rows.map((row) => String(row.origin));
   }
 
+  /** Whether the Orchestrator released the item from `held` after its last task was made. */
+  releasedSinceLastTask(workItemId: string): boolean {
+    const row = this.store.db
+      .prepare(
+        `SELECT kind FROM events WHERE session_id IS NULL
+           AND kind IN ('work_item.task_linked', 'work_item.updated')
+           AND json_extract(data, '$.item') = ?
+           AND (kind = 'work_item.task_linked' OR
+             (json_extract(data, '$.from') = 'held' AND json_extract(data, '$.to') = 'queued'))
+         ORDER BY id DESC LIMIT 1`,
+      )
+      .get(workItemId) as Row | undefined;
+    return row?.kind === 'work_item.updated';
+  }
+
   addTaskLink(link: WorkItemTask): void {
     if (!this.getById(link.workItemId)) throw new WorkQueueError('not_found', 'Unknown work item.');
     try {

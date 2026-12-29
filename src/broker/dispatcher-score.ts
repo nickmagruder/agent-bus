@@ -79,7 +79,9 @@ export interface ScoreRoutesInput {
   tried?: readonly TriedRoute[] | undefined;
   /** Enables reusing a tried route only when `mode === 'read_only'` and no untried route fits. */
   isRetry?: boolean | undefined;
-  /** Routes that not even a retry may use again. */
+  /** The same for either mode, once the Orchestrator released the item. */
+  isReleased?: boolean | undefined;
+  /** Routes that not even a retry or a release may use again. */
   barred?: readonly TriedRoute[] | undefined;
   /** Platforms with a session seen recently that can claim the task (tie-break only). */
   recentSessions?: Readonly<Partial<Record<Platform, boolean>>> | undefined;
@@ -173,6 +175,7 @@ export function scoreRoutes(input: ScoreRoutesInput): ScoreRoutesResult {
     usageGroups = [],
     tried = [],
     isRetry = false,
+    isReleased = false,
     barred = [],
     recentSessions = {},
   } = input;
@@ -181,7 +184,7 @@ export function scoreRoutes(input: ScoreRoutesInput): ScoreRoutesResult {
   const reportRows = quotaReport(snapshot).rows;
   const barredKeys = new Set(barred.map(routeKey));
   const triedKeys = new Set([...tried, ...barred].map(routeKey));
-  const allowTriedFallback = mode === 'read_only' && isRetry;
+  const allowTriedFallback = isReleased || (mode === 'read_only' && isRetry);
   const windowStates = indexPlatformWindows(snapshot.platforms, reportRows);
   const openLoadCache = new Map<string, PlatformOpenLoad>();
 
@@ -770,7 +773,7 @@ function resetSortKey(resetsAt: string | null): number {
   return parseTime(resetsAt) ?? Infinity;
 }
 
-function routeKey(route: TriedRoute): string {
+export function routeKey(route: TriedRoute): string {
   return JSON.stringify([route.platform, route.model ?? null, route.effort ?? null]);
 }
 

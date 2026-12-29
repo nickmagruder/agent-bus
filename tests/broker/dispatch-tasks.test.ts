@@ -846,13 +846,71 @@ describe('a task nobody claims (#410)', () => {
     expect(states(t, t.id)).toEqual(['submitted']);
   });
 
-  it('never goes back to a route nobody claimed, since that is no failed read', async () => {
+  it('asks again on a route nobody claimed at each release, never by itself', async () => {
     const t = await waiting({});
+    for (const count of [1, 2]) {
+      t.advance(withdrawMs);
+      await t.tick();
+      expect(t.item(t.id)).toMatchObject({ state: 'held', reasonCode: 'unclaimed' });
+      expect(t.tasksOf(t.id)).toHaveLength(count);
+      t.queue.updateWork(t.term(), { id: t.id, action: 'release' });
+      await t.tick();
+      const next = t.tasksOf(t.id)[count];
+      expect(next).toMatchObject({ state: 'submitted', approval: 'pending' });
+      if (next) t.approve(next);
+    }
+    expect(states(t, t.id)).toEqual(['canceled', 'canceled', 'submitted']);
+  });
+
+  it("allows only the last task's route again after a release", async () => {
+    const t = await waiting();
+    const last = otherRoute(t.task);
     t.advance(withdrawMs);
+    await t.tick();
+    for (const task of t.tasksOf(t.id).slice(1)) t.approve(task);
+    t.advance(withdrawMs);
+    await t.tick();
+    expect(states(t, t.id)).toEqual(['canceled', 'submitted']);
+    expect(t.item(t.id)).toMatchObject({ state: 'held', reasonCode: 'unclaimed' });
+    // The first route has more room, so only the rule keeps the item off it.
+    readQuota(t, t.task.targetPlatform, 5);
+    readQuota(t, last, 60);
+    t.queue.updateWork(t.term(), { id: t.id, action: 'release' });
+    await t.tick();
+    const platforms = t.tasksOf(t.id).map((task) => task.targetPlatform);
+    expect(platforms).toEqual([t.task.targetPlatform, last, last]);
+  });
+
+  it.each([
+    ['canceled', 'read_only'],
+    ['canceled', 'workspace_edit'],
+    ['expired', 'read_only'],
+    ['expired', 'workspace_edit'],
+  ] as const)('asks again on the only route after a release: %s %s', async (how, mode) => {
+    const t = await setup('on');
+    const id = t.add({ mode });
+    await t.tick();
+    for (const task of t.tasksOf(id)) t.records.decideApproval(task.id, how, ACTOR.nick);
+    await t.tick();
+    expect(t.item(id).state).toBe('held');
+    expect(t.tasksOf(id)).toHaveLength(1);
+    t.queue.updateWork(t.term(), { id, action: 'release' });
+    await t.tick();
+    expect(t.item(id).state).toBe('dispatched');
+    expect(t.tasksOf(id)[1]).toMatchObject({ targetPlatform: 'codex', approval: 'pending' });
+  });
+
+  it('never uses a route Nick moved the task away from, even after a release', async () => {
+    const t = await waiting({});
+    t.records.setFlag(t.task.id, 'waiting');
+    const until = new Date(t.clock().getTime() + 60_000);
+    t.records.rerouteTask(t.task.id, 'copilot', ACTOR.nick, until);
+    t.records.decideApproval(t.task.id, 'canceled', ACTOR.nick);
     await t.tick();
     t.queue.updateWork(t.term(), { id: t.id, action: 'release' });
     await t.tick();
-    expect(states(t, t.id)).toEqual(['canceled']);
+    expect(t.items.reroutedFrom(t.id)).toEqual(['codex']);
+    expect(t.tasksOf(t.id)).toHaveLength(1);
     expect(t.item(t.id).state).toBe('queued');
   });
 
