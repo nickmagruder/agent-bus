@@ -95,7 +95,7 @@ Below, the author is the session that asked for the review and its platform: the
 **What happens otherwise:**
 
 - **A failed rule waits for Nick:** the task opens pending with the usual approval DM. It is never rerouted by quota and has no claim window or review deadline. As for any task, a target that already has 3 open tasks from the author's platform is refused.
-- **The author's own platform is refused outright** (`same_platform`), as for every task: nothing is created and Nick isn't asked. So are a malformed repo, PR number or SHA (`bad_option`; the SHA must be 40 lowercase hex characters), and `kind: "review"` in `create_tasks`.
+- **The author's own platform is refused outright** (`same_platform`), as for every task: nothing is created and Nick isn't asked. So are a malformed repo, PR number or SHA (`bad_option`; the SHA must be 40 lowercase hex characters), and `kind: "review"` in `create_tasks`. Nick decided on 2026-12-29 to allow the author's platform, by a session other than the author's, whenever it's the better choice; [#455](https://github.com/nickmagruder/agent-bus/issues/455) will change it.
 
 An auto-approved review sends no approval DM. It gets a thread in `#agents`, a `task.auto_approved` event and a digest line.
 

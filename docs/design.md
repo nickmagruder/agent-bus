@@ -165,8 +165,9 @@ by another platform than the one asking (#200). The broker writes the title and
 brief. It then chooses the reviewer by quota and open tasks, and passes the
 review on when nobody claims or finishes it in time. A review that fails one of
 the auto-approval rules waits for my approval like any other task; one sent to
-the asking platform itself is refused. The rules, limits and fallback are in
-[phase-5.md](phase-5.md#typed-review-auto-approval-200). Auto-approval, refuse
+the asking platform itself is refused, until
+[#455](https://github.com/nickmagruder/agent-bus/issues/455) allows it.
+The rules, limits and fallback are in [phase-5.md](phase-5.md#typed-review-auto-approval-200). Auto-approval, refuse
 cases, claim-timeout fallback and `fyi` digest entries passed a live check on
 2026-12-27 ([#316](https://github.com/nickmagruder/agent-bus/issues/316)). On
 2026-12-28 the broker posted two read-only Claude worker reviews on behalf of
