@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.60.5 · [MIT license](LICENSE)
+**Version:** 0.60.6 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1068,8 +1068,11 @@ are made.
 
 ## Changelog
 
-### 2026-12-28
+### 0.60.6 (2026-12-28)
 
+- The [Windows account check](docs/spikes/codex-app-server.md) found no
+  subscription in either disposable profile. Codex stays attended
+  ([#241](https://github.com/nickmagruder/agent-bus/issues/241)).
 - [Wave 2 live check](docs/phase-5.md#wave-live-checks-recorded-here-as-each-wave-lands)
   ([#312](https://github.com/nickmagruder/agent-bus/issues/312)). A Claude
   read-only worker asked a question, released its processes while waiting

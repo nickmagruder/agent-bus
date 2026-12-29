@@ -32,7 +32,7 @@ fails. Missing evidence stays unknown and blocks qualification.
 | Lifecycle           | Interrupt, tree teardown and restart with the same thread and restrictions                                               | Unknown                                                      |
 | Checks              | Local repository checks and guards pass                                                                                  | See PR checks                                                |
 
-## Stop at credential delivery
+## Offline stop at credential delivery
 
 The generated v2 thread start and resume schemas expose general configuration.
 Status, resource, OAuth and tool-call requests address servers. None of those
@@ -40,7 +40,30 @@ field names establishes that a value goes only to a designated child or
 that it stays out of saved configuration, logs and thread state. A generic
 config override needs evidence of both properties before use.
 
-No live thread, canary transfer or login was attempted. The offline commands
+The offline trial attempted no thread, canary transfer or login. The offline commands
 used a separate home and a small explicit environment. Their exit alone
 does not prove teardown of a running bridge. Request a separate design for
 child-only delivery before attempting the remaining checks.
+
+## Optional identity check, 2026-12-28
+
+Only in an approved isolated Windows environment, add `--identity` after
+`$exe` in the command above. This mode replaces schema generation with
+a subscription account check. Each attempt has separate empty profile,
+Codex home, working directory and temp space under a fresh disposable root.
+No personal configuration, copied credentials or API keys are supplied.
+Do not sign in or out. A subscription identity permits only further study.
+No account on both attempts fails (exit 1). Missing evidence is unknown
+(exit 2). Neither permits thread creation.
+
+On desktop package 26.1218.14179.0 x64, codex-cli 0.180.0-alpha.5.1 ran
+inside the Windows job. Both keyring and default returned a null account
+(**subscription failed**). The only shapes needed were initialize
+(userAgent), initialized and account/read (account, requiresOpenaiAuth).
+This run stopped before a thread, prompt or fake bridge. The remaining
+isolation checks and bridge delivery stay unknown.
+
+Keep attended routing. Decide whether to fund a separate design for an
+OS-backed subscription in a fresh profile **and** bridge-only credential
+delivery, or defer native workers. A new trial must prove both before
+checking the remaining gates. Vet third-party ACP separately.
