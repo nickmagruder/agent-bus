@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import {
+  cp,
   lstat,
   mkdir,
   mkdtemp,
@@ -40,15 +41,22 @@ async function git(cwd: string, args: string[]): Promise<string> {
   return stdout.trim();
 }
 
+// Built once and copied for each test: starting git is the slow part here.
+let templateRepo: string;
+beforeAll(async () => {
+  templateRepo = await mkdtemp(path.join(os.tmpdir(), 'agent-bus-wt-template-'));
+  await git(templateRepo, ['init', '-b', 'main']);
+  await git(templateRepo, ['config', 'user.email', 'test@example.com']);
+  await git(templateRepo, ['config', 'user.name', 'Test User']);
+  await writeFile(path.join(templateRepo, '.gitignore'), 'node_modules/\n', 'utf8');
+  await writeFile(path.join(templateRepo, 'README.md'), '# temp repo\n', 'utf8');
+  await git(templateRepo, ['add', '.gitignore', 'README.md']);
+  await git(templateRepo, ['commit', '-m', 'Initial commit']);
+});
+afterAll(() => rm(templateRepo, { recursive: true, force: true }));
+
 async function initRepo(repoDir: string, withNodeModules = true): Promise<string> {
-  await mkdir(repoDir, { recursive: true });
-  await git(repoDir, ['init', '-b', 'main']);
-  await git(repoDir, ['config', 'user.email', 'test@example.com']);
-  await git(repoDir, ['config', 'user.name', 'Test User']);
-  await writeFile(path.join(repoDir, '.gitignore'), 'node_modules/\n', 'utf8');
-  await writeFile(path.join(repoDir, 'README.md'), '# temp repo\n', 'utf8');
-  await git(repoDir, ['add', '.gitignore', 'README.md']);
-  await git(repoDir, ['commit', '-m', 'Initial commit']);
+  await cp(templateRepo, repoDir, { recursive: true });
   if (withNodeModules) {
     const pkgDir = path.join(repoDir, 'node_modules', 'fake-pkg');
     await mkdir(pkgDir, { recursive: true });
@@ -115,7 +123,10 @@ describe('WORKTREE_TASK_ID_PATTERN and resolveWorktreePath', () => {
   );
 });
 
-describe('worktree lifecycle', () => {
+// These tests run real git, which takes about twice as long while the full suite
+// runs on Windows (#461). A test that times out also leaves git holding its temp
+// folder (EBUSY).
+describe('worktree lifecycle', { timeout: 30_000 }, () => {
   let root: string;
   let dataDir: string;
   let repoRoot: string;
@@ -177,26 +188,22 @@ describe('worktree lifecycle', () => {
     expect(await exists(path.join(repoRoot, '.worktrees'))).toBe(false);
   });
 
-  it(
-    'reuses an existing worktree idempotently and links node_modules added later',
-    { timeout: 15_000 },
-    async () => {
-      await rm(path.join(repoRoot, 'node_modules'), { recursive: true, force: true });
-      const first = await ensureWorktree(target());
-      expect(first.nodeModulesLinked).toBe(false);
+  it('reuses an existing worktree idempotently and links node_modules added later', async () => {
+    await rm(path.join(repoRoot, 'node_modules'), { recursive: true, force: true });
+    const first = await ensureWorktree(target());
+    expect(first.nodeModulesLinked).toBe(false);
 
-      const pkgDir = path.join(repoRoot, 'node_modules', 'late-pkg');
-      await mkdir(pkgDir, { recursive: true });
-      await writeFile(path.join(pkgDir, 'index.js'), 'export const late = 1;\n', 'utf8');
+    const pkgDir = path.join(repoRoot, 'node_modules', 'late-pkg');
+    await mkdir(pkgDir, { recursive: true });
+    await writeFile(path.join(pkgDir, 'index.js'), 'export const late = 1;\n', 'utf8');
 
-      const second = await ensureWorktree(target());
-      expect(second.created).toBe(false);
-      expect(second.reused).toBe(true);
-      expect(norm(second.path)).toBe(norm(first.path));
-      expect(second.nodeModulesLinked).toBe(true);
-      expect(second.status.hasNodeModulesLink).toBe(true);
-    },
-  );
+    const second = await ensureWorktree(target());
+    expect(second.created).toBe(false);
+    expect(second.reused).toBe(true);
+    expect(norm(second.path)).toBe(norm(first.path));
+    expect(second.nodeModulesLinked).toBe(true);
+    expect(second.status.hasNodeModulesLink).toBe(true);
+  });
 
   it('detects staged, unstaged, untracked (with spaces), MM, and renamed files', async () => {
     const created = await ensureWorktree(target());

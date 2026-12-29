@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.61.0 · [MIT license](LICENSE)
+**Version:** 0.61.1 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1067,6 +1067,14 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.61.1 (2026-12-29)
+
+- **The worker tests that run real git no longer time out in a full local test
+  run on Windows**
+  ([#461](https://github.com/nickmagruder/agent-bus/issues/461)). The
+  worktree, edit-mode and `worker:resume` takeover tests copy one prepared repo
+  instead of building one each, and have a 30-second timeout of their own.
 
 ### 0.61.0 (2026-12-29)
 

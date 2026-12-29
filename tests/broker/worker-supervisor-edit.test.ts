@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Inbox } from '../../src/broker/inbox.ts';
 import { silentLogger } from '../../src/broker/log.ts';
 import { Notifier, Questions } from '../../src/broker/questions.ts';
@@ -63,7 +63,7 @@ async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 10_0
     await new Promise((r) => setTimeout(r, 15));
   }
 }
-async function initRepo(dir: string): Promise<string> {
+async function initRepo(dir: string): Promise<void> {
   const git = (...args: string[]) =>
     execFileAsync('git', ['-C', dir, ...args], { windowsHide: true });
   await mkdir(path.join(dir, 'src'), { recursive: true });
@@ -75,7 +75,6 @@ async function initRepo(dir: string): Promise<string> {
   await writeFile(path.join(dir, 'package.json'), '{"name":"test"}\n', 'utf8');
   await git('add', '.');
   await git('commit', '-m', 'Initial commit');
-  return realpath(dir);
 }
 const asApprovalStore = (s: Store): WorkerApprovalStore => ({
   transaction: (fn) => s.transaction(fn),
@@ -103,11 +102,20 @@ const shellReq = (command: string): WorkerPermissionRequest => ({
   ],
 });
 
+// Built once and copied for each test: starting git is the slow part here.
+let templateRepo: string;
+beforeAll(async () => {
+  templateRepo = await mkdtemp(path.join(tmpdir(), 'agent-bus-sup-edit-template-'));
+  await initRepo(templateRepo);
+});
+afterAll(() => rm(templateRepo, { recursive: true, force: true }));
+
 async function createHarness() {
   const root = await mkdtemp(path.join(tmpdir(), 'agent-bus-sup-edit-'));
   const dataDir = path.join(root, 'data');
   await mkdir(dataDir, { recursive: true });
-  const repoRoot = await initRepo(path.join(root, PROJECT));
+  const repoRoot = path.join(await realpath(root), PROJECT);
+  await cp(templateRepo, repoRoot, { recursive: true });
   const realDataDir = await realpath(dataDir);
   let now = new Date('2026-12-27T20:00:00.000Z');
   const clock = () => now;
@@ -249,7 +257,10 @@ afterEach(async () => {
   await rm(h.root, { recursive: true, force: true });
 });
 
-describe('WorkerSupervisor Wave 3 edit mode', () => {
+// These tests run real git worktrees, up to 13 git processes for each worker, and
+// they take about twice as long while the full suite runs on Windows (#461).
+// A test that times out also leaves git holding its temp folder (EBUSY).
+describe('WorkerSupervisor Wave 3 edit mode', { timeout: 30_000 }, () => {
   it('fails closed when unverified, gate omitted, repo unallowlisted, or review task', async () => {
     const h = (active = await createHarness());
     const task = h.newTask();
@@ -382,7 +393,7 @@ describe('WorkerSupervisor Wave 3 edit mode', () => {
       expect(await exists(spawned.worktreePath)).toBe(false);
       expect(h.store.getActiveWorktreeLock(spawned.worktreePath)).toBeUndefined();
     }
-  }, 15_000);
+  });
 
   it('preserves dirty worktree and lock on exit and keeps lock across hibernation', async () => {
     const h = (active = await createHarness());

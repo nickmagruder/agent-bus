@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildResumeCommand,
   formatTakeoverSummary,
@@ -320,16 +320,24 @@ async function gitIn(cwd: string, ...args: string[]): Promise<string> {
   return stdout.trim();
 }
 
+// Built once and copied for each test: starting git is the slow part here.
+let templateRepo: string;
+beforeAll(async () => {
+  templateRepo = await mkdtemp(path.join(tmpdir(), 'agent-bus-resume-template-'));
+  await gitIn(templateRepo, 'init', '-b', 'main');
+  await writeFile(path.join(templateRepo, 'README.md'), 'hello\n', 'utf8');
+  await gitIn(templateRepo, 'add', 'README.md');
+  await gitIn(templateRepo, 'commit', '-m', 'init');
+});
+afterAll(() => rm(templateRepo, { recursive: true, force: true }));
+
 async function initRepoWithWorktree(
   options: { project?: string; branch?: string; id?: string; withRemote?: boolean } = {},
 ): Promise<{ worktreePath: string; branch: string; originDir?: string }> {
   const project = options.project ?? 'example';
   const id = options.id ?? taskId;
   const branch = options.branch ?? `worker/${id}`;
-  await gitIn(repo, 'init', '-b', 'main');
-  await writeFile(path.join(repo, 'README.md'), 'hello\n', 'utf8');
-  await gitIn(repo, 'add', 'README.md');
-  await gitIn(repo, 'commit', '-m', 'init');
+  await cp(templateRepo, repo, { recursive: true });
 
   let originDir: string | undefined;
   if (options.withRemote) {
@@ -442,7 +450,10 @@ describe('parsePorcelainStatus and sanitizeTakeoverText', () => {
   });
 });
 
-describe('Wave 3 worktree takeover', () => {
+// These tests run real git, which takes about twice as long while the full suite
+// runs on Windows (#461). A test that times out also leaves git holding its temp
+// folder (EBUSY).
+describe('Wave 3 worktree takeover', { timeout: 30_000 }, () => {
   it('inspects a clean worktree with --takeover without launching Claude', async () => {
     const { worktreePath, branch } = await initRepoWithWorktree();
     addRun(['failed']);
