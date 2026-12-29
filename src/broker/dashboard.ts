@@ -143,7 +143,7 @@ export function dashboardPage(snapshot: QuotaSnapshot): string {
 <p><button type="button" id="pause" hidden>Pause automatic refresh</button></p>
 <noscript><p>Reload the page to refresh it.</p></noscript>
 <p id="problem" role="alert"></p>
-<p>Weekly and monthly windows first, then shorter ones. Balance is quota left minus time left, in percentage points (pp). Low means under ${QUOTA_REPORT.lowPercent}% left. Figures are as of each reading.</p>
+<p>Weekly and monthly windows first, then shorter ones; in each group, the most quota left first, with unknown and stale readings last. Balance is quota left minus time left, in percentage points (pp). Low means under ${QUOTA_REPORT.lowPercent}% left. Figures are as of each reading.</p>
 <div class="scroll" role="region" aria-label="Quota table" tabindex="0">
 <table>
 <caption>Quota left by platform and window</caption>
@@ -151,7 +151,7 @@ export function dashboardPage(snapshot: QuotaSnapshot): string {
 <tr><th scope="col">Platform and window</th><th scope="col">Status</th><th scope="col" class="number">Quota left</th><th scope="col" class="number">Time left</th><th scope="col" class="number">Balance</th><th scope="col">Time to reset</th><th scope="col">Estimated exhaustion</th><th scope="col">Read</th></tr>
 </thead>
 <tbody id="rows">
-${rows.map(tableRow).join('\n')}
+${rows.map((row) => tableRow(row, snapshot.now)).join('\n')}
 </tbody>
 </table>
 </div>
@@ -164,13 +164,30 @@ ${rows.map(tableRow).join('\n')}
 `;
 }
 
-function tableRow(row: QuotaReportRow): string {
+/** How long ago a reading was taken, rounded down; one ahead of the clock is "just now". */
+function age(observedAt: string, now: Date): string {
+  const minutes = Math.floor((now.getTime() - new Date(observedAt).getTime()) / 60_000);
+  if (minutes < 1) return 'just now';
+  const [count, unit] =
+    minutes < 60
+      ? [minutes, 'minute']
+      : minutes < 24 * 60
+        ? [Math.floor(minutes / 60), 'hour']
+        : [Math.floor(minutes / (24 * 60)), 'day'];
+  return `${count} ${unit}${count === 1 ? '' : 's'} ago`;
+}
+
+/** The Read cell's markup: the age, with the exact local time on hover. */
+function readCell(row: QuotaReportRow, now: Date): string {
+  if (row.observedAt === null) return 'No reading';
+  const exact = `${localTime(row.observedAt)} (${QUOTA_REPORT.timeZone})`;
+  const time = `<time datetime="${escapeHtml(row.observedAt)}" title="${escapeHtml(exact)}">${age(row.observedAt, now)}</time>`;
+  return row.stale ? `${time} (stale)` : time;
+}
+
+function tableRow(row: QuotaReportRow, now: Date): string {
   const text = rowText(row);
   const name = `${text.name}${row.incomplete ? ' (more windows may exist)' : ''}`;
-  const read =
-    row.observedAt === null
-      ? 'No reading'
-      : `${localTime(row.observedAt)}${row.stale ? ' (stale)' : ''}`;
   const number = (value: string, low = false) =>
     `<td class="number${low ? ' low' : ''}">${escapeHtml(value)}</td>`;
   return [
@@ -179,7 +196,8 @@ function tableRow(row: QuotaReportRow): string {
     number(text.quotaLeft, row.low),
     number(text.timeLeft),
     number(text.balance),
-    ...[text.reset, text.exhaustion, read].map((value) => `<td>${escapeHtml(value)}</td>`),
+    ...[text.reset, text.exhaustion].map((value) => `<td>${escapeHtml(value)}</td>`),
+    `<td>${readCell(row, now)}</td>`,
     '</tr>',
   ].join('');
 }

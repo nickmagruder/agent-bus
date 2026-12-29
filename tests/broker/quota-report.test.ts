@@ -255,15 +255,49 @@ describe('quota report: order and table', () => {
     read('codex', win('5-hour', 10, HOUR, 300), win('90-minute', 10, HOUR, 90));
     read('copilot', win('monthly', 10, null), win('Extra', 10, HOUR));
     expect(report().rows.map((r) => `${r.platform} ${r.window}`)).toEqual([
-      'claude Weekly · all models',
       'copilot monthly',
-      'antigravity Claude and GPT',
       'antigravity Gemini weekly',
+      'claude Weekly · all models',
+      'antigravity Claude and GPT',
       'codex 90-minute',
-      'claude 5-hour',
       'codex 5-hour',
       'antigravity Gemini 5-hour',
+      'claude 5-hour',
       'copilot Extra',
+    ]);
+  });
+
+  it('sorts each group by quota left, with unknown and stale rows last', () => {
+    read('claude', win('Weekly', 80, 6 * DAY), win('5-hour', 80, HOUR));
+    read('codex', win('weekly', 30, 6 * DAY, 10_080), win('5-hour', 30, 4 * HOUR, 300));
+    // Both will have reset by the time of the report, so they are stale.
+    read('copilot', win('Weekly', 0, HOUR / 2), win('1-hour', 0, HOUR / 2));
+    pass(HOUR / 2);
+    expect(report().rows.map((r) => [r.platform, r.window, r.quotaLeftPercent])).toEqual([
+      ['codex', 'weekly', 70],
+      ['claude', 'Weekly', 20],
+      ['copilot', 'Weekly', null],
+      ['antigravity', 'Claude and GPT', null],
+      ['antigravity', 'Gemini', null],
+      ['codex', '5-hour', 70],
+      ['claude', '5-hour', 20],
+      ['copilot', '1-hour', null],
+    ]);
+  });
+
+  it('keeps the platform, length and name order for equal quota left', () => {
+    read('codex', win('weekly b', 10, DAY, 10_080), win('weekly a', 10, DAY, 10_080));
+    read('claude', win('Monthly', 10, DAY), win('Weekly', 10, DAY), win('5-hour', 10, HOUR));
+    read('copilot', win('90-minute', 10, HOUR, 90));
+    expect(
+      report('copilot', 'codex', 'claude').rows.map((r) => `${r.platform} ${r.window}`),
+    ).toEqual([
+      'claude Monthly',
+      'claude Weekly',
+      'codex weekly a',
+      'codex weekly b',
+      'copilot 90-minute',
+      'claude 5-hour',
     ]);
   });
 
