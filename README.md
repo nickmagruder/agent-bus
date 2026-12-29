@@ -1069,6 +1069,9 @@ are made.
   ([#312](https://github.com/nickmagruder/agent-bus/issues/312)). A Claude
   read-only worker asked a question, released its processes while waiting
   and finished the task after a Slack thread reply.
+- Recorded [two live reviews](docs/phase-5.md#wave-live-checks-recorded-here-as-each-wave-lands)
+  that Codex requested and read-only Claude workers completed. The GitHub App
+  posted both on [PR #445](https://github.com/nickmagruder/agent-bus/pull/445).
 
 ### 0.60.5 (2026-12-28)
 
