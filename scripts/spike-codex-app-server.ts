@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createInterface } from 'node:readline';
-import { z } from 'zod';
-import { spawnInJob, type WorkerProcess } from '../src/broker/workers/spawn.ts';
+import { identityExitCode, probe } from './codex-identity.ts';
+import { spawnInJob } from '../src/broker/workers/spawn.ts';
 
 const file = process.argv[2] ?? '';
 if (
@@ -15,42 +15,7 @@ if (
   throw new Error('Supply the installed Windows desktop codex.exe absolute path');
 }
 
-const initialized = z.object({ id: z.literal(1), result: z.object({ userAgent: z.string() }) });
-const account = z.object({
-  id: z.literal(2),
-  result: z.object({
-    account: z.object({ type: z.literal('chatgpt') }).nullable(),
-    requiresOpenaiAuth: z.boolean(),
-  }),
-});
-
-async function probe(worker: WorkerProcess): Promise<string> {
-  const lines = createInterface({ input: worker.stdout });
-  try {
-    for await (const line of lines) {
-      const value: unknown = JSON.parse(line);
-      if (initialized.safeParse(value).success) {
-        console.log('initialize: {userAgent}');
-        worker.stdin.write('{"method":"initialized"}\n');
-        worker.stdin.write('{"id":2,"method":"account/read","params":{"refreshToken":false}}\n');
-      } else {
-        const parsed = account.safeParse(value);
-        if (parsed.success) {
-          console.log('account/read: {account, requiresOpenaiAuth}');
-          return parsed.data.result.account === null
-            ? 'fail (no account)'
-            : 'pass (subscription identity only)';
-        }
-        if (z.object({ id: z.union([z.literal(1), z.literal(2)]) }).safeParse(value).success) break;
-      }
-    }
-    return 'unknown (unexpected or missing response)';
-  } finally {
-    lines.close();
-  }
-}
-
-async function identity(mode: 'keyring' | 'default'): Promise<string> {
+async function identity(mode: 'keyring' | 'default') {
   const root = mkdtempSync(join(tmpdir(), 'rpc241-'));
   const home = join(root, 'home');
   const work = join(root, 'work');
@@ -80,7 +45,7 @@ async function identity(mode: 'keyring' | 'default'): Promise<string> {
       worker.stdin.on('error', () => {
         /* No reply means the result stays unknown. */
       });
-      const timeout = delay(30000, 'unknown (timeout)', { signal: timer.signal });
+      const timeout = delay(30000, 'unknown' as const, { signal: timer.signal });
       worker.stdin.write(
         JSON.stringify({
           id: 1,
@@ -88,7 +53,18 @@ async function identity(mode: 'keyring' | 'default'): Promise<string> {
           params: { clientInfo: { name: 'agent-bus-spike', version: '0.0.0' } },
         }) + '\n',
       );
-      const verdict = await Promise.race([probe(worker), timeout]);
+      const lines = createInterface({ input: worker.stdout });
+      const reply = probe(
+        lines,
+        () => {
+          worker.stdin.write('{"method":"initialized"}\n');
+          worker.stdin.write('{"id":2,"method":"account/read","params":{"refreshToken":false}}\n');
+        },
+        () => {
+          worker.stdin.end();
+        },
+      );
+      const verdict = await Promise.race([reply, timeout]);
       console.log(mode, verdict);
       return verdict;
     } finally {
@@ -142,12 +118,7 @@ try {
   if (!/^codex-cli [\d.a-z-]+$/iu.test(version)) throw new Error('Unexpected version');
   console.log(version);
   if (process.argv[3] === '--identity') {
-    const keyring = await identity('keyring');
-    if (!keyring.startsWith('pass')) {
-      const fallback = await identity('default');
-      if (!fallback.startsWith('pass'))
-        process.exitCode = keyring.startsWith('fail') && fallback.startsWith('fail') ? 1 : 2;
-    }
+    process.exitCode = await identityExitCode(identity);
   } else {
     await run(file, ['app-server', 'generate-json-schema', '--out', cwd]);
     const names = readdirSync(cwd, { recursive: true, encoding: 'utf8' });
