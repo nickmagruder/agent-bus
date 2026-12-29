@@ -730,7 +730,8 @@ export class WorkQueue {
 
   /**
    * Nobody claimed the item's task: withdraws it and queues the item again, in
-   * one transaction. If a claim came first, throws and changes nothing.
+   * one transaction. If a claim came first, throws and changes nothing. Call it
+   * in the transaction that links the next task, so that the approval isn't lost.
    */
   withdrawAndRequeue(itemId: string, taskId: string): void {
     this.store.transaction(() => {

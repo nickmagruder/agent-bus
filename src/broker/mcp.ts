@@ -1703,7 +1703,7 @@ export function noticeText(notice: TaskNotice, taskId: string, autoApproved = fa
     case 'rejected':
       return `${taskId} was rejected: read why with list_tasks (the other agent's words).`;
     case 'unclaimed':
-      return `${taskId} is approved, but nobody has claimed it for 15 minutes. It stays open: check that a session on its platform is polling.`;
+      return `${taskId} had waited 15 minutes for a claim when this was sent, and may be withdrawn at 45: check that a session on its platform is polling.`;
   }
 }
 

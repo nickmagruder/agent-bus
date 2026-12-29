@@ -100,7 +100,8 @@ export class DispatchTasks {
   /**
    * Creates the chosen task and links it, in one transaction that reads the
    * lock, the item and the limits again. A refused task throws out of that
-   * transaction, so nothing of it stays.
+   * transaction, so nothing of it stays. The task nobody claimed is withdrawn
+   * in the same transaction, so it stays open unless its replacement exists.
    */
   create(decision: ShadowDecision): void {
     const { workQueue, workQueueStore, store, tasks, log } = this.deps;
@@ -111,6 +112,8 @@ export class DispatchTasks {
         if (!item?.dependsOn.every((id) => workQueueStore.getById(id)?.state === 'accepted')) {
           return undefined;
         }
+        const unclaimed = this.overdueTask(item);
+        if (item.state === 'dispatched' && !unclaimed) return undefined;
         // The routes may have changed since the scores: then the next tick scores again.
         const chosen = item.routes.filter(
           (route) =>
@@ -118,7 +121,7 @@ export class DispatchTasks {
             (route.model ?? null) === decision.chosenModel &&
             (route.effort ?? null) === decision.chosenEffort,
         );
-        const planned = this.plan(item, chosen);
+        const planned = unclaimed ? this.planNext(item, chosen) : this.plan(item, chosen);
         if (planned.action !== 'create_task') return planned;
         const { payload } = planned;
         const task = tasks.createDispatched(planned.createdBy, {
@@ -135,6 +138,7 @@ export class DispatchTasks {
             estimate: payload.estimate,
           },
         });
+        if (unclaimed) workQueue.withdrawAndRequeue(itemId, unclaimed.id);
         workQueue.dispatchTask(itemId, {
           taskId: task.id,
           platform: payload.to_platform,
@@ -150,6 +154,8 @@ export class DispatchTasks {
       log('info', 'dispatched task refused', { itemId, code: error.code });
       if (PASSING_REFUSALS.has(error.code)) {
         workQueue.noteWaiting(itemId, 'waiting_limit', `Waiting: ${error.message}`);
+      } else if (workQueueStore.getById(itemId)?.state === 'dispatched') {
+        workQueue.recordTaskOutcome(itemId, 'unclaimed');
       } else {
         workQueue.holdQueued(itemId, 'task_refused', `Task refused: ${error.code}.`);
       }
@@ -182,23 +188,28 @@ export class DispatchTasks {
    * claim. Returns the items whose task has waited 45, for `endClaimWindow`.
    */
   checkClaimWindows(): WorkItem[] {
-    const { store, orchestrator, workQueueStore, taskStore, wake } = this.deps;
+    const { store, orchestrator, workQueueStore, taskStore, wake, log } = this.deps;
     const { holder } = orchestrator.current();
     if (holder === null) return [];
     const running = new Set<string>();
     const overdue: WorkItem[] = [];
     for (const item of workQueueStore.list()) {
-      const waiting = this.waitingForClaim(item);
-      if (!waiting || waiting.ms < CLAIM_WINDOW.noticeMs) continue;
-      const { task, since, ms } = waiting;
-      const key = `${task.id} ${since} ${holder}`;
-      running.add(key);
-      if (ms >= CLAIM_WINDOW.withdrawMs) overdue.push(item);
-      else if (!this.noticed.has(key)) {
-        store.transaction(() => {
-          taskStore.addNotice(holder, task.id, 'unclaimed');
-        });
-        wake?.(holder);
+      try {
+        const waiting = this.waitingForClaim(item);
+        if (!waiting || waiting.ms < CLAIM_WINDOW.noticeMs) continue;
+        const { task, since, ms } = waiting;
+        const key = `${task.id} ${since} ${holder}`;
+        if (ms >= CLAIM_WINDOW.withdrawMs) overdue.push(item);
+        else if (!this.noticed.has(key)) {
+          store.transaction(() => {
+            taskStore.addNotice(holder, task.id, 'unclaimed');
+          });
+          wake?.(holder);
+        }
+        running.add(key);
+      } catch (error) {
+        const data = { itemId: item.id, error: errorMessage(error) };
+        log('error', 'could not check a claim window', data);
       }
     }
     this.noticed = running;
@@ -206,26 +217,34 @@ export class DispatchTasks {
   }
 
   /**
-   * After 45 minutes: withdraws the task and queues the item again if another
-   * route fits, or else holds the item with its task open for a late claim.
-   * Reads the lock, the item and the task again, so a claim since then wins.
+   * After 45 minutes: whether the item may be scored for another route now, for
+   * `create` to replace its task. If no other route fits, holds the item with
+   * its task open for a late claim. At a limit the task stays open meanwhile.
    */
-  endClaimWindow(itemId: string, anotherRouteFits: () => boolean): void {
+  endClaimWindow(itemId: string, anotherRouteFits: () => boolean): boolean {
     const { store, orchestrator, workQueue, workQueueStore } = this.deps;
-    store.transaction(() => {
+    return store.transaction(() => {
       const item = workQueueStore.getById(itemId);
-      const waiting = item && this.waitingForClaim(item);
-      if (!waiting || waiting.ms < CLAIM_WINDOW.withdrawMs) return;
-      if (orchestrator.current().holder === null) return;
-      if (!this.ownedByHolder(item) || this.isUsedUp(itemId) || !anotherRouteFits()) {
-        workQueue.recordTaskOutcome(itemId, 'unclaimed');
-        return;
+      if (!item || !this.overdueTask(item) || orchestrator.current().holder === null) return false;
+      if (this.ownedByHolder(item) && !this.isUsedUp(itemId) && anotherRouteFits()) {
+        const next = this.planNext(item, item.routes);
+        if (next.action === 'create_task') return true;
+        if (next.action === 'skip' && WAITS[next.reason]) return false;
       }
-      // At a limit the next task would have to wait, so this one stays open meanwhile.
-      const next = this.plan({ ...item, state: 'queued' }, item.routes, null);
-      if (next.action === 'skip' && WAITS[next.reason]) return;
-      workQueue.withdrawAndRequeue(itemId, waiting.task.id);
+      workQueue.recordTaskOutcome(itemId, 'unclaimed');
+      return false;
     });
+  }
+
+  /** The item's task if it has waited the whole claim window. */
+  private overdueTask(item: WorkItem): TaskRecord | undefined {
+    const waiting = this.waitingForClaim(item);
+    return waiting && waiting.ms >= CLAIM_WINDOW.withdrawMs ? waiting.task : undefined;
+  }
+
+  /** The plan for an item as if its unclaimed task were withdrawn already. */
+  private planNext(item: WorkItem, routes: readonly WorkRoute[]): LiveDispatchAction {
+    return this.plan({ ...item, state: 'queued' }, routes, null);
   }
 
   /** The item's approved task that nobody holds, and how long this broker has seen it wait. */

@@ -1076,8 +1076,9 @@ are made.
   still off by default. The Orchestrator gets a notice when nobody has claimed
   an approved task for 15 minutes. After 45, the task is withdrawn and the work
   tried on another route, which asks me again. If no other route fits, the item
-  is `held` and its task stays open for a late claim. A task given back gets a
-  full window, and time with the broker off doesn't count.
+  is `held` and its task stays open for a late claim. The task also stays open
+  while a limit leaves no room for the next one. A task given back gets a full
+  window, and time with the broker off doesn't count.
 - **One retry for failed read-only work**, on another route if one fits. Failed
   work that edits code, a second failure, and a task I cancel or don't approve
   in time make the item `held`. An item gets at most two claimed tasks, and

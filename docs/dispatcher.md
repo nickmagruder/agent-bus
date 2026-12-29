@@ -496,10 +496,13 @@ estimates of changed lines. Migrations start at schema 23, or the next free one.
   once per window and dropped if someone claims the task before it's read.
 - At 45 minutes, "another route fits" means one the item hasn't tried, by the same
   scoring as a new choice. A platform that is full or out of quota doesn't fit.
-- If the next task would have to wait for a limit, such as three tasks waiting for
-  Nick, the unclaimed one stays open until there is room.
-- Queueing the item again and withdrawing its task are one transaction. If a worker
-  claimed the task first, nothing changes.
+- Creating the next task and withdrawing the unclaimed one are one transaction. If a
+  worker claimed the task first, nothing changes. If the next task would have to wait
+  for a limit, such as three tasks waiting for Nick or the hourly task limit, the
+  unclaimed one stays open until there is room.
+- Items whose window ended are scored with the queued ones, in the queue's order.
+- Only the retry of a failed read may use a route again, and only the one that just
+  failed: never one nobody claimed, or one Nick moved the task away from.
 - An item from an earlier lock term isn't retried or re-routed: it becomes `held`
   until the new holder releases it.
 - An item with two claimed tasks can't be dispatched again, even after a release:

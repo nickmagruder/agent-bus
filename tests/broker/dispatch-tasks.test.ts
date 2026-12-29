@@ -12,7 +12,7 @@ import { startBroker } from '../../src/broker/main.ts';
 import { LEASE_IDLE_MS } from '../../src/broker/store.ts';
 import { TaskInbox } from '../../src/broker/task-inbox.ts';
 import { ACTOR, TaskStore, type TaskRecord } from '../../src/broker/task-store.ts';
-import { TaskService } from '../../src/broker/tasks.ts';
+import { TASK_LIMITS, TaskService } from '../../src/broker/tasks.ts';
 import type { QueueWorkInput, WorkItem } from '../../src/broker/work-queue.ts';
 import {
   createWorkQueue,
@@ -25,6 +25,9 @@ const cleanup: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
   for (const undo of cleanup.splice(0).reverse()) await undo();
 });
+
+const choice = (itemId: string, chosenPlatform: Platform) =>
+  ({ itemId, chosenPlatform, chosenModel: null, chosenEffort: null }) as ShadowDecision;
 
 /** A broker with its own listeners, and the same parts over its database. */
 async function setup(dispatchMode: 'off' | 'shadow' | 'on' = 'off') {
@@ -100,10 +103,8 @@ async function setup(dispatchMode: 'off' | 'shadow' | 'on' = 'off') {
   };
   const tasksOf = (id: string): TaskRecord[] =>
     items.listTasks(id).flatMap(({ taskId }) => records.getTask(taskId) ?? []);
-  const create = (itemId: string, platform: Platform = 'codex'): void => {
-    const chosen = { itemId, chosenPlatform: platform, chosenModel: null, chosenEffort: null };
-    live.create(chosen as ShadowDecision);
-  };
+  const create = (itemId: string, platform: Platform = 'codex'): void =>
+    live.create(choice(itemId, platform));
   const dispatch = (id: string, platform?: Platform): TaskRecord => {
     create(id, platform);
     const task = tasksOf(id).at(-1);
@@ -659,6 +660,15 @@ describe('a task nobody claims (#410)', () => {
     return { ...t, id, task };
   }
   const states = (t: Setup, id: string) => t.tasksOf(id).map((task) => task.state);
+  const otherRoute = (task: TaskRecord): Platform =>
+    task.targetPlatform === 'codex' ? 'antigravity' : 'codex';
+  const readQuota = (t: Setup, platform: Platform, usedPercent: number) => {
+    const resetsAt = new Date(t.clock().getTime() + 200 * 60_000).toISOString();
+    const source = platform === 'codex' ? 'codex-app-server' : 'agy-usage';
+    new Budget(t.store, t.clock).record(platform, source, [
+      { window: '5-hour', usedPercent, windowMinutes: 300, resetsAt },
+    ]);
+  };
   const noticesOf = (t: Setup, session: string) =>
     t.records.notices(session).filter(({ notice }) => notice === 'unclaimed');
 
@@ -745,13 +755,16 @@ describe('a task nobody claims (#410)', () => {
     expect(restarted.checkClaimWindows()).toEqual([]);
     t.advance(withdrawMs - 1);
     expect(restarted.checkClaimWindows()).toEqual([]);
-    restarted.endClaimWindow(t.id, () => true);
+    expect(restarted.endClaimWindow(t.id, () => true)).toBe(false);
+    restarted.create(choice(t.id, otherRoute(t.task)));
     expect(states(t, t.id)).toEqual(['submitted']);
     t.advance(1);
     expect(restarted.checkClaimWindows().map(({ id }) => id)).toEqual([t.id]);
-    restarted.endClaimWindow(t.id, () => true);
-    expect(states(t, t.id)).toEqual(['canceled']);
-    expect(t.item(t.id)).toMatchObject({ state: 'queued', reasonCode: 'requeued' });
+    expect(restarted.endClaimWindow(t.id, () => true)).toBe(true);
+    expect(states(t, t.id)).toEqual(['submitted']);
+    restarted.create(choice(t.id, otherRoute(t.task)));
+    expect(states(t, t.id)).toEqual(['canceled', 'submitted']);
+    expect(t.item(t.id).state).toBe('dispatched');
   });
 
   it('does nothing without a live lock, and only holds an item of an earlier term', async () => {
@@ -774,6 +787,103 @@ describe('a task nobody claims (#410)', () => {
     await t.tick();
     expect(states(t, t.id)).toEqual(['submitted']);
     expect(t.item(t.id).state).toBe('dispatched');
+  });
+
+  it('moves only as many overdue items as there is room for', async () => {
+    const t = await waiting();
+    const edit = t.add({
+      project: 'b',
+      priority: 3,
+      mode: 'workspace_edit',
+      routes: [{ platform: 'copilot' }, { platform: 'claude' }],
+    });
+    await t.tick();
+    for (const task of t.tasksOf(edit)) t.approve(task);
+    for (const project of ['c', 'd']) t.create(t.add({ project }));
+    t.advance(withdrawMs);
+    await t.tick();
+    expect(states(t, t.id)).toEqual(['canceled', 'submitted']);
+    // The other keeps its approved task until there is room.
+    expect(t.tasksOf(edit)).toMatchObject([{ state: 'submitted', approval: 'approved' }]);
+    expect(t.item(edit).state).toBe('dispatched');
+    for (const task of t.tasksOf(t.id).slice(1)) t.approve(task);
+    await t.tick();
+    expect(states(t, edit)).toEqual(['canceled', 'submitted']);
+  });
+
+  it('keeps the approved task when a more urgent item takes the last place', async () => {
+    const t = await waiting();
+    for (const project of ['c', 'd']) t.create(t.add({ project }));
+    t.advance(withdrawMs);
+    const urgent = t.add({ project: 'e', priority: 1, routes: [{ platform: 'claude' }] });
+    await t.tick();
+    expect(states(t, urgent)).toEqual(['submitted']);
+    expect(t.tasksOf(t.id)).toMatchObject([{ state: 'submitted', approval: 'approved' }]);
+    expect(t.item(t.id).state).toBe('dispatched');
+  });
+
+  it('keeps the approved task while the hourly task limit refuses the next one', async () => {
+    const t = await waiting();
+    t.advance(withdrawMs);
+    for (let i = 1; i < TASK_LIMITS.createdPerSessionPerHour; i++) {
+      const to = { platform: 'copilot', project: `p${i}` } as const;
+      t.approve(t.tasks.createTask({ ...t.boss, title: `Task ${i}`, brief: 'Read it.', to }));
+    }
+    await t.tick();
+    expect(t.tasksOf(t.id)).toMatchObject([{ state: 'submitted', approval: 'approved' }]);
+    expect(t.item(t.id).state).toBe('dispatched');
+    t.advance(15 * 60_000 + 1);
+    await t.tick();
+    expect(states(t, t.id)).toEqual(['canceled', 'submitted']);
+  });
+
+  it('holds the item with its task open when the next task is refused for good', async () => {
+    const t = await waiting();
+    t.items.update({ ...t.item(t.id), title: 'x'.repeat(TASK_LIMITS.titleMax + 1) });
+    t.advance(withdrawMs);
+    await t.tick();
+    expect(t.item(t.id)).toMatchObject({ state: 'held', reasonCode: 'unclaimed' });
+    expect(states(t, t.id)).toEqual(['submitted']);
+  });
+
+  it('never goes back to a route nobody claimed, since that is no failed read', async () => {
+    const t = await waiting({});
+    t.advance(withdrawMs);
+    await t.tick();
+    t.queue.updateWork(t.term(), { id: t.id, action: 'release' });
+    await t.tick();
+    expect(states(t, t.id)).toEqual(['canceled']);
+    expect(t.item(t.id).state).toBe('queued');
+  });
+
+  it('holds the item when the other route runs out of quota while it waits for room', async () => {
+    const t = await waiting();
+    for (const project of ['b', 'c', 'd']) t.create(t.add({ project }));
+    t.advance(withdrawMs);
+    await t.tick();
+    readQuota(t, otherRoute(t.task), 99);
+    for (const { id } of t.items.list()) for (const task of t.tasksOf(id)) t.approve(task);
+    await t.tick();
+    expect(t.item(t.id)).toMatchObject({ state: 'held', reasonCode: 'unclaimed' });
+    expect(states(t, t.id)).toEqual(['submitted']);
+  });
+
+  it('goes on past a notice that throws, and sends it on a later tick', async () => {
+    const t = await waiting();
+    const other = t.add({ project: 'b', routes: [{ platform: 'copilot' }] });
+    await t.tick();
+    for (const task of t.tasksOf(other)) t.approve(task);
+    t.store.db.exec(`CREATE TRIGGER broken BEFORE INSERT ON task_inbox
+      WHEN NEW.task_id = '${t.task.id}' BEGIN SELECT RAISE(ABORT, 'broken'); END`);
+    t.advance(noticeMs);
+    const next = t.add({ project: 'c', routes: [{ platform: 'claude' }] });
+    await t.tick();
+    const [otherTask] = t.tasksOf(other);
+    expect(noticesOf(t, t.boss.session)).toEqual([{ taskId: otherTask?.id, notice: 'unclaimed' }]);
+    expect(states(t, next)).toEqual(['submitted']);
+    t.store.db.exec('DROP TRIGGER broken');
+    await t.tick();
+    expect(noticesOf(t, t.boss.session)).toHaveLength(2);
   });
 
   it('goes on past an item that throws', async () => {
@@ -823,6 +933,19 @@ describe('a task nobody claims (#410)', () => {
       const t = await waiting({});
       await fail(t, t.id);
       expect(t.tasksOf(t.id).map((task) => task.targetPlatform)).toEqual(['codex', 'codex']);
+    });
+
+    it('never retries on a route Nick moved the task away from', async () => {
+      const t = await waiting();
+      const moved = otherRoute(t.task);
+      t.records.setFlag(t.task.id, 'waiting');
+      const until = new Date(t.clock().getTime() + 60_000);
+      t.records.rerouteTask(t.task.id, moved, ACTOR.nick, until);
+      // The route it left has more room, so only the rule keeps the retry off it.
+      readQuota(t, t.task.targetPlatform, 5);
+      readQuota(t, moved, 60);
+      await fail(t, t.id);
+      expect(t.tasksOf(t.id).map((task) => task.targetPlatform)).toEqual([moved, moved]);
     });
 
     it('holds failed work that edits code', async () => {

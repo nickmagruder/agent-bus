@@ -348,8 +348,7 @@ export function createShadowDispatcher(deps: ShadowDispatcherDeps): Dispatcher {
     await Promise.allSettled(stale.map(async (platform) => live?.refreshQuota(platform)));
   };
 
-  /** Scores an item's routes; `allowTried` lets a retried read use a tried route again. */
-  const scoreItem = (workItem: WorkItem, ctx: TickContext, allowTried = true) => {
+  const scoreItem = (workItem: WorkItem, ctx: TickContext) => {
     const creatorPlatform = deps.store.getSession(workItem.createdBy)?.platform;
     const routes: DispatchRoute[] = workItem.routes.map((r) => {
       const estimate = r.estimate ?? workItem.work.estimate ?? undefined;
@@ -380,16 +379,20 @@ export function createShadowDispatcher(deps: ShadowDispatcherDeps): Dispatcher {
     }
 
     const links = deps.workQueueStore.listTasks(workItem.id);
-    const tried: TriedRoute[] = links.map((l) => ({
-      platform: l.platform,
-      model: l.model,
-      effort: l.effort,
-    }));
+    const toTried = ({ platform, model, effort }: TriedRoute) => ({ platform, model, effort });
+    // Only the route that just failed may be used again, and only by a failed read.
+    const last = links.at(-1);
+    const isRetry =
+      workItem.mode === 'read_only' &&
+      last !== undefined &&
+      deps.taskStore.getTask(last.taskId)?.state === 'failed';
+    const tried = isRetry ? [toTried(last)] : [];
+    const barred: TriedRoute[] = (isRetry ? links.slice(0, -1) : links).map(toTried);
     // Routes Nick moved a task away from.
     for (const from of deps.workQueueStore.reroutedFrom(workItem.id)) {
       const platform = parseSessionId(from)?.platform ?? from;
       for (const route of routes.filter((r) => r.platform === platform)) {
-        tried.push({
+        barred.push({
           platform: route.platform,
           model: route.model ?? null,
           effort: route.effort ?? null,
@@ -406,26 +409,29 @@ export function createShadowDispatcher(deps: ShadowDispatcherDeps): Dispatcher {
       openItems: ctx.openItems,
       usageGroups: ctx.usageGroups,
       tried,
-      isRetry: allowTried && workItem.mode === 'read_only' && links.length > 0,
+      isRetry,
+      barred,
       recentSessions,
     });
   };
 
-  /** Moves on tasks nobody claimed. One item that throws doesn't stop the others. */
-  const endClaimWindows = (tickNow: Date, overdue: readonly WorkItem[]): void => {
-    for (const { id } of overdue) {
+  /** The items to score again since nobody claimed their task. One that throws is left out. */
+  const endClaimWindows = (tickNow: Date, overdue: readonly WorkItem[]): Set<string> => {
+    const moving = overdue.filter(({ id }) => {
       try {
-        live?.tasks.endClaimWindow(id, () => {
+        return live?.tasks.endClaimWindow(id, () => {
           const items = deps.workQueueStore.list();
           const item = items.find((found) => found.id === id);
           if (!item) return false;
-          return scoreItem(item, loadTickContext(tickNow, items), false).ranked.length > 0;
+          return scoreItem(item, loadTickContext(tickNow, items)).ranked.length > 0;
         });
       } catch (error) {
         const data = { itemId: id, error: errorMessage(error) };
         deps.log?.('error', 'could not end a claim window', data);
+        return false;
       }
-    }
+    });
+    return new Set(moving.map(({ id }) => id));
   };
 
   return new Dispatcher({
@@ -445,16 +451,19 @@ export function createShadowDispatcher(deps: ShadowDispatcherDeps): Dispatcher {
       async listEligible(tickNow) {
         pendingScores.clear();
         tickContext = null;
+        let moving = new Set<string>();
         if (live) {
           live.tasks.followAll();
           if (!live.hasLiveLock()) return [];
           const overdue = live.tasks.checkClaimWindows();
           const ready = readEligible().eligible.filter(isReady);
           await refreshStaleQuota([...ready, ...overdue], tickNow);
-          endClaimWindows(tickNow, overdue);
+          moving = endClaimWindows(tickNow, overdue);
         }
         const { items, eligible: waiting } = readEligible();
-        const eligible = waiting.filter(isReady);
+        const ready = new Set(waiting.filter(isReady));
+        // Both kinds in the queue's order, so that priority decides who gets the last place.
+        const eligible = items.filter((item) => ready.has(item) || moving.has(item.id));
         tickContext = eligible.length > 0 ? loadTickContext(tickNow, items) : null;
         return eligible.map((item) => toQueuedWorkItem(item, deps.store));
       },
