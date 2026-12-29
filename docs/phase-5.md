@@ -527,6 +527,8 @@ The same suite and setup as Task 7a above (`claude-agent-acp@0.117.0`, Claude Co
 
 ### Wave 2 spike results (2026-12-26, #174; Antigravity `agy acp` 1.6.4)
 
+See [lockdown options and decisions for #228](antigravity-lockdown.md).
+
 Ran on Windows 11 with Node `v24.10.0` and `agy.exe 1.6.4` via `spawnInJob` and `workerEnv('antigravity')`, using canary secrets only and `gemini-4-hydrogen` at `thought_level: low` for live turns. Spike scripts stayed in a scratch folder outside the repo (not committed). `copilot --acp` stays pending for credits (out until 2027-01-01 UTC), so [#174](https://github.com/nickmagruder/agent-bus/issues/174) remains open.
 
 - **Verdict for [#228](https://github.com/nickmagruder/agent-bus/issues/228): blocked pending design decisions (do not enable `PROFILES.antigravity` yet).** ACP lifecycle, `session/cancel`, `session/load`, stripped-env authentication, and Windows tree teardown all passed, **but four lockdown blockers** differ from Claude Code and must be solved before `createWorkerAdapter` accepts `antigravity`:
