@@ -1063,6 +1063,12 @@ are made.
 
 ## Changelog
 
+### 2026-12-28
+
+- Recorded [two live reviews](docs/phase-5.md#wave-live-checks-recorded-here-as-each-wave-lands)
+  that Codex requested and read-only Claude workers completed. The GitHub App
+  posted both on [PR #445](https://github.com/nickmagruder/agent-bus/pull/445).
+
 ### 0.60.5 (2026-12-28)
 
 - **Calling an agent-bus tool under an unlinked sibling session no longer leaves a false approval DM armed on the hook-verified session**
