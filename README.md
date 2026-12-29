@@ -99,6 +99,11 @@ and decisions) is in [docs/design.md](docs/design.md).
 | `list_work(session, key, state?, project?, limit?)`                               | List dispatcher work items with state, reason, last decision and linked tasks (#407). Non-holders never receive briefs; the live lock holder sees briefs on open items and its own closed items.                                                                                                                                                                                                                   |
 | `claim_lease(session, key, repo?)`, `release_lease(session, key, repo?)`          | Claims (or keeps) the lease on a leased repo, or lets it go. `repo` is any project in `AGENT_BUS_LEASE_REPOS`, default the session's own, or with scope `all` the project of its one open task (#301); naming another grants its lease and nothing else; a second claimant is told who holds it, and a holder whose lease I broke is told that instead (Phase 3)                                                   |
 
+If Codex cuts off a poll result, copy the task ID from the offer and call
+`list_tasks` with the same session and key and `task` set to that ID.
+Read the full brief before claiming. This excludes unrelated results and keeps
+the usual visibility checks. The app's display limit is unknown.
+
 Questions get one reminder at 15 minutes. At the timeout (default 60) the
 question expires and the agent takes its own `default_action`. The first
 answer wins, and the DM is edited to show the outcome.
