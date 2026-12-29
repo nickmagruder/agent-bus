@@ -81,7 +81,8 @@ spikes (issues #171 and #174):
   off unless `AGENT_BUS_REMOTE_APPROVALS` is set); otherwise hooks only notify.
 - **Use native features where they exist.** Claude ↔ Claude coordination
   stays on Claude Code's own features; the bus is for **cross-platform**
-  traffic and for **me**.
+  traffic and for **me**. Same-platform tasks and reviews join it once
+  [#455](https://github.com/nickmagruder/agent-bus/issues/455) ships.
 
 ## Architecture
 

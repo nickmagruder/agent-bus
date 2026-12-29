@@ -266,14 +266,16 @@ later, once `list_task_usage` has medians to base it on.
 
 It's scored like the others, with no handicap. If it wins, the dispatcher
 creates a normal task for that platform, which waits for Nick's approval like
-any other (Q3, changed 2026-12-29). A session never claims a task it created
+any other (Q3, changed 2026-12-29). A session may not claim a task it created
 itself, so another session on that platform has to take it.
 
 **Not built yet.** `create_task` still refuses a task for the creator's own
-platform (`resolveTarget` in `src/broker/tasks.ts`), and the shadow and live
-planners still hand such an item back as `held` with the reason `own_platform`.
-[#455](https://github.com/nickmagruder/agent-bus/issues/455) removes both
-before step 5 goes live. Until then the Orchestrator starts a session in its own
+platform (`resolveTarget` in `src/broker/tasks.ts`). Shadow mode records an
+`own_platform` decision and leaves the item `queued`; the live planner, not wired
+in yet, would hand it back as `held`.
+[#455](https://github.com/nickmagruder/agent-bus/issues/455) removes these
+before step 5 goes live, and makes `claim_task` refuse a task's own creator,
+which today only the same-platform refusal prevents. Until then the Orchestrator starts a session in its own
 app and marks the item as being done outside the bus, and its estimate counts
 until it closes.
 
