@@ -790,7 +790,7 @@ describe('re-routing a waiting task (#202)', () => {
     expect(offers(other)).toEqual([`offer ${sub.id}`]);
     const claimAs = (by: typeof claude) =>
       tasks.claimTask({ platform: 'claude', session: by.id, key: by.key, task: sub.id });
-    expect(() => claimAs(claude)).toThrow(/chain|yourself|created|loop/i);
+    expectBusError(() => claimAs(claude), 'task_loop');
     expect(claimAs(other).holder).toBe(other.id);
   });
 

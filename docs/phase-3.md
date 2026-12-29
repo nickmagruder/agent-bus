@@ -369,12 +369,14 @@ Decided with Nick before building (all as recommended):
   creator's platform.
 
 Built in [`src/broker/tasks.ts`](../src/broker/tasks.ts): every call needs the
-session key; the creator is the caller (T3). Targets are cross-platform only
-(D1), and Copilot is reachable only as a pool (Q13). The parent is the task
+session key; the creator is the caller (T3). Until 0.61.0, targets were
+cross-platform only (D1); now only the creator's own session is refused.
+Copilot is reachable only as a pool (Q13). The parent is the task
 the caller holds (Q4); with several held, the most recently changed one is
 the parent and every held chain is checked. A third hop is `hop_limit` (D5),
-and handing work back to an earlier creator, by name or through a pool that
-holds it, is `task_loop` (Q18, T4). Caps: 10 new tasks per session per hour,
+and handing work back to an earlier creator by name is `task_loop` (Q18, T4).
+Until 0.61.0, so was a pool that holds one; now the pool is allowed and that
+creator can't claim the task. Caps: 10 new tasks per session per hour,
 3 open per target (named or pool), 5 awaiting approval per creator platform,
 120 characters per title and 4,000 per brief (T11). Every refusal is audited
 as `denied` without the text. `list_tasks` labels each task `from` its
@@ -636,8 +638,9 @@ Built in [`src/broker/task-slack.ts`](../src/broker/task-slack.ts) (the
   when no session that could take it was seen), and a thread line. A task
   still awaiting approval is never flagged; it expires instead.
 - **Re-route (#202):** the waiting DM also has a button for each platform the
-  task could go to: not its creator's (D1), nor one that would hand it back
-  up its chain (Q18), nor the pool it already waits in. A task sent to one
+  task could go to: not the pool it already waits in, nor, until 0.61.0, its
+  creator's platform (D1) or one that would hand it back up its chain (Q18).
+  Now those are offered too, and no creator in the chain can claim it. A task sent to one
   session can go to its own platform's pool. The click (`task.rerouted`) moves
   the task to that pool in the same project and puts it **back to awaiting
   approval**, with a new approval DM, reminder and 8 h expiry: nobody there
