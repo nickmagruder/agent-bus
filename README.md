@@ -1088,8 +1088,15 @@ are made.
 
 ### 2026-12-29
 
+- Recorded the remaining Antigravity live checks: headless `agy` MCP tool-call
+  permissions (`--settings` `permissions.allow` `mcp(<server>/<tool>)`,
+  [#191](https://github.com/nickmagruder/agent-bus/issues/191)) in [`docs/phase-5.md`](docs/phase-5.md) and
+  [`docs/spikes/cli-orchestration.md`](docs/spikes/cli-orchestration.md), and
+  `SessionStart` repo-lease claiming (`AGENT_BUS_LEASE_REPOS=lease-test`),
+  same-turn subagent + `Stop` continuation, and non-`NO_TOOL_CALL` terminations
+  ([#169](https://github.com/nickmagruder/agent-bus/issues/169)) in
+  [`docs/antigravity.md`](docs/antigravity.md).
 - Compared [Antigravity worker lockdown options](docs/antigravity-lockdown.md) for [#228](https://github.com/nickmagruder/agent-bus/issues/228).
-
 - Recorded Nick's decision to allow same-platform tasks and reviews whenever
   that platform is the better choice
   ([dispatcher design](docs/dispatcher.md#the-orchestrators-own-platform), Q3).
