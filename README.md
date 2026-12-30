@@ -1074,9 +1074,10 @@ are made.
 ### 0.64.1 (2026-12-29)
 
 - **Dependabot auto-merge closes two gaps.** A push to a Dependabot branch by
-  anyone else now turns auto-merge off, so that code waits for a review. Only
-  `dev-patch` group updates are eligible, so security patches, which skip the
-  cooldown, wait for me too.
+  anyone else now turns auto-merge off, so that code waits for a review. A
+  Dependabot push turns off all but my own before checking again, so a head
+  that fails the checks doesn't keep it. Only `dev-patch` group updates are
+  eligible, so security patches, which skip the cooldown, wait for me too.
 
 ### 0.64.0 (2026-12-29)
 

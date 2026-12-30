@@ -9,6 +9,12 @@ name: dependabot-auto-merge
 #
 # A merge made by GITHUB_TOKEN starts no workflow runs, so an auto-merged
 # commit gets no `check` or CodeQL run on main until the next push.
+#
+# Auto-merge is turned off again when the branch changes. Anyone but
+# Dependabot pushing (my "Update branch" included) turns it off, whoever
+# turned it on. A Dependabot push turns off all but my own, then the gates
+# decide again. Accepted risk: only `check` is required, so if a job here
+# fails or starts after `check` passes, auto-merge can stay on.
 
 'on': pull_request
 
@@ -42,6 +48,19 @@ jobs:
       contents: write # merge
       pull-requests: write # enable auto-merge
     steps:
+      # First, so a gate that fails below leaves it off for this head.
+      - name: Turn off auto-merge from an earlier head
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          by=$(gh pr view "$PR_URL" --json autoMergeRequest \
+            -q 'if .autoMergeRequest then .autoMergeRequest.enabledBy.login // "unknown" else "" end')
+          case "$by" in
+            '' | nickmagruder) ;;
+            *) gh pr merge --disable-auto "$PR_URL" ;;
+          esac
+
       - id: meta
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
 
