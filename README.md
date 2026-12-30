@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.64.1 · [MIT license](LICENSE)
+**Version:** 0.64.2 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1071,7 +1071,7 @@ are made.
 
 ## Changelog
 
-### 0.64.1 (2026-12-29)
+### 0.64.2 (2026-12-29)
 
 - **A task canceled before I decide loses its approval buttons**
   ([#473](https://github.com/nickmagruder/agent-bus/issues/473)). Its Slack
@@ -1079,6 +1079,9 @@ are made.
   counts as waiting: not for Approve all and Cancel all, and not in the
   reminder. Clicking a button left on an older message redraws the message
   without it.
+
+### 0.64.1 (2026-12-29)
+
 - **Dependabot auto-merge closes two gaps.** A push to a Dependabot branch by
   anyone else now turns auto-merge off, so that code waits for a review. A
   Dependabot push turns off all but my own before checking again, so a head
