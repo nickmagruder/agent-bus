@@ -1152,6 +1152,31 @@ describe('a PR that is merged or closed (#411)', () => {
     expect(noticesOf(t, t.boss.session)).toEqual([]);
   });
 
+  it('goes on past a PR it cannot read', async () => {
+    const t = await onPr();
+    const other = t.add({ pr: { ...PR, number: 8 }, project: 'b' });
+    t.pulls.set(8, 'open');
+    await t.tick();
+    t.pulls.set(8, 'merged');
+    await t.nowReads('fails');
+    expect(stateOf(t, t.task)).toBe('submitted');
+    expect(t.item(other)).toMatchObject({ state: 'held', reasonCode: 'pr_closed' });
+  });
+
+  it('reads no PR for work that is over', async () => {
+    const t = await onPr();
+    const worker = t.agent('codex');
+    t.claim(t.task, worker);
+    t.finish(t.task, worker, 'completed');
+    for (const state of ['reported', 'held', 'accepted', 'canceled'] as const) {
+      t.force(t.id, state);
+      await t.nowReads('merged');
+      expect(t.item(t.id).state).toBe(state);
+    }
+    expect(t.reads).toHaveLength(1);
+    expect(noticesOf(t, t.boss.session)).toEqual([]);
+  });
+
   it('never looks up a PR in a repo the broker may not read', async () => {
     const t = await setup('on', new Map([[7, 'closed']]));
     const id = t.add({ pr: { repo: 'octo/other', number: 7 } });
@@ -1183,6 +1208,62 @@ describe('a PR that is merged or closed (#411)', () => {
     expect(t.item(t.id).state).toBe('dispatched');
   });
 
+  it('does the same for a claimed task that waits for an answer', async () => {
+    const t = await onPr();
+    const worker = t.agent('codex');
+    t.claim(t.task, worker);
+    t.tasks.updateTask({
+      ...worker,
+      task: t.task.id,
+      state: 'input-required',
+      note: 'Which branch?',
+    });
+    await t.nowReads('merged');
+    await t.nowReads('merged');
+    expect(noticesOf(t, t.boss.session)).toHaveLength(1);
+    expect(stateOf(t, t.task)).toBe('input-required');
+    expect(t.item(t.id).state).toBe('dispatched');
+  });
+
+  it('goes on past a notice that throws, and sends it on the next tick', async () => {
+    const t = await onPr();
+    t.claim(t.task, t.agent('codex'));
+    // Later than the first item, so that the one that throws is always handled first.
+    t.advance(1);
+    const other = t.add({ pr: { ...PR, number: 8 }, project: 'b' });
+    t.pulls.set(8, 'open');
+    await t.tick();
+    t.pulls.set(8, 'merged');
+    t.store.db.exec(`CREATE TRIGGER broken BEFORE INSERT ON task_inbox
+      WHEN NEW.task_id = '${t.task.id}' BEGIN SELECT RAISE(ABORT, 'broken'); END`);
+    await t.nowReads('merged');
+    expect(noticesOf(t, t.boss.session)).toEqual([]);
+    expect(t.item(other)).toMatchObject({ state: 'held', reasonCode: 'pr_closed' });
+    t.store.db.exec('DROP TRIGGER broken');
+    await t.tick();
+    expect(noticesOf(t, t.boss.session)).toHaveLength(1);
+  });
+
+  it('goes on past a withdrawal that throws, and withdraws on the next tick', async () => {
+    const t = await onPr();
+    // Later than the first item, so that the one that throws is always handled first.
+    t.advance(1);
+    const other = t.add({ pr: { ...PR, number: 8 }, project: 'b' });
+    t.pulls.set(8, 'open');
+    await t.tick();
+    t.pulls.set(8, 'merged');
+    t.store.db.exec(`CREATE TRIGGER broken BEFORE UPDATE ON tasks WHEN OLD.id = '${t.task.id}'
+      BEGIN SELECT RAISE(ABORT, 'broken'); END`);
+    await t.nowReads('merged');
+    expect(stateOf(t, t.task)).toBe('submitted');
+    expect(t.item(t.id).state).toBe('dispatched');
+    expect(t.item(other)).toMatchObject({ state: 'held', reasonCode: 'pr_closed' });
+    t.store.db.exec('DROP TRIGGER broken');
+    await t.tick();
+    expect(stateOf(t, t.task)).toBe('canceled');
+    expect(t.item(t.id)).toMatchObject({ state: 'held', reasonCode: 'pr_closed' });
+  });
+
   it('wakes the Orchestrator for its notice, but not for a withdrawn task', async () => {
     for (const claimed of [true, false]) {
       const t = await onPr();
@@ -1212,6 +1293,17 @@ describe('a PR that is merged or closed (#411)', () => {
     await check;
     expect(stateOf(t, t.task)).toBe('working');
     expect(noticesOf(t, t.boss.session)).toHaveLength(1);
+  });
+
+  it('leaves an item alone whose task Nick cancels while GitHub is read', async () => {
+    const t = await onPr();
+    t.pulls.set(PR.number, 'merged');
+    const check = t.start().checkClosedPrs();
+    t.records.decideApproval(t.task.id, 'canceled', ACTOR.nick);
+    const before = t.item(t.id);
+    expect(before).toMatchObject({ state: 'held', reasonCode: 'task_canceled' });
+    await check;
+    expect(t.item(t.id)).toEqual(before);
   });
 
   it('does nothing once the lock is released while GitHub is read', async () => {
