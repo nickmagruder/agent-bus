@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.64.0 · [MIT license](LICENSE)
+**Version:** 0.64.1 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1070,6 +1070,13 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.64.1 (2026-12-29)
+
+- **Dependabot auto-merge closes two gaps.** A push to a Dependabot branch by
+  anyone else now turns auto-merge off, so that code waits for a review. Only
+  `dev-patch` group updates are eligible, so security patches, which skip the
+  cooldown, wait for me too.
 
 ### 0.64.0 (2026-12-29)
 
