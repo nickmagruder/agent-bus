@@ -75,7 +75,7 @@ import {
 } from './work-queue.ts';
 import { WORKER_HIBERNATE_TEXT } from './workers/supervisor.ts';
 
-export const SERVER_INFO = { name: 'agent-bus', version: '0.64.0' } as const;
+export const SERVER_INFO = { name: 'agent-bus', version: '0.65.0' } as const;
 
 export interface McpDeps {
   service: BusService;
@@ -1702,6 +1702,8 @@ export function noticeText(notice: TaskNotice, taskId: string, autoApproved = fa
       return `${taskId} failed: read why with list_tasks (the other agent's words).`;
     case 'rejected':
       return `${taskId} was rejected: read why with list_tasks (the other agent's words).`;
+    case 'pr-closed':
+      return `The pull request that ${taskId}'s work item names is merged or closed. agent-bus leaves the task as it is: check with list_work whether it is still needed.`;
     case 'unclaimed':
       return `${taskId} had waited 15 minutes for a claim when this was sent, and may be withdrawn at 45: check that a session on its platform is polling.`;
   }

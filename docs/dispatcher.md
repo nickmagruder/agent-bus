@@ -1,8 +1,8 @@
 # Dispatcher
 
-Status (2026-12-29): **steps 1 to 6 of the build order are built**, and dispatch is
+Status (2026-12-29): **steps 1 to 7 of the build order are built**, and dispatch is
 off by default (`AGENT_BUS_DISPATCH`). The live Windows check of steps 5 and 6 is
-still to do, and the closed-PR check (step 7) isn't wired in yet. Nick has answered
+still to do, and step 7 hasn't run against real PRs. Nick has answered
 the five open questions, and "(Q1)" and so on point to the answers under
 "Decisions" at the end. Issue: [#189](https://github.com/nickmagruder/agent-bus/issues/189).
 Related: read-only workers ([#177](https://github.com/nickmagruder/agent-bus/issues/177)),
@@ -148,10 +148,10 @@ the choice. A task's own state stays in `tasks` and is never copied.
 | ------------ | ------------ | --------------------------------------------------------------------------------------------- |
 | `queued`     | `dispatched` | The dispatcher creates a task                                                                 |
 | `queued`     | `dispatched` | The Orchestrator marks it as being done outside the bus, once its shadow decision is recorded |
-| `queued`     | `held`       | The Orchestrator holds it                                                                     |
+| `queued`     | `held`       | The Orchestrator holds it, or its PR is merged or closed                                      |
 | `dispatched` | `reported`   | Its task completes, or the Orchestrator says outside work is finished                         |
 | `dispatched` | `queued`     | A retry or re-route, once the old task is closed                                              |
-| `dispatched` | `held`       | A failure or refusal that isn't retried, or nobody claims it                                  |
+| `dispatched` | `held`       | A failure or refusal that isn't retried, nobody claims it, or its PR is merged or closed      |
 | `held`       | `dispatched` | Its open task is claimed late or Nick re-routes it, or it's being done outside the bus        |
 | `held`       | `queued`     | The Orchestrator releases it (below)                                                          |
 | `reported`   | `accepted`   | The Orchestrator checked the result                                                           |
@@ -324,12 +324,13 @@ its estimate is unknown.
 
 **Closed PRs.** If an item names a PR in a repo the broker can already read, and
 that PR is merged or closed, an unclaimed task is withdrawn and the item is
-`held`. A claimed one gets a notice only. Other sessions' tasks aren't touched.
+`held`. For a claimed one the Orchestrator gets a notice, once, and the task goes
+on. Other sessions' tasks aren't touched. A PR that can't be read changes nothing.
 
 ## Orchestrator lock
 
 Step 1 (#405) stores the holder, epoch, acquisition and activity timestamps
-and any outstanding approval request in one row. Steps 3 to 6 built the queue
+and any outstanding approval request in one row. Steps 3 to 7 built the queue
 operations below.
 
 - **Taking it** is one compare-and-swap that also raises the epoch.
@@ -398,6 +399,7 @@ time, so nothing has to be rebuilt.
 | A worker run dies with the broker   | `reconcile` fails its task as today. The retry rule then applies                                                                                  |
 | The caller loses the answer         | It sends the same `request_id` again                                                                                                              |
 | Quota can't be read                 | Unknown, ranked last                                                                                                                              |
+| An item's PR can't be read          | Logged and counted as open; read again after 10 minutes                                                                                           |
 | Orchestrator's turn or session ends | Open tasks go on and their outcomes are recorded. Results wait for it, or for the next holder. Once the lock lapses, no retry or re-route happens |
 | One item throws                     | Logged; the others go on. After three ticks in a row it's `held` with `internal_error`                                                            |
 | Slack is down                       | Tasks are created and their DMs are queued, as today; the limit of three waiting stops a flood                                                    |
@@ -508,6 +510,28 @@ estimates of changed lines. Migrations start at schema 23, or the next free one.
   until the new holder releases it.
 - An item with two claimed tasks can't be dispatched again, even after a release:
   it goes back to `held`. Queue new work instead.
+
+**As built in step 7:**
+
+- Each tick checks the PRs before it follows up claims or scores anything, so it
+  runs only with dispatch `on` and a live lock. The repos it may read are those in
+  `AGENT_BUS_REVIEW_REPOS` and `AGENT_BUS_DIGEST_REPOS`; a PR anywhere else is
+  never looked up.
+- A PR that was open, or couldn't be read, is read again after 10 minutes, since
+  GitHub allows 60 reads an hour without a token. So a task may stay open that
+  long after its PR closes.
+- Withdrawing the task and holding the item (`pr_closed`) are one transaction, which
+  reads the lock, the item and the task again after the PR was read. If a worker
+  claimed the task first, it goes on.
+- Queued work on a merged or closed PR becomes `held` before it gets a task. A held
+  item's task that is still open for a late claim is withdrawn too.
+- Releasing such an item holds it again while its PR is closed. If the work is still
+  needed, queue it again without the PR.
+- The notice for a claimed task is `pr-closed`. Each lock holder gets it once per
+  task, also after a restart, and it's dropped if the task ends before it's read.
+- A task from an earlier lock term isn't withdrawn, claimed or not: the new holder
+  gets the notice. Once the holder releases the item, the next check withdraws the
+  task if nobody has claimed it.
 
 **After steps 4 and 8a, stop and look.** Run shadow mode for two Orchestrator blocks or
 20 decisions, whichever is later. Compare each choice with the Orchestrator's, and

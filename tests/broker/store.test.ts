@@ -230,7 +230,7 @@ describe('Store migrations', () => {
       const store = new Store(file);
       try {
         expect(store.schemaVersion).toBe(SCHEMA_VERSION);
-        expect(SCHEMA_VERSION).toBe(26);
+        expect(SCHEMA_VERSION).toBe(27);
         const [legacy] = store.heldPings('codex/x/0001');
         expect(legacy).toMatchObject({
           toolName: null,
@@ -279,7 +279,10 @@ describe('Store migrations', () => {
     }
   });
 
-  it("v26 keeps the inbox as it was and takes the 'unclaimed' notice", async () => {
+  it.each([
+    [26, 'unclaimed'],
+    [27, 'pr-closed'],
+  ])("v%i keeps the inbox as it was and takes the '%s' notice", async (version, added) => {
     const dir = await mkdtemp(path.join(tmpdir(), 'agent-bus-inbox-'));
     try {
       const file = path.join(dir, 'bus.db');
@@ -288,7 +291,7 @@ describe('Store migrations', () => {
         `INSERT INTO task_inbox (id, session_id, task_id, kind, notice, created_at, delivered_at, delivered_via)
          VALUES (${id}, 'codex/x/0001', 't-000001', 'notice', '${notice}', '${at}', '${at}', 'hook');`;
       const seeded = seedTasks([['t-000001', 'completed']]) + insert(7, 'completed');
-      oldDatabase(file, 25, seeded);
+      oldDatabase(file, version - 1, seeded);
       const store = new Store(file);
       try {
         const rows = () => store.db.prepare('SELECT * FROM task_inbox ORDER BY id').all();
@@ -302,7 +305,7 @@ describe('Store migrations', () => {
           delivered_via: 'hook',
         };
         expect(rows()).toEqual([{ ...row, id: 7, notice: 'completed' }]);
-        store.db.exec(insert(8, 'unclaimed'));
+        store.db.exec(insert(8, added));
         expect(rows()).toHaveLength(2);
         expect(() => {
           store.db.exec(insert(9, 'other'));

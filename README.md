@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.64.0 · [MIT license](LICENSE)
+**Version:** 0.65.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1070,6 +1070,22 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.65.0 (2026-12-29)
+
+- **The dispatcher ends work on merged and closed PRs** (step 7 of the
+  [dispatcher design](docs/dispatcher.md#build-order),
+  [#411](https://github.com/nickmagruder/agent-bus/issues/411)). Dispatch is
+  still off by default. When the PR that a work item names is merged or closed,
+  its unclaimed task is withdrawn and the item is `held`. A claimed task goes on,
+  and the Orchestrator gets one notice. Queued work on such a PR is `held` before
+  it becomes a task.
+- Only PRs in the repos of `AGENT_BUS_REVIEW_REPOS` and `AGENT_BUS_DIGEST_REPOS`
+  are read. A PR that was open or couldn't be read is read again after 10
+  minutes. One that can't be read changes nothing.
+- Removed the standalone closed-PR guard from 0.48.0, which was never wired in:
+  the work queue and task store already do most of its job.
+- Schema v27 adds the `pr-closed` task notice.
 
 ### 0.64.0 (2026-12-29)
 
