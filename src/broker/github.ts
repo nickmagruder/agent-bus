@@ -45,6 +45,31 @@ export interface PullRequestReviewSummary {
   submittedAt: string;
 }
 
+/** GitHub answered with an error status, unlike a call that never got an answer. */
+export class GitHubStatusError extends Error {
+  readonly status: number;
+  /** GitHub refused the call for its rate limit, so an immediate retry is refused too. */
+  readonly rateLimited: boolean;
+
+  constructor(message: string, status: number, rateLimited: boolean) {
+    super(message);
+    this.name = 'GitHubStatusError';
+    this.status = status;
+    this.rateLimited = rateLimited;
+  }
+}
+
+/**
+ * GitHub uses 429 or 403 for its limits; the headers tell such a 403 from a
+ * denied one. A secondary limit may send neither header, so it reads as denied.
+ */
+function isRateLimited({ status, headers }: Response): boolean {
+  if (status === 429) return true;
+  return (
+    status === 403 && (headers.get('x-ratelimit-remaining') === '0' || headers.has('retry-after'))
+  );
+}
+
 /** Read-only GitHub access for digests and typed reviews. */
 export interface GitHubApi {
   mergedPullRequests(repo: string, since: Date): Promise<MergedPrs>;
@@ -232,8 +257,10 @@ export function createGitHubApi(
 
   const requireOk = (response: Response, repo: string): void => {
     if (!response.ok) {
-      throw new Error(
+      throw new GitHubStatusError(
         `GitHub answered ${response.status} for ${repo}${statusHint(response.status)}`,
+        response.status,
+        isRateLimited(response),
       );
     }
   };

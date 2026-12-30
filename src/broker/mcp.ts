@@ -31,7 +31,7 @@ import { claimText, type Leases } from './leases.ts';
 import { outcomeText, QUESTION_LIMITS, type Notifier, type Questions } from './questions.ts';
 import { quotaReport } from './quota-report.ts';
 import { REVIEW_THRESHOLDS } from './review-router.ts';
-import { REVIEW_MAX } from './review-tasks.ts';
+import { refusalText, REVIEW_MAX } from './review-tasks.ts';
 import {
   AGENT_CARDS,
   BusError,
@@ -75,7 +75,7 @@ import {
 } from './work-queue.ts';
 import { WORKER_HIBERNATE_TEXT } from './workers/supervisor.ts';
 
-export const SERVER_INFO = { name: 'agent-bus', version: '0.65.1' } as const;
+export const SERVER_INFO = { name: 'agent-bus', version: '0.66.0' } as const;
 
 export interface McpDeps {
   service: BusService;
@@ -518,8 +518,9 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
         'session of a platform in a project (to_platform + to_project; the only way to reach Copilot Desktop, ' +
         'or a Copilot CLI session that has not used its bus ID yet). ' +
         'You can never claim a task you created. ' +
-        "It waits for Nick's approval before the target sees it. The brief must stand alone: the other " +
-        'agent has none of your context. Never put tokens, keys or passwords in a task. Needs your session key.',
+        "It waits for Nick's approval before the target sees it, unless it is a review that qualifies for " +
+        'auto-approval (see review). The brief must stand alone: the other agent has none of your ' +
+        'context. Never put tokens, keys or passwords in a task. Needs your session key.',
       inputSchema: {
         session: sessionArg,
         key: keyArg.optional().describe('Your secret session key. Required.'),
@@ -543,7 +544,9 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
           .optional()
           .describe(
             'Required when kind is "review"; omit title and brief for auto-approval. An auto-approved ' +
-              'review goes to another platform when the one you name is full or low on quota.',
+              'review goes to another platform when the one you name is full or low on quota. To qualify, ' +
+              "send it to the repo's own project, or with to_session to a session in project misc. " +
+              "One that doesn't qualify waits for Nick, and autoApprovalRefused in the result says why.",
           ),
         to_session: z.string().max(80).optional().describe('A session ID from list_agents.'),
         to_platform: z
@@ -629,11 +632,12 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
         }
         const quotaWarning = targetQuotaWarning(deps.budget, task);
         const parent = task.parentId ? ` as a sub-task of ${task.parentId}` : '';
+        const refusal = refusalText(task.review?.refusal);
         const statusText = task.autoApproved
           ? task.state === 'failed'
             ? 'No reviewer has room, so it failed and nobody will see it: get the review another way.'
             : `Auto-approved by agent-bus; the target can see and claim it now. Check it with list_tasks.`
-          : `It waits for Nick's approval (until ${task.approvalExpiresAt}) before the target sees it; check it with list_tasks.`;
+          : `It waits for Nick's approval (until ${task.approvalExpiresAt}) before the target sees it; check it with list_tasks.${refusal ? ` ${refusal}` : ''}`;
         return {
           content: [
             {
@@ -655,6 +659,7 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
                   })),
                 }
               : {}),
+            ...(task.review?.refusal ? { autoApprovalRefused: task.review.refusal } : {}),
             approvalExpiresAt: task.approvalExpiresAt,
             parent: task.parentId,
             hops: task.hops,

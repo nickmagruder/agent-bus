@@ -30,8 +30,11 @@ export const REVIEW_THRESHOLDS = {
   claimWindowMs: 2 * 60_000,
   /** How long a claimed review may take, from the claim. */
   reviewDeadlineMs: 15 * 60_000,
-  /** How long `onClaimTimeout` may take: over the policy check's 30 s plus 50 s of GitHub reads. */
-  hookMs: 90_000,
+  /**
+   * How long `onClaimTimeout` may take: over two version checks of 15 s (#480),
+   * the policy check's 30 s and 50 s of GitHub reads.
+   */
+  hookMs: 120_000,
   tickMs: 30_000,
 } as const;
 

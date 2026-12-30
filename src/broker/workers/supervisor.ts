@@ -401,21 +401,23 @@ export class WorkerSupervisor {
     } catch (error) {
       if (this.stopping) return undefined; // The store may already be closed.
       if (error instanceof WorkerExecutableError) {
-        const reason = 'worker executable unavailable';
-        const data = { taskId: task.id, reason };
-        this.deps.store.appendEvent({ kind: 'worker.spawn_refused', data });
-        this.deps.log('warn', 'worker spawn refused', data);
+        this.spawnRefused(task, 'worker executable unavailable', error.code);
         return { kind: 'worker_executable', refused: error.message };
       }
       const policy = error instanceof ManagedPolicyError ? error : undefined;
       const reason =
         policy?.kind === 'present' ? 'managed policy present' : 'managed policy unreadable';
-      const data = { taskId: task.id, reason };
-      this.deps.store.appendEvent({ kind: 'worker.spawn_refused', data });
-      this.deps.log('warn', 'worker spawn refused', data);
+      this.spawnRefused(task, reason, policy?.code);
       return { kind: 'managed_policy', refused: policy?.message ?? reason };
     }
     return undefined;
+  }
+
+  /** `cause` is a fixed code, never an error's message, which may name paths or settings. */
+  private spawnRefused(task: TaskRecord, reason: string, cause: string | undefined): void {
+    const data = { taskId: task.id, reason, ...(cause !== undefined && { cause }) };
+    this.deps.store.appendEvent({ kind: 'worker.spawn_refused', data });
+    this.deps.log('warn', 'worker spawn refused', data);
   }
 
   /**
@@ -1897,7 +1899,9 @@ function reasonOf(error: unknown): string {
 }
 
 function startFailureReason(error: unknown): string {
-  if (error instanceof WorkerExecutableError) return 'worker executable unavailable';
+  if (error instanceof WorkerExecutableError) {
+    return `worker executable unavailable${error.code === undefined ? '' : ` (${error.code})`}`;
+  }
   if (!(error instanceof WorkerFailure) || error.reason !== 'refused') {
     return `worker start failed: ${reasonOf(error)}`;
   }

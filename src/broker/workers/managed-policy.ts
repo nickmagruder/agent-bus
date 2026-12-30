@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { z } from 'zod';
-import type { WorkerCommand } from '../exe-resolve.ts';
+import { execTimedOut, type WorkerCommand } from '../exe-resolve.ts';
 
 /**
  * What a Claude managed policy would set in a worker (#225, #230), with no
@@ -26,13 +26,19 @@ export type ReadManagedPolicy = (
   env: NodeJS.ProcessEnv,
 ) => Promise<PolicyReport>;
 
+/** Why a policy couldn't be read, safe for events and logs (#480). */
+export type PolicyFailure =
+  'sdk_missing' | 'reader_timed_out' | 'reader_failed' | 'bad_output' | 'did_not_load';
+
 export class ManagedPolicyError extends Error {
   readonly kind: 'present' | 'unreadable';
+  readonly code: PolicyFailure | undefined;
 
-  constructor(kind: 'present' | 'unreadable', message: string) {
+  constructor(kind: 'present' | 'unreadable', message: string, code?: PolicyFailure) {
     super(message);
     this.name = 'ManagedPolicyError';
     this.kind = kind;
+    this.code = code;
   }
 }
 
@@ -65,6 +71,7 @@ function sdkEntry(command: WorkerCommand): string {
     throw new ManagedPolicyError(
       'unreadable',
       'managed policy could not be read: no SDK next to the adapter',
+      'sdk_missing',
     );
   }
 }
@@ -87,6 +94,7 @@ export const readManagedPolicy: ReadManagedPolicy = async (command, env) => {
               new ManagedPolicyError(
                 'unreadable',
                 'managed policy could not be read: the reader failed',
+                execTimedOut(error) ? 'reader_timed_out' : 'reader_failed',
               ),
             )
           : resolve(out),
@@ -96,10 +104,10 @@ export const readManagedPolicy: ReadManagedPolicy = async (command, env) => {
   try {
     parsed = JSON.parse(stdout);
   } catch {
-    throw new ManagedPolicyError('unreadable', UNREADABLE);
+    throw new ManagedPolicyError('unreadable', UNREADABLE, 'bad_output');
   }
   const report = policyReport.safeParse(parsed);
-  if (!report.success) throw new ManagedPolicyError('unreadable', UNREADABLE);
+  if (!report.success) throw new ManagedPolicyError('unreadable', UNREADABLE, 'bad_output');
   return report.data;
 };
 
@@ -125,6 +133,7 @@ export function assertNoManagedPolicy(report: PolicyReport): void {
     throw new ManagedPolicyError(
       'unreadable',
       `managed policy did not load from ${report.didNotLoad.join(', ')}`,
+      'did_not_load',
     );
   }
   const all = [

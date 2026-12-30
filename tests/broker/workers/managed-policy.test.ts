@@ -3,10 +3,11 @@
  * managed-settings file: `assertNoManagedPolicy` takes a report, and the
  * reader runs against a fake SDK that answers from its environment.
  */
+import type { ExecFileException, ExecFileOptions } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { WorkerCommand } from '../../../src/broker/exe-resolve.ts';
 import {
   assertNoManagedPolicy,
@@ -14,6 +15,16 @@ import {
   type PolicyReport,
   readManagedPolicy,
 } from '../../../src/broker/workers/managed-policy.ts';
+
+// The real `execFile`, with the reader's own timeout cut short when a test sets one.
+const child = vi.hoisted(() => ({ timeoutMs: undefined as number | undefined }));
+vi.mock('node:child_process', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:child_process')>();
+  const execFile = (file: string, args: string[], options: ExecFileOptions, done: Done) =>
+    real.execFile(file, args, { ...options, timeout: child.timeoutMs ?? options.timeout }, done);
+  return { ...real, execFile };
+});
+type Done = (error: ExecFileException | null, stdout: string | Buffer) => void;
 
 const report = (origin: string, keys: string[], path?: string): PolicyReport => ({
   didNotLoad: [],
@@ -95,17 +106,18 @@ describe('assertNoManagedPolicy', () => {
   });
 
   it('distinguishes present and unreadable reports without inspecting messages', () => {
-    const cases: [PolicyReport, ManagedPolicyError['kind']][] = [
-      [report('hkcu', ['permissions']), 'present'],
-      [{ didNotLoad: ['registry'], sources: [], effective: [] }, 'unreadable'],
+    const cases: [PolicyReport, ManagedPolicyError['kind'], ManagedPolicyError['code']][] = [
+      [report('hkcu', ['permissions']), 'present', undefined],
+      [{ didNotLoad: ['registry'], sources: [], effective: [] }, 'unreadable', 'did_not_load'],
     ];
-    for (const [value, kind] of cases) {
+    for (const [value, kind, code] of cases) {
       try {
         assertNoManagedPolicy(value);
         throw new Error('expected refusal');
       } catch (error) {
         expect(error).toBeInstanceOf(ManagedPolicyError);
         expect(error).toHaveProperty('kind', kind);
+        expect(error).toHaveProperty('code', code);
       }
     }
   });
@@ -128,6 +140,7 @@ describe('readManagedPolicy', () => {
       `export async function resolveSettings(o) {
         if (o.settingSources.length !== 0) throw new Error('wrong options');
         if (process.env.FAKE_POLICY === 'throw') throw new Error('registry read failed');
+        if (process.env.FAKE_POLICY === 'hang') await new Promise(() => setInterval(() => {}, 1000));
         if (process.env.FAKE_POLICY === 'garbage') { process.stdout.write('not json'); process.exit(0); }
         return JSON.parse(process.env.FAKE_POLICY);
       }`,
@@ -181,16 +194,33 @@ describe('readManagedPolicy', () => {
   });
 
   it.each([
-    ['a read that throws', 'throw', 'managed policy could not be read: the reader failed'],
-    ['unreadable output', 'garbage', 'managed policy could not be read: unreadable output'],
-  ])('fails closed on %s', async (_, policy, message) => {
-    await expect(read(policy)).rejects.toThrow(message);
+    ['a read that throws', 'throw', 'the reader failed', 'reader_failed'],
+    ['unreadable output', 'garbage', 'unreadable output', 'bad_output'],
+  ])('fails closed on %s', async (_, policy, message, code) => {
+    await expect(read(policy)).rejects.toMatchObject({
+      kind: 'unreadable',
+      message: `managed policy could not be read: ${message}`,
+      code,
+    });
+  });
+
+  it('fails closed on a reader that does not answer in time', async () => {
+    child.timeoutMs = 300;
+    try {
+      await expect(read('hang')).rejects.toMatchObject({
+        kind: 'unreadable',
+        code: 'reader_timed_out',
+      });
+    } finally {
+      child.timeoutMs = undefined;
+    }
   });
 
   it('fails closed when no SDK sits next to the adapter', async () => {
     const lost = { ...command, args: [path.join(tmpdir(), 'nowhere', 'adapter.js')] };
-    await expect(readManagedPolicy(lost, process.env)).rejects.toThrow(
-      'managed policy could not be read: no SDK next to the adapter',
-    );
+    await expect(readManagedPolicy(lost, process.env)).rejects.toMatchObject({
+      message: 'managed policy could not be read: no SDK next to the adapter',
+      code: 'sdk_missing',
+    });
   });
 });

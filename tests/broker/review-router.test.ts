@@ -467,7 +467,7 @@ describe('ReviewRouter.tick', () => {
       .prepare("SELECT text FROM outbox WHERE session_id = ? AND text LIKE '%Review exhausted%'")
       .all(author.id);
     expect(lines).toHaveLength(1);
-    expect(dms()).toBe(0);
+    expect(dms()).toBe(1);
   });
 
   it('records who it skipped, and gives one only skipped before another chance', async () => {

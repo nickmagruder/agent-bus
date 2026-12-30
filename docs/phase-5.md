@@ -87,16 +87,17 @@ As built, in `src/broker/review-tasks.ts` (rules), `src/broker/tasks.ts` (`creat
 
 - the caller gives no title or brief, so the broker writes both;
 - the mode is `read_only` (the default);
-- the target project is the repo's name as a project slug;
+- the target's project is the repo's name as a project slug, or the target is a session named with `to_session` in the project `misc` (#480). A session started in the folder that holds all the repos has no project of its own, so its project is `misc`, and it can work in any of them. Any other session that registers without a project is in `misc` too, so it also qualifies. The `misc` pool doesn't count, and neither does a session in any other project;
+- the target isn't the session that asked;
 - the repo is in `AGENT_BUS_REVIEW_REPOS` (unset: none is);
-- GitHub answers, and the PR exists and is open;
+- GitHub answers, and the PR exists and is open. A lookup that gets no usable answer (a network error, a timeout, a 5xx or another unexpected status) is tried up to 3 times (`REVIEW_LOOKUP`: 500 ms apart, none started more than 15 s after the first). A 401, a 403 or a rate limit isn't, since asking again at once would only use up more of a rate limit;
 - `head_sha` is the PR's current head commit.
 
 Below, the author is the session that asked for the review and its platform: the auto-approval rules don't check who opened the PR.
 
 **What happens otherwise:**
 
-- **A failed rule waits for Nick:** the task opens pending with the usual approval DM. It is never rerouted by quota and has no claim window or review deadline. As for any task, a target that already has 3 open tasks from the author's platform is refused.
+- **A failed rule waits for Nick:** the task opens pending with the usual approval DM. The reason is a `task.auto_approval_refused` event, and it's in the requester's tool result (`autoApprovalRefused`) and session thread and on the approval DM (#480; the texts are `REVIEW_REFUSALS`). For the lookup it tells apart `github_rate_limited`, `github_no_access` (401 or 403, including a secondary rate limit that GitHub's headers don't show), `pr_not_found` (404: no such PR, or a private repo the broker has no token for) and `github_unavailable` (network error, timeout or unusable answer). It is never rerouted by quota and has no claim window or review deadline. As for any task, a target that already has 3 open tasks from the author's platform is refused.
 - **Refused outright:** a malformed repo, PR number or SHA (`bad_option`; the SHA must be 40 lowercase hex characters), a review sent to the requester itself (`task_loop`), and `kind: "review"` in `create_tasks`. Nothing is created and Nick isn't asked.
 
 **The author's own platform** can review too, under the same rules (#455, 0.61.0). The session that asked never does: the review isn't offered to it and `claim_task` refuses it (`task_loop`), so another session of that platform, or a worker the broker runs, reviews. The same goes for every session that created a task further up the chain.
@@ -113,7 +114,7 @@ An auto-approved review sends no approval DM. It gets a thread in `#agents`, a `
 | Review deadline   | 15 minutes from the claim; progress notes don't extend it                                     |
 | How often checked | Every 30 seconds and when the broker starts, so a review can move on slightly after its limit |
 
-**Choosing the reviewer:** the requested target is kept when it has room, even if its quota is unknown. Otherwise the review goes to the pool, for the same project, of the platform with the most left in its tightest window. Unknown or stale quota ranks after every known fit, and ties go Antigravity, Codex, Claude, Copilot. The author's platform ranks like the others.
+**Choosing the reviewer:** the requested target is kept when it has room, even if its quota is unknown. Otherwise the review goes to the pool, for the PR's repo, of the platform with the most left in its tightest window. Unknown or stale quota ranks after every known fit, and ties go Antigravity, Codex, Claude, Copilot. The author's platform ranks like the others.
 
 **Fallback:**
 
@@ -123,14 +124,15 @@ An auto-approved review sends no approval DM. It gets a thread in `#agents`, a `
 - **A reviewer can end the task itself:** a session that holds the review can set it to `failed`, and a session it was sent to by name can reject it before it's claimed. Either closes the task, with no fallback. A broker-run worker can't set `failed`.
 - **One turn each:** a platform that let the claim window or deadline pass, or whose worker failed, isn't tried again. One only skipped for quota or open tasks can be chosen later.
 - **Recorded:** the task keeps every attempt and its outcome. Each move to another platform adds a `task.review_fallback` event, a line in the task's thread and a digest line.
-- **Nobody left:** the task fails; one that no platform had room for at the start opens already `failed`. The task's thread and the creator's session thread say so, and the creator's session hears through the tool result or a notice. Nick gets no DM; the daily digest lists it as a failed task. The author has to get the review another way.
+- **Nobody left:** the task fails; one that no platform had room for at the start opens already `failed`. The task's thread and the creator's session thread say so, and the creator's session hears through the tool result or a notice. Nick gets one DM naming the PR and the task (#480), and the daily digest lists it as a failed task. The author has to get the review another way.
 
 ### Workers for auto-approved reviews (#315, 2026-12-21)
 
 The one exception to P5-7's click: a typed review that the broker approved itself (#200) and nobody claimed for 2 minutes gets a read-only worker without one.
 
 - **Same gates:** `WorkerSupervisor.takeUnclaimedReview` applies the verified-platform check, `AGENT_BUS_WORKER_REPOS`, the managed-policy check and the D-M caps. The review must be auto-approved, and each platform's worker, the author's included, gets one try per review.
-- **A refusal never waits:** the router records `skipped_unavailable` or `worker_failed` and passes the review on in the same tick. The whole step has 90 s; a later answer starts nothing.
+- **A refusal never waits:** the router records `skipped_unavailable` or `worker_failed` and passes the review on in the same tick. The whole step has 120 s; a later answer starts nothing.
+- **Why it was refused** is in the `worker.spawn_refused` event as a fixed `cause` code (#480), such as `reader_timed_out` for the policy check, `not_found` or `version_timed_out` for the CLI. It never holds a path. A `claude --version` that times out (15 s) is asked once more, since a busy PC can cause it. The policy check isn't tried again: any failure refuses the worker.
 - **Completion is checked:** `update_task(completed)` posts the review first (below); the turn's end only asks GitHub for the marked review at the task's commit (`findPostedReview`), by a trusted author and not another task's (#321, below). The worker can't set such a task to `failed` or `submitted`.
 - **A run that ends any other way** (no review, a crash, a refused start, a broker restart) leaves the task held. The router's next tick completes it if the review is on GitHub, else passes it on as `worker_failed`. If GitHub can't be asked, it asks again for up to two review deadlines.
 - **A review taken back ends its worker's run** at the supervisor's next tick, key revoked.

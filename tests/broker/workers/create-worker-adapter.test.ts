@@ -3,7 +3,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { UnverifiedPlatformError, type WorkerCommand } from '../../../src/broker/exe-resolve.ts';
+import {
+  COMMAND_FAILURES,
+  UnverifiedPlatformError,
+  type WorkerCommand,
+  WorkerCommandError,
+} from '../../../src/broker/exe-resolve.ts';
 import { agentBusMcpServer, MCP_BRIDGE_ENTRY } from '../../../src/broker/workers/acp-adapter.ts';
 import {
   checkWorkerPolicy,
@@ -237,6 +242,17 @@ describe('checkWorkerPolicy', () => {
     await expect(result).rejects.toMatchObject({
       kind: 'unreadable',
       message: 'managed policy could not be read: the reader failed',
+      code: 'reader_failed',
+    });
+  });
+
+  it('keeps the code of a known resolution failure and never its path', async () => {
+    const cause = new WorkerCommandError('bad_override', 'C:\\Users\\nick\\claude.ps1 is a shim');
+    const resolve = () => Promise.reject(cause);
+    await expect(checkWorkerPolicy('claude', { resolve })).rejects.toMatchObject({
+      name: 'WorkerExecutableError',
+      code: 'bad_override',
+      message: `worker executable unavailable: ${COMMAND_FAILURES.bad_override}`,
     });
   });
 

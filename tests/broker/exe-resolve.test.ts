@@ -1,12 +1,14 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CLAUDE_ACP,
   UnverifiedPlatformError,
+  WorkerCommandError,
   checkNativeExe,
   findExeOnPath,
+  readClaudeVersion,
   resolveWorkerCommand,
 } from '../../src/broker/exe-resolve.ts';
 
@@ -388,6 +390,62 @@ describe('resolveWorkerCommand', () => {
     ).rejects.toThrow('npm run workers:install');
   });
 
+  describe('names each cause with a fixed code (#480)', () => {
+    const onPath = () => pathEnv(path.dirname(touch('path', 'claude.exe')));
+    const timedOut = () => new WorkerCommandError('version_timed_out', 'claude --version failed');
+    const resolve = (options: Parameters<typeof resolveWorkerCommand>[1]) =>
+      resolveWorkerCommand('claude', {
+        env: onPath(),
+        nodeExe: touch('node', 'node.exe'),
+        claudeVersion: okVersion,
+        ...options,
+        // Only when needed: each call writes the same folder.
+        repoRoot: options?.repoRoot ?? fakeAdapter(),
+      });
+
+    it.each([
+      ['not_found', () => ({ env: pathEnv(path.join(dir, 'nowhere')) })],
+      ['bad_override', () => ({ env: { AGENT_BUS_CLAUDE_EXE: path.join(dir, 'gone.exe') } })],
+      ['bad_override', () => ({ env: { AGENT_BUS_CLAUDE_EXE: 'a', agent_bus_claude_exe: 'b' } })],
+      ['version_too_old', () => ({ claudeVersion: () => Promise.resolve('1.0.0') })],
+      ['adapter_missing', () => ({ repoRoot: path.join(dir, 'empty-repo') })],
+      ['adapter_mismatch', () => ({ repoRoot: fakeAdapter({ name: 'evil-acp' }) })],
+      ['adapter_mismatch', () => ({ repoRoot: fakeAdapter({ version: '0.0.1' }) })],
+    ] as const)('%s', async (code, options) => {
+      const run = resolve(options());
+      await expect(run).rejects.toBeInstanceOf(WorkerCommandError);
+      await expect(run).rejects.toHaveProperty('code', code);
+    });
+
+    it('asks for the version once more after a timeout', async () => {
+      const claudeVersion = vi
+        .fn(okVersion)
+        .mockImplementationOnce(() => Promise.reject(timedOut()));
+      await expect(resolve({ claudeVersion })).resolves.toMatchObject({ verified: true });
+      expect(claudeVersion).toHaveBeenCalledTimes(2);
+    });
+
+    it('refuses after a second timeout, without a third try', async () => {
+      const claudeVersion = vi.fn(() => Promise.reject<string>(timedOut()));
+      await expect(resolve({ claudeVersion })).rejects.toHaveProperty('code', 'version_timed_out');
+      expect(claudeVersion).toHaveBeenCalledTimes(2);
+    });
+
+    it('still checks the version the second try reads', async () => {
+      const claudeVersion = vi
+        .fn(() => Promise.resolve('1.0.0'))
+        .mockImplementationOnce(() => Promise.reject(timedOut()));
+      await expect(resolve({ claudeVersion })).rejects.toHaveProperty('code', 'version_too_old');
+    });
+
+    it('does not retry any other failure', async () => {
+      const failed = new WorkerCommandError('version_failed', 'claude --version failed');
+      const claudeVersion = vi.fn(() => Promise.reject<string>(failed));
+      await expect(resolve({ claudeVersion })).rejects.toBe(failed);
+      expect(claudeVersion).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('antigravity and copilot resolve with verified: false', async () => {
     const agy = touch('path', 'agy.exe');
     const copilot = touch('path', 'copilot.exe');
@@ -406,6 +464,27 @@ describe('resolveWorkerCommand', () => {
       extraEnv: {},
       verified: false,
     });
+  });
+});
+
+describe('readClaudeVersion', () => {
+  const run = (script: string, timeoutMs?: number) =>
+    readClaudeVersion(process.execPath, ['-e', script], timeoutMs);
+
+  it('returns what the program prints', async () => {
+    await expect(run("process.stdout.write('9.9.9')")).resolves.toBe('9.9.9');
+  });
+
+  it('tells a timeout from a failure', async () => {
+    await expect(run('setInterval(() => {}, 1000)', 300)).rejects.toHaveProperty(
+      'code',
+      'version_timed_out',
+    );
+    await expect(run('process.exit(3)')).rejects.toHaveProperty('code', 'version_failed');
+    await expect(readClaudeVersion(path.join(dir, 'gone.exe'))).rejects.toHaveProperty(
+      'code',
+      'version_failed',
+    );
   });
 });
 

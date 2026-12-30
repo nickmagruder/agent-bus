@@ -1,5 +1,5 @@
 import { REPO_PATTERN } from '../shared/config.ts';
-import { projectSlug } from '../shared/session-id.ts';
+import { NO_PROJECT, projectSlug } from '../shared/session-id.ts';
 import type { PullRequestHead } from './github.ts';
 import type { TaskMode } from './task-store.ts';
 
@@ -70,57 +70,98 @@ export function buildWorkerReviewBrief(params: ReviewRef): string {
   ].join('\n\n');
 }
 
-export type ReviewRefusal =
-  | 'free_text_title'
-  | 'free_text_brief'
-  | 'workspace_edit_mode'
-  | 'project_mismatch'
-  | 'repo_not_allowlisted'
-  | 'pr_not_found'
-  | 'pr_closed'
-  | 'sha_mismatch'
-  | 'github_unavailable';
+/** Why a typed review waits for Nick, as its requester and Nick read it (#480). */
+export const REVIEW_REFUSALS = {
+  free_text_title: 'it has its own title, so leave `title` out',
+  free_text_brief: 'it has its own brief, so leave `brief` out',
+  workspace_edit_mode: 'it asks for `workspace_edit`, and a review is read-only',
+  requester_is_target: 'it names the session that asked for it',
+  project_mismatch: "its target is in another project than the PR's repo",
+  repo_not_allowlisted: "the PR's repo is not on the auto-approval allowlist",
+  pr_not_found: 'GitHub has no such PR, or agent-bus has no access to its repo',
+  pr_closed: 'the PR is not open',
+  sha_mismatch: "`head_sha` is not the PR's current head",
+  github_rate_limited: 'GitHub is limiting how often agent-bus may ask, so the PR was not read',
+  github_no_access: 'GitHub refused agent-bus access to the PR, or limited it without saying so',
+  github_unavailable: 'agent-bus could not reach GitHub, or got no usable answer',
+} as const;
+export type ReviewRefusal = keyof typeof REVIEW_REFUSALS;
+
+/** Why a PR couldn't be looked up. A PR that GitHub doesn't show is `pr_not_found` instead. */
+export type LookupFailure = Extract<ReviewRefusal, `github_${string}`>;
+
+/** One sentence on why a review waits for Nick; undefined when nothing recorded a reason. */
+export function refusalText(refusal: ReviewRefusal | undefined): string | undefined {
+  return refusal && `Not auto-approved (${refusal}): ${REVIEW_REFUSALS[refusal]}.`;
+}
 
 export type ReviewDecision =
   { approved: true; rule: 'typed_review_v1' } | { approved: false; reason: ReviewRefusal };
 
-export interface ReviewEvaluationParams {
+/** What the rules that need no GitHub lookup read. */
+export interface ReviewRequestParams {
+  /** The session the review names, or null for a pool. */
+  targetSession: string | null;
   targetProject: string;
+  /** The session that asks for the review. */
+  requester: string;
   mode: TaskMode;
   review: ReviewRef;
   hasFreeTextTitle: boolean;
   hasFreeTextBrief: boolean;
   allowlist: readonly string[];
+}
+
+export interface ReviewEvaluationParams extends ReviewRequestParams {
   /** The live PR from GitHub, or null when it wasn't found. */
   pr: PullRequestHead | null;
-  /** True when the GitHub lookup failed (network error, 4xx/5xx). */
-  githubError?: boolean;
+  /** Set when the GitHub lookup failed. */
+  lookupFailure?: LookupFailure | undefined;
 }
 
 const refuse = (reason: ReviewRefusal): ReviewDecision => ({ approved: false, reason });
+
+/** The project of the PR's repo, which its reviewers and workers belong to. */
+export function reviewProject(repo: string): string {
+  return projectSlug(repo.toLowerCase().split('/')[1] ?? '');
+}
+
+/**
+ * The first rule a review fails before its PR is looked up, or undefined when
+ * only GitHub's answer is left to check.
+ */
+export function refusalBeforeLookup(params: ReviewRequestParams): ReviewRefusal | undefined {
+  if (params.hasFreeTextTitle) return 'free_text_title';
+  if (params.hasFreeTextBrief) return 'free_text_brief';
+  if (params.mode !== 'read_only') return 'workspace_edit_mode';
+  // The service refuses this target before it gets here; the rule holds without it.
+  if (params.targetSession === params.requester) return 'requester_is_target';
+
+  const repo = params.review.repo.toLowerCase();
+  if (!REPO_PATTERN.test(params.review.repo)) return 'repo_not_allowlisted';
+  if (!Number.isSafeInteger(params.review.prNumber) || params.review.prNumber < 1) {
+    return 'pr_not_found';
+  }
+  // A session started in the folder above the repos has no project of its own
+  // and works in any of them (#480). Only by name: its pool belongs to no repo.
+  const namedAtRoot = params.targetSession !== null && params.targetProject === NO_PROJECT;
+  if (params.targetProject !== reviewProject(repo) && !namedAtRoot) return 'project_mismatch';
+  if (!params.allowlist.some((entry) => entry.toLowerCase() === repo)) {
+    return 'repo_not_allowlisted';
+  }
+  return undefined;
+}
 
 /**
  * Decides whether a typed review task may skip Nick's approval. Pure: the
  * caller fetches the PR. Any failed rule falls back to pending approval.
  */
 export function evaluateReviewAutoApproval(params: ReviewEvaluationParams): ReviewDecision {
-  if (params.hasFreeTextTitle) return refuse('free_text_title');
-  if (params.hasFreeTextBrief) return refuse('free_text_brief');
-  if (params.mode !== 'read_only') return refuse('workspace_edit_mode');
+  const early = refusalBeforeLookup(params);
+  if (early) return refuse(early);
 
   const repo = params.review.repo.toLowerCase();
-  if (!REPO_PATTERN.test(params.review.repo)) return refuse('repo_not_allowlisted');
-  if (!Number.isSafeInteger(params.review.prNumber) || params.review.prNumber < 1) {
-    return refuse('pr_not_found');
-  }
-  if (params.targetProject !== projectSlug(repo.split('/')[1] ?? '')) {
-    return refuse('project_mismatch');
-  }
-  if (!params.allowlist.some((entry) => entry.toLowerCase() === repo)) {
-    return refuse('repo_not_allowlisted');
-  }
-
-  if (params.githubError) return refuse('github_unavailable');
+  if (params.lookupFailure) return refuse(params.lookupFailure);
   const { pr } = params;
   if (!pr || pr.repo.toLowerCase() !== repo || pr.number !== params.review.prNumber) {
     return refuse('pr_not_found');

@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.65.1 · [MIT license](LICENSE)
+**Version:** 0.66.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1074,6 +1074,25 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.66.0 (2026-12-29)
+
+- **Fewer typed reviews wait for me**
+  ([#480](https://github.com/nickmagruder/agent-bus/issues/480), part of
+  [#200](https://github.com/nickmagruder/agent-bus/issues/200)). A review sent
+  to a named session in the folder above the repos (project `misc`) can now be
+  auto-approved when every other rule passes. The `misc` pool, sessions in other
+  projects and the session that asked still can't.
+- **A review that waits says why:** in a `task.auto_approval_refused` event, the
+  requester's tool result and session thread, and my approval DM.
+- **A GitHub lookup that gets no usable answer is tried up to 3 times** before the
+  review waits for me. A rate limit, a 401 or a 403 isn't tried again, and the
+  reason says which it was.
+- **I get one DM when every reviewer fails,** naming the PR and the task.
+- **A refused review worker records its cause** as a fixed code in
+  `worker.spawn_refused`. A `claude --version` that times out is asked once more,
+  and the whole start check now has 120 s instead of 90 s. The managed policy
+  check still refuses the worker on any failure.
 
 ### 0.65.1 (2026-12-29)
 
