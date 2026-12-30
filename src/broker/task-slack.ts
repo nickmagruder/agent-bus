@@ -517,6 +517,10 @@ export class TaskSlack implements TaskEvents {
       if (action === 'spawn_edit') this.auditSpawnEditRefused(task, task.id, outcome);
       return outcome;
     }
+    // Nothing here for me to decide: the message still showing this button was
+    // drawn before the task closed (or by an older version, #473), so redraw it.
+    if (!awaitsApproval(task) && !(action === 'cancel' && cancelableByNick(task)))
+      this.refreshApproval(task);
     if (action === 'spawn_ro') return this.spawnByButton(task);
     if (action === 'spawn_edit') return this.spawnEditByButton(task);
     if (action === 'cancel' && cancelableByNick(task)) return this.cancelUnclaimed(task);
@@ -555,11 +559,7 @@ export class TaskSlack implements TaskEvents {
   }
 
   private isPending(task: TaskRecord): boolean {
-    return (
-      task.approval === 'pending' &&
-      task.state === 'submitted' &&
-      task.approvalExpiresAt > this.now().toISOString()
-    );
+    return awaitsApproval(task) && task.approvalExpiresAt > this.now().toISOString();
   }
 
   private async spawnByButton(task: TaskRecord): Promise<SpawnClickOutcome> {
@@ -788,9 +788,7 @@ export class TaskSlack implements TaskEvents {
         const waiting =
           task.approvalPostId === null
             ? [task]
-            : this.tasks
-                .tasksOnApprovalPost(task.approvalPostId)
-                .filter((member) => member.approval === 'pending');
+            : this.tasks.tasksOnApprovalPost(task.approvalPostId).filter(awaitsApproval);
         this.store.enqueue({
           target: DM_TARGET,
           text:
@@ -1159,7 +1157,7 @@ export class TaskSlack implements TaskEvents {
       .then((changed) => {
         if (!changed) return;
         const current = this.tasks.getTask(task.id);
-        if (current?.approval !== 'pending') return;
+        if (!current || !awaitsApproval(current)) return;
         this.store.transaction(() => this.showApprovalPost(current.approvalPostId));
         this.kickAfterCommit();
       })
@@ -1187,8 +1185,8 @@ export class TaskSlack implements TaskEvents {
     const [only] = members;
     if (!only) return;
     const hints = (task: TaskRecord) => ({
-      hint: task.approval === 'pending' ? this.noSessionHint(task) : undefined,
-      budget: task.approval === 'pending' ? this.budgetLine(task) : undefined,
+      hint: awaitsApproval(task) ? this.noSessionHint(task) : undefined,
+      budget: awaitsApproval(task) ? this.budgetLine(task) : undefined,
     });
     const message =
       members.length === 1
@@ -1342,7 +1340,7 @@ export function approvalMessage(
   budget: string | undefined,
   options: { spawnable: boolean; spawnEditable?: boolean } = { spawnable: false },
 ): { text: string; blocks: unknown[] } {
-  if (task.approval === 'pending') {
+  if (awaitsApproval(task)) {
     const context = [
       `Approve delivers it to the target; it doesn't mean you endorse it. ` +
         `No answer by ${localTime(task.approvalExpiresAt).slice(3)}: it expires.`,
@@ -1367,8 +1365,10 @@ function decidedApprovalMessage(
   outcome: string,
   cancelable = false,
 ): { text: string; blocks: unknown[] } {
+  // Canceled before I decided: its approval stays pending, so its state says it.
+  const decision = task.approval === 'pending' ? task.state : task.approval;
   return {
-    text: `${approvalFallback(task)} (${task.approval})`,
+    text: `${approvalFallback(task)} (${decision})`,
     blocks: [
       approvalSection(task),
       ...(cancelable ? [cancelButtons(task)] : []),
@@ -1407,6 +1407,14 @@ function approvalOutcome(task: TaskRecord): string {
     default:
       return `:white_check_mark: Approved; now ${task.state}.`;
   }
+}
+
+/**
+ * Still waiting for my decision. A task its creator cancels first keeps
+ * `approval: 'pending'`, so the approval alone doesn't say so (#473).
+ */
+function awaitsApproval(task: TaskRecord): boolean {
+  return task.approval === 'pending' && task.state === 'submitted';
 }
 
 /** Approved, and nobody has claimed it: I can still cancel it from its approval DM (#202). */
@@ -1493,7 +1501,7 @@ export function batchApprovalMessage(
   rows: { task: TaskRecord; hint: string | undefined; budget: string | undefined }[],
 ): { text: string; blocks: unknown[] } {
   const creator = rows[0]?.task.createdBy ?? '';
-  const waiting = rows.filter(({ task }) => task.approval === 'pending').length;
+  const waiting = rows.filter(({ task }) => awaitsApproval(task)).length;
   const blocks: unknown[] = [
     {
       type: 'section',
@@ -1514,7 +1522,7 @@ export function batchApprovalMessage(
       type: 'section',
       text: { type: 'mrkdwn', text: `${head}${agentText(task.brief, room)}` },
     });
-    if (task.approval === 'pending') {
+    if (awaitsApproval(task)) {
       blocks.push(approvalButtons(task));
       const lines = [...(hint ? [hint] : []), ...(budget ? [budget] : [])];
       if (lines.length > 0) {

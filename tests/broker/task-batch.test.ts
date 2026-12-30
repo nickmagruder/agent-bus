@@ -584,3 +584,70 @@ describe('Approve all and Cancel all', () => {
     expect(woken).toEqual([codex.id]);
   });
 });
+
+describe('a batched task canceled while its approval is pending (#473)', () => {
+  function cancelAs(creator: Agent, task: TaskRecord): void {
+    tasks.updateTask({
+      platform: creator.platform,
+      session: creator.id,
+      key: creator.key,
+      task: task.id,
+      state: 'canceled',
+    });
+  }
+
+  it('shows Canceled on its row and no longer counts as waiting', () => {
+    const claude = agent('claude');
+    const [a, b] = createMany(claude, ['alpha', 'beta']);
+    if (!a || !b) throw new Error('no tasks');
+    cancelAs(claude, a);
+    expect(actionBlocks(a).map((block) => block.block_id)).toEqual([b.id, batchBlockId(b)]);
+    const blocks = JSON.stringify(blocksOf(a));
+    expect(blocks).toContain(':no_entry_sign: Canceled.');
+    expect(blocks).toContain('1 wait for your approval');
+  });
+
+  it('drops Approve all and Cancel all once nothing is waiting', () => {
+    const claude = agent('claude');
+    const [a, b] = createMany(claude, ['alpha', 'beta']);
+    if (!a || !b) throw new Error('no tasks');
+    cancelAs(claude, a);
+    cancelAs(claude, b);
+    expect(actionBlocks(a)).toEqual([]);
+    expect(JSON.stringify(blocksOf(a))).toContain('all decided');
+  });
+
+  it.each(['row', 'batch'] as const)('redraws an old DM on a late %s click', (button) => {
+    const claude = agent('claude');
+    const [a, b] = createMany(claude, ['alpha', 'beta']);
+    if (!a || !b) throw new Error('no tasks');
+    const sent = { channel: 'D_NICK', ts: '1800000000.000001' };
+    store.markSent(fresh(a).approvalPostId ?? -1, sent.channel, sent.ts);
+    cancelAs(claude, a);
+    cancelAs(claude, b);
+    edits.length = 0;
+    if (button === 'row') {
+      expect(slackTasks.decideByButton(a.id, 'approve', USER_ID, sent)).toBe('closed');
+    } else {
+      expect(slackTasks.decideBatchByButton(batchBlockId(a), 'approve', USER_ID)).toMatchObject({
+        approved: 0,
+        skipped: 2,
+      });
+    }
+    expect(edits).toHaveLength(1);
+    expect(edits[0]).toMatchObject(sent);
+    expect(JSON.stringify(edits[0]?.blocks)).not.toContain('"actions"');
+  });
+
+  it('is left out of the reminder', () => {
+    const claude = agent('claude');
+    const [a] = createMany(claude, ['alpha', 'beta', 'gamma']);
+    if (!a) throw new Error('no task');
+    cancelAs(claude, a);
+    now = new Date(now.getTime() + TASK_SLACK.remindAfterMs + 1);
+    slackTasks.tick();
+    const reminders = dmPosts().filter((post) => post.text.includes('Reminder'));
+    expect(reminders).toHaveLength(1);
+    expect(reminders[0]?.text).toContain('2 tasks');
+  });
+});

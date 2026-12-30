@@ -1647,3 +1647,73 @@ describe('Spawn Edit Worker approval', () => {
     }
   });
 });
+
+/** Its creator cancels it, before or after my decision. */
+function cancelAs(creator: Agent, task: TaskRecord): void {
+  tasks.updateTask({
+    platform: creator.platform,
+    session: creator.id,
+    key: creator.key,
+    task: task.id,
+    state: 'canceled',
+  });
+}
+
+describe('a task canceled while its approval is pending (#473)', () => {
+  const SENT = { channel: 'D_NICK', ts: '1800000000.000001' };
+
+  function sent(): { claude: Agent; task: TaskRecord } {
+    const claude = agent('claude');
+    const task = create(claude, { platform: 'codex', project: 'clankers' });
+    store.markSent(fresh(task).approvalPostId ?? -1, SENT.channel, SENT.ts);
+    return { claude, task };
+  }
+
+  it('shows Canceled with no buttons on the sent DM', () => {
+    const { claude, task } = sent();
+    cancelAs(claude, task);
+    expect(fresh(task)).toMatchObject({ approval: 'pending', state: 'canceled' });
+    const edit = edits.at(-1);
+    expect(edit).toMatchObject(SENT);
+    expect(edit?.text).toContain('(canceled)');
+    expect(JSON.stringify(edit?.blocks)).toContain(':no_entry_sign: Canceled.');
+    expect(JSON.stringify(edit?.blocks)).not.toContain('"actions"');
+  });
+
+  it.each(['approve', 'cancel', 'spawn_ro', 'spawn_edit'] as const)(
+    'redraws an old DM without its buttons on a late %s click',
+    async (action) => {
+      const { claude, task } = sent();
+      cancelAs(claude, task);
+      // The DM still has its buttons: it was last drawn before the fix.
+      edits.length = 0;
+      expect(await slackTasks.decideByButton(task.id, action, USER_ID, SENT)).toBe(
+        action === 'spawn_edit' ? 'spawn_edit_refused:disabled' : 'closed',
+      );
+      expect(edits).toHaveLength(1);
+      expect(edits[0]).toMatchObject(SENT);
+      expect(JSON.stringify(edits[0]?.blocks)).not.toContain('"actions"');
+      expect(fresh(task)).toMatchObject({ approval: 'pending', state: 'canceled' });
+    },
+  );
+
+  it("doesn't redraw for a click by anyone else, or on another message", () => {
+    const { claude, task } = sent();
+    cancelAs(claude, task);
+    edits.length = 0;
+    expect(slackTasks.decideByButton(task.id, 'approve', 'U_SOMEONE_ELSE', SENT)).toBe('not_human');
+    expect(
+      slackTasks.decideByButton(task.id, 'approve', USER_ID, { ...SENT, ts: '1800000000.000009' }),
+    ).toBe('stale');
+    expect(edits).toEqual([]);
+  });
+
+  it('keeps Cancel on an approved, unclaimed task after a second Approve click (#202)', () => {
+    const { task } = sent();
+    slackTasks.decideByButton(task.id, 'approve', USER_ID, SENT);
+    expect(slackTasks.decideByButton(task.id, 'approve', USER_ID, SENT)).toBe('closed');
+    const blocks = JSON.stringify(edits.at(-1)?.blocks);
+    expect(blocks).toContain('agentbus_task_cancel');
+    expect(blocks).not.toContain('agentbus_task_approve');
+  });
+});
