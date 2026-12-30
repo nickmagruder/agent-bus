@@ -1085,7 +1085,7 @@ are made.
 - **A review that waits says why:** in a `task.auto_approval_refused` event, the
   requester's tool result and session thread, and my approval DM.
 - **A GitHub lookup that gets no usable answer is tried up to 3 times** before the
-  review waits for me. A rate-limited or refused one isn't tried again, and the
+  review waits for me. A rate limit, a 401 or a 403 isn't tried again, and the
   reason says which it was.
 - **I get one DM when every reviewer fails,** naming the PR and the task.
 - **A refused review worker records its cause** as a fixed code in

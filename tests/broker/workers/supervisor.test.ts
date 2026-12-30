@@ -405,26 +405,35 @@ describe('spawn', () => {
     );
   });
 
-  it('records a WorkerExecutableError from factory as worker executable unavailable without details', async () => {
-    const factoryError = new WorkerExecutableError(`C:\\Users\\nick\\claude.ps1 ${ADAPTER_TEXT}`);
-    const local = new WorkerSupervisor({
-      ...deps,
-      factory: () => Promise.reject(factoryError),
-    });
-    try {
-      const task = approved(newTask());
-      const run = await settled(local.spawn(task).runId, 'failed');
-      expect(run.lastError).toBe('worker executable unavailable');
-      expect(records.getTask(task.id)?.statusMessage).toBe('worker executable unavailable');
-      expect(threadLines(task).join('\n')).toContain('worker executable unavailable');
-      const persisted = JSON.stringify([everything(), threadLines(task), logs.mock.calls]);
-      expect(persisted).not.toContain('managed policy unreadable');
-      expect(persisted).not.toContain('claude.ps1');
-      expect(persisted).not.toContain('secret.txt');
-    } finally {
-      await local.stopAll();
-    }
-  });
+  it.each([
+    ['no cause', undefined, 'worker executable unavailable'],
+    ['its cause', 'version_timed_out', 'worker executable unavailable (version_timed_out)'],
+  ] as const)(
+    'records a WorkerExecutableError from factory with %s, without details',
+    async (_name, code, reason) => {
+      const factoryError = new WorkerExecutableError(
+        `C:\\Users\\nick\\claude.ps1 ${ADAPTER_TEXT}`,
+        code,
+      );
+      const local = new WorkerSupervisor({
+        ...deps,
+        factory: () => Promise.reject(factoryError),
+      });
+      try {
+        const task = approved(newTask());
+        const run = await settled(local.spawn(task).runId, 'failed');
+        expect(run.lastError).toBe(reason);
+        expect(records.getTask(task.id)?.statusMessage).toBe(reason);
+        expect(threadLines(task).join('\n')).toContain(reason);
+        const persisted = JSON.stringify([everything(), threadLines(task), logs.mock.calls]);
+        expect(persisted).not.toContain('managed policy unreadable');
+        expect(persisted).not.toContain('claude.ps1');
+        expect(persisted).not.toContain('secret.txt');
+      } finally {
+        await local.stopAll();
+      }
+    },
+  );
 
   it('a spawn whose first prompt fails goes to failed, never hibernated', async () => {
     scripts.push({ prompt: new WorkerFailure('exited', ADAPTER_TEXT) });
