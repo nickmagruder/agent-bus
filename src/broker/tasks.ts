@@ -3,7 +3,7 @@ import { REPO_PATTERN } from '../shared/config.ts';
 import type { Platform } from '../shared/platform.ts';
 import { NO_PROJECT, projectSlug } from '../shared/session-id.ts';
 import { Budget } from './budget.ts';
-import type { GitHubApi, PullRequestHead } from './github.ts';
+import { GitHubStatusError, type GitHubApi, type PullRequestHead } from './github.ts';
 import { ReviewRouter } from './review-router.ts';
 import {
   buildReviewBrief,
@@ -12,6 +12,7 @@ import {
   HEAD_SHA_PATTERN,
   type ReviewRef,
   REVIEW_MAX,
+  type LookupFailure,
   refusalBeforeLookup,
   reviewProject,
   type ReviewRequestParams,
@@ -175,11 +176,22 @@ export interface ReviewTaskOptions {
 }
 
 /**
- * How a typed review's PR is looked up (#480). A failed read is tried again,
- * but none starts after `newTryWithinMs`, so with GitHub's 10 s timeout the
- * caller waits 25 s at most.
+ * How a typed review's PR is looked up (#480). A read that got no usable
+ * answer is tried again, but none starts after `newTryWithinMs`, so with
+ * GitHub's 10 s timeout the caller waits 25 s at most.
  */
 export const REVIEW_LOOKUP = { tries: 3, delayMs: 500, newTryWithinMs: 15_000 } as const;
+
+interface PullRequestLookup {
+  pr: PullRequestHead | null;
+  lookupFailure?: LookupFailure;
+}
+
+function lookupFailureOf(error: unknown): LookupFailure {
+  if (!(error instanceof GitHubStatusError)) return 'github_unavailable';
+  if (error.rateLimited) return 'github_rate_limited';
+  return error.status === 401 || error.status === 403 ? 'github_no_access' : 'github_unavailable';
+}
 
 type ResolvedTarget =
   | { session: string; platform: Platform; project: string }
@@ -515,14 +527,14 @@ export class TaskService {
     });
     const shouldFetch = refusalBeforeLookup(rulesFor(preDraft.target)) === undefined;
     if (!shouldFetch) this.checkOpenPerTarget(caller, preDraft.target, refuse, []);
-    const { pr, githubError } = shouldFetch
+    const lookup: PullRequestLookup = shouldFetch
       ? await this.lookUpPullRequest(reviewRef)
-      : { pr: null, githubError: false };
+      : { pr: null };
 
     let wakeTarget: string | undefined;
     const task = this.store.transaction(() => {
       const target = this.resolveTarget(caller, input.to, refuse);
-      const decision = evaluateReviewAutoApproval({ ...rulesFor(target), pr, githubError });
+      const decision = evaluateReviewAutoApproval({ ...rulesFor(target), ...lookup });
       const choice = decision.approved
         ? this.reviewRouter.selectInitialTarget(target, caller.platform, project)
         : { target, attempts: [] };
@@ -590,25 +602,24 @@ export class TaskService {
   }
 
   /**
-   * Reads the review's PR, trying a failed read again (REVIEW_LOOKUP). Never
-   * call it inside a transaction. "No such PR" is an answer, not a failure.
+   * Reads the review's PR, trying again (REVIEW_LOOKUP) only when GitHub gave
+   * no usable answer: a refusal, above all for the rate limit, would only be
+   * repeated. Never call it inside a transaction. "No such PR" is an answer.
    */
-  private async lookUpPullRequest(
-    ref: ReviewRef,
-  ): Promise<{ pr: PullRequestHead | null; githubError: boolean }> {
-    if (!this.github) return { pr: null, githubError: true };
+  private async lookUpPullRequest(ref: ReviewRef): Promise<PullRequestLookup> {
+    if (!this.github) return { pr: null, lookupFailure: 'github_unavailable' };
     const lastStart = this.now().getTime() + REVIEW_LOOKUP.newTryWithinMs;
     for (let tries = 1; ; tries++) {
+      let lookupFailure: LookupFailure;
       try {
-        return {
-          pr: await this.github.getPullRequest(ref.repo, ref.prNumber),
-          githubError: false,
-        };
-      } catch {
-        if (tries >= REVIEW_LOOKUP.tries) return { pr: null, githubError: true };
+        return { pr: await this.github.getPullRequest(ref.repo, ref.prNumber) };
+      } catch (error) {
+        lookupFailure = lookupFailureOf(error);
       }
+      const failed = { pr: null, lookupFailure };
+      if (lookupFailure !== 'github_unavailable' || tries >= REVIEW_LOOKUP.tries) return failed;
       await this.sleep(REVIEW_LOOKUP.delayMs);
-      if (this.now().getTime() > lastStart) return { pr: null, githubError: true };
+      if (this.now().getTime() > lastStart) return failed;
     }
   }
 

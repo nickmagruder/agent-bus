@@ -90,14 +90,14 @@ As built, in `src/broker/review-tasks.ts` (rules), `src/broker/tasks.ts` (`creat
 - the target's project is the repo's name as a project slug, or the target is a session named with `to_session` in the project `misc` (#480). A session started in the folder that holds all the repos has no project of its own, so its project is `misc`, and it can work in any of them. The `misc` pool doesn't count, and neither does a session in any other project;
 - the target isn't the session that asked;
 - the repo is in `AGENT_BUS_REVIEW_REPOS` (unset: none is);
-- GitHub answers within 3 tries (`REVIEW_LOOKUP`: 500 ms apart, none started more than 15 s after the first), and the PR exists and is open;
+- GitHub answers, and the PR exists and is open. A lookup that gets no usable answer (a network error, a timeout, a 5xx) is tried up to 3 times (`REVIEW_LOOKUP`: 500 ms apart, none started more than 15 s after the first). One that GitHub refuses isn't, since asking again at once would only use up more of a rate limit;
 - `head_sha` is the PR's current head commit.
 
 Below, the author is the session that asked for the review and its platform: the auto-approval rules don't check who opened the PR.
 
 **What happens otherwise:**
 
-- **A failed rule waits for Nick:** the task opens pending with the usual approval DM. The reason is a `task.auto_approval_refused` event, and it's in the requester's tool result (`autoApprovalRefused`) and session thread and on the approval DM (#480; the texts are `REVIEW_REFUSALS`). It is never rerouted by quota and has no claim window or review deadline. As for any task, a target that already has 3 open tasks from the author's platform is refused.
+- **A failed rule waits for Nick:** the task opens pending with the usual approval DM. The reason is a `task.auto_approval_refused` event, and it's in the requester's tool result (`autoApprovalRefused`) and session thread and on the approval DM (#480; the texts are `REVIEW_REFUSALS`). For the lookup it tells apart `github_rate_limited`, `github_no_access` (401 or 403), `pr_not_found` (404: no such PR, or a private repo the broker has no token for) and `github_unavailable` (network error, timeout or unusable answer). It is never rerouted by quota and has no claim window or review deadline. As for any task, a target that already has 3 open tasks from the author's platform is refused.
 - **Refused outright:** a malformed repo, PR number or SHA (`bad_option`; the SHA must be 40 lowercase hex characters), a review sent to the requester itself (`task_loop`), and `kind: "review"` in `create_tasks`. Nothing is created and Nick isn't asked.
 
 **The author's own platform** can review too, under the same rules (#455, 0.61.0). The session that asked never does: the review isn't offered to it and `claim_task` refuses it (`task_loop`), so another session of that platform, or a worker the broker runs, reviews. The same goes for every session that created a task further up the chain.

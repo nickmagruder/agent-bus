@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { agentOf, createGitHubApi, GITHUB, isOwnPrUrl } from '../../src/broker/github.ts';
+import {
+  agentOf,
+  createGitHubApi,
+  GITHUB,
+  GitHubStatusError,
+  isOwnPrUrl,
+} from '../../src/broker/github.ts';
 
 const REPO = 'octo/clankers';
 const SINCE = new Date('2026-11-17T16:00:00Z');
@@ -324,6 +330,23 @@ describe('review GitHub lookups', () => {
     await expect(createGitHubApi({ fetch }).getPullRequest(REPO, 42)).resolves.toMatchObject({
       author: null,
     });
+  });
+
+  it.each([
+    [429, {}, true],
+    [403, { 'x-ratelimit-remaining': '0' }, true],
+    [403, { 'retry-after': '60' }, true],
+    [403, { 'x-ratelimit-remaining': '41' }, false],
+    [403, {}, false],
+    [401, {}, false],
+    [503, { 'retry-after': '60' }, false],
+  ])('tells a rate limit from other refusals: %i %j (#480)', async (status, headers, limited) => {
+    const fetch = () => Promise.resolve(Response.json({}, { status, headers }));
+    const error: unknown = await createGitHubApi({ fetch })
+      .getPullRequest(REPO, 42)
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(GitHubStatusError);
+    expect(error).toMatchObject({ status, rateLimited: limited });
   });
 
   it('drops missing PRs or responses with an unrelated URL and throws on server failures', async () => {

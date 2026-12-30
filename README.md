@@ -1084,8 +1084,9 @@ are made.
   projects and the session that asked still can't.
 - **A review that waits says why:** in a `task.auto_approval_refused` event, the
   requester's tool result and session thread, and my approval DM.
-- **A failed GitHub lookup is tried up to 3 times** before the review waits for
-  me.
+- **A GitHub lookup that gets no usable answer is tried up to 3 times** before the
+  review waits for me. A rate-limited or refused one isn't tried again, and the
+  reason says which it was.
 - **I get one DM when every reviewer fails,** naming the PR and the task.
 - **A refused review worker records its cause** as a fixed code in
   `worker.spawn_refused`. A `claude --version` that times out is asked once more,

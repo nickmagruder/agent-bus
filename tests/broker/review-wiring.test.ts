@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Budget } from '../../src/broker/budget.ts';
-import type { PullRequestHead } from '../../src/broker/github.ts';
+import { GitHubStatusError, type PullRequestHead } from '../../src/broker/github.ts';
 import { silentLogger } from '../../src/broker/log.ts';
 import { startBroker, type Broker } from '../../src/broker/main.ts';
 import { REVIEW_THRESHOLDS } from '../../src/broker/review-router.ts';
@@ -452,6 +452,32 @@ describe('TaskService.createReviewTask', () => {
     const task = await makeTasks(getPr).createReviewTask(reviewReq(agent('claude')));
     expect(getPr).toHaveBeenCalledTimes(1);
     expect(task.review?.refusal).toBe('github_unavailable');
+  });
+
+  it.each([
+    ['github_rate_limited', new GitHubStatusError('limited', 403, true)],
+    ['github_no_access', new GitHubStatusError('denied', 403, false)],
+    ['github_no_access', new GitHubStatusError('bad token', 401, false)],
+  ] as const)('asks once and waits for Nick on %s (#480)', async (reason, error) => {
+    const claude = agent('claude');
+    const getPr = vi.fn(() => Promise.reject(error));
+    const sleep = vi.fn(() => Promise.resolve());
+    const task = await makeTasks(getPr, [REPO], sleep).createReviewTask(reviewReq(claude));
+    expect(getPr).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
+    expect(task).toMatchObject({ approval: 'pending', autoApproved: false });
+    expectRefusal(task, claude, reason);
+  });
+
+  it('stops retrying when a later try is rate limited, and gives that reason (#480)', async () => {
+    const claude = agent('claude');
+    const getPr = vi
+      .fn<() => Promise<PullRequestHead | null>>()
+      .mockRejectedValueOnce(new GitHubStatusError('down', 503, false))
+      .mockRejectedValue(new GitHubStatusError('limited', 429, true));
+    const task = await makeTasks(getPr).createReviewTask(reviewReq(claude));
+    expect(getPr).toHaveBeenCalledTimes(2);
+    expectRefusal(task, claude, 'github_rate_limited');
   });
 
   it('takes "no such PR" as the answer, without another lookup (#480)', async () => {

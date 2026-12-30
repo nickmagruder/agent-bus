@@ -163,7 +163,9 @@ describe('evaluateReviewAutoApproval', () => {
     ['repo_not_allowlisted', { allowlist: [] }],
     ['repo_not_allowlisted', { allowlist: ['octo/agent-bus-evil'] }],
     ['repo_not_allowlisted', { allowlist: ['other/agent-bus'] }],
-    ['github_unavailable', { githubError: true, pr: null }],
+    ['github_unavailable', { lookupFailure: 'github_unavailable', pr: null }],
+    ['github_rate_limited', { lookupFailure: 'github_rate_limited', pr: null }],
+    ['github_no_access', { lookupFailure: 'github_no_access', pr: null }],
     ['pr_not_found', { pr: null }],
     ['pr_not_found', { pr: { ...PR, repo: 'octo/elsewhere' } }],
     ['pr_not_found', { pr: { ...PR, number: 8 } }],
@@ -186,7 +188,7 @@ describe('evaluateReviewAutoApproval', () => {
   });
 
   it('reports a GitHub error even when a stale PR is passed', () => {
-    expect(evaluateReviewAutoApproval(params({ githubError: true }))).toEqual({
+    expect(evaluateReviewAutoApproval(params({ lookupFailure: 'github_unavailable' }))).toEqual({
       approved: false,
       reason: 'github_unavailable',
     });
@@ -201,14 +203,16 @@ describe('evaluateReviewAutoApproval', () => {
       { hasFreeTextBrief: true },
       { pr: { ...PR, state: 'closed' } },
       { pr: { ...PR, headSha: 'b'.repeat(40) } },
-      { pr: null, githubError: true },
+      { pr: null, lookupFailure: 'github_unavailable' },
     ] as Partial<Params>[]) {
       expect(evaluateReviewAutoApproval(params({ ...named, ...over })).approved).toBe(false);
     }
   });
 
   it('needs GitHub only when every other rule passes', () => {
-    expect(refusalBeforeLookup(params({ pr: null, githubError: true }))).toBeUndefined();
+    expect(
+      refusalBeforeLookup(params({ pr: null, lookupFailure: 'github_unavailable' })),
+    ).toBeUndefined();
     expect(refusalBeforeLookup(params({ allowlist: [] }))).toBe('repo_not_allowlisted');
   });
 

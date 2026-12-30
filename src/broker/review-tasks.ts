@@ -78,12 +78,17 @@ export const REVIEW_REFUSALS = {
   requester_is_target: 'it names the session that asked for it',
   project_mismatch: "its target is in another project than the PR's repo",
   repo_not_allowlisted: "the PR's repo is not on the auto-approval allowlist",
-  pr_not_found: 'GitHub has no such PR, or agent-bus cannot see it',
+  pr_not_found: 'GitHub has no such PR, or agent-bus has no access to its repo',
   pr_closed: 'the PR is not open',
   sha_mismatch: "`head_sha` is not the PR's current head",
-  github_unavailable: 'agent-bus could not read the PR from GitHub, after retrying',
+  github_rate_limited: 'GitHub is limiting how often agent-bus may ask, so the PR was not read',
+  github_no_access: 'GitHub refused agent-bus access to the PR',
+  github_unavailable: 'agent-bus could not reach GitHub, or got no usable answer',
 } as const;
 export type ReviewRefusal = keyof typeof REVIEW_REFUSALS;
+
+/** Why a PR couldn't be looked up. A PR that GitHub doesn't show is `pr_not_found` instead. */
+export type LookupFailure = Extract<ReviewRefusal, `github_${string}`>;
 
 /** One sentence on why a review waits for Nick; undefined when nothing recorded a reason. */
 export function refusalText(refusal: ReviewRefusal | undefined): string | undefined {
@@ -110,8 +115,8 @@ export interface ReviewRequestParams {
 export interface ReviewEvaluationParams extends ReviewRequestParams {
   /** The live PR from GitHub, or null when it wasn't found. */
   pr: PullRequestHead | null;
-  /** True when the GitHub lookup failed (network error, 4xx/5xx). */
-  githubError?: boolean;
+  /** Set when the GitHub lookup failed. */
+  lookupFailure?: LookupFailure | undefined;
 }
 
 const refuse = (reason: ReviewRefusal): ReviewDecision => ({ approved: false, reason });
@@ -156,7 +161,7 @@ export function evaluateReviewAutoApproval(params: ReviewEvaluationParams): Revi
   if (early) return refuse(early);
 
   const repo = params.review.repo.toLowerCase();
-  if (params.githubError) return refuse('github_unavailable');
+  if (params.lookupFailure) return refuse(params.lookupFailure);
   const { pr } = params;
   if (!pr || pr.repo.toLowerCase() !== repo || pr.number !== params.review.prNumber) {
     return refuse('pr_not_found');
