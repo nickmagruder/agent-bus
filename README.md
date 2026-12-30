@@ -1041,8 +1041,9 @@ On GitHub:
   rates the repo's supply-chain hygiene weekly.
 - **Dependabot** opens grouped weekly updates for npm packages and Actions
   (pinned by commit SHA).
-- **An AI review** on every PR, requested by the agent that opened it
-  from the best reviewer available, never the author; local agents
+- **An AI review** on every PR that clankers `standards/git.md` doesn't
+  exempt, requested by the agent that opened it from the best reviewer
+  available, never the author; local agents
   orchestrate it, and the ruleset no longer requests Copilot. Copilot reads `.github/copilot-instructions.md` and the
   two-axis `code-review` skill in `.github/skills/` (standards, and the
   linked issue as the spec), which Claude reviewers use too.
@@ -1188,9 +1189,9 @@ are made.
 
 ### 2026-12-29
 
-- Docs only: `AGENTS.md` and `CONTRIBUTING.md` no longer say that every PR gets
-  an AI review: clankers `standards/git.md` decides which PRs are exempt
-  ([#481](https://github.com/nickmagruder/agent-bus/issues/481)).
+- Docs only: `AGENTS.md`, `CONTRIBUTING.md` and this README no longer say that
+  every PR gets an AI review: clankers `standards/git.md` decides which PRs are
+  exempt ([#481](https://github.com/nickmagruder/agent-bus/issues/481)).
 - Docs only: recorded Wave 3 Antigravity (`agy acp` `1.6.5`) ACP permission
   payload shapes, `classifyAcpApproval()` extraction rules, and Windows
   `--sandbox` limits in [`docs/phase-5.md`](docs/phase-5.md) (Part of
