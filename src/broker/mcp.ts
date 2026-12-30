@@ -518,8 +518,9 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
         'session of a platform in a project (to_platform + to_project; the only way to reach Copilot Desktop, ' +
         'or a Copilot CLI session that has not used its bus ID yet). ' +
         'You can never claim a task you created. ' +
-        "It waits for Nick's approval before the target sees it. The brief must stand alone: the other " +
-        'agent has none of your context. Never put tokens, keys or passwords in a task. Needs your session key.',
+        "It waits for Nick's approval before the target sees it, unless it is a review that qualifies for " +
+        'auto-approval (see review). The brief must stand alone: the other agent has none of your ' +
+        'context. Never put tokens, keys or passwords in a task. Needs your session key.',
       inputSchema: {
         session: sessionArg,
         key: keyArg.optional().describe('Your secret session key. Required.'),
@@ -543,7 +544,9 @@ export function createBusMcpServer(deps: McpDeps, platform: Platform): McpServer
           .optional()
           .describe(
             'Required when kind is "review"; omit title and brief for auto-approval. An auto-approved ' +
-              'review goes to another platform when the one you name is full or low on quota.',
+              'review goes to another platform when the one you name is full or low on quota. To qualify, ' +
+              "send it to the repo's own project, or with to_session to a session in project misc. " +
+              "One that doesn't qualify waits for Nick, and autoApprovalRefused in the result says why.",
           ),
         to_session: z.string().max(80).optional().describe('A session ID from list_agents.'),
         to_platform: z

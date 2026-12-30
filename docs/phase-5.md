@@ -87,7 +87,7 @@ As built, in `src/broker/review-tasks.ts` (rules), `src/broker/tasks.ts` (`creat
 
 - the caller gives no title or brief, so the broker writes both;
 - the mode is `read_only` (the default);
-- the target's project is the repo's name as a project slug, or the target is a session named with `to_session` in the project `misc` (#480). A session started in the folder that holds all the repos has no project of its own, so its project is `misc`, and it can work in any of them. The `misc` pool doesn't count, and neither does a session in any other project;
+- the target's project is the repo's name as a project slug, or the target is a session named with `to_session` in the project `misc` (#480). A session started in the folder that holds all the repos has no project of its own, so its project is `misc`, and it can work in any of them. Any other session that registers without a project is in `misc` too, so it also qualifies. The `misc` pool doesn't count, and neither does a session in any other project;
 - the target isn't the session that asked;
 - the repo is in `AGENT_BUS_REVIEW_REPOS` (unset: none is);
 - GitHub answers, and the PR exists and is open. A lookup that gets no usable answer (a network error, a timeout, a 5xx or another unexpected status) is tried up to 3 times (`REVIEW_LOOKUP`: 500 ms apart, none started more than 15 s after the first). A 401, a 403 or a rate limit isn't, since asking again at once would only use up more of a rate limit;

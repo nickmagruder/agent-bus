@@ -1222,6 +1222,13 @@ describe('MCP & broker wiring for typed reviews', () => {
         expect(results.at(-1)?.text).toContain('No reviewer has room');
         expect(results.at(-1)?.text).not.toContain('can see and claim it now');
 
+        const { tools } = await claude.listTools();
+        const createTask = tools.find((t) => t.name === 'create_task');
+        expect(createTask?.description).toContain('unless it is a review that qualifies');
+        expect(JSON.stringify(createTask?.inputSchema.properties?.['review'])).toMatch(
+          /to_session to a session in project misc.*autoApprovalRefused/,
+        );
+
         const refused = await claude.callTool({
           name: 'create_task',
           arguments: {
