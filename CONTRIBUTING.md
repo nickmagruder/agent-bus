@@ -20,8 +20,8 @@ below, and [`AGENTS.md`](AGENTS.md) holds the agent-facing version.
   and scan locally). Dependency review scans every PR. A PR gets an AI
   review from a reviewer other than its author, requested by the agent
   that opened it, unless the maintainer's shared PR review policy (clankers
-  `standards/git.md`) exempts it; address or answer its comments before
-  merging.
+  `standards/git.md`) exempts it; when unsure, get the review. Address or
+  answer its comments before merging.
 - **Never weaken a test to make it pass:** no `.only`/`.skip`, no deleted or
   loosened assertions, no `eslint-disable` or `@ts-ignore` to get past a
   check. When a change really needs one, add a `Test-guard: <reason>` line
