@@ -1083,8 +1083,9 @@ are made.
 - Only PRs in the repos of `AGENT_BUS_REVIEW_REPOS` and `AGENT_BUS_DIGEST_REPOS`
   are read. A PR that was open or couldn't be read is read again after 10
   minutes. One that can't be read changes nothing.
-- Removed the standalone closed-PR guard from 0.48.0, which was never wired in:
-  the work queue and task store already do most of its job.
+- The standalone closed-PR guard from 0.48.0 (`src/broker/dispatch-pr-guard.ts`)
+  is still unused: this replaces it, and
+  [#474](https://github.com/nickmagruder/agent-bus/issues/474) deletes it.
 - Schema v27 adds the `pr-closed` task notice.
 
 ### 0.64.0 (2026-12-29)
