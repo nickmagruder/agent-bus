@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.65.0 · [MIT license](LICENSE)
+**Version:** 0.65.1 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1073,6 +1073,13 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.65.1 (2026-12-29)
+
+- Removed the unused closed-PR guard and its tests
+  ([#474](https://github.com/nickmagruder/agent-bus/issues/474)). 0.65.0
+  replaced it, so nothing changes in how the broker works. The old test cases
+  that still apply now test the replacement.
 
 ### 0.65.0 (2026-12-29)
 
