@@ -212,7 +212,14 @@ function attemptOutcome(move: TaskMove): AttemptOutcome | undefined {
 
 /** The fixed notices the broker writes (D3, Q21): never agent text. */
 export type TaskNotice =
-  'approved' | 'canceled' | 'input-required' | 'completed' | 'failed' | 'rejected' | 'unclaimed';
+  | 'approved'
+  | 'canceled'
+  | 'input-required'
+  | 'completed'
+  | 'failed'
+  | 'rejected'
+  | 'unclaimed'
+  | 'pr-closed';
 
 export type TaskMessageSender = 'agent' | 'human';
 
@@ -894,6 +901,14 @@ export class TaskStore {
         data: { task: taskId, notice },
       });
     });
+  }
+
+  /** Whether a session was ever sent this notice about a task, read or not. */
+  hasNotice(sessionId: string, taskId: string, notice: TaskNotice): boolean {
+    const row = this.store.db
+      .prepare('SELECT 1 FROM task_inbox WHERE session_id = ? AND task_id = ? AND notice = ?')
+      .get(sessionId, taskId, notice);
+    return row !== undefined;
   }
 
   /** Points a session at a new message on a task (#60). */

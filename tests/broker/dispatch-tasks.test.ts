@@ -2,11 +2,14 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { BrokerConfig } from '../../src/shared/config.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { Budget } from '../../src/broker/budget.ts';
+import { ClosedPrs, PR_RECHECK_MS } from '../../src/broker/closed-prs.ts';
 import { CLAIM_WINDOW, DispatchTasks } from '../../src/broker/dispatch-tasks.ts';
 import type { ShadowDecision } from '../../src/broker/dispatcher.ts';
 import { createShadowDispatcher } from '../../src/broker/dispatcher-wiring.ts';
+import { createGitHubApi } from '../../src/broker/github.ts';
 import { silentLogger } from '../../src/broker/log.ts';
 import { startBroker } from '../../src/broker/main.ts';
 import { LEASE_IDLE_MS } from '../../src/broker/store.ts';
@@ -29,8 +32,43 @@ afterEach(async () => {
 const choice = (itemId: string, chosenPlatform: Platform) =>
   ({ itemId, chosenPlatform, chosenModel: null, chosenEffort: null }) as ShadowDecision;
 
+const REPO = 'octo/app';
+/** What GitHub says about each PR of `octo/app`; one that isn't listed gets a 404. */
+type Pulls = Map<number, 'open' | 'closed' | 'merged' | 'fails'>;
+
+/** GitHub with only these PRs. Lists every address it was asked for. */
+function fakeGitHub(pulls: Pulls) {
+  const reads: string[] = [];
+  const github = createGitHubApi({
+    fetch: (input) => {
+      const url = input instanceof Request ? input.url : String(input);
+      reads.push(url);
+      const number = Number(url.split('/').at(-1));
+      const pull = pulls.get(number);
+      if (!pull) return Promise.resolve(new Response('{}', { status: 404 }));
+      if (pull === 'fails') return Promise.resolve(new Response('{}', { status: 500 }));
+      return Promise.resolve(
+        Response.json({
+          number,
+          state: pull === 'open' ? 'open' : 'closed',
+          merged: pull === 'merged',
+          head: { sha: 'a'.repeat(40) },
+          html_url: `https://github.com/${REPO}/pull/${number}`,
+          user: { login: 'octocat' },
+        }),
+      );
+    },
+  });
+  return { github, reads };
+}
+
 /** A broker with its own listeners, and the same parts over its database. */
-async function setup(dispatchMode: 'off' | 'shadow' | 'on' = 'off') {
+async function setup(
+  dispatchMode: 'off' | 'shadow' | 'on' = 'off',
+  pulls: Pulls = new Map(),
+  repos: Pick<BrokerConfig, 'github' | 'reviewRepos'> = { reviewRepos: [REPO] },
+) {
+  const { github, reads } = fakeGitHub(pulls);
   let now = Date.parse('2026-12-29T12:00:00Z');
   const clock = () => new Date(now);
   const dir = await mkdtemp(path.join(tmpdir(), 'agent-bus-dispatch-tasks-'));
@@ -42,6 +80,8 @@ async function setup(dispatchMode: 'off' | 'shadow' | 'on' = 'off') {
       tokens: TOKENS,
       slack: { botToken: 'xoxb-test', appToken: 'xapp-test', userId: USER_ID },
       dispatchMode,
+      ...repos,
+      reviewAuthors: ['octocat'],
     },
     {
       dbFile: ':memory:',
@@ -51,6 +91,7 @@ async function setup(dispatchMode: 'off' | 'shadow' | 'on' = 'off') {
       connection: null,
       queueOptions: { minIntervalMs: 0 },
       digest: null,
+      github,
     },
   );
   cleanup.push(() => broker.stop());
@@ -61,7 +102,7 @@ async function setup(dispatchMode: 'off' | 'shadow' | 'on' = 'off') {
   const items = new SqliteWorkQueueStore(store);
   const queue = createWorkQueue(store, lock, createWorkTaskGateway(store, records), clock);
   /** The dispatcher's task side as a broker that starts now would build it. */
-  const start = () =>
+  const start = (wake?: (sessionId: string) => void) =>
     new DispatchTasks({
       store,
       orchestrator: lock,
@@ -69,9 +110,11 @@ async function setup(dispatchMode: 'off' | 'shadow' | 'on' = 'off') {
       workQueueStore: items,
       taskStore: records,
       tasks,
+      closedPrs: new ClosedPrs({ github, repos: [REPO], now: clock, log: silentLogger }),
       on: dispatchMode === 'on',
       startedAt: clock(),
       now: clock,
+      wake,
       log: silentLogger,
     });
   const live = start();
@@ -169,6 +212,7 @@ async function setup(dispatchMode: 'off' | 'shadow' | 'on' = 'off') {
     tick,
     advance: (ms: number) => (now += ms),
     clock,
+    reads,
   };
 }
 
@@ -1048,4 +1092,223 @@ describe('a task nobody claims (#410)', () => {
       expect(t.records.getTask(task.id)?.state).toBe(state === 'working' ? 'working' : 'canceled');
     },
   );
+});
+
+describe('a PR that is merged or closed (#411)', () => {
+  const PR = { repo: REPO, number: 7 };
+  type Setup = Awaited<ReturnType<typeof setup>>;
+
+  /** An `on` broker with one item on an open PR, its task waiting for approval. */
+  async function onPr(extra: Partial<QueueWorkInput> = {}) {
+    const pulls: Pulls = new Map([[PR.number, 'open']]);
+    const t = await setup('on', pulls);
+    const id = t.add({ pr: PR, ...extra });
+    await t.tick();
+    const [task] = t.tasksOf(id);
+    if (!task) throw new Error(`Not dispatched: ${t.item(id).reason}`);
+    /** Ticks with GitHub's new answer, once the PR is due for another read. */
+    const nowReads = async (state: 'open' | 'closed' | 'merged' | 'fails') => {
+      pulls.set(PR.number, state);
+      t.advance(PR_RECHECK_MS);
+      await t.tick();
+    };
+    return { ...t, pulls, id, task, nowReads };
+  }
+  const stateOf = (t: Setup, task: TaskRecord) => t.records.getTask(task.id)?.state;
+  const noticesOf = (t: Setup, session: string) =>
+    t.records.notices(session).filter(({ notice }) => notice === 'pr-closed');
+
+  it.each(['merged', 'closed'] as const)(
+    '%s: withdraws an unclaimed task and holds the item, approved or not',
+    async (state) => {
+      for (const approved of [false, true]) {
+        const t = await onPr();
+        if (approved) t.approve(t.task);
+        await t.nowReads(state);
+        expect(stateOf(t, t.task)).toBe('canceled');
+        expect(t.item(t.id)).toMatchObject({ state: 'held', reasonCode: 'pr_closed' });
+        expect(t.item(t.id).reason).toContain('PR octo/app#7 is merged or closed.');
+        await t.tick();
+        expect(t.tasksOf(t.id)).toHaveLength(1);
+        expect(noticesOf(t, t.boss.session)).toEqual([]);
+      }
+    },
+  );
+
+  it.each(['open', 'fails', 'missing'] as const)('%s: changes nothing', async (state) => {
+    const t = await onPr();
+    const before = t.item(t.id);
+    if (state === 'missing') {
+      t.pulls.clear();
+      t.advance(PR_RECHECK_MS);
+      await t.tick();
+    } else await t.nowReads(state);
+    expect(t.reads).toHaveLength(2);
+    t.advance(PR_RECHECK_MS - 1);
+    await t.tick();
+    expect(t.reads).toHaveLength(2);
+    expect(stateOf(t, t.task)).toBe('submitted');
+    expect(t.item(t.id)).toEqual(before);
+    expect(noticesOf(t, t.boss.session)).toEqual([]);
+  });
+
+  it('never looks up a PR in a repo the broker may not read', async () => {
+    const t = await setup('on', new Map([[7, 'closed']]));
+    const id = t.add({ pr: { repo: 'octo/other', number: 7 } });
+    await t.tick();
+    await t.tick();
+    expect(t.reads).toEqual([]);
+    expect(t.tasksOf(id)).toMatchObject([{ state: 'submitted' }]);
+  });
+
+  it('also reads the repos the daily digest lists', async () => {
+    const t = await setup('on', new Map([[7, 'merged']]), { github: { repos: [REPO] } });
+    const id = t.add({ pr: PR });
+    await t.tick();
+    expect(t.item(id)).toMatchObject({ state: 'held', reasonCode: 'pr_closed' });
+  });
+
+  it('leaves a claimed task alone and tells the Orchestrator once, also after a restart', async () => {
+    const t = await onPr();
+    const worker = t.agent('codex');
+    t.claim(t.task, worker);
+    await t.nowReads('merged');
+    await t.nowReads('merged');
+    const restarted = t.start();
+    await restarted.checkClosedPrs();
+    expect(noticesOf(t, t.boss.session)).toEqual([{ taskId: t.task.id, notice: 'pr-closed' }]);
+    expect(noticesOf(t, worker.session)).toEqual([]);
+    expect(t.inboxOf(t.boss)).toContain('"notice":"pr-closed"');
+    expect(stateOf(t, t.task)).toBe('working');
+    expect(t.item(t.id).state).toBe('dispatched');
+  });
+
+  it('wakes the Orchestrator for its notice, but not for a withdrawn task', async () => {
+    for (const claimed of [true, false]) {
+      const t = await onPr();
+      if (claimed) t.claim(t.task, t.agent('codex'));
+      t.pulls.set(PR.number, 'merged');
+      const wake = vi.fn();
+      await t.start(wake).checkClosedPrs();
+      expect(stateOf(t, t.task)).toBe(claimed ? 'working' : 'canceled');
+      expect(wake.mock.calls).toEqual(claimed ? [[t.boss.session]] : []);
+    }
+  });
+
+  it('drops the notice when the task ends before the Orchestrator reads it', async () => {
+    const t = await onPr();
+    const worker = t.agent('codex');
+    t.claim(t.task, worker);
+    await t.nowReads('closed');
+    t.finish(t.task, worker, 'completed');
+    expect(t.inboxOf(t.boss)).not.toContain('pr-closed');
+  });
+
+  it('leaves a task alone that is claimed while GitHub is read', async () => {
+    const t = await onPr();
+    t.pulls.set(PR.number, 'merged');
+    const check = t.start().checkClosedPrs();
+    t.claim(t.task, t.agent('codex'));
+    await check;
+    expect(stateOf(t, t.task)).toBe('working');
+    expect(noticesOf(t, t.boss.session)).toHaveLength(1);
+  });
+
+  it('does nothing once the lock is released while GitHub is read', async () => {
+    const t = await onPr();
+    t.pulls.set(PR.number, 'merged');
+    const check = t.start().checkClosedPrs();
+    t.lock.release(t.term().session, t.term().epoch);
+    await check;
+    expect(stateOf(t, t.task)).toBe('submitted');
+    expect(t.item(t.id).state).toBe('dispatched');
+  });
+
+  it("only tells the next Orchestrator about an earlier term's task, until it is released", async () => {
+    const t = await onPr();
+    const next = t.handOver();
+    await t.nowReads('closed');
+    await t.tick();
+    expect(noticesOf(t, next.session)).toHaveLength(1);
+    expect(stateOf(t, t.task)).toBe('submitted');
+    t.queue.updateWork(t.term(), { id: t.id, action: 'release' });
+    await t.tick();
+    expect(stateOf(t, t.task)).toBe('canceled');
+    expect(t.item(t.id)).toMatchObject({ state: 'held', reasonCode: 'pr_closed' });
+  });
+
+  it("never touches another session's task on the same PR", async () => {
+    const t = await onPr();
+    const other = t.agent('claude');
+    const task = t.tasks.createTask({
+      ...other,
+      title: 'Look at octo/app#7',
+      brief: 'Read octo/app#7.',
+      to: { platform: 'copilot', project: 'agent-bus' },
+    });
+    const before = t.records.getTask(task.id);
+    await t.nowReads('merged');
+    expect(stateOf(t, t.task)).toBe('canceled');
+    expect(t.records.getTask(task.id)).toEqual(before);
+    expect(noticesOf(t, other.session)).toEqual([]);
+  });
+
+  it('holds queued work before it becomes a task, and again when released', async () => {
+    const pulls: Pulls = new Map([[7, 'merged']]);
+    const t = await setup('on', pulls);
+    const id = t.add({ pr: PR });
+    const plain = t.add({ project: 'b', routes: [{ platform: 'antigravity' }] });
+    await t.tick();
+    expect(t.item(id)).toMatchObject({ state: 'held', reasonCode: 'pr_closed' });
+    expect(t.tasksOf(plain)).toHaveLength(1);
+    t.queue.updateWork(t.term(), { id, action: 'release' });
+    await t.tick();
+    expect(t.item(id).state).toBe('held');
+    expect(t.tasksOf(id)).toEqual([]);
+    // Reopened: the next release reads it again.
+    pulls.set(7, 'open');
+    t.queue.updateWork(t.term(), { id, action: 'release' });
+    await t.tick();
+    expect(t.tasksOf(id)).toHaveLength(1);
+  });
+
+  it('withdraws the task that a held item left open for a late claim', async () => {
+    const t = await onPr();
+    t.queue.recordTaskOutcome(t.id, 'unclaimed');
+    expect(t.item(t.id).state).toBe('held');
+    await t.nowReads('closed');
+    expect(stateOf(t, t.task)).toBe('canceled');
+    expect(t.item(t.id)).toMatchObject({ state: 'held', reasonCode: 'pr_closed' });
+  });
+
+  it('reads a PR once for all its items, and again only after 10 minutes', async () => {
+    const t = await onPr();
+    t.add({ pr: { repo: 'Octo/App', number: 7 }, project: 'b' });
+    await t.tick();
+    expect(t.reads).toHaveLength(1);
+    t.advance(PR_RECHECK_MS - 1);
+    await t.tick();
+    expect(t.reads).toHaveLength(1);
+    t.advance(1);
+    await t.tick();
+    expect(t.reads).toHaveLength(2);
+  });
+
+  it.each(['off', 'shadow'] as const)('%s: reads no PR and changes no task', async (mode) => {
+    const t = await setup(mode, new Map([[7, 'merged']]));
+    const id = t.add({ pr: PR });
+    // A task from a time when dispatch was on.
+    const task = t.dispatch(id);
+    const queued = t.add({ pr: PR, project: 'b' });
+    const before = t.records.getTask(task.id);
+    if (mode === 'shadow') await t.tick();
+    t.advance(PR_RECHECK_MS);
+    if (mode === 'shadow') await t.tick();
+    expect(t.reads).toEqual([]);
+    expect(t.records.getTask(task.id)).toEqual(before);
+    expect(t.item(id).state).toBe('dispatched');
+    expect(t.item(queued).state).toBe('queued');
+    expect(t.tasksOf(queued)).toEqual([]);
+    expect(noticesOf(t, t.boss.session)).toEqual([]);
+  });
 });
