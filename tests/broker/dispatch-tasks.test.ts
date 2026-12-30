@@ -1168,7 +1168,7 @@ describe('a PR that is merged or closed (#411)', () => {
     const worker = t.agent('codex');
     t.claim(t.task, worker);
     t.finish(t.task, worker, 'completed');
-    for (const state of ['reported', 'accepted'] as const) {
+    for (const state of ['reported', 'held', 'accepted', 'canceled'] as const) {
       t.force(t.id, state);
       await t.nowReads('merged');
       expect(t.item(t.id).state).toBe(state);
@@ -1228,6 +1228,8 @@ describe('a PR that is merged or closed (#411)', () => {
   it('goes on past a notice that throws, and sends it on the next tick', async () => {
     const t = await onPr();
     t.claim(t.task, t.agent('codex'));
+    // Later than the first item, so that the one that throws is always handled first.
+    t.advance(1);
     const other = t.add({ pr: { ...PR, number: 8 }, project: 'b' });
     t.pulls.set(8, 'open');
     await t.tick();
@@ -1240,6 +1242,26 @@ describe('a PR that is merged or closed (#411)', () => {
     t.store.db.exec('DROP TRIGGER broken');
     await t.tick();
     expect(noticesOf(t, t.boss.session)).toHaveLength(1);
+  });
+
+  it('goes on past a withdrawal that throws, and withdraws on the next tick', async () => {
+    const t = await onPr();
+    // Later than the first item, so that the one that throws is always handled first.
+    t.advance(1);
+    const other = t.add({ pr: { ...PR, number: 8 }, project: 'b' });
+    t.pulls.set(8, 'open');
+    await t.tick();
+    t.pulls.set(8, 'merged');
+    t.store.db.exec(`CREATE TRIGGER broken BEFORE UPDATE ON tasks WHEN OLD.id = '${t.task.id}'
+      BEGIN SELECT RAISE(ABORT, 'broken'); END`);
+    await t.nowReads('merged');
+    expect(stateOf(t, t.task)).toBe('submitted');
+    expect(t.item(t.id).state).toBe('dispatched');
+    expect(t.item(other)).toMatchObject({ state: 'held', reasonCode: 'pr_closed' });
+    t.store.db.exec('DROP TRIGGER broken');
+    await t.tick();
+    expect(stateOf(t, t.task)).toBe('canceled');
+    expect(t.item(t.id)).toMatchObject({ state: 'held', reasonCode: 'pr_closed' });
   });
 
   it('wakes the Orchestrator for its notice, but not for a withdrawn task', async () => {
