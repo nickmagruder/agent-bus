@@ -22,7 +22,7 @@ import { WORKER_KEY_NAME, WORKER_SESSION_NAME } from '../../src/broker/workers/a
 import { ManagedPolicyError } from '../../src/broker/workers/managed-policy.ts';
 import { WorkerRepos } from '../../src/broker/workers/repos.ts';
 import { WorkerRunStore, type WorkerRunRecord } from '../../src/broker/workers/run-store.ts';
-import { WorkerSupervisor } from '../../src/broker/workers/supervisor.ts';
+import { WorkerSupervisor, type ReviewInput } from '../../src/broker/workers/supervisor.ts';
 import { WORKER_CAPS, WorkerFailure } from '../../src/broker/workers/types.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { APP_KEY, FakeSlack, TOKENS, USER_ID } from './fakes.ts';
@@ -41,10 +41,29 @@ const HEAD = 'a'.repeat(40);
 const ROOT = 'C:\\repos\\agent-bus';
 const OTHER = 'C:\\repos\\other';
 const THIRD = 'C:\\repos\\third';
+/** Where the fake checkouts are (#485). */
+const slotOf = (taskId: string) => `C:\\data\\worktrees\\.reviews\\${taskId}-00000000`;
+const INPUT: ReviewInput = { text: '', rules: '', checkout: slotOf('t-000000') };
 const { claimWindowMs, reviewDeadlineMs, hookMs } = REVIEW_THRESHOLDS;
 const REVIEW_LINK = 'https://github.com/octo/agent-bus/pull/42#pullrequestreview-7';
 
 const REVIEW_TEXT = '0 blocking findings, 0 non-blocking.';
+
+/** The checkouts on the fake disk. */
+let onDisk: Set<string>;
+type Checkouts = NonNullable<ConstructorParameters<typeof WorkerSupervisor>[0]['reviewCheckouts']>;
+const createCheckout = vi.fn<Checkouts['create']>();
+const sweep = vi.fn<Checkouts['sweep']>();
+const reviewCheckouts: Checkouts = {
+  allocate: slotOf,
+  create: createCheckout,
+  exists: (slot) => Promise.resolve(onDisk.has(slot)),
+  remove: (slot) => {
+    onDisk.delete(slot);
+    return Promise.resolve();
+  },
+  sweep,
+};
 
 let store: Store;
 let service: BusService;
@@ -100,9 +119,19 @@ beforeEach(() => {
   checkPolicy.mockReset().mockResolvedValue(undefined);
   listReviews.mockReset().mockResolvedValue([]);
   postReview.mockReset().mockResolvedValue(REVIEW_LINK);
-  getMaterial
-    .mockReset()
-    .mockResolvedValue({ title: 'Add x', body: 'Part of #1', diff: 'THE-DIFF', issues: [] });
+  getMaterial.mockReset().mockResolvedValue({
+    title: 'Add x',
+    body: 'Part of #1',
+    baseRef: 'main',
+    diff: 'THE-DIFF',
+    issues: [],
+  });
+  onDisk = new Set();
+  createCheckout.mockReset().mockImplementation((slot) => {
+    onDisk.add(slot);
+    return Promise.resolve('THE-RULES');
+  });
+  sweep.mockReset().mockResolvedValue(0);
   const github = {
     listPullRequestReviews: listReviews,
     getReviewMaterial: getMaterial,
@@ -140,6 +169,7 @@ beforeEach(() => {
     notifier,
     questions,
     realpath: (p) => p,
+    reviewCheckouts,
     reviews: new ReviewPoster(
       github,
       { ownLogin: () => Promise.resolve('octocat'), postReview },
@@ -294,7 +324,7 @@ describe('an unclaimed auto-approved review', () => {
       undefined;
     const task = await started({ prompt: new Promise((resolve) => (finish = resolve)) });
     expect(checkPolicy).toHaveBeenCalledOnce();
-    expect(adapters[0]?.startOptions).toMatchObject({ mode: 'read_only', cwd: ROOT });
+    expect(adapters[0]?.startOptions).toMatchObject({ mode: 'read_only', cwd: slotOf(task.id) });
     expect(onlyRun(task).mode).toBe('read_only');
     expect(get(task)).toMatchObject({ state: 'working', holder: onlyRun(task).sessionId });
     pass(claimWindowMs + 1);
@@ -541,7 +571,7 @@ describe('an unclaimed auto-approved review', () => {
     });
     records.decideApproval(plain.id, 'approved', 'nick');
     expect(supervisor.canSpawnApproved(get(plain))).toBe('not_review');
-    expect(() => supervisor.spawnApprovedReadOnly(get(plain), '')).toThrow('not_review');
+    expect(() => supervisor.spawnApprovedReadOnly(get(plain), INPUT)).toThrow('not_review');
   });
 });
 
@@ -651,7 +681,7 @@ describe('a worker that is refused', () => {
     const named = service.register({ platform: 'claude', purpose: 'x', project: 'agent-bus' });
     const task = review({ targetSession: named.session.id });
     fillerRun(ROOT);
-    expect(() => supervisor.spawnApprovedReadOnly(task, '')).toThrow('repo_busy');
+    expect(() => supervisor.spawnApprovedReadOnly(task, INPUT)).toThrow('repo_busy');
     expect(get(task)).toEqual(task);
   });
 
@@ -773,6 +803,7 @@ describe("a worker's update_task on its review", () => {
     await started({ prompt: 'hang' });
     const [brief] = adapters[0]?.briefs ?? [];
     expect(brief?.material).toContain('THE-DIFF');
+    expect(brief?.rules).toBe('THE-RULES');
     expect(brief?.brief).toContain('Do not post the review');
     expect(brief?.brief.length).toBeLessThanOrEqual(TASK_LIMITS.textMax);
   });
@@ -928,6 +959,235 @@ describe('a review taken back from its worker', () => {
   });
 });
 
+describe("a review worker's checkout (#485)", () => {
+  const review42 = { repo: 'octo/agent-bus', prNumber: 42, headSha: HEAD };
+  const gone = (task: TaskRecord) =>
+    vi.waitFor(() => expect(onDisk.has(slotOf(task.id))).toBe(false));
+  const refusedWhy = () => store.latestEventOfKind('worker.review_refused')?.data;
+
+  it('holds the PR head, made with its base branch, and is recorded on the run', async () => {
+    const task = await started({ prompt: 'hang' });
+    expect(createCheckout).toHaveBeenCalledExactlyOnceWith(
+      slotOf(task.id),
+      expect.objectContaining(review42),
+      'main',
+    );
+    expect(onlyRun(task)).toMatchObject({ repoRoot: ROOT, worktreePath: slotOf(task.id) });
+    expect(onDisk).toEqual(new Set([slotOf(task.id)]));
+  });
+
+  it('gives the worker no credential beyond its own session', async () => {
+    const task = await started({ prompt: 'hang' });
+    const { startOptions } = adapters[0] ?? {};
+    expect(startOptions).toMatchObject({ mode: 'read_only', cwd: slotOf(task.id) });
+    expect(startOptions?.mcpServers.map((server) => server.name)).toEqual(['agent-bus']);
+    const names = startOptions?.mcpServers[0]?.env.map((entry) => entry.name).sort();
+    expect(names).toEqual(
+      ['AGENT_BUS_PORT', 'AGENT_BUS_TOKEN_CLAUDE', WORKER_KEY_NAME, WORKER_SESSION_NAME].sort(),
+    );
+  });
+
+  it('is removed after success', async () => {
+    let finish: (turn: { stopReason: 'end_turn'; text: string; truncated: boolean }) => void = () =>
+      undefined;
+    const task = await started({ prompt: new Promise((resolve) => (finish = resolve)) });
+    listReviews.mockResolvedValue([posted()]);
+    finish({ stopReason: 'end_turn', text: `Posted ${REVIEW_LINK}`, truncated: false });
+    await ended(task, 'completed');
+    await gone(task);
+  });
+
+  it.each([
+    ['a failed start', { start: new WorkerFailure('exited', 'x') }],
+    ['a failed turn', { prompt: new WorkerFailure('exited', 'x') }],
+  ])('is removed after %s', async (_what, script) => {
+    scripts.push(script);
+    const task = review();
+    pass(claimWindowMs + 1);
+    await router.tick();
+    await ended(task, 'failed');
+    await gone(task);
+  });
+
+  it('is removed after a cancellation', async () => {
+    const task = await started({ prompt: 'hang' });
+    await supervisor.cancelForTask(task.id, 'canceled by Nick');
+    await ended(task, 'canceled');
+    await gone(task);
+  });
+
+  it('is removed at the next broker start, which sweeps the rest', async () => {
+    const task = await started({ prompt: 'hang' });
+    const next = new WorkerSupervisor(deps);
+    next.reconcile();
+    await gone(task);
+    await vi.waitFor(() => expect(sweep).toHaveBeenCalledExactlyOnceWith([]));
+    expect(get(task).statusMessage ?? '').not.toContain('resume-worker');
+    await next.stopAll();
+  });
+
+  describe('of a hibernated run', () => {
+    async function hibernated(): Promise<TaskRecord> {
+      const task = review();
+      scripts.push({
+        onPrompt: () => {
+          supervisor.hibernate(get(task).holder ?? '', 'question');
+        },
+      });
+      pass(claimWindowMs + 1);
+      await router.tick();
+      await ended(task, 'hibernated');
+      return task;
+    }
+    const answer = (task: TaskRecord) => {
+      const reply = records.addTaskMessage({
+        taskId: task.id,
+        sender: 'human',
+        slackUser: 'U1',
+        role: 'user',
+        body: 'Go on',
+        slackChannelId: 'C1',
+        slackTs: '1.2',
+      });
+      records.addMessagePointer(onlyRun(task).sessionId, task.id, reply.id);
+      supervisor.tick();
+    };
+
+    it('stays, also over a restart, and the run resumes in it', async () => {
+      const task = await hibernated();
+      const next = new WorkerSupervisor(deps);
+      next.reconcile();
+      await vi.waitFor(() => expect(sweep).toHaveBeenCalledWith([slotOf(task.id)]));
+      await next.stopAll();
+      expect(onDisk.has(slotOf(task.id))).toBe(true);
+      scripts.push({ resume: ['hang'] });
+      answer(task);
+      await ended(task, 'running');
+      expect(adapters.at(-1)?.startOptions).toMatchObject({ cwd: slotOf(task.id) });
+      expect(createCheckout).toHaveBeenCalledOnce();
+    });
+
+    it('that is gone fails the run, and never starts it in the local folder', async () => {
+      const task = await hibernated();
+      onDisk.clear();
+      answer(task);
+      await ended(task, 'failed');
+      expect(adapters).toHaveLength(1);
+      expect(onlyRun(task).lastError).toContain('checkout is gone');
+    });
+
+    it('is removed when the wait is canceled', async () => {
+      const task = await hibernated();
+      const expectedHolder = onlyRun(task).sessionId;
+      const move = { from: 'working', to: 'canceled', by: 'nick' } as const;
+      records.moveTask(task.id, { ...move, expectedHolder });
+      supervisor.tick();
+      await ended(task, 'canceled');
+      await gone(task);
+    });
+  });
+
+  it('that cannot be made passes the review on, and records why', async () => {
+    createCheckout.mockRejectedValue(new Error('fetching the pull request failed'));
+    const task = review();
+    pass(claimWindowMs + 1);
+    await router.tick();
+    expect(get(task).targetPlatform).toBe('codex');
+    expect(attempts(task)?.at(-1)).toEqual(['claude', 'worker', 'worker_failed']);
+    expect(refusedWhy()).toMatchObject({ reason: 'fetching the pull request failed' });
+    expect(runs.forTask(task.id)).toEqual([]);
+    expect(adapters).toEqual([]);
+  });
+
+  it('is removed when the review was taken while it was made', async () => {
+    const task = review();
+    createCheckout.mockImplementation((slot) => {
+      onDisk.add(slot);
+      records.moveTask(task.id, { from: 'submitted', to: 'canceled', by: 'nick' });
+      return Promise.resolve('');
+    });
+    pass(claimWindowMs + 1);
+    await router.tick();
+    expect(onDisk).toEqual(new Set());
+    expect(adapters).toEqual([]);
+  });
+
+  describe('for a review approved by hand', () => {
+    function clicked(): TaskRecord {
+      const task = records.insertTask({
+        createdBy: author,
+        title: 'Review',
+        brief: 'Review it',
+        targetSession: null,
+        targetPlatform: 'claude',
+        targetProject: 'agent-bus',
+        approvalExpiresAt: now,
+        kind: 'review',
+        review: { ...review42, authorPlatform: 'antigravity', attempts: [] },
+      });
+      records.decideApproval(task.id, 'approved', 'nick');
+      return get(task);
+    }
+
+    it('is made too, and its text is the result, so nothing says it is posted', async () => {
+      scripts.push({ prompt: 'hang' });
+      const task = clicked();
+      supervisor.spawn(task);
+      await ended(task, 'running');
+      await vi.waitFor(() => expect(adapters[0]?.briefs).toHaveLength(1));
+      expect(adapters[0]?.startOptions).toMatchObject({ cwd: slotOf(task.id) });
+      expect(adapters[0]?.briefs[0]).toMatchObject({
+        rules: 'THE-RULES',
+        brief: expect.stringContaining('becomes the result of this task') as string,
+      });
+    });
+
+    it('that cannot be made fails the run before anything starts', async () => {
+      createCheckout.mockRejectedValue(new Error('the pull request head changed'));
+      const task = clicked();
+      supervisor.spawn(task);
+      await ended(task, 'failed');
+      expect(adapters).toEqual([]);
+      expect(refusedWhy()).toMatchObject({ reason: 'the pull request head changed' });
+    });
+
+    it('is removed when the run is canceled while it is made', async () => {
+      let finish: () => void = () => undefined;
+      createCheckout.mockImplementation(
+        (slot) =>
+          new Promise((resolve) => {
+            finish = () => {
+              onDisk.add(slot);
+              resolve('');
+            };
+          }),
+      );
+      const task = clicked();
+      supervisor.spawn(task);
+      await vi.waitFor(() => expect(createCheckout).toHaveBeenCalled());
+      const canceled = supervisor.cancelForTask(task.id, 'canceled by Nick');
+      await ended(task, 'canceled');
+      finish();
+      await canceled;
+      await supervisor.stopAll();
+      expect(onDisk).toEqual(new Set());
+      expect(adapters).toEqual([]);
+    });
+
+    it('without a GitHub App runs in the local folder, and must say so', async () => {
+      const without = new WorkerSupervisor({ ...deps, reviews: undefined });
+      scripts.push({ prompt: 'hang' });
+      const task = clicked();
+      without.spawn(task);
+      await vi.waitFor(() => expect(adapters[0]?.briefs).toHaveLength(1));
+      expect(adapters[0]?.startOptions).toMatchObject({ cwd: ROOT });
+      expect(adapters[0]?.briefs[0]?.brief).toContain('perhaps at another commit');
+      expect(createCheckout).not.toHaveBeenCalled();
+      await without.stopAll();
+    });
+  });
+});
+
 describe('the broker', () => {
   it('wires the router, the worker supervisor and the GitHub App together', async () => {
     const logged: unknown[] = [];
@@ -959,6 +1219,7 @@ describe('the broker', () => {
           getReviewMaterial: getMaterial,
         },
         reviewApp: { ownLogin: () => Promise.resolve('my-app[bot]'), postReview },
+        reviewCheckouts,
         workerFactory: () => {
           const adapter = new FakeAdapter({ prompt: 'hang' });
           adapters.push(adapter);

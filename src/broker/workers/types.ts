@@ -59,6 +59,8 @@ export interface WorkerBrief {
   brief: string;
   /** The PR's text for a review worker, which can't fetch it (#326); up to `MATERIAL_MAX`. */
   material?: string;
+  /** The base branch's review rules for a review worker (#485); up to `RULES_MAX`. */
+  rules?: string;
 }
 
 /**

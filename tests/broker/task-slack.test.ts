@@ -1117,6 +1117,24 @@ describe('Spawn Read-Only approval', () => {
 });
 
 describe('resumeFailed', () => {
+  it('offers no local takeover of a review, whose checkout is gone (#485)', () => {
+    const task = records.insertAutoApprovedTask({
+      createdBy: agent('claude').id,
+      title: 'Review',
+      brief: 'Review',
+      targetSession: null,
+      targetProject: 'clankers',
+      targetPlatform: 'codex',
+      approvalExpiresAt: now,
+      kind: 'review',
+      review: { ...REVIEW, authorPlatform: 'claude', rule: 'typed_review_v1', attempts: [] },
+    });
+    slackTasks.resumeFailed(task, 'the review checkout is gone');
+    const dm = posts((post) => post.target === DM_TARGET).at(-1)?.text;
+    expect(dm).toContain('Ask for a new review');
+    expect(dm).not.toContain('resume-worker');
+  });
+
   it('escapes Slack control characters in title and reason and posts to thread and DM', () => {
     const claude = agent('claude');
     const task = tasks.createTask({

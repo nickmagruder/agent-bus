@@ -3,6 +3,7 @@ import type { PullRequestHead } from '../../src/broker/github.ts';
 import {
   buildReviewBrief,
   buildReviewTitle,
+  buildWorkerReviewBrief,
   evaluateReviewAutoApproval,
   HEAD_SHA_PATTERN,
   refusalBeforeLookup,
@@ -96,6 +97,24 @@ describe('buildReviewBrief', () => {
   it('is deterministic and contains no caller text', () => {
     expect(buildReviewBrief(REVIEW)).toBe(brief);
     expect(brief.length).toBeLessThan(2000);
+  });
+});
+
+describe('buildWorkerReviewBrief', () => {
+  const ref = { repo: 'octo/agent-bus', prNumber: 42, headSha: 'a'.repeat(40) };
+
+  it('takes the rules from the base branch, not from the files on disk (#485)', () => {
+    const brief = buildWorkerReviewBrief(ref, true);
+    expect(brief).toContain(`octo/agent-bus PR 42 at ${ref.headSha}`);
+    expect(brief).toContain("`rules` below, which agent-bus read from the PR's base branch");
+    expect(brief).toContain('temporary checkout');
+  });
+
+  it('says agent-bus posts the review only when it does', () => {
+    expect(buildWorkerReviewBrief(ref, true)).toContain('agent-bus posts it for you');
+    const kept = buildWorkerReviewBrief(ref, false);
+    expect(kept).toContain('it becomes the result of this task');
+    expect(kept).not.toContain('agent-bus posts it for you');
   });
 });
 

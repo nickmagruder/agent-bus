@@ -61,7 +61,7 @@ import { checkWorkerPolicy, createWorkerAdapter, type AdapterFactory } from './w
 import { resolveWorkerRepos, WorkerRepos, WorkerReposError } from './workers/repos.ts';
 import { WorkerRunStore } from './workers/run-store.ts';
 import { spawnInJob } from './workers/spawn.ts';
-import { WorkerSupervisor } from './workers/supervisor.ts';
+import { WorkerSupervisor, type SupervisorDeps } from './workers/supervisor.ts';
 
 /**
  * Exit code for problems a restart can't fix (invalid environment, port
@@ -104,6 +104,8 @@ export interface BrokerDeps {
    * Job Object spawn; tests inject a fake.
    */
   workerFactory?: AdapterFactory;
+  /** Makes review workers' checkouts (#485); tests inject a fake that fetches nothing. */
+  reviewCheckouts?: SupervisorDeps['reviewCheckouts'];
   /** Overrides the SQLite file path (tests pass `':memory:'` to skip disk I/O). */
   dbFile?: string;
   /** The broker's clock (tests drive time with it); defaults to the real one. */
@@ -479,6 +481,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
       taskInbox,
       notifier,
       questions,
+      reviewCheckouts: deps.reviewCheckouts,
       reviews:
         github &&
         reviewApp &&

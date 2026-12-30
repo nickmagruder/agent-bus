@@ -324,6 +324,18 @@ describe('review GitHub lookups', () => {
     expect(calls).toEqual([`${GITHUB.apiUrl}/repos/${REPO}/pulls/42`]);
   });
 
+  it.each([
+    ['main', { default_branch: 'main' }, true],
+    ['old', { default_branch: 'main' }, false],
+    ['main', null, false],
+  ])('tells whether the base %s is the default branch (#485)', async (ref, repo, isDefault) => {
+    const pull = { number: 42, state: 'open', html_url: url, head: { sha: headSha } };
+    const fetch = () => Promise.resolve(Response.json({ ...pull, base: { ref, repo } }));
+    await expect(createGitHubApi({ fetch }).getPullRequest(REPO, 42)).resolves.toMatchObject({
+      base: { ref, isDefault },
+    });
+  });
+
   it.each([{ user: null }, {}])('gives no author when GitHub names none (%j)', async (user) => {
     const pull = { number: 42, state: 'open', html_url: url, head: { sha: headSha }, ...user };
     const fetch = () => Promise.resolve(Response.json(pull));
@@ -422,7 +434,7 @@ describe('getReviewMaterial (#326)', () => {
       seen.push(url.replace(`${GITHUB.apiUrl}/repos/${REPO}`, ''));
       if (accept?.endsWith('.diff')) return Promise.resolve(new Response('diff --git a b'));
       if (url.endsWith('/issues/404')) return Promise.resolve(new Response('{}', { status: 404 }));
-      return Promise.resolve(Response.json({ title: 'T', body }));
+      return Promise.resolve(Response.json({ title: 'T', body, base: { ref: 'main' } }));
     }) as typeof fetch;
     return { seen, material: createGitHubApi({ fetch: doFetch }).getReviewMaterial(REPO, 42) };
   };
@@ -432,7 +444,7 @@ describe('getReviewMaterial (#326)', () => {
       `Closes #7, #404 and part of https://github.com/${REPO}/issues/8. Fixes evil/repo#9. See #10.`,
     );
     const { issues, ...pr } = await material;
-    expect(pr).toMatchObject({ title: 'T', diff: 'diff --git a b' });
+    expect(pr).toMatchObject({ title: 'T', baseRef: 'main', diff: 'diff --git a b' });
     expect(issues.map(({ number }) => number)).toEqual([7, 404, 8]);
     expect(issues[0]?.text).toContain('T');
     expect(issues[1]).toEqual({ number: 404 });

@@ -30,6 +30,8 @@ export interface PullRequestHead {
   url: string;
   /** Who opened it (an app's login ends in `[bot]`); null when GitHub names nobody. */
   author: string | null;
+  /** The branch it merges into, and whether that is the repo's default branch. */
+  base?: { ref: string; isDefault: boolean };
 }
 
 export interface PullRequestReviewSummary {
@@ -82,6 +84,8 @@ export interface GitHubApi {
 export interface ReviewMaterial {
   title: string;
   body: string;
+  /** The branch it merges into. */
+  baseRef: string;
   diff: string;
   /** The issues its description links; no `text` for one that couldn't be read. */
   issues: { number: number; text?: string }[];
@@ -128,8 +132,12 @@ const pullHeadSchema = z.object({
   head: z.object({ sha: fullSha }),
   html_url: z.string(),
   user: z.object({ login: z.string() }).nullish(),
+  base: z
+    .object({ ref: z.string(), repo: z.object({ default_branch: z.string() }).nullish() })
+    .optional(),
 });
 const titledSchema = z.object({ title: z.string(), body: z.string().nullable() });
+const pullTextSchema = titledSchema.extend({ base: z.object({ ref: z.string() }) });
 const submittedReviewSchema = z.object({
   id: z.number().int().positive(),
   user: z.object({ login: z.string() }).nullish(),
@@ -334,6 +342,12 @@ export function createGitHubApi(
         headSha: pull.head.sha,
         url: pull.html_url,
         author: pull.user?.login ?? null,
+        ...(pull.base && {
+          base: {
+            ref: pull.base.ref,
+            isDefault: pull.base.ref === pull.base.repo?.default_branch,
+          },
+        }),
       };
     },
 
@@ -369,7 +383,7 @@ export function createGitHubApi(
       const endpoint = pullEndpoint(repo, number);
       const pull = await request(repo, endpoint, 'error');
       requireOk(pull, repo);
-      const { title, body } = titledSchema.parse(await pull.json());
+      const { title, body, base } = pullTextSchema.parse(await pull.json());
       const diff = await request(repo, endpoint, 'error', 'application/vnd.github.diff');
       requireOk(diff, repo);
       const issues = linkedIssues(body ?? '', repo).map(async (issue, index) => {
@@ -386,6 +400,7 @@ export function createGitHubApi(
       return {
         title,
         body: body ?? '',
+        baseRef: base.ref,
         diff: await diff.text(),
         issues: await Promise.all(issues),
       };

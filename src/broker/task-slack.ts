@@ -424,12 +424,15 @@ export class TaskSlack implements TaskEvents {
 
   /**
    * Tells the task thread and Nick's DM that a worker couldn't resume, with
-   * the local takeover command (Task 7b); never a session ID.
+   * the local takeover command (Task 7b); never a session ID. A review's
+   * checkout is gone by then, so it has none (#485).
    */
   resumeFailed(task: TaskRecord, reason: string): void {
     const line =
       `:warning: The worker for \`${title(task)}\` couldn't resume. ` +
-      `Take it over locally: \`node scripts/resume-worker.ts ${task.id}\` ` +
+      (task.review
+        ? 'Ask for a new review '
+        : `Take it over locally: \`node scripts/resume-worker.ts ${task.id}\` `) +
       `(${escapeSlackText(reason)}).`;
     this.store.transaction(() => {
       this.mirror(task, line, 'state');
@@ -1324,9 +1327,10 @@ function moveLine(
         if (workerCompletion && links.length + line.length > 10_000) break;
         links += line;
       }
-      const takeover = workerCompletion
-        ? `\nLocal takeover: \`node scripts/resume-worker.ts ${task.id}\`.`
-        : '';
+      const takeover =
+        workerCompletion && !task.review
+          ? `\nLocal takeover: \`node scripts/resume-worker.ts ${task.id}\`.`
+          : '';
       const text = agentText(task.result?.text ?? '', workerCompletion ? 20_000 : undefined);
       return `:white_check_mark: Completed by \`${by}\`:${takeover}${text}${links}${note}`;
     }

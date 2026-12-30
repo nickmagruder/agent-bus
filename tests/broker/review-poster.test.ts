@@ -13,6 +13,7 @@ const URL = 'https://github.com/octo/agent-bus/pull/42#pullrequestreview-7';
 const task = {
   id: 't1',
   holder: 'claude/agent-bus/0001',
+  autoApproved: true,
   createdAt: '2026-12-21T19:00:00Z',
   review: { ...ref, authorPlatform: 'antigravity', attempts: [] },
 } as unknown as TaskRecord;
@@ -110,6 +111,37 @@ describe('ReviewPoster.post', () => {
     await expect(post()).resolves.toEqual({
       posted: false,
       reason: expect.stringContaining(reason) as string,
+    });
+    expect(postReview).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ ref: 'old/rules-1', isDefault: false }, 'is the branch `old/rules-1`, not the default'],
+    [{ ref: 'x`@nick', isDefault: false }, 'is the branch with an unusual name, not the default'],
+    [{ ref: 'main', isDefault: true }, undefined],
+  ])('names a base branch that is not the default one: %j (#485)', async (base, note) => {
+    getPullRequest.mockResolvedValue({ ...pr, base });
+    await expect(post()).resolves.toMatchObject({ posted: true });
+    const body = postReview.mock.calls[0]?.[1] ?? '';
+    if (note) expect(body).toContain(note);
+    else expect(body).not.toContain('Note from agent-bus');
+    expect(body).not.toContain('@nick');
+  });
+
+  it('posts nothing once the PR moved to another base than the rules came from (#485)', async () => {
+    getReviewMaterial.mockResolvedValue({
+      title: 'T',
+      body: '',
+      baseRef: 'old',
+      diff: 'd',
+      issues: [],
+    });
+    getPullRequest.mockResolvedValue({ ...pr, base: { ref: 'old', isDefault: false } });
+    await poster.material(task);
+    getPullRequest.mockResolvedValue({ ...pr, base: { ref: 'main', isDefault: true } });
+    await expect(post()).resolves.toEqual({
+      posted: false,
+      reason: expect.stringContaining('base branch changed') as string,
     });
     expect(postReview).not.toHaveBeenCalled();
   });
@@ -278,14 +310,24 @@ describe('ReviewPoster.post', () => {
 
 describe('ReviewPoster.material', () => {
   const material = (over: Partial<ReviewMaterial> = {}) => {
-    getReviewMaterial.mockResolvedValue({ title: 'T', body: 'B', diff: 'D', issues: [], ...over });
+    getReviewMaterial.mockResolvedValue({
+      title: 'T',
+      body: 'B',
+      baseRef: 'main',
+      diff: 'D',
+      issues: [],
+      ...over,
+    });
     return poster.material(task);
   };
 
   it('holds the PR, its diff and its issues, and says which it could not read', async () => {
-    const text = await material({ issues: [{ number: 1, text: 'Spec' }, { number: 2 }] });
+    const { text, baseRef } = await material({
+      issues: [{ number: 1, text: 'Spec' }, { number: 2 }],
+    });
     for (const part of ['title: T', 'B', 'issue #1: Spec', '#2: agent-bus could not', 'Diff:\nD'])
       expect(text).toContain(part);
+    expect(baseRef).toBe('main');
   });
 
   it('refuses a PR that changed, is too large or holds a token', async () => {
@@ -304,7 +346,9 @@ describe('ReviewPoster.material', () => {
     });
 
     it('is supplied when our own app may review the PR, reading the PR head once (#402)', async () => {
-      await expect(material()).resolves.toContain('Diff:\nD');
+      await expect(material()).resolves.toMatchObject({
+        text: expect.stringContaining('Diff:\nD') as string,
+      });
       expect(getPullRequest).toHaveBeenCalledOnce();
     });
 
@@ -316,6 +360,19 @@ describe('ReviewPoster.material', () => {
       getPullRequest.mockResolvedValue({ ...pr, author });
       poster = newPoster(authors, PR_APP);
       await expect(material()).rejects.toThrow('would not count');
+    });
+
+    it('is supplied for a review approved by hand, which is not posted (#485)', async () => {
+      getPullRequest.mockResolvedValue({ ...pr, author: 'my-app[bot]' });
+      getReviewMaterial.mockResolvedValue({
+        title: 'T',
+        body: 'B',
+        baseRef: 'main',
+        diff: 'D',
+        issues: [],
+      });
+      await expect(poster.material({ ...task, autoApproved: false })).resolves.toBeDefined();
+      expect(ownLogin).not.toHaveBeenCalled();
     });
 
     it('is refused while its own login cannot be read', async () => {
@@ -333,7 +390,9 @@ describe('ReviewPoster.material', () => {
 
   it('asks nothing about its own app without a PR author app (#337)', async () => {
     getPullRequest.mockResolvedValue({ ...pr, author: 'my-app[bot]' });
-    await expect(material()).resolves.toContain('Diff:\nD');
+    await expect(material()).resolves.toMatchObject({
+      text: expect.stringContaining('Diff:\nD') as string,
+    });
     expect(ownLogin).not.toHaveBeenCalled();
   });
 
