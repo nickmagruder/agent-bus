@@ -256,7 +256,11 @@ describe('auto-approved reviews', () => {
       expect(creatorPosts).toHaveLength(2);
       expect(creatorPosts.at(-1)?.text).toContain('Review exhausted');
       expect(threadLines(task)).toEqual([expect.stringContaining('Review exhausted')]);
-      expect(posts((post) => post.target === DM_TARGET)).toEqual([]);
+      // Nick hears of it once, with the PR and the task (#480).
+      const dms = posts((post) => post.target === DM_TARGET);
+      expect(dms).toHaveLength(1);
+      expect(dms[0]?.text).toContain('<https://github.com/octo/clankers/pull/42|octo/clankers#42>');
+      expect(dms[0]?.text).toContain(`\`${task.id}\``);
     },
   );
 });

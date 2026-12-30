@@ -17,6 +17,7 @@ import {
   type TaskMessageRecord,
   type TaskRecord,
 } from './task-store.ts';
+import { refusalText } from './review-tasks.ts';
 import { TASK_LIMITS } from './tasks.ts';
 import { isVerifiedWorker } from './workers/factory.ts';
 import type { WorkerRepos } from './workers/repos.ts';
@@ -335,10 +336,16 @@ export class TaskSlack implements TaskEvents {
   reviewExhausted(task: TaskRecord): void {
     const review = task.review;
     if (!task.autoApproved || !review) throw new Error('Expected an auto-approved review');
-    const line = `:x: Review exhausted for ${review.repo}#${review.prNumber} (\`${task.id}\`): no reviewer completed it.`;
+    const pr = `${review.repo}#${review.prNumber}`;
+    const line = `:x: Review exhausted for ${pr} (\`${task.id}\`): no reviewer completed it.`;
+    // One DM per task (#480): it's failed by now, and a failed task never moves again.
+    const dm =
+      `:x: No reviewer completed <https://github.com/${review.repo}/pull/${review.prNumber}|${pr}> ` +
+      `(task \`${task.id}\`, asked by \`${task.createdBy}\`). It needs a review another way.`;
     this.store.transaction(() => {
       this.mirror(task, line, 'state');
       this.service.postToSessionThread(task.createdBy, line);
+      this.store.enqueue({ target: DM_TARGET, text: dm });
     });
     this.kickAfterCommit();
   }
@@ -367,7 +374,10 @@ export class TaskSlack implements TaskEvents {
         this.sessionLine(
           task.createdBy,
           `:outbox_tray: Opened task \`${task.id}\` for \`${targetName(task)}\`: ` +
-            `*${title(task)}*. It waits for Nick's approval; its thread is in #${FALLBACK_CHANNEL}.`,
+            `*${title(task)}*. It waits for Nick's approval; its thread is in #${FALLBACK_CHANNEL}.` +
+            refusalLines(task)
+              .map((line) => ` ${line}`)
+              .join(''),
         );
       });
       this.showApprovalPost(dm.id);
@@ -1343,6 +1353,7 @@ export function approvalMessage(
     const context = [
       `Approve delivers it to the target; it doesn't mean you endorse it. ` +
         `No answer by ${localTime(task.approvalExpiresAt).slice(3)}: it expires.`,
+      ...refusalLines(task),
       ...(hint ? [hint] : []),
       ...(budget ? [budget] : []),
     ].join('\n');
@@ -1356,6 +1367,12 @@ export function approvalMessage(
     };
   }
   return decidedApprovalMessage(task, approvalOutcome(task), cancelableByNick(task));
+}
+
+/** Why a typed review waits for me instead of being auto-approved (#480), if that's recorded. */
+function refusalLines(task: TaskRecord): string[] {
+  const text = refusalText(task.review?.refusal);
+  return text === undefined ? [] : [text];
 }
 
 /** An approval DM with nothing left to approve: Cancel alone while nobody has claimed the task (#202). */

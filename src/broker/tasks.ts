@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { REPO_PATTERN } from '../shared/config.ts';
 import type { Platform } from '../shared/platform.ts';
 import { NO_PROJECT, projectSlug } from '../shared/session-id.ts';
@@ -11,6 +12,9 @@ import {
   HEAD_SHA_PATTERN,
   type ReviewRef,
   REVIEW_MAX,
+  refusalBeforeLookup,
+  reviewProject,
+  type ReviewRequestParams,
 } from './review-tasks.ts';
 import { BusError, WORKER_NOT_RUNNING, type BusErrorCode, type BusService } from './service.ts';
 import type { SessionRecord, Store } from './store.ts';
@@ -166,7 +170,16 @@ export interface ReviewTaskOptions {
   reviewRepos?: readonly string[] | undefined;
   /** The app that opens agents' PRs (#337), which reviewers are told not to post as. */
   prAuthorApp?: string | undefined;
+  /** Waits between PR lookups; tests pass their own. */
+  sleep?: ((ms: number) => Promise<unknown>) | undefined;
 }
+
+/**
+ * How a typed review's PR is looked up (#480). A failed read is tried again,
+ * but none starts after `newTryWithinMs`, so with GitHub's 10 s timeout the
+ * caller waits 25 s at most.
+ */
+export const REVIEW_LOOKUP = { tries: 3, delayMs: 500, newTryWithinMs: 15_000 } as const;
 
 type ResolvedTarget =
   | { session: string; platform: Platform; project: string }
@@ -348,6 +361,7 @@ export class TaskService {
   private readonly prAuthorApp: string | undefined;
   private readonly reviewRouter: ReviewRouter;
   private postReview?: PostReview;
+  private readonly sleep: (ms: number) => Promise<unknown>;
 
   constructor(
     store: Store,
@@ -367,6 +381,7 @@ export class TaskService {
     this.github = review?.github;
     this.reviewRepos = review?.reviewRepos ?? [];
     this.prAuthorApp = review?.prAuthorApp;
+    this.sleep = review?.sleep ?? ((ms) => delay(ms));
     const budget = new Budget(store, now);
     this.reviewRouter = new ReviewRouter({ tasks: this.tasks, budget, now });
     this.taskUsage = new TaskUsage({
@@ -487,43 +502,31 @@ export class TaskService {
       awaitingApproval: false,
       openPerTarget: false,
     });
-    const shouldFetch =
-      !hasFreeTextTitle &&
-      !hasFreeTextBrief &&
-      preDraft.mode === 'read_only' &&
-      preDraft.target.project === projectSlug(repo.split('/')[1] ?? '') &&
-      this.reviewRepos.some((entry) => entry.toLowerCase() === repo);
+    const project = reviewProject(repo);
+    const rulesFor = (target: ResolvedTarget): ReviewRequestParams => ({
+      targetSession: 'session' in target ? target.session : null,
+      targetProject: target.project,
+      requester: caller.id,
+      mode: preDraft.mode,
+      review: reviewRef,
+      hasFreeTextTitle,
+      hasFreeTextBrief,
+      allowlist: this.reviewRepos,
+    });
+    const shouldFetch = refusalBeforeLookup(rulesFor(preDraft.target)) === undefined;
     if (!shouldFetch) this.checkOpenPerTarget(caller, preDraft.target, refuse, []);
-    let pr: PullRequestHead | null = null;
-    let githubError = false;
-    if (shouldFetch) {
-      if (!this.github) githubError = true;
-      else {
-        try {
-          pr = await this.github.getPullRequest(repo, reviewRef.prNumber);
-        } catch {
-          githubError = true;
-        }
-      }
-    }
+    const { pr, githubError } = shouldFetch
+      ? await this.lookUpPullRequest(reviewRef)
+      : { pr: null, githubError: false };
 
     let wakeTarget: string | undefined;
     const task = this.store.transaction(() => {
       const target = this.resolveTarget(caller, input.to, refuse);
-      const decision = evaluateReviewAutoApproval({
-        targetProject: target.project,
-        mode: input.mode ?? 'read_only',
-        review: reviewRef,
-        hasFreeTextTitle,
-        hasFreeTextBrief,
-        allowlist: this.reviewRepos,
-        pr,
-        githubError,
-      });
+      const decision = evaluateReviewAutoApproval({ ...rulesFor(target), pr, githubError });
       const choice = decision.approved
-        ? this.reviewRouter.selectInitialTarget(target, caller.platform, target.project)
+        ? this.reviewRouter.selectInitialTarget(target, caller.platform, project)
         : { target, attempts: [] };
-      const draft = this.prepare(
+      const prepared = this.prepare(
         caller,
         {
           ...input,
@@ -541,10 +544,15 @@ export class TaskService {
         // The router checked the queue of the target it chose.
         { awaitingApproval: !decision.approved, openPerTarget: !decision.approved },
       );
+      // The task belongs to the PR's repo even when it names a session at the
+      // root: fallbacks and workers go by its project, a named session doesn't.
+      const draft = decision.approved
+        ? { ...prepared, target: { ...prepared.target, project } }
+        : prepared;
       const review: ReviewMetadata = {
         ...reviewRef,
         authorPlatform: caller.platform,
-        ...(decision.approved ? { rule: decision.rule } : {}),
+        ...(decision.approved ? { rule: decision.rule } : { refusal: decision.reason }),
         attempts: choice.attempts,
       };
       const created = this.insert(caller, draft, { kind: 'review', review }, decision.approved);
@@ -566,6 +574,12 @@ export class TaskService {
           wakeTarget = created.targetSession;
         }
       } else {
+        this.store.appendEvent({
+          kind: 'task.auto_approval_refused',
+          platform: caller.platform,
+          sessionId: caller.id,
+          data: { task: created.id, reason: decision.reason },
+        });
         this.events?.created(created);
       }
       // The Slack event records the review's thread root in this transaction.
@@ -573,6 +587,29 @@ export class TaskService {
     });
     if (wakeTarget) this.wake?.(wakeTarget);
     return task;
+  }
+
+  /**
+   * Reads the review's PR, trying a failed read again (REVIEW_LOOKUP). Never
+   * call it inside a transaction. "No such PR" is an answer, not a failure.
+   */
+  private async lookUpPullRequest(
+    ref: ReviewRef,
+  ): Promise<{ pr: PullRequestHead | null; githubError: boolean }> {
+    if (!this.github) return { pr: null, githubError: true };
+    const lastStart = this.now().getTime() + REVIEW_LOOKUP.newTryWithinMs;
+    for (let tries = 1; ; tries++) {
+      try {
+        return {
+          pr: await this.github.getPullRequest(ref.repo, ref.prNumber),
+          githubError: false,
+        };
+      } catch {
+        if (tries >= REVIEW_LOOKUP.tries) return { pr: null, githubError: true };
+      }
+      await this.sleep(REVIEW_LOOKUP.delayMs);
+      if (this.now().getTime() > lastStart) return { pr: null, githubError: true };
+    }
   }
 
   /**

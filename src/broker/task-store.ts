@@ -3,6 +3,7 @@ import type { Platform } from '../shared/platform.ts';
 import { canMoveTask, TERMINAL_TASK_STATES, type TaskState } from '../shared/task-states.ts';
 import type { TaskWork, TaskWorkInput, UsageEstimate } from '../shared/task-usage.ts';
 import { errorMessage, type Logger } from './log.ts';
+import type { ReviewRefusal } from './review-tasks.ts';
 import type { SessionRecord, Store } from './store.ts';
 import { TaskAttempts, type AttemptOutcome, type AttemptSettings } from './task-attempts.ts';
 
@@ -42,6 +43,8 @@ export interface ReviewMetadata {
   headSha: string;
   authorPlatform: Platform;
   rule?: string;
+  /** Why it waited for Nick instead of being auto-approved (#480). */
+  refusal?: ReviewRefusal;
   attempts: ReviewAttempt[];
 }
 

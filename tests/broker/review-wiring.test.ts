@@ -8,6 +8,7 @@ import type { PullRequestHead } from '../../src/broker/github.ts';
 import { silentLogger } from '../../src/broker/log.ts';
 import { startBroker, type Broker } from '../../src/broker/main.ts';
 import { REVIEW_THRESHOLDS } from '../../src/broker/review-router.ts';
+import { REVIEW_REFUSALS, type ReviewRefusal } from '../../src/broker/review-tasks.ts';
 import { BusError, BusService } from '../../src/broker/service.ts';
 import { DM_TARGET, Store } from '../../src/broker/store.ts';
 import { TaskInbox } from '../../src/broker/task-inbox.ts';
@@ -18,7 +19,12 @@ import {
   type ReviewAttempt,
   type TaskRecord,
 } from '../../src/broker/task-store.ts';
-import { TASK_LIMITS, TaskService, type CreateReviewTaskInput } from '../../src/broker/tasks.ts';
+import {
+  REVIEW_LOOKUP,
+  TASK_LIMITS,
+  TaskService,
+  type CreateReviewTaskInput,
+} from '../../src/broker/tasks.ts';
 import { PLATFORMS, type Platform } from '../../src/shared/platform.ts';
 import { FakeSlack, TOKENS, USER_ID } from './fakes.ts';
 import { connectMcp, textOf } from './mcp-harness.ts';
@@ -89,6 +95,7 @@ const reviewReq = (
 const makeTasks = (
   getPullRequest: (repo: string, number: number) => Promise<PullRequestHead | null>,
   reviewRepos: readonly string[] = [REPO],
+  sleep: (ms: number) => Promise<unknown> = () => Promise.resolve(),
 ) =>
   new TaskService(
     store,
@@ -99,6 +106,7 @@ const makeTasks = (
     {
       github: { getPullRequest },
       reviewRepos,
+      sleep,
     },
   );
 /** An auto-approved review task to insert, waiting for Antigravity. */
@@ -119,6 +127,29 @@ const dmCount = () =>
       n: number;
     }
   ).n;
+
+const refusals = () =>
+  store.db
+    .prepare("SELECT session_id, data FROM events WHERE kind = 'task.auto_approval_refused'")
+    .all()
+    .map((row) => ({
+      session: row.session_id,
+      data: JSON.parse(String(row.data)) as unknown,
+    }));
+
+/** The reason is on the task, in one event, in the requester's thread and on Nick's DM (#480). */
+function expectRefusal(task: TaskRecord, from: Agent, reason: ReviewRefusal) {
+  expect(task.review?.refusal).toBe(reason);
+  expect(refusals()).toEqual([{ session: from.id, data: { task: task.id, reason } }]);
+  const said = `Not auto-approved (${reason}): ${REVIEW_REFUSALS[reason]}.`;
+  const requesterPosts = store.db
+    .prepare('SELECT text FROM outbox WHERE session_id = ? AND in_thread = 1')
+    .all(from.id)
+    .map((row) => String(row.text));
+  expect(requesterPosts.at(-1)).toContain(said);
+  const dm = store.getPost(records.getTask(task.id)?.approvalPostId ?? -1);
+  expect(JSON.stringify(dm?.blocks)).toContain(said);
+}
 
 describe('TaskService.createReviewTask', () => {
   it('a typed review task is pr-review with its PR as the issue', async () => {
@@ -271,16 +302,17 @@ describe('TaskService.createReviewTask', () => {
   });
 
   it.each([
-    ['wrong repo', { allowlist: ['other/repo'] }],
-    ['closed PR', { pr: { ...OPEN_PR, state: 'closed' as const } }],
-    ['PR not found', { pr: null }],
-    ['stale SHA', { pr: { ...OPEN_PR, headSha: 'b'.repeat(40) } }],
-    ['GitHub error', { error: true }],
-    ['caller title', { title: 'Custom title' }],
-    ['caller brief', { brief: 'Custom brief' }],
-    ['workspace_edit mode', { mode: 'workspace_edit' as const }],
-    ['to_project mismatch', { project: 'other-project' }],
-  ])('falls back to pending Nick approval on %s', async (_label, spec) => {
+    ['wrong repo', 'repo_not_allowlisted', { allowlist: ['other/repo'] }],
+    ['closed PR', 'pr_closed', { pr: { ...OPEN_PR, state: 'closed' as const } }],
+    ['PR not found', 'pr_not_found', { pr: null }],
+    ['stale SHA', 'sha_mismatch', { pr: { ...OPEN_PR, headSha: 'b'.repeat(40) } }],
+    ['GitHub error', 'github_unavailable', { error: true }],
+    ['caller title', 'free_text_title', { title: 'Custom title' }],
+    ['caller brief', 'free_text_brief', { brief: 'Custom brief' }],
+    ['workspace_edit mode', 'workspace_edit_mode', { mode: 'workspace_edit' as const }],
+    ['to_project mismatch', 'project_mismatch', { project: 'other-project' }],
+    ['the root pool', 'project_mismatch', { project: 'misc' }],
+  ] as const)('falls back to pending Nick approval on %s: %s', async (_label, reason, spec) => {
     const claude = agent('claude');
     const tasks = makeTasks(
       () =>
@@ -303,6 +335,138 @@ describe('TaskService.createReviewTask', () => {
     expect(task.brief).toContain('brief' in spec ? spec.brief : '<!-- ai-review -->');
     expect(dmCount()).toBe(1);
     expect(woken).toEqual([]);
+    expectRefusal(task, claude, reason);
+  });
+
+  it('auto-approves a review that names a session at the multi-project root (#480)', async () => {
+    const claude = agent('claude');
+    const root = agent('codex', 'misc');
+    const tasks = makeTasks(() => Promise.resolve(OPEN_PR));
+    const task = await tasks.createReviewTask(reviewReq(claude, { to: { session: root.id } }));
+    expect(task).toMatchObject({
+      approval: 'approved',
+      autoApproved: true,
+      targetSession: root.id,
+      targetPlatform: 'codex',
+      // The PR's repo, so that fallbacks and workers look there.
+      targetProject: 'agent-bus',
+    });
+    expect(task.review?.refusal).toBeUndefined();
+    expect(dmCount()).toBe(0);
+    expect(refusals()).toEqual([]);
+    expect(woken).toEqual([root.id]);
+    expect(
+      tasks.claimTask({ platform: 'codex', session: root.id, key: root.key, task: task.id }).holder,
+    ).toBe(root.id);
+  });
+
+  it('gives a named root review to nobody else, not even in either project (#480)', async () => {
+    const claude = agent('claude');
+    const root = agent('codex', 'misc');
+    const tasks = makeTasks(() => Promise.resolve(OPEN_PR));
+    const task = await tasks.createReviewTask(reviewReq(claude, { to: { session: root.id } }));
+    for (const other of [agent('codex', 'misc'), agent('codex')]) {
+      expect(() =>
+        tasks.claimTask({ platform: 'codex', session: other.id, key: other.key, task: task.id }),
+      ).toThrow(BusError);
+    }
+  });
+
+  it('sends a busy root reviewer’s review to a pool of the PR’s repo (#480)', async () => {
+    const claude = agent('claude');
+    const root = agent('antigravity', 'misc');
+    budget.record('antigravity', 'self-reported', [
+      { window: 'weekly', usedPercent: 95, windowMinutes: null, resetsAt: null },
+    ]);
+    const task = await makeTasks(() => Promise.resolve(OPEN_PR)).createReviewTask(
+      reviewReq(claude, { to: { session: root.id } }),
+    );
+    expect(task).toMatchObject({
+      autoApproved: true,
+      targetSession: null,
+      targetPlatform: 'codex',
+      targetProject: 'agent-bus',
+    });
+  });
+
+  it('keeps a named session of another project waiting for Nick (#480)', async () => {
+    const claude = agent('claude');
+    const other = agent('codex', 'other-project');
+    const getPr = vi.fn(() => Promise.resolve(OPEN_PR));
+    const task = await makeTasks(getPr).createReviewTask(
+      reviewReq(claude, { to: { session: other.id } }),
+    );
+    expect(task).toMatchObject({
+      approval: 'pending',
+      targetSession: other.id,
+      targetProject: 'other-project',
+    });
+    expect(getPr).not.toHaveBeenCalled();
+    expect(woken).toEqual([]);
+    expectRefusal(task, claude, 'project_mismatch');
+  });
+
+  it('refuses a root session that names itself (#480)', async () => {
+    const root = agent('claude', 'misc');
+    const getPr = vi.fn(() => Promise.resolve(OPEN_PR));
+    await expect(
+      makeTasks(getPr).createReviewTask(reviewReq(root, { to: { session: root.id } })),
+    ).rejects.toMatchObject({ code: 'task_loop' });
+    expect(getPr).not.toHaveBeenCalled();
+  });
+
+  it('tries a failed GitHub lookup again, outside any transaction (#480)', async () => {
+    const inTransaction: boolean[] = [];
+    const getPr = vi.fn(() => {
+      inTransaction.push(store.db.isTransaction);
+      return getPr.mock.calls.length < REVIEW_LOOKUP.tries
+        ? Promise.reject(new Error('503'))
+        : Promise.resolve(OPEN_PR);
+    });
+    const sleep = vi.fn(() => {
+      inTransaction.push(store.db.isTransaction);
+      return Promise.resolve();
+    });
+    const task = await makeTasks(getPr, [REPO], sleep).createReviewTask(reviewReq(agent('claude')));
+    expect(task).toMatchObject({ approval: 'approved', autoApproved: true });
+    expect(getPr).toHaveBeenCalledTimes(REVIEW_LOOKUP.tries);
+    expect(sleep.mock.calls).toEqual([[REVIEW_LOOKUP.delayMs], [REVIEW_LOOKUP.delayMs]]);
+    expect(inTransaction).toEqual([false, false, false, false, false]);
+    expect(refusals()).toEqual([]);
+  });
+
+  it('stops after a limited number of failed lookups, and waits for Nick (#480)', async () => {
+    const claude = agent('claude');
+    const getPr = vi.fn(() => Promise.reject(new Error('503')));
+    const task = await makeTasks(getPr).createReviewTask(reviewReq(claude));
+    expect(getPr).toHaveBeenCalledTimes(REVIEW_LOOKUP.tries);
+    expect(task.approval).toBe('pending');
+    expectRefusal(task, claude, 'github_unavailable');
+  });
+
+  it('starts no new lookup once the slow ones used up the time (#480)', async () => {
+    const getPr = vi.fn(() => {
+      now = new Date(now.getTime() + REVIEW_LOOKUP.newTryWithinMs + 1);
+      return Promise.reject(new Error('timed out'));
+    });
+    const task = await makeTasks(getPr).createReviewTask(reviewReq(agent('claude')));
+    expect(getPr).toHaveBeenCalledTimes(1);
+    expect(task.review?.refusal).toBe('github_unavailable');
+  });
+
+  it('takes "no such PR" as the answer, without another lookup (#480)', async () => {
+    const getPr = vi.fn(() => Promise.resolve(null));
+    const task = await makeTasks(getPr).createReviewTask(reviewReq(agent('claude')));
+    expect(getPr).toHaveBeenCalledTimes(1);
+    expect(task.review?.refusal).toBe('pr_not_found');
+  });
+
+  it('waits for Nick when GitHub access is not set up (#480)', async () => {
+    const claude = agent('claude');
+    const tasks = new TaskService(store, service, () => now, slackTasks, undefined, {
+      reviewRepos: [REPO],
+    });
+    expectRefusal(await tasks.createReviewTask(reviewReq(claude)), claude, 'github_unavailable');
   });
 
   it('auto-approves a review for the author’s platform, but never gives it to its requester (#455)', async () => {
@@ -622,7 +786,7 @@ describe('initial-target fallback (#313)', () => {
       .map((row) => String(row.text));
     expect(creatorPosts.at(-1)).toContain('Review exhausted');
     expect(eventCount('task.review_fallback')).toBe(0);
-    expect(dmCount()).toBe(0);
+    expect(dmCount()).toBe(1);
     expect(woken).toEqual([]);
     const agy = agent('antigravity');
     expect(tasks.listTasks({ platform: 'antigravity', session: agy.id, key: agy.key })).toEqual([]);
@@ -1031,6 +1195,23 @@ describe('MCP & broker wiring for typed reviews', () => {
         expect(results.at(-1)?.text).toContain('codex (its queue is full)');
         expect(results.at(-1)?.text).toContain('No reviewer has room');
         expect(results.at(-1)?.text).not.toContain('can see and claim it now');
+
+        const refused = await claude.callTool({
+          name: 'create_task',
+          arguments: {
+            session: regC.session,
+            key: regC.key,
+            kind: 'review',
+            review: { ...reviewArg, repo: 'octo/not-listed' },
+            to_platform: 'codex',
+            to_project: 'not-listed',
+          },
+        });
+        expect(textOf(refused)).toContain(REVIEW_REFUSALS.repo_not_allowlisted);
+        expect(refused.structuredContent).toMatchObject({
+          approval: 'pending',
+          autoApprovalRefused: 'repo_not_allowlisted',
+        });
 
         const batch = await claude.callTool({
           name: 'create_tasks',

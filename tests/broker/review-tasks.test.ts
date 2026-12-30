@@ -5,6 +5,10 @@ import {
   buildReviewTitle,
   evaluateReviewAutoApproval,
   HEAD_SHA_PATTERN,
+  refusalBeforeLookup,
+  refusalText,
+  REVIEW_REFUSALS,
+  type ReviewRefusal,
 } from '../../src/broker/review-tasks.ts';
 
 const SHA = 'a'.repeat(40);
@@ -22,7 +26,9 @@ type Params = Parameters<typeof evaluateReviewAutoApproval>[0];
 
 function params(over: Partial<Params> = {}): Params {
   return {
+    targetSession: null,
     targetProject: 'agent-bus',
+    requester: 'claude/agent-bus/aaaa',
     mode: 'read_only',
     review: REVIEW,
     hasFreeTextTitle: false,
@@ -135,7 +141,25 @@ describe('evaluateReviewAutoApproval', () => {
     ['free_text_title', { hasFreeTextTitle: true }],
     ['free_text_brief', { hasFreeTextBrief: true }],
     ['workspace_edit_mode', { mode: 'workspace_edit' }],
+    [
+      'requester_is_target',
+      { targetSession: 'claude/agent-bus/aaaa', requester: 'claude/agent-bus/aaaa' },
+    ],
+    [
+      'requester_is_target',
+      {
+        targetSession: 'claude/misc/aaaa',
+        targetProject: 'misc',
+        requester: 'claude/misc/aaaa',
+      },
+    ],
     ['project_mismatch', { targetProject: 'other-repo' }],
+    ['project_mismatch', { targetProject: 'other-repo', targetSession: 'codex/other-repo/bbbb' }],
+    ['project_mismatch', { targetProject: 'misc' }],
+    [
+      'repo_not_allowlisted',
+      { targetProject: 'misc', targetSession: 'codex/misc/bbbb', allowlist: [] },
+    ],
     ['repo_not_allowlisted', { allowlist: [] }],
     ['repo_not_allowlisted', { allowlist: ['octo/agent-bus-evil'] }],
     ['repo_not_allowlisted', { allowlist: ['other/agent-bus'] }],
@@ -168,10 +192,40 @@ describe('evaluateReviewAutoApproval', () => {
     });
   });
 
+  it('approves a named session at the multi-project root, never its pool (#480)', () => {
+    const named = { targetProject: 'misc', targetSession: 'codex/misc/bbbb' };
+    expect(evaluateReviewAutoApproval(params(named)).approved).toBe(true);
+    // The other rules still hold for it.
+    for (const over of [
+      { mode: 'workspace_edit' },
+      { hasFreeTextBrief: true },
+      { pr: { ...PR, state: 'closed' } },
+      { pr: { ...PR, headSha: 'b'.repeat(40) } },
+      { pr: null, githubError: true },
+    ] as Partial<Params>[]) {
+      expect(evaluateReviewAutoApproval(params({ ...named, ...over })).approved).toBe(false);
+    }
+  });
+
+  it('needs GitHub only when every other rule passes', () => {
+    expect(refusalBeforeLookup(params({ pr: null, githubError: true }))).toBeUndefined();
+    expect(refusalBeforeLookup(params({ allowlist: [] }))).toBe('repo_not_allowlisted');
+  });
+
   it('checks free-text before anything else', () => {
     const result = evaluateReviewAutoApproval(
       params({ hasFreeTextTitle: true, hasFreeTextBrief: true, allowlist: [], pr: null }),
     );
     expect(result).toEqual({ approved: false, reason: 'free_text_title' });
+  });
+});
+
+describe('refusalText', () => {
+  it.each(Object.keys(REVIEW_REFUSALS) as ReviewRefusal[])('says why for %s', (reason) => {
+    expect(refusalText(reason)).toBe(`Not auto-approved (${reason}): ${REVIEW_REFUSALS[reason]}.`);
+  });
+
+  it('says nothing when no reason was recorded', () => {
+    expect(refusalText(undefined)).toBeUndefined();
   });
 });

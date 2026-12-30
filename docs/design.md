@@ -166,7 +166,8 @@ PR, at its current head commit, in a repo listed in `AGENT_BUS_REVIEW_REPOS`,
 by any session but the one asking, on any platform (#200, #455). The broker
 writes the title and brief. It then chooses the reviewer by quota and open tasks, and passes the
 review on when nobody claims or finishes it in time. A review that fails one of
-the auto-approval rules waits for my approval like any other task.
+the auto-approval rules waits for my approval like any other task, and says which
+rule (#480).
 The rules, limits and fallback are in
 [phase-5.md](phase-5.md#typed-review-auto-approval-200). Auto-approval, refuse
 cases, claim-timeout fallback and `fyi` digest entries passed a live check on
