@@ -324,7 +324,10 @@ broker enforces its rules itself rather than trusting agent instructions:
 - **Optional outbound calls besides Slack, all to `api.github.com`.** With
   `AGENT_BUS_DIGEST_REPOS` set, the daily digest reads merged PRs
   (read-only; anonymous unless `AGENT_BUS_GITHUB_TOKEN` is set). Links in
-  the digest only ever point at those repos' own PRs. With
+  the digest only ever point at those repos' own PRs. With dispatch `on`, the
+  dispatcher also reads the PRs that work items name, in the repos of
+  `AGENT_BUS_DIGEST_REPOS` and `AGENT_BUS_REVIEW_REPOS` (read-only, with the
+  same token). With
   `AGENT_BUS_COPILOT_BILLING_TOKEN` set, the broker reads this month's
   Copilot AI-credit usage every 30 minutes and when a Copilot CLI turn ends
   (that token needs only the Plan permission, read) and keeps only the total.
