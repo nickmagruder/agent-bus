@@ -1088,6 +1088,23 @@ are made.
   [#474](https://github.com/nickmagruder/agent-bus/issues/474) deletes it.
 - Schema v27 adds the `pr-closed` task notice.
 
+### 0.64.2 (2026-12-29)
+
+- **A task canceled before I decide loses its approval buttons**
+  ([#473](https://github.com/nickmagruder/agent-bus/issues/473)). Its Slack
+  message, or its row in a batched one, now says "Canceled", and it no longer
+  counts as waiting: not for Approve all and Cancel all, and not in the
+  reminder. Clicking a button left on an older message redraws the message
+  without it.
+
+### 0.64.1 (2026-12-29)
+
+- **Dependabot auto-merge closes two gaps.** A push to a Dependabot branch by
+  anyone else now turns auto-merge off, so that code waits for a review. A
+  Dependabot push turns off all but my own before checking again, so a head
+  that fails the checks doesn't keep it. Only `dev-patch` group updates are
+  eligible, so security patches, which skip the cooldown, wait for me too.
+
 ### 0.64.0 (2026-12-29)
 
 - **The dispatcher follows up unclaimed and failed tasks** (step 6 of the

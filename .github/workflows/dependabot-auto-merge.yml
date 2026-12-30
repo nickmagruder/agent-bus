@@ -9,6 +9,12 @@ name: dependabot-auto-merge
 #
 # A merge made by GITHUB_TOKEN starts no workflow runs, so an auto-merged
 # commit gets no `check` or CodeQL run on main until the next push.
+#
+# Auto-merge is turned off again when the branch changes. Anyone but
+# Dependabot pushing (my "Update branch" included) turns it off, whoever
+# turned it on. A Dependabot push turns off all but my own, then the gates
+# decide again. Accepted risk: only `check` is required, so if a job here
+# fails or starts after `check` passes, auto-merge can stay on.
 
 'on': pull_request
 
@@ -16,13 +22,45 @@ permissions:
   contents: read
 
 jobs:
+  # Someone else pushed to a Dependabot branch: that code needs a review.
+  disable-on-push:
+    runs-on: ubuntu-latest
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.actor != 'dependabot[bot]' && github.repository == 'nickmagruder/agent-bus'
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Turn auto-merge off
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Assigned first, so a failed lookup fails the job.
+          enabled=$(gh pr view "$PR_URL" --json autoMergeRequest -q '.autoMergeRequest // empty')
+          if [ -n "$enabled" ]; then
+            gh pr merge --disable-auto "$PR_URL"
+          fi
+
   auto-merge:
     runs-on: ubuntu-latest
-    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.repository == 'nickmagruder/agent-bus'
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.actor == 'dependabot[bot]' && github.repository == 'nickmagruder/agent-bus'
     permissions:
       contents: write # merge
       pull-requests: write # enable auto-merge
     steps:
+      # First, so a gate that fails below leaves it off for this head.
+      - name: Turn off auto-merge from an earlier head
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          by=$(gh pr view "$PR_URL" --json autoMergeRequest \
+            -q 'if .autoMergeRequest then .autoMergeRequest.enabledBy.login // "unknown" else "" end')
+          case "$by" in
+            '' | nickmagruder) ;;
+            *) gh pr merge --disable-auto "$PR_URL" ;;
+          esac
+
       - id: meta
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
 
@@ -35,20 +73,23 @@ jobs:
         with:
           fail-on-severity: high
 
+      # The group check leaves out security updates, which skip the cooldown.
       - name: Enable auto-merge for devDependency patches
         env:
+          GROUP: ${{ steps.meta.outputs.dependency-group }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           DEPS: ${{ steps.meta.outputs.updated-dependencies-json }}
           PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           eligible=$(node -e '
             const deps = JSON.parse(process.env.DEPS || "[]");
-            const ok = deps.length > 0 && deps.every(
+            const ok = process.env.GROUP === "dev-patch" && deps.length > 0 && deps.every(
               (d) => d.updateType === "version-update:semver-patch" && d.dependencyType === "direct:development");
             process.stdout.write(ok ? "yes" : "no");
           ')
           if [ "$eligible" = "yes" ]; then
-            gh pr merge --auto --squash "$PR_URL"
+            gh pr merge --auto --squash --match-head-commit "$HEAD_SHA" "$PR_URL"
           else
-            echo "Not a devDependency-only patch update; leaving it for review."
+            echo "Not a dev-patch group update; leaving it for review."
           fi
