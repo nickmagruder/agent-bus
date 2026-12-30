@@ -1188,6 +1188,9 @@ are made.
 
 ### 2026-12-29
 
+- Docs only: `AGENTS.md` and `CONTRIBUTING.md` no longer say that every PR gets
+  an AI review: clankers `standards/git.md` decides which PRs are exempt
+  ([#481](https://github.com/nickmagruder/agent-bus/issues/481)).
 - Docs only: recorded Wave 3 Antigravity (`agy acp` `1.6.5`) ACP permission
   payload shapes, `classifyAcpApproval()` extraction rules, and Windows
   `--sandbox` limits in [`docs/phase-5.md`](docs/phase-5.md) (Part of

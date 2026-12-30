@@ -25,7 +25,7 @@ into tracked files.
 - **Runtime:** Node 24, TypeScript run directly by Node (type stripping; no build step)
 - **Libraries:** `@modelcontextprotocol/sdk` (≥ 1.24), `zod`, `@slack/bolt`, `@slack/web-api`; SQLite via built-in `node:sqlite`; GitHub REST over `fetch` (digest only)
 - **Tests/tooling:** Vitest (coverage via `npm run test:coverage`), ESLint (typescript-eslint strict plus type-aware promise rules, zero warnings), knip, Prettier, markdownlint; husky + lint-staged hooks
-- **Hosting/CI:** runs locally on Windows; GitHub Actions (checks + gitleaks, CodeQL, Scorecard), Dependabot, an AI review on every PR
+- **Hosting/CI:** runs locally on Windows; GitHub Actions (checks + gitleaks, CodeQL, Scorecard), Dependabot, an AI review on every PR that clankers `standards/git.md` doesn't exempt
 
 ## Working rules
 
