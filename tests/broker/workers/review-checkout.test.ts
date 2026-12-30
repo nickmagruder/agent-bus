@@ -11,6 +11,8 @@ import {
   symlink,
   writeFile,
 } from 'node:fs/promises';
+import http from 'node:http';
+import type { AddressInfo, Socket } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -172,7 +174,107 @@ describe('a review checkout', { timeout: 60_000 }, () => {
     expect(await ran()).toEqual([]);
     for (const name of ['a.evil', 'a.big', 'a.proc']) expect(await read(slot, name)).toBe('raw');
     expect(await readdir(path.join(slot, 'sub'))).toEqual([]);
-    expect(await present(path.join(slot, '.git'))).toBe(false);
+    expect((await lstat(path.join(slot, '.git'))).isFile()).toBe(true);
+  });
+
+  it('runs no hook during the fetch either, which keeps the user config', async () => {
+    const hooks = path.join(dir, 'hooks');
+    await mkdir(hooks);
+    const hook = path.join(hooks, 'reference-transaction');
+    await writeFile(hook, `#!/bin/sh\n${touch(markers.hook)}\n`);
+    await chmod(hook, 0o755);
+    await writeFile(
+      path.join(dir, '.gitconfig'),
+      `[core]\n\thooksPath = ${hooks.replaceAll('\\', '/')}\n`,
+    );
+    for (const name of ['HOME', 'USERPROFILE', 'XDG_CONFIG_HOME']) vi.stubEnv(name, dir);
+    // The control: a plain fetch does run it.
+    const plain = path.join(dir, 'plain');
+    await git(dir, 'init', '-q', plain);
+    await git(plain, 'fetch', '-q', pathToFileURL(origin).href, 'refs/pull/42/head:refs/x/head');
+    expect(await ran()).toEqual(['hook']);
+    await rm(markers.hook);
+    await made();
+    expect(await ran()).toEqual([]);
+  });
+
+  it('is no repo to git, in it or in a folder of it', async () => {
+    const { slot } = await made();
+    for (const at of [slot, path.join(slot, '.github')])
+      await expect(git(at, 'status')).rejects.toThrow(/not a git repository|gitfile/);
+  });
+
+  it.each([
+    ['at its root', ['HEAD', 'config', 'objects/keep', 'refs/keep'], true],
+    ['in a subfolder, in other case', ['a/b/Head', 'a/b/OBJECTS/keep', 'a/b/refs/keep'], true],
+    ['that shares another one', ['a/HEAD', 'a/commondir'], true],
+    ['only in part', ['a/HEAD', 'a/objects/keep', 'b/refs/keep'], false],
+  ])('handles a PR with a bare repo %s', async (_what, names, refused) => {
+    // Built without a working tree, in an index of its own.
+    const env = { ...process.env, GIT_INDEX_FILE: path.join(dir, 'index') };
+    const run = async (...args: string[]) =>
+      (await execFileAsync('git', ['-C', origin, ...args], { env })).stdout.trim();
+    const blob = await run('rev-parse', 'main:README.md');
+    for (const name of names)
+      await run('update-index', '--add', '--cacheinfo', `100644,${blob},${name}`);
+    const commit = await run('commit-tree', await run('write-tree'), '-m', 'Bare');
+    await run('update-ref', 'refs/pull/43/head', commit);
+    const slot = checkouts.allocate(TASK_ID);
+    const creating = checkouts.create(slot, review({ prNumber: 43, headSha: commit }), 'main');
+    if (refused) await expect(creating).rejects.toThrow('git would take for a repo');
+    else await creating;
+    expect(await present(slot)).toBe(!refused);
+  });
+
+  it('that takes too long ends git with its helpers, and leaves no folder', async () => {
+    // Its side of the connection closes only when `git remote-http` is gone.
+    let connected: Socket | undefined;
+    const server = http.createServer(() => undefined);
+    const closed = new Promise<void>((resolve) => {
+      server.on('connection', (socket) => {
+        connected = socket;
+        socket.on('error', () => undefined).on('close', () => resolve());
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    checkouts = new ReviewCheckouts(
+      path.join(dir, 'data'),
+      () => `http://127.0.0.1:${port}/x.git`,
+      { timeoutMs: 6_000 },
+    );
+    try {
+      const slot = checkouts.allocate(TASK_ID);
+      await expect(checkouts.create(slot, review(), 'main')).rejects.toThrow(
+        /^fetching the pull request took too long$/,
+      );
+      expect(connected).toBeDefined();
+      expect(await present(slot)).toBe(false);
+      await closed;
+    } finally {
+      connected?.destroy();
+      server.close();
+    }
+  });
+
+  it('that could not be deleted goes with the next one, or in a sweep', async () => {
+    let locked = true;
+    const root = path.join(dir, 'data', 'worktrees', '.reviews');
+    checkouts = new ReviewCheckouts(path.join(dir, 'data'), () => pathToFileURL(origin).href, {
+      rm: (target, options) =>
+        locked && path.dirname(String(target)) === root
+          ? Promise.reject(new Error('EBUSY'))
+          : rm(target, options),
+    });
+    const { slot } = await made();
+    await expect(checkouts.remove(slot)).rejects.toThrow('EBUSY');
+    locked = false;
+    const next = await made();
+    expect(await readdir(root)).toEqual([path.basename(next.slot)]);
+    locked = true;
+    await expect(checkouts.remove(next.slot)).rejects.toThrow('EBUSY');
+    locked = false;
+    await expect(checkouts.sweep([])).resolves.toBe(1);
   });
 
   it('holds exactly the files of the PR head, and takes the rules from the base branch', async () => {

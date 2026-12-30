@@ -115,6 +115,37 @@ describe('ReviewPoster.post', () => {
     expect(postReview).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [{ ref: 'old/rules-1', isDefault: false }, 'is the branch `old/rules-1`, not the default'],
+    [{ ref: 'x`@nick', isDefault: false }, 'is the branch with an unusual name, not the default'],
+    [{ ref: 'main', isDefault: true }, undefined],
+  ])('names a base branch that is not the default one: %j (#485)', async (base, note) => {
+    getPullRequest.mockResolvedValue({ ...pr, base });
+    await expect(post()).resolves.toMatchObject({ posted: true });
+    const body = postReview.mock.calls[0]?.[1] ?? '';
+    if (note) expect(body).toContain(note);
+    else expect(body).not.toContain('Note from agent-bus');
+    expect(body).not.toContain('@nick');
+  });
+
+  it('posts nothing once the PR moved to another base than the rules came from (#485)', async () => {
+    getReviewMaterial.mockResolvedValue({
+      title: 'T',
+      body: '',
+      baseRef: 'old',
+      diff: 'd',
+      issues: [],
+    });
+    getPullRequest.mockResolvedValue({ ...pr, base: { ref: 'old', isDefault: false } });
+    await poster.material(task);
+    getPullRequest.mockResolvedValue({ ...pr, base: { ref: 'main', isDefault: true } });
+    await expect(post()).resolves.toEqual({
+      posted: false,
+      reason: expect.stringContaining('base branch changed') as string,
+    });
+    expect(postReview).not.toHaveBeenCalled();
+  });
+
   it('posts nothing for an empty review, a lost claim or an unreadable PR', async () => {
     expect((await post(' <!-- ai-review --> ')).posted).toBe(false);
     expect((await post('Fine', undefined, () => false)).posted).toBe(false);

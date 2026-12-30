@@ -41,6 +41,21 @@ function reviewText(text: string): string {
   return text.replaceAll(REVIEW_MARKER, ' ').replace(AT_SIGN, '@\u200B').trim();
 }
 
+/** A branch name that shows on GitHub as itself; another isn't repeated there. */
+const PLAIN_BRANCH = /^[\w./-]{1,100}$/;
+
+/**
+ * Says so when the review rules came from a branch other than the default one:
+ * whoever opens a PR picks its base, and an old branch can hold weaker rules.
+ */
+function baseNote(base: PullRequestHead['base']): string[] {
+  if (!base || base.isDefault) return [];
+  const name = PLAIN_BRANCH.test(base.ref) ? `\`${base.ref}\`` : 'with an unusual name';
+  return [
+    `**Note from agent-bus:** this pull request's base is the branch ${name}, not the default branch. The review rules come from the base branch, so they may differ from the default branch's.`,
+  ];
+}
+
 function refOf(task: TaskRecord): ReviewRef {
   if (!task.review) throw new Error('not a review task');
   return task.review;
@@ -61,6 +76,9 @@ export class ReviewPoster {
   private readonly uncertain = new Set<string>();
   /** Reviews already posted, so none is sent again even if the app isn't a trusted author. */
   private readonly done = new Map<string, string>();
+
+  /** The base branch each task's review rules came from, as far as this process knows. */
+  private readonly baseRefs = new Map<string, string>();
 
   /** `trust`: whose reviews count as posted. */
   constructor(github: PosterGitHub, app: ReviewApp, trust: Omit<PostedReviewSource, 'github'>) {
@@ -115,6 +133,7 @@ export class ReviewPoster {
     ].join('\n\n');
     if (text.length > MATERIAL_MAX) throw new Error('the pull request is too large for a worker');
     if (holdsSecret(text)) throw new Error('the pull request holds something like a token or key');
+    this.baseRefs.set(task.id, pr.baseRef);
     return { text, baseRef: pr.baseRef };
   }
 
@@ -151,12 +170,15 @@ export class ReviewPoster {
     const model = MODEL_ID.test(writer.model ?? '')
       ? `model \`${writer.model}\``
       : 'model not reported';
-    const body = [
-      REVIEW_MARKER,
-      `**AI review by ${PLATFORM_STYLE[writer.platform].label}** (${model}) of commit ${ref.headSha}, posted by agent-bus.`,
-      review,
-      taskMarker(task.id),
-    ].join('\n\n');
+    const bodyWith = (notes: string[]) =>
+      [
+        REVIEW_MARKER,
+        `**AI review by ${PLATFORM_STYLE[writer.platform].label}** (${model}) of commit ${ref.headSha}, posted by agent-bus.`,
+        ...notes,
+        review,
+        taskMarker(task.id),
+      ].join('\n\n');
+    let body = bodyWith([]);
     // Again on the final text: what reviewText put in may complete a pattern.
     if (holdsSecret(body)) return no('the review holds something like a token or key');
     try {
@@ -166,6 +188,14 @@ export class ReviewPoster {
       const head = await this.github.getPullRequest(ref.repo, ref.prNumber);
       const changed = this.headChanged(ref, head);
       if (changed) return no(changed);
+      const rulesFrom = this.baseRefs.get(task.id);
+      if (head?.base && rulesFrom !== undefined && head.base.ref !== rulesFrom) {
+        return no(
+          "the pull request's base branch changed, and the review rules came from the old one",
+        );
+      }
+      body = bodyWith(baseNote(head?.base));
+      if (holdsSecret(body)) return no('the review holds something like a token or key');
       if (this.checksOpener) {
         const wontCount = this.openerRefusal(head, await this.readOwnLogin());
         if (wontCount) return no(wontCount);

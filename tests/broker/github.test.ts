@@ -324,6 +324,18 @@ describe('review GitHub lookups', () => {
     expect(calls).toEqual([`${GITHUB.apiUrl}/repos/${REPO}/pulls/42`]);
   });
 
+  it.each([
+    ['main', { default_branch: 'main' }, true],
+    ['old', { default_branch: 'main' }, false],
+    ['main', null, false],
+  ])('tells whether the base %s is the default branch (#485)', async (ref, repo, isDefault) => {
+    const pull = { number: 42, state: 'open', html_url: url, head: { sha: headSha } };
+    const fetch = () => Promise.resolve(Response.json({ ...pull, base: { ref, repo } }));
+    await expect(createGitHubApi({ fetch }).getPullRequest(REPO, 42)).resolves.toMatchObject({
+      base: { ref, isDefault },
+    });
+  });
+
   it.each([{ user: null }, {}])('gives no author when GitHub names none (%j)', async (user) => {
     const pull = { number: 42, state: 'open', html_url: url, head: { sha: headSha }, ...user };
     const fetch = () => Promise.resolve(Response.json(pull));

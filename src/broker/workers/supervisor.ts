@@ -379,15 +379,21 @@ export class WorkerSupervisor {
       if (!this.deps.reviews || !task.review) return undefined;
       const { text, baseRef } = await this.deps.reviews.material(task);
       const checkout = slot ?? this.checkouts.allocate(task.id);
-      const rules = await this.checkouts.create(checkout, task.review, baseRef);
-      return { text, rules, checkout };
+      try {
+        const rules = await this.checkouts.create(checkout, task.review, baseRef);
+        return { text, rules, checkout };
+      } catch (error) {
+        // `create` removes it too; this tries again and logs one that stays.
+        await this.removeCheckout(task.id, checkout);
+        throw error;
+      }
     } catch (error) {
       if (!this.stopping) this.reviewProblem('worker.review_refused', task, errorMessage(error));
       return undefined;
     }
   }
 
-  /** Never rejects: a checkout that can't be removed now goes at the next broker start. */
+  /** Never rejects: a checkout that can't be removed now goes with the next one made, or at broker start. */
   private async removeCheckout(taskId: string, checkout: string): Promise<void> {
     try {
       await this.checkouts.remove(checkout);

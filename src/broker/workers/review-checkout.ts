@@ -1,11 +1,10 @@
-import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { mkdir, readdir, rm } from 'node:fs/promises';
+import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { childEnv } from '../../shared/child-env.ts';
 import { assertReviewRef, RULES_MAX, type ReviewRef } from '../review-tasks.ts';
+import { boundedGit, GitTimeoutError } from './bounded-git.ts';
 import {
   ensureRealDir,
   normPath,
@@ -14,8 +13,6 @@ import {
   WORKTREES_DIR,
 } from './worktree.ts';
 
-const execFileAsync = promisify(execFile);
-
 /** Not a valid project name, so it can't meet an edit worker's `worktrees/<project>` folder. */
 const REVIEWS_DIR = '.reviews';
 const SLOT_PATTERN = /^t-[0-9a-f]{6}-[0-9a-f]{8}$/;
@@ -23,6 +20,8 @@ const SLOT_PATTERN = /^t-[0-9a-f]{6}-[0-9a-f]{8}$/;
 /** Every git call of one checkout together; leaves room for GitHub inside the router's `hookMs`. */
 const CHECKOUT_TIMEOUT_MS = 75_000;
 const GIT_MAX_BUFFER = 4 * 1024 * 1024;
+/** Every path of the PR's commit, in a large repo. */
+const PATHS_MAX_BUFFER = 64 * 1024 * 1024;
 
 const HEAD_REF = 'refs/agent-bus/head';
 const BASE_REF = 'refs/agent-bus/base';
@@ -65,6 +64,33 @@ const ISOLATED_ENV = { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' 
 /** The fetch keeps the user's config, for its credential helper, but never asks anyone. */
 const FETCH_ENV = { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
 
+/**
+ * Takes the place of `.git`. Git stops at it with an error, instead of looking
+ * for a repo in the PR's own files or in a folder above.
+ */
+const NO_REPO = 'gitdir: agent-bus-review-checkout-has-no-repo\n';
+
+/**
+ * Whether git could take some folder of this tree for a bare repo, and so run
+ * what its `config` says: one with `HEAD` and either `objects` and `refs` or
+ * `commondir`. Windows compares names without case.
+ */
+function holdsBareRepo(files: readonly string[]): boolean {
+  const paths = new Set<string>();
+  for (const file of files) {
+    let at = file.toLowerCase();
+    while (at !== '.' && !paths.has(at)) {
+      paths.add(at);
+      at = path.posix.dirname(at);
+    }
+  }
+  return [...paths].some((name) => {
+    if (path.posix.basename(name) !== 'head') return false;
+    const has = (other: string) => paths.has(path.posix.join(path.posix.dirname(name), other));
+    return has('commondir') || (has('objects') && has('refs'));
+  });
+}
+
 const githubUrl = (repo: string): string => `https://github.com/${repo}.git`;
 
 function assertBranch(name: string): void {
@@ -84,10 +110,21 @@ export class ReviewCheckouts {
   private readonly remoteUrl: (repo: string) => string;
   /** This process's checkouts, which `sweep` leaves alone. */
   private readonly inUse = new Set<string>();
+  /** Those that could not be deleted yet; each new checkout tries them again. */
+  private readonly leftovers = new Set<string>();
+  private readonly timeoutMs: number;
+  private readonly rm: typeof rm;
 
-  constructor(dataDir: string, remoteUrl: (repo: string) => string = githubUrl) {
+  /** `options` is for tests. */
+  constructor(
+    dataDir: string,
+    remoteUrl: (repo: string) => string = githubUrl,
+    options: { timeoutMs?: number; rm?: typeof rm } = {},
+  ) {
     this.dataDir = dataDir;
     this.remoteUrl = remoteUrl;
+    this.timeoutMs = options.timeoutMs ?? CHECKOUT_TIMEOUT_MS;
+    this.rm = options.rm ?? rm;
   }
 
   /** A new checkout's path; nothing is created yet. */
@@ -101,9 +138,11 @@ export class ReviewCheckouts {
   /**
    * Fills `slot` with the files of exactly `headSha` and returns the review
    * rules as they are on the base branch. On any failure removes the folder
-   * and rejects with a message that is safe to record.
+   * and rejects with a message that is safe to record. A folder that can't be
+   * removed yet stays for `remove`, the next `create` or a `sweep`.
    */
   async create(slot: string, review: ReviewRef, baseRef: string): Promise<string> {
+    await this.retryLeftovers();
     try {
       return await this.fill(slot, review, baseRef);
     } catch (error) {
@@ -122,8 +161,19 @@ export class ReviewCheckouts {
   /** Deletes one checkout; one already gone is fine. Refuses any other path. */
   async remove(slot: string): Promise<void> {
     if (!this.isSlot(slot)) throw new Error('not a review checkout');
-    if (await this.realRoot(false)) await this.delete(slot);
-    this.inUse.delete(normPath(slot));
+    try {
+      if (await this.realRoot(false)) await this.delete(slot);
+      this.leftovers.delete(slot);
+    } catch (error) {
+      this.leftovers.add(slot);
+      throw error;
+    } finally {
+      this.inUse.delete(normPath(slot));
+    }
+  }
+
+  private async retryLeftovers(): Promise<void> {
+    await Promise.all([...this.leftovers].map((slot) => this.remove(slot).catch(() => undefined)));
   }
 
   /** Deletes what a crash left, except `keep` and this process's own. Returns how many went. */
@@ -152,20 +202,25 @@ export class ReviewCheckouts {
     assertBranch(baseRef);
     if (!this.isSlot(slot)) throw new Error('not a review checkout');
     const { repo, prNumber, headSha } = review;
-    const signal = AbortSignal.timeout(CHECKOUT_TIMEOUT_MS);
-    const git = async (what: string, args: string[], env: Record<string, string>) => {
+    const deadline = Date.now() + this.timeoutMs;
+    const git = async (
+      what: string,
+      args: string[],
+      env: Record<string, string>,
+      maxOutput = GIT_MAX_BUFFER,
+    ) => {
       try {
-        const { stdout } = await execFileAsync('git', ['-C', slot, ...NO_HOOKS, ...args], {
+        return await boundedGit(['-C', slot, ...NO_HOOKS, ...args], {
           env: { ...childEnv(), ...env },
-          encoding: 'utf8',
-          maxBuffer: GIT_MAX_BUFFER,
-          windowsHide: true,
-          signal,
+          deadline,
+          maxOutput,
         });
-        return stdout;
-      } catch {
-        // Git's own message can hold paths or a remote's text.
-        throw new Error(signal.aborted ? `${what} took too long` : `${what} failed`);
+      } catch (error) {
+        // Only this message is recorded: git's own text is never read.
+        throw new Error(
+          error instanceof GitTimeoutError ? `${what} took too long` : `${what} failed`,
+          { cause: error },
+        );
       }
     };
     const isolated = (what: string, args: string[]) => git(what, args, ISOLATED_ENV);
@@ -190,14 +245,22 @@ export class ReviewCheckouts {
     );
     const fetched = await isolated('reading the fetched commit', ['rev-parse', HEAD_REF]);
     if (fetched.trim() !== headSha) throw new Error('the pull request head changed');
+    const tree = ['ls-tree', '-r', '-z', '--name-only', headSha];
+    const files = await git('listing the files', tree, ISOLATED_ENV, PATHS_MAX_BUFFER);
+    if (holdsBareRepo(files.split('\0'))) {
+      throw new Error('the pull request holds a folder that git would take for a repo');
+    }
     await isolated('checking out the pull request', [
       ...CHECKOUT_CONFIG,
       ...['checkout', '-q', '-f', '--detach', headSha],
     ]);
     const rules = await this.readRules((args) => isolated('reading the review rules', args));
-    // Without its repo, no later git call in this folder can act on the PR's files.
+    // No later git call here can act on the PR's files: there is no repo, and
+    // `holdsBareRepo` let nothing through that git would take for one.
     try {
-      await this.delete(path.join(slot, '.git'));
+      const repo = path.join(slot, '.git');
+      await this.delete(repo);
+      await writeFile(repo, NO_REPO, { flag: 'wx' });
     } catch {
       throw new Error('the review checkout could not be finished');
     }
@@ -247,6 +310,6 @@ export class ReviewCheckouts {
 
   /** `rm` unlinks a link instead of following it; the retries outlast a process letting go. */
   private delete(target: string): Promise<void> {
-    return rm(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    return this.rm(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 }

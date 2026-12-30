@@ -1085,7 +1085,8 @@ are made.
   when the run ends or the broker next starts.
 - **Nothing in the PR runs or sets the rules:** hooks, filters, Git LFS and
   submodules are off, links become text files, and the review rules come from
-  the PR's base branch.
+  the PR's base branch. A review agent-bus posts names that branch if it isn't
+  the default one.
 - **If the checkout can't be made**, no worker starts and the next reviewer gets
   the review.
 - **`resume-worker.ts` refuses a review's run**, since its checkout is gone. Ask

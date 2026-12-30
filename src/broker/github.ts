@@ -30,6 +30,8 @@ export interface PullRequestHead {
   url: string;
   /** Who opened it (an app's login ends in `[bot]`); null when GitHub names nobody. */
   author: string | null;
+  /** The branch it merges into, and whether that is the repo's default branch. */
+  base?: { ref: string; isDefault: boolean };
 }
 
 export interface PullRequestReviewSummary {
@@ -130,6 +132,9 @@ const pullHeadSchema = z.object({
   head: z.object({ sha: fullSha }),
   html_url: z.string(),
   user: z.object({ login: z.string() }).nullish(),
+  base: z
+    .object({ ref: z.string(), repo: z.object({ default_branch: z.string() }).nullish() })
+    .optional(),
 });
 const titledSchema = z.object({ title: z.string(), body: z.string().nullable() });
 const pullTextSchema = titledSchema.extend({ base: z.object({ ref: z.string() }) });
@@ -337,6 +342,12 @@ export function createGitHubApi(
         headSha: pull.head.sha,
         url: pull.html_url,
         author: pull.user?.login ?? null,
+        ...(pull.base && {
+          base: {
+            ref: pull.base.ref,
+            isDefault: pull.base.ref === pull.base.repo?.default_branch,
+          },
+        }),
       };
     },
 
