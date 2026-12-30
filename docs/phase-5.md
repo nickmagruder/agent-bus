@@ -161,7 +161,7 @@ Before, a review worker read the allowlisted folder at whatever commit it was on
 - **No new credential:** the broker's fetch uses the git login already on the PC, never asks for one, and passes none to the worker, whose environment is unchanged.
 - **If it fails:** no worker starts, `worker.review_refused` records a reason without a path, and the review passes on as `worker_failed`. Chosen over reviewing the local files with a note, because a review of the wrong files can look right and still count as the PR's review.
 - **Time limit:** 75 seconds for all git calls together. Past it, git's whole process tree is ended (`bounded-git.ts`) before the folder is removed.
-- **Removed** when the run ends in any way. A folder that can't be deleted then is logged, and tried again with the next checkout. A hibernated run keeps its checkout. At broker start every checkout that no live or hibernated run owns is removed. If a hibernated run's checkout is gone, the run fails and never falls back to the local folder.
+- **Removed** when the run ends in any way. A folder that can't be deleted within about 3 seconds is logged, and tried again in the background with the next checkout, which doesn't wait for it. A hibernated run keeps its checkout. At broker start every checkout that no live or hibernated run owns is removed. If a hibernated run's checkout is gone, the run fails and never falls back to the local folder.
 - **Takeover:** `resume-worker.ts` refuses a review's run, since its checkout is gone.
 - **Not checked live:** a headless review of a PR newer than the local folder that quotes a file only that PR has.
 

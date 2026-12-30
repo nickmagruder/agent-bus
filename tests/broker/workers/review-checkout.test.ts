@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import {
   chmod,
   lstat,
@@ -25,6 +25,27 @@ import { ReviewCheckouts } from '../../../src/broker/workers/review-checkout.ts'
 
 const execFileAsync = promisify(execFile);
 const TASK_ID = 't-a1b2c3';
+/** Keeps `file` from being deleted until the returned function is called. */
+async function holdFile(file: string): Promise<() => Promise<void>> {
+  if (process.platform !== 'win32') {
+    const folder = path.dirname(file);
+    await chmod(folder, 0o555);
+    return () => chmod(folder, 0o755);
+  }
+  // Opened without delete sharing, which Node's own `open` can't do.
+  const script = `$f = [IO.File]::Open('${file.replaceAll("'", "''")}', 'Open', 'Read', 'None'); 'held'; [Console]::In.ReadLine()`;
+  const holder = spawn('powershell.exe', ['-NoProfile', '-Command', script], {
+    stdio: ['pipe', 'pipe', 'ignore'],
+    windowsHide: true,
+  });
+  const ended = new Promise<void>((resolve) => holder.on('close', () => resolve()));
+  await new Promise((resolve) => holder.stdout.once('data', resolve));
+  return () => {
+    holder.kill();
+    return ended;
+  };
+}
+
 const LINK_TYPE = process.platform === 'win32' ? 'junction' : 'dir';
 const SKILL = '.github/skills/code-review/SKILL.md';
 /** Git for Windows runs these with its own sh. */
@@ -270,11 +291,46 @@ describe('a review checkout', { timeout: 60_000 }, () => {
     await expect(checkouts.remove(slot)).rejects.toThrow('EBUSY');
     locked = false;
     const next = await made();
-    expect(await readdir(root)).toEqual([path.basename(next.slot)]);
+    await vi.waitFor(async () => expect(await readdir(root)).toEqual([path.basename(next.slot)]));
     locked = true;
     await expect(checkouts.remove(next.slot)).rejects.toThrow('EBUSY');
     locked = false;
     await expect(checkouts.sweep([])).resolves.toBe(1);
+  });
+
+  it('is made without waiting for an old one that is still being deleted', async () => {
+    let old = '';
+    let tries = 0;
+    checkouts = new ReviewCheckouts(path.join(dir, 'data'), () => pathToFileURL(origin).href, {
+      rm: (target, options) => {
+        if (target !== old) return rm(target, options);
+        // Fails until the first removal gives up, then never ends.
+        return failing ? Promise.reject(new Error('EBUSY')) : new Promise(() => void tries++);
+      },
+    });
+    let failing = true;
+    ({ slot: old } = await made());
+    await expect(checkouts.remove(old)).rejects.toThrow('EBUSY');
+    failing = false;
+    await made();
+    await made();
+    expect(tries).toBe(1);
+  });
+
+  it('with a file inside that stays undeletable gives up soon, and the next one is made', async () => {
+    const { slot } = await made();
+    const release = await holdFile(path.join(slot, '.github', 'skills', 'code-review', 'SKILL.md'));
+    try {
+      const start = Date.now();
+      await expect(checkouts.remove(slot)).rejects.toThrow(/EBUSY|EPERM|EACCES|ENOTEMPTY/);
+      expect(Date.now() - start).toBeLessThan(10_000);
+      const next = await made();
+      expect(await read(next.slot, 'only-in-pr.txt')).toBe('NEW FILE');
+    } finally {
+      await release();
+    }
+    await checkouts.remove(slot);
+    expect(await present(slot)).toBe(false);
   });
 
   it('holds exactly the files of the PR head, and takes the rules from the base branch', async () => {

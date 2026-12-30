@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { childEnv } from '../../shared/child-env.ts';
 import { assertReviewRef, RULES_MAX, type ReviewRef } from '../review-tasks.ts';
 import { boundedGit, GitTimeoutError } from './bounded-git.ts';
@@ -19,6 +20,9 @@ const SLOT_PATTERN = /^t-[0-9a-f]{6}-[0-9a-f]{8}$/;
 
 /** Every git call of one checkout together; leaves room for GitHub inside the router's `hookMs`. */
 const CHECKOUT_TIMEOUT_MS = 75_000;
+/** How long a delete is tried again, for a process that is just letting go of a file. */
+const DELETE_RETRY_MS = 3_000;
+const DELETE_RETRY_DELAY_MS = 200;
 const GIT_MAX_BUFFER = 4 * 1024 * 1024;
 /** Every path of the PR's commit, in a large repo. */
 const PATHS_MAX_BUFFER = 64 * 1024 * 1024;
@@ -110,8 +114,9 @@ export class ReviewCheckouts {
   private readonly remoteUrl: (repo: string) => string;
   /** This process's checkouts, which `sweep` leaves alone. */
   private readonly inUse = new Set<string>();
-  /** Those that could not be deleted yet; each new checkout tries them again. */
+  /** Those that could not be deleted yet; each new checkout has them tried again. */
   private readonly leftovers = new Set<string>();
+  private readonly removals = new Map<string, Promise<void>>();
   private readonly timeoutMs: number;
   private readonly rm: typeof rm;
 
@@ -142,7 +147,8 @@ export class ReviewCheckouts {
    * removed yet stays for `remove`, the next `create` or a `sweep`.
    */
   async create(slot: string, review: ReviewRef, baseRef: string): Promise<string> {
-    await this.retryLeftovers();
+    // Not awaited: a file held open in an old checkout must not hold up this one.
+    for (const old of this.leftovers) void this.remove(old).catch(() => undefined);
     try {
       return await this.fill(slot, review, baseRef);
     } catch (error) {
@@ -158,9 +164,20 @@ export class ReviewCheckouts {
       : false;
   }
 
-  /** Deletes one checkout; one already gone is fine. Refuses any other path. */
+  /**
+   * Deletes one checkout; one already gone is fine. Refuses any other path.
+   * Calls for the same one at the same time share one attempt.
+   */
   async remove(slot: string): Promise<void> {
     if (!this.isSlot(slot)) throw new Error('not a review checkout');
+    const running = this.removals.get(slot);
+    if (running) return running;
+    const removal = this.removeNow(slot).finally(() => this.removals.delete(slot));
+    this.removals.set(slot, removal);
+    return removal;
+  }
+
+  private async removeNow(slot: string): Promise<void> {
     try {
       if (await this.realRoot(false)) await this.delete(slot);
       this.leftovers.delete(slot);
@@ -170,10 +187,6 @@ export class ReviewCheckouts {
     } finally {
       this.inUse.delete(normPath(slot));
     }
-  }
-
-  private async retryLeftovers(): Promise<void> {
-    await Promise.all([...this.leftovers].map((slot) => this.remove(slot).catch(() => undefined)));
   }
 
   /** Deletes what a crash left, except `keep` and this process's own. Returns how many went. */
@@ -308,8 +321,19 @@ export class ReviewCheckouts {
     );
   }
 
-  /** `rm` unlinks a link instead of following it; the retries outlast a process letting go. */
-  private delete(target: string): Promise<void> {
-    return this.rm(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  /**
+   * `rm` unlinks a link instead of following it. Its own `maxRetries` isn't
+   * used: it applies at every folder level, so one held file could take minutes.
+   */
+  private async delete(target: string): Promise<void> {
+    const giveUpAt = Date.now() + DELETE_RETRY_MS;
+    for (;;) {
+      try {
+        return await this.rm(target, { recursive: true, force: true });
+      } catch (error) {
+        if (Date.now() >= giveUpAt) throw error;
+        await delay(DELETE_RETRY_DELAY_MS);
+      }
+    }
   }
 }
