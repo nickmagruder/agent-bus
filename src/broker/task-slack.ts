@@ -143,8 +143,7 @@ export function spawnEditRefusal(
   if (task.kind === 'review') return 'read_only_only';
   if (!options.repos.forProject(task.targetProject)) return 'no_repo';
   if (
-    task.approval !== 'pending' ||
-    task.state !== 'submitted' ||
+    !awaitsApproval(task) ||
     task.holder !== null ||
     task.approvalExpiresAt <= now.toISOString()
   ) {
