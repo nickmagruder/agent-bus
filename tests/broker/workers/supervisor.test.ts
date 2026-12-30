@@ -506,6 +506,27 @@ describe('preflight', () => {
     expect(runs.forTask(task.id)).toEqual([]);
   });
 
+  it.each([
+    [
+      new ManagedPolicyError('unreadable', ADAPTER_TEXT, 'reader_timed_out'),
+      'managed policy unreadable',
+      'reader_timed_out',
+    ],
+    [
+      new WorkerExecutableError(ADAPTER_TEXT, 'version_timed_out'),
+      'worker executable unavailable',
+      'version_timed_out',
+    ],
+  ])('records the cause code of a refusal (#480): %s', async (error, reason, cause) => {
+    const task = newTask();
+    checkPolicy.mockRejectedValueOnce(error);
+    expect(await supervisor.preflight(task)).toHaveProperty('refused', ADAPTER_TEXT);
+    const data = { taskId: task.id, reason, cause };
+    expect(store.latestEventOfKind('worker.spawn_refused')?.data).toEqual(data);
+    expect(logs).toHaveBeenCalledWith('warn', 'worker spawn refused', data);
+    expect(JSON.stringify([everything(), logs.mock.calls])).not.toContain('secret.txt');
+  });
+
   it('returns undefined with no policy and records no refusal', async () => {
     expect(await supervisor.preflight(newTask())).toBeUndefined();
     expect(eventKinds()).not.toContain('worker.spawn_refused');

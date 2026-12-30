@@ -1,9 +1,12 @@
 import { workerEnv } from '../../shared/child-env.ts';
 import type { Platform, WorkerPlatform } from '../../shared/platform.ts';
 import {
+  COMMAND_FAILURES,
+  type CommandFailure,
   resolveWorkerCommand,
   UnverifiedPlatformError,
   type WorkerCommand,
+  WorkerCommandError,
 } from '../exe-resolve.ts';
 import { AcpWorkerAdapter } from './acp-adapter.ts';
 import {
@@ -37,9 +40,13 @@ export function isVerifiedWorker(platform: Platform): platform is WorkerPlatform
 
 /** The worker executable or adapter could not be resolved into a launchable command. */
 export class WorkerExecutableError extends Error {
-  constructor(message = 'worker executable unavailable') {
+  /** The cause, safe for events and logs; undefined when it isn't a known one. */
+  readonly code: CommandFailure | undefined;
+
+  constructor(message = 'worker executable unavailable', code?: CommandFailure) {
     super(message);
     this.name = 'WorkerExecutableError';
+    this.code = code;
   }
 }
 
@@ -55,7 +62,10 @@ async function workerLaunch(platform: WorkerPlatform, deps: WorkerDeps) {
     command = await resolve(platform, deps.from === undefined ? {} : { env: deps.from });
   } catch (error) {
     if (error instanceof UnverifiedPlatformError) throw error;
-    throw new WorkerExecutableError('worker executable unavailable: worker resolution failed');
+    // The resolver's own message may name local paths, so only its code is kept.
+    const code = error instanceof WorkerCommandError ? error.code : undefined;
+    const why = code === undefined ? 'worker resolution failed' : COMMAND_FAILURES[code];
+    throw new WorkerExecutableError(`worker executable unavailable: ${why}`, code);
   }
   if (!command.verified || command.platform !== platform) {
     throw new UnverifiedPlatformError(platform);
@@ -76,6 +86,7 @@ async function checkPolicy(
     throw new ManagedPolicyError(
       'unreadable',
       'managed policy could not be read: the reader failed',
+      'reader_failed',
     );
   }
 }

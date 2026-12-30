@@ -39,6 +39,32 @@ export class UnverifiedPlatformError extends Error {
   }
 }
 
+/**
+ * Why a worker's command couldn't be resolved, as fixed text without paths:
+ * the code goes in events and logs (#480), the text in a Slack reply.
+ */
+export const COMMAND_FAILURES = {
+  not_found: "the platform's .exe is not on PATH and its AGENT_BUS_*_EXE variable is not set",
+  bad_override: "the platform's AGENT_BUS_*_EXE variable is not usable",
+  version_timed_out: 'claude --version did not answer in time, twice',
+  version_failed: 'claude --version failed',
+  version_too_old: `claude.exe must be ${CLAUDE_ACP.minClaudeCli} or newer`,
+  adapter_missing: 'the Claude ACP adapter is not installed; run npm run workers:install',
+  adapter_mismatch: 'the Claude ACP adapter is not the pinned one; run npm run workers:install',
+} as const;
+export type CommandFailure = keyof typeof COMMAND_FAILURES;
+
+/** A failure with a known cause. The message may name local paths; `code` never does. */
+export class WorkerCommandError extends Error {
+  readonly code: CommandFailure;
+
+  constructor(code: CommandFailure, message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'WorkerCommandError';
+    this.code = code;
+  }
+}
+
 /** Scripts Windows would run through an interpreter, named so the error says why. */
 const SHIMS = new Set(['.cmd', '.bat', '.ps1']);
 
@@ -107,35 +133,74 @@ function findPlatformExe(platform: WorkerPlatform, env: NodeJS.ProcessEnv): stri
       .filter(([key, value]) => key.toLowerCase() === variable.toLowerCase() && value !== undefined)
       .map(([, value]) => value),
   );
-  if (values.size > 1) throw new Error(`${variable} is set more than once, with different values`);
+  if (values.size > 1) {
+    throw new WorkerCommandError(
+      'bad_override',
+      `${variable} is set more than once, with different values`,
+    );
+  }
   const [override] = values;
   if (override !== undefined) {
     try {
       return checkNativeExe(override);
     } catch (error) {
-      throw new Error(`${variable} is not usable: ${errorMessage(error)}`, { cause: error });
+      throw new WorkerCommandError(
+        'bad_override',
+        `${variable} is not usable: ${errorMessage(error)}`,
+        { cause: error },
+      );
     }
   }
   const found = findExeOnPath(name, env);
   if (found === undefined) {
-    throw new Error(`${name} is not on PATH; set ${variable} to its full path`);
+    throw new WorkerCommandError(
+      'not_found',
+      `${name} is not on PATH; set ${variable} to its full path`,
+    );
   }
   return found;
 }
 
-/** `claude --version`, without a shell and with the stripped environment. */
-function readClaudeVersion(exe: string): Promise<string> {
+/**
+ * `claude --version`, without a shell and with the stripped environment.
+ * `args` and `timeoutMs` are for tests.
+ */
+export function readClaudeVersion(
+  exe: string,
+  args: readonly string[] = ['--version'],
+  timeoutMs = 15_000,
+): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
       exe,
-      ['--version'],
-      { shell: false, windowsHide: true, timeout: 15_000, env: childEnv(), encoding: 'utf8' },
+      args,
+      { shell: false, windowsHide: true, timeout: timeoutMs, env: childEnv(), encoding: 'utf8' },
       (error, stdout) => {
-        if (error) reject(new Error(`claude --version failed: ${error.message}`));
-        else resolve(stdout);
+        if (!error) {
+          resolve(stdout);
+          return;
+        }
+        // Only the timeout kills the child without an error code of its own.
+        const timedOut = error.killed === true && typeof error.code !== 'string';
+        reject(
+          new WorkerCommandError(
+            timedOut ? 'version_timed_out' : 'version_failed',
+            `claude --version failed: ${error.message}`,
+          ),
+        );
       },
     );
   });
+}
+
+/** Asks once more after a timeout: a busy PC can hold up a check that takes under a second. */
+async function versionWithRetry(read: (exe: string) => Promise<string>, exe: string) {
+  try {
+    return await read(exe);
+  } catch (error) {
+    if (!(error instanceof WorkerCommandError) || error.code !== 'version_timed_out') throw error;
+    return read(exe);
+  }
 }
 
 function parseVersion(text: string): [number, number, number] | undefined {
@@ -162,14 +227,18 @@ function claudeAdapterEntry(repoRoot: string): string {
   const entry = path.join(folder, 'dist', 'index.js');
   const manifest = path.join(folder, 'package.json');
   if (!existsSync(manifest) || !existsSync(entry)) {
-    throw new Error(`the Claude ACP adapter is not installed; run npm run workers:install`);
+    throw new WorkerCommandError('adapter_missing', COMMAND_FAILURES.adapter_missing);
   }
   const pkg = JSON.parse(readFileSync(manifest, 'utf8')) as { name?: unknown; version?: unknown };
   if (pkg.name !== CLAUDE_ACP.name) {
-    throw new Error(`workers/claude-acp holds ${String(pkg.name)}, not ${CLAUDE_ACP.name}`);
+    throw new WorkerCommandError(
+      'adapter_mismatch',
+      `workers/claude-acp holds ${String(pkg.name)}, not ${CLAUDE_ACP.name}`,
+    );
   }
   if (pkg.version !== CLAUDE_ACP.version) {
-    throw new Error(
+    throw new WorkerCommandError(
+      'adapter_mismatch',
       `workers/claude-acp holds ${CLAUDE_ACP.name} ${String(pkg.version)}, not ${CLAUDE_ACP.version}; run npm run workers:install`,
     );
   }
@@ -204,11 +273,14 @@ export async function resolveWorkerCommand(
       verified: false,
     };
   }
-  const versionText = await (options.claudeVersion ?? readClaudeVersion)(exe);
+  const versionText = await versionWithRetry(
+    options.claudeVersion ?? ((file) => readClaudeVersion(file)),
+    exe,
+  );
   const version = parseVersion(versionText);
   const min = parseVersion(CLAUDE_ACP.minClaudeCli);
   if (!version || !min || !atLeast(version, min)) {
-    throw new Error(`claude.exe must be ${CLAUDE_ACP.minClaudeCli} or newer`);
+    throw new WorkerCommandError('version_too_old', COMMAND_FAILURES.version_too_old);
   }
   const entry = claudeAdapterEntry(options.repoRoot ?? REPO_ROOT);
   return {
