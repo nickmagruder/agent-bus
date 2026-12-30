@@ -64,6 +64,7 @@ export type WorkItemReasonCode =
   | 'task_expired'
   | 'rerouted_by_nick'
   | 'unclaimed'
+  | 'pr_closed'
   | 'requeued'
   | 'claimed_late'
   | 'released_by_orchestrator'
@@ -742,6 +743,29 @@ export class WorkQueue {
       // Stored first: following the withdrawn task must not hold the item.
       this.touch(transitionItem(i, 'queued', 'requeued', 'Nobody claimed its task.', false));
       if (this.tasks?.withdrawUnclaimed(taskId) !== 'withdrawn')
+        throw bad('task_claimed', 'Cannot withdraw: the task was claimed or closed first.');
+    });
+  }
+
+  /**
+   * Holds an item and withdraws its task, if it has one, in one transaction. If
+   * a claim came first, throws and changes nothing.
+   */
+  withdrawAndHold(
+    itemId: string,
+    taskId: string | null,
+    reasonCode: WorkItemReasonCode,
+    reason: string,
+  ): void {
+    this.store.transaction(() => {
+      const h = this.lock.current();
+      const i = this.itemOrThrow(itemId);
+      this.must(h !== null && this.owns(i, h), 'not_lock_holder', 'Hold needs owning term.');
+      const live = i.state === 'queued' || i.state === 'dispatched' || i.state === 'held';
+      this.must(live && !i.outsideWork, 'bad_state', 'Cannot hold now.');
+      // Stored first: following the withdrawn task must not change the reason.
+      this.touch(transitionItem(i, 'held', reasonCode, reason, false));
+      if (taskId !== null && this.tasks?.withdrawUnclaimed(taskId) !== 'withdrawn')
         throw bad('task_claimed', 'Cannot withdraw: the task was claimed or closed first.');
     });
   }

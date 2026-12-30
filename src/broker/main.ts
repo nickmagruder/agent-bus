@@ -10,6 +10,7 @@ import { startHttpServer, type RunningHttpServer } from './http.ts';
 import { createAgyLimitsReader } from './agy-limits.ts';
 import { Budget } from './budget.ts';
 import { BudgetPoller, type BudgetReader, type RefreshOutcome } from './budget-poller.ts';
+import { ClosedPrs } from './closed-prs.ts';
 import { createCodexLimitsReader, type CodexLimitsReader } from './codex-limits.ts';
 import { createCopilotBillingReader } from './copilot-billing.ts';
 import { Digest } from './digest.ts';
@@ -332,6 +333,14 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     workQueueStore,
     taskStore,
     tasks,
+    closedPrs:
+      github &&
+      new ClosedPrs({
+        github,
+        repos: [...(config.github?.repos ?? []), ...(config.reviewRepos ?? [])],
+        now: service.clock,
+        log,
+      }),
     on: dispatchMode === 'on',
     startedAt: service.clock(),
     now: service.clock,

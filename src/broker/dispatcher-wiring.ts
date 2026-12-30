@@ -460,6 +460,7 @@ export function createShadowDispatcher(deps: ShadowDispatcherDeps): Dispatcher {
         if (live) {
           live.tasks.followAll();
           if (!live.hasLiveLock()) return [];
+          await live.tasks.checkClosedPrs();
           const overdue = live.tasks.checkClaimWindows();
           const ready = readEligible().eligible.filter(isReady);
           await refreshStaleQuota([...ready, ...overdue], tickNow);

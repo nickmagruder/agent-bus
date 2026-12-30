@@ -8,6 +8,7 @@ import {
   type LiveDispatchRoute,
   type LiveDispatchSkipReason,
 } from './dispatch-live.ts';
+import type { ClosedPrs } from './closed-prs.ts';
 import type { ShadowDecision } from './dispatcher.ts';
 import { errorMessage, type Logger } from './log.ts';
 import type { OrchestratorLock } from './orchestrator-lock.ts';
@@ -58,6 +59,8 @@ export interface DispatchTasksDeps {
   taskStore: TaskStore;
   /** Only this method: nothing here can approve a task or start a worker. */
   tasks: Pick<TaskService, 'createDispatched'>;
+  /** Undefined when the broker can read no repo: then no PR is checked. */
+  closedPrs?: Pick<ClosedPrs, 'find'> | undefined;
   /** Whether dispatch is `on`: otherwise nothing would pick up a retry, so there is none. */
   on: boolean;
   /** When this broker started: time before it doesn't count as waiting for a claim. */
@@ -69,9 +72,10 @@ export interface DispatchTasksDeps {
 }
 
 /**
- * Steps 5 and 6 of docs/dispatcher.md (#409, #410): makes a recorded choice a
- * normal `pending` task, keeps each work item in step with its task, and
- * follows up a task nobody claims or one that failed.
+ * Steps 5 to 7 of docs/dispatcher.md (#409, #410, #411): makes a recorded
+ * choice a normal `pending` task, keeps each work item in step with its task,
+ * follows up a task nobody claims or one that failed, and ends work on a PR
+ * that is merged or closed.
  */
 export class DispatchTasks {
   private readonly deps: DispatchTasksDeps;
@@ -234,6 +238,69 @@ export class DispatchTasks {
       workQueue.recordTaskOutcome(itemId, 'unclaimed');
       return false;
     });
+  }
+
+  /**
+   * Step 7 (#411): ends the work items whose PR is merged or closed. An
+   * unclaimed task is withdrawn and its item held; a claimed one goes on.
+   */
+  async checkClosedPrs(): Promise<void> {
+    const { workQueueStore, closedPrs, log } = this.deps;
+    if (!closedPrs) return;
+    const items = workQueueStore.list().filter((item) => this.stepIfPrClosed(item) !== undefined);
+    for (const item of await closedPrs.find(items)) {
+      try {
+        this.endForClosedPr(item.id);
+      } catch (error) {
+        const data = { itemId: item.id, error: errorMessage(error) };
+        log('error', 'could not end work on a closed PR', data);
+      }
+    }
+  }
+
+  /** Reads the lock, the item and its task again: they may have changed during the PR read. */
+  private endForClosedPr(itemId: string): void {
+    const { store, orchestrator, workQueue, workQueueStore, taskStore, wake } = this.deps;
+    const told = store.transaction(() => {
+      const item = workQueueStore.getById(itemId);
+      const { holder } = orchestrator.current();
+      const step = item && this.stepIfPrClosed(item);
+      if (!item?.pr || !step || holder === null) return undefined;
+      if (step.action === 'hold') {
+        const reason =
+          `PR ${item.pr.repo}#${item.pr.number} is merged or closed. ` +
+          'If the work is still needed, queue it again without the PR.';
+        workQueue.withdrawAndHold(itemId, step.taskId, 'pr_closed', reason);
+        return undefined;
+      }
+      taskStore.addNotice(holder, step.taskId, 'pr-closed');
+      return holder;
+    });
+    if (told !== undefined) wake?.(told);
+  }
+
+  /**
+   * What a merged or closed PR would change for an item; undefined if nothing,
+   * so its PR needs no read. A claimed task, or one from an earlier lock term,
+   * is left alone: each lock holder is told once.
+   */
+  private stepIfPrClosed(
+    item: WorkItem,
+  ): { action: 'hold'; taskId: string | null } | { action: 'tell'; taskId: string } | undefined {
+    const { holder } = this.deps.orchestrator.current();
+    if (!item.pr || item.outsideWork || holder === null) return undefined;
+    if (item.state !== 'queued' && item.state !== 'dispatched' && item.state !== 'held') {
+      return undefined;
+    }
+    const owned = this.ownedByHolder(item);
+    const [task] = this.openTasks(item.id);
+    if (!task) {
+      return owned && item.state === 'queued' ? { action: 'hold', taskId: null } : undefined;
+    }
+    if (owned && task.state === 'submitted') return { action: 'hold', taskId: task.id };
+    return this.deps.taskStore.hasNotice(holder, task.id, 'pr-closed')
+      ? undefined
+      : { action: 'tell', taskId: task.id };
   }
 
   /** The item's task if it has waited the whole claim window. */
