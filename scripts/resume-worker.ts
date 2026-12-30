@@ -32,6 +32,7 @@ import { errorMessage } from '../src/broker/log.ts';
 import { Store } from '../src/broker/store.ts';
 import { holdsSecret } from '../src/broker/tasks.ts';
 import {
+  isCheckoutRun,
   WorkerRunStore,
   type WorkerRunRecord,
   type WorkerRunState,
@@ -543,6 +544,8 @@ async function inspectTakeover(
     return failed(`can't read the broker's database: ${errorMessage(error)}`);
   }
 
+  if (run && isCheckoutRun(run)) return refused(checkoutRefusal(taskId));
+
   const lookup = findTaskWorktree(dataDir, taskId, run?.worktreePath ?? null, run?.repoRoot);
   if ('refusal' in lookup) return refused(lookup.refusal);
   if (lookup.worktreePath === null) {
@@ -558,6 +561,13 @@ async function inspectTakeover(
     }),
     exitCode: 0,
   };
+}
+
+function checkoutRefusal(taskId: string): string {
+  return (
+    `The worker for ${taskId} was a review in a temporary checkout, which agent-bus removes ` +
+    'when the run ends. Ask for a new review instead.'
+  );
 }
 
 function scrubCliId(text: string, cliSessionId: string): string {
@@ -590,6 +600,9 @@ function readRun(
     if (!run) return { refusal: `${taskId} has no worker run.` };
     const reason = REFUSALS[run.state];
     if (reason !== null) return { refusal: `The worker for ${taskId} ${reason}` };
+    if (isCheckoutRun(run)) {
+      return { refusal: checkoutRefusal(taskId) };
+    }
     if (run.platform !== 'claude') {
       return { refusal: `The worker for ${taskId} ran on ${run.platform}, not Claude.` };
     }

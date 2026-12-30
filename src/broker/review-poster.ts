@@ -80,8 +80,9 @@ export class ReviewPoster {
    * `gh` and web calls are refused. Rejects, with a
    * message safe to log, when the PR moved on or doesn't fit, or when a review
    * of it by our own app wouldn't count: no worker is started for it (#337).
+   * One Nick approved by hand isn't posted, so that last check is left out.
    */
-  async material(task: TaskRecord): Promise<string> {
+  async material(task: TaskRecord): Promise<{ text: string; baseRef: string }> {
     const ref = refOf(task);
     const read = async () => {
       const pr = await this.github.getReviewMaterial(ref.repo, ref.prNumber);
@@ -89,7 +90,7 @@ export class ReviewPoster {
       // alongside our own app's login to stay within `hookMs` (#402).
       const [head, own] = await Promise.all([
         this.github.getPullRequest(ref.repo, ref.prNumber),
-        this.checksOpener ? this.readOwnLogin() : undefined,
+        this.checksOpener && task.autoApproved ? this.readOwnLogin() : undefined,
       ]);
       const refused =
         this.headChanged(ref, head) ?? (own ? this.openerRefusal(head, own) : undefined);
@@ -114,7 +115,7 @@ export class ReviewPoster {
     ].join('\n\n');
     if (text.length > MATERIAL_MAX) throw new Error('the pull request is too large for a worker');
     if (holdsSecret(text)) throw new Error('the pull request holds something like a token or key');
-    return text;
+    return { text, baseRef: pr.baseRef };
   }
 
   /** `held`: whether the worker still has the task, asked again right before the review is sent. */

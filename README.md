@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.66.0 · [MIT license](LICENSE)
+**Version:** 0.67.0 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1074,6 +1074,23 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.67.0 (2026-12-29)
+
+- **A review worker reads the PR's own files** (part of
+  [#485](https://github.com/nickmagruder/agent-bus/issues/485)): agent-bus gives
+  each one a temporary checkout of exactly the commit under review, in its data
+  folder. Before, it read my local folder at whatever commit that was on. My
+  folder's branch, index and files aren't touched, and the checkout is removed
+  when the run ends or the broker next starts.
+- **Nothing in the PR runs or sets the rules:** hooks, filters, Git LFS and
+  submodules are off, links become text files, and the review rules come from
+  the PR's base branch.
+- **If the checkout can't be made**, no worker starts and the next reviewer gets
+  the review.
+- **`resume-worker.ts` refuses a review's run**, since its checkout is gone. Ask
+  for a new review instead.
+- Not checked live yet.
 
 ### 0.66.0 (2026-12-29)
 

@@ -194,6 +194,18 @@ describe('resumeWorker', () => {
     });
   });
 
+  it("refuses a review's run, whose temporary checkout is gone (#485)", async () => {
+    addRun(['failed']);
+    store.db
+      .prepare('UPDATE worker_runs SET worktree_path = ? WHERE task_id = ?')
+      .run(path.join(dir, 'worktrees', '.reviews', `${taskId}-00000000`), taskId);
+    for (const argv of [[taskId], [taskId, '--takeover']]) {
+      const { output, exitCode } = await resume(argv);
+      expect(exitCode).toBe(2);
+      expect(output).toContain('Ask for a new review');
+    }
+  });
+
   it('refuses a run that never got a session', async () => {
     addRun(['failed'], null);
     expect(await resume()).toMatchObject({ exitCode: 2 });
@@ -359,7 +371,10 @@ async function initRepoWithWorktree(
 }
 
 function setWorktreePath(value: string | null): void {
-  store.db.prepare('UPDATE worker_runs SET worktree_path = ? WHERE task_id = ?').run(value, taskId);
+  // Only an edit run has a worktree to take over.
+  store.db
+    .prepare("UPDATE worker_runs SET worktree_path = ?, mode = 'workspace_edit' WHERE task_id = ?")
+    .run(value, taskId);
 }
 
 describe('parseResumeArgs', () => {

@@ -1,5 +1,4 @@
 import { realpathSync } from 'node:fs';
-import path from 'node:path';
 import { brokerSecrets, type BrokerConfig } from '../../shared/config.ts';
 import type { Platform, WorkerPlatform } from '../../shared/platform.ts';
 import { WINDOWS_DRIVE } from '../../shared/repo-root.ts';
@@ -36,11 +35,12 @@ import { agentBusMcpServer } from './acp-adapter.ts';
 import { isVerifiedWorker, WorkerExecutableError, type AdapterFactory } from './factory.ts';
 import { ManagedPolicyError } from './managed-policy.ts';
 import type { WorkerRepo, WorkerRepos } from './repos.ts';
-import type {
-  WorkerRunPatch,
-  WorkerRunRecord,
-  WorkerRunState,
-  WorkerRunStore,
+import {
+  isCheckoutRun,
+  type WorkerRunPatch,
+  type WorkerRunRecord,
+  type WorkerRunState,
+  type WorkerRunStore,
 } from './run-store.ts';
 import {
   WORKER_CAPS,
@@ -49,6 +49,7 @@ import {
   WorkerFailure,
   type CliWorkerAdapter,
   type WorkerInput,
+  type WorkerBrief,
   type WorkerPermissionRequest,
   type WorkerTurnResult,
   type WorkerUpdate,
@@ -57,8 +58,10 @@ import {
   ensureWorktree,
   inspectWorktree,
   removeWorktree,
+  resolveDataDirPrefix,
   resolveWorktreePath,
 } from './worktree.ts';
+import { ReviewCheckouts } from './review-checkout.ts';
 
 /** Why a task can't get a worker now (D-J: a click spawns or refuses, never queues). */
 export type SpawnRefusal =
@@ -153,6 +156,9 @@ export interface SupervisorDeps {
   questions: Questions;
   /** Supplies the PR to a review worker and posts its review (#326). Unset, none is started. */
   reviews?: Pick<ReviewPoster, 'postedUrl' | 'material' | 'post'> | undefined;
+  /** Makes and removes a review worker's checkout (#485). Defaults to `review-checkout.ts`. */
+  reviewCheckouts?:
+    Pick<ReviewCheckouts, 'allocate' | 'create' | 'exists' | 'remove' | 'sweep'> | undefined;
   /** Resolves a repo root before each start (default: `realpathSync.native`); tests inject one. */
   realpath?: (p: string) => string;
   /** Wave 3 worktree manager (#179). Defaults to `worktree.ts`. */
@@ -173,6 +179,13 @@ interface Taken {
   inputs: WorkerInput[];
 }
 
+/** What a review worker starts with: the PR's text, its base branch's rules and its files (#485). */
+export interface ReviewInput {
+  text: string;
+  rules: string;
+  checkout: string;
+}
+
 const HOUR_MS = 60 * 60_000;
 const MAX_RESULT_LINKS = 20;
 
@@ -185,6 +198,7 @@ interface LiveRun {
   mode: TaskMode;
   project: string;
   repoRoot: string;
+  /** An edit worker's worktree, or a review worker's checkout (#485). */
   worktreePath: string | undefined;
   branch: string | undefined;
   startedAt: number;
@@ -231,10 +245,12 @@ export class WorkerSupervisor {
   private readonly unended = new Map<string, Unended>();
   /** Async worktree cleanups triggered by ending hibernated edit runs. */
   private readonly cleanups = new Set<Promise<void>>();
+  private readonly checkouts: NonNullable<SupervisorDeps['reviewCheckouts']>;
   private stopping = false;
 
   constructor(deps: SupervisorDeps) {
     this.deps = deps;
+    this.checkouts = deps.reviewCheckouts ?? new ReviewCheckouts(deps.config.dataDir);
     this.records = new TaskStore(deps.store, deps.now);
     deps.service.setWorkerTextGuard((sessionId, text) =>
       sensitive(text, this.privateValues(sessionId)),
@@ -310,7 +326,7 @@ export class WorkerSupervisor {
    * if it's refused or the review was claimed, closed or passed on since
    * `task` was read.
    */
-  spawnApprovedReadOnly(task: TaskRecord, material: string): { runId: string } {
+  spawnApprovedReadOnly(task: TaskRecord, input: ReviewInput): { runId: string } {
     // Before the store, which may already be closed.
     if (this.stopping) throw new SpawnRefusedError('unavailable');
     return this.deps.store.transaction(() => {
@@ -320,7 +336,7 @@ export class WorkerSupervisor {
       }
       const refusal = this.canSpawnApproved(current);
       if (refusal) throw new SpawnRefusedError(refusal);
-      return this.spawn(this.records.openReviewToPool(current.id) ?? current, material);
+      return this.spawn(this.records.openReviewToPool(current.id) ?? current, input);
     });
   }
 
@@ -336,9 +352,14 @@ export class WorkerSupervisor {
       const refusal = this.canSpawnApproved(task);
       if (refusal) throw new SpawnRefusedError(refusal);
       if (await this.preflight(task)) return 'worker_failed';
-      const material = await this.reviewMaterial(task);
-      if (material === undefined) return 'worker_failed';
-      this.spawnApprovedReadOnly(task, material);
+      const input = await this.reviewInput(task);
+      if (input === undefined) return 'worker_failed';
+      try {
+        this.spawnApprovedReadOnly(task, input);
+      } catch (error) {
+        await this.removeCheckout(task.id, input.checkout);
+        throw error;
+      }
       return true;
     } catch (error) {
       if (!(error instanceof SpawnRefusedError)) throw error;
@@ -348,13 +369,40 @@ export class WorkerSupervisor {
     }
   }
 
-  /** The PR as text for its reviewer, or undefined, with why recorded, if it can't be supplied. */
-  private async reviewMaterial(task: TaskRecord): Promise<string | undefined> {
+  /**
+   * The PR's text, rules and files for its reviewer, or undefined, with why
+   * recorded, if any can't be supplied: a review never runs on other files
+   * (#485). `slot` is a checkout path the run already recorded.
+   */
+  private async reviewInput(task: TaskRecord, slot?: string): Promise<ReviewInput | undefined> {
     try {
-      return await this.deps.reviews?.material(task);
+      if (!this.deps.reviews || !task.review) return undefined;
+      const { text, baseRef } = await this.deps.reviews.material(task);
+      const checkout = slot ?? this.checkouts.allocate(task.id);
+      const rules = await this.checkouts.create(checkout, task.review, baseRef);
+      return { text, rules, checkout };
     } catch (error) {
       if (!this.stopping) this.reviewProblem('worker.review_refused', task, errorMessage(error));
       return undefined;
+    }
+  }
+
+  /** Never rejects: a checkout that can't be removed now goes at the next broker start. */
+  private async removeCheckout(taskId: string, checkout: string): Promise<void> {
+    try {
+      await this.checkouts.remove(checkout);
+    } catch (error) {
+      this.deps.log('warn', 'review checkout not removed', { taskId, error: nameOf(error) });
+    }
+  }
+
+  /** Where a review started by a click gets its files; undefined for any other task. */
+  private clickedReviewSlot(task: TaskRecord): string | undefined {
+    if (!task.review || !this.deps.reviews) return undefined;
+    try {
+      return this.checkouts.allocate(task.id);
+    } catch {
+      throw new SpawnRefusedError('unavailable');
     }
   }
 
@@ -427,13 +475,14 @@ export class WorkerSupervisor {
    * click transaction that rolls back after this returns starts nothing.
    * Throws SpawnRefusedError, changing nothing, if the task or caps refuse.
    */
-  spawn(task: TaskRecord, material?: string): { runId: string } {
+  spawn(task: TaskRecord, input?: ReviewInput): { runId: string } {
     if (this.stopping) throw new SpawnRefusedError('unavailable');
     const current = this.records.getTask(task.id) ?? task;
     const refusal = this.refusal(current, 'approved');
     if (refusal) throw new SpawnRefusedError(refusal);
     const platform = current.targetPlatform as WorkerPlatform;
     const repo = this.deps.repos.forProject(current.targetProject) as WorkerRepo;
+    const checkout = input?.checkout ?? this.clickedReviewSlot(current);
     const made = this.deps.store.transaction(() => {
       const { session, key } = this.deps.service.registerWorker({
         platform,
@@ -448,6 +497,7 @@ export class WorkerSupervisor {
         model: current.model ?? null,
         effort: current.effort ?? null,
         repoRoot: repo.root,
+        ...(checkout === undefined ? {} : { worktreePath: checkout }),
       });
       // The model is what the app reports once it starts (recordWorkerModel).
       const settings = { effort: current.effort };
@@ -460,8 +510,9 @@ export class WorkerSupervisor {
       mode: 'read_only',
       project: current.targetProject,
       repoRoot: repo.root,
+      ...(checkout === undefined ? {} : { worktreePath: checkout }),
     });
-    this.run(live, current, repo.root, made.key, { kind: 'spawn', material });
+    this.run(live, current, checkout ?? repo.root, made.key, { kind: 'spawn', input });
     return { runId: made.run.id };
   }
 
@@ -524,7 +575,7 @@ export class WorkerSupervisor {
         branch,
       },
     );
-    this.run(live, made.fresh, made.worktreePath, made.key, { kind: 'spawn', material: undefined });
+    this.run(live, made.fresh, made.worktreePath, made.key, { kind: 'spawn', input: undefined });
     return { runId: made.run.id, worktreePath: made.worktreePath, branch };
   }
 
@@ -650,12 +701,14 @@ export class WorkerSupervisor {
     if (!made) return;
     this.showExpiry(run.id);
     const { taken, key } = made;
-    const cwd = run.mode === 'workspace_edit' ? (run.worktreePath as string) : run.repoRoot;
+    // A review resumes in its checkout (#485), an edit in its worktree.
+    const cwd = run.worktreePath ?? run.repoRoot;
     const live2 = this.newLive(run.id, task.id, sessionId, run.platform as WorkerPlatform, key, {
       mode: run.mode,
       project: task.targetProject,
       repoRoot: run.repoRoot,
-      ...(run.mode === 'workspace_edit' ? { worktreePath: cwd, branch } : {}),
+      ...(run.worktreePath === null ? {} : { worktreePath: run.worktreePath }),
+      ...(branch === undefined ? {} : { branch }),
     });
     live2.taken = taken;
     this.run(live2, task, cwd, key, {
@@ -723,7 +776,22 @@ export class WorkerSupervisor {
   reconcile(): { failed: number; kept: number } {
     // Only this broker's predecessors' runs: it has started none of its own yet.
     for (const run of this.deps.runs.active()) this.orphans.set(run.id, run.sessionId);
-    return { failed: this.failOrphans(), kept: this.deps.runs.hibernated().length };
+    const failed = this.failOrphans();
+    this.trackCleanup(this.sweepCheckouts());
+    return { failed, kept: this.deps.runs.hibernated().length };
+  }
+
+  /** Removes the review checkouts a crash left (#485), except those a run can still use. */
+  private async sweepCheckouts(): Promise<void> {
+    try {
+      const unfailed = [...this.orphans.keys()].map((id) => this.deps.runs.get(id));
+      const runs = [...unfailed, ...this.deps.runs.hibernated()];
+      // After the ended runs' own removals, so no folder is deleted twice at once.
+      await Promise.all(this.cleanups);
+      await this.checkouts.sweep(runs.flatMap((run) => run?.worktreePath ?? []));
+    } catch (error) {
+      this.deps.log('warn', 'review checkout sweep failed', { error: nameOf(error) });
+    }
   }
 
   /** Fails every orphan left; one that throws is rolled back, its key revoked, and kept to retry. */
@@ -732,7 +800,10 @@ export class WorkerSupervisor {
     for (const [runId, sessionId] of this.orphans) {
       try {
         const run = this.deps.runs.get(runId);
-        if (run && LIVE_STATES.has(run.state) && this.failOrphan(run)) failed++;
+        if (run && LIVE_STATES.has(run.state) && this.failOrphan(run)) {
+          failed++;
+          if (run.mode === 'read_only') this.cleanupRunWorktree(run, 'failed');
+        }
         this.orphans.delete(runId);
         this.showExpiry(runId);
       } catch (error) {
@@ -791,7 +862,9 @@ export class WorkerSupervisor {
         run.taskId,
         run.sessionId,
         `${this.withUnfinished(run.sessionId, 'The broker restarted while the worker was running')}. ` +
-          `Take it over locally: node scripts/resume-worker.ts ${run.taskId}`,
+          (isCheckoutRun(run)
+            ? 'Its temporary review checkout is gone, so ask for a new review.'
+            : `Take it over locally: node scripts/resume-worker.ts ${run.taskId}`),
       );
     });
   }
@@ -1162,6 +1235,7 @@ export class WorkerSupervisor {
     await Promise.resolve();
     if (live.finishing) return;
     const from = opening.kind === 'spawn' ? 'starting' : 'resuming';
+    let input = opening.kind === 'spawn' ? opening.input : undefined;
     if (this.deps.runs.get(live.runId)?.state !== from) return this.abandon(live);
     let adapter: CliWorkerAdapter;
     try {
@@ -1200,6 +1274,17 @@ export class WorkerSupervisor {
         if (this.stopped(live)) return;
         startCwd = wt.path;
         onPermission = (req) => this.handleEditPermission(live, wt.path, req);
+      } else if (live.worktreePath) {
+        if (opening.kind === 'resume') {
+          // Never in the allowlisted folder instead: its files are another commit's.
+          if (!(await this.checkouts.exists(live.worktreePath))) {
+            throw new ReviewFilesError('the review checkout is gone');
+          }
+        } else {
+          input ??= await this.reviewInput(task, live.worktreePath);
+          if (!input) throw new ReviewFilesError('the review files could not be supplied');
+        }
+        if (this.stopped(live)) return await this.dropCheckout(live);
       }
       adapter = await this.deps.factory(platform);
       live.adapter = adapter;
@@ -1234,9 +1319,10 @@ export class WorkerSupervisor {
         const reason = startFailureReason(error);
         if (opening.kind === 'resume') {
           const skipRetry =
-            error instanceof WorkerFailure &&
-            error.reason === 'refused' &&
-            error.refusal !== undefined;
+            error instanceof ReviewFilesError ||
+            (error instanceof WorkerFailure &&
+              error.reason === 'refused' &&
+              error.refusal !== undefined);
           await this.failResume(live, 'resuming', reason, skipRetry);
         } else {
           await this.finish(live, 'failed', reason);
@@ -1257,9 +1343,7 @@ export class WorkerSupervisor {
               taskId: task.id,
               fromSession: task.createdBy,
               title: task.title,
-              ...(opening.material === undefined || !task.review
-                ? { brief: task.brief }
-                : { brief: buildWorkerReviewBrief(task.review), material: opening.material }),
+              ...workerBrief(task, input),
             },
             onUpdate,
           );
@@ -1431,7 +1515,14 @@ export class WorkerSupervisor {
   private abandon(live: LiveRun): Promise<void> {
     this.abortPermissions(live, 'abandoned');
     this.guard(live, 'input untake', () => this.untakeLive(live));
-    live.finishing ??= this.close(live).finally(() => this.live.delete(live.runId));
+    live.finishing ??= this.close(live)
+      .then(async () => {
+        // A run that hibernates again still needs its checkout.
+        if (!this.deps.runs.get(live.runId) || this.hasEnded(live.sessionId)) {
+          await this.dropCheckout(live);
+        }
+      })
+      .finally(() => this.live.delete(live.runId));
     return live.finishing;
   }
 
@@ -1646,6 +1737,7 @@ export class WorkerSupervisor {
       });
     }
     await this.close(live);
+    if (!this.unended.has(live.runId)) await this.dropCheckout(live);
     if (
       owned &&
       !this.unended.has(live.runId) &&
@@ -1713,6 +1805,11 @@ export class WorkerSupervisor {
       this.deps.log('warn', 'worker approval cancel failed', { runId, error: nameOf(error) });
     }
   }
+  /** Removes a review worker's checkout (#485) once nothing runs in it. */
+  private async dropCheckout(live: LiveRun): Promise<void> {
+    if (live.mode !== 'read_only' || !live.worktreePath) return;
+    await this.removeCheckout(live.taskId, live.worktreePath);
+  }
   private trackCleanup(promise: Promise<void>): void {
     this.cleanups.add(promise);
     void promise.finally(() => this.cleanups.delete(promise));
@@ -1722,7 +1819,11 @@ export class WorkerSupervisor {
     outcome: FinalState,
     project?: string | null,
   ): void {
-    if (run.mode !== 'workspace_edit' || !run.worktreePath) return;
+    if (!run.worktreePath) return;
+    if (run.mode === 'read_only') {
+      this.trackCleanup(this.removeCheckout(run.taskId, run.worktreePath));
+      return;
+    }
     const targetProject = project ?? this.records.getTask(run.taskId)?.targetProject;
     if (!targetProject) return;
     this.trackCleanup(
@@ -1839,6 +1940,25 @@ export class WorkerSupervisor {
 /** Thrown inside the resume transaction when the run moved meanwhile, so its take rolls back. */
 class ResumeRaced extends Error {}
 
+/** A review without the files of its commit, so it can't start or go on (#485). */
+class ReviewFilesError extends Error {}
+
+const LOCAL_FILES_NOTE =
+  'The files on disk are the local folder as it is now, perhaps at another commit than the pull ' +
+  "request's: say so in your review, and never present them as the pull request's files.";
+
+/** The first prompt's brief, and a review's material and rules. */
+function workerBrief(
+  task: TaskRecord,
+  input: ReviewInput | undefined,
+): Pick<WorkerBrief, 'brief' | 'material' | 'rules'> {
+  if (!task.review) return { brief: task.brief };
+  // Only without a GitHub App: the files may be another commit's, so the review must say so.
+  if (!input) return { brief: `${task.brief}\n\n${LOCAL_FILES_NOTE}` };
+  const brief = buildWorkerReviewBrief(task.review, task.autoApproved);
+  return { brief, material: input.text, rules: input.rules };
+}
+
 /** Extra options for a final resume failure (Task 7b). */
 interface EndOptions {
   resumeFailed?: boolean;
@@ -1847,7 +1967,7 @@ interface EndOptions {
 
 /** How a stretch opens: a fresh spawn, or a resume of the stored CLI session (Task 7a). */
 type Opening =
-  | { kind: 'spawn'; material: string | undefined }
+  | { kind: 'spawn'; input: ReviewInput | undefined }
   | { kind: 'resume'; cliSessionId: string | undefined; resend: boolean };
 
 type FinalState = Extract<WorkerRunState, 'completed' | 'failed' | 'canceled'>;
@@ -1899,6 +2019,7 @@ function reasonOf(error: unknown): string {
 }
 
 function startFailureReason(error: unknown): string {
+  if (error instanceof ReviewFilesError) return error.message;
   if (error instanceof WorkerExecutableError) {
     return `worker executable unavailable${error.code === undefined ? '' : ` (${error.code})`}`;
   }
@@ -1922,22 +2043,6 @@ function samePath(a: string, b: string): boolean {
   return WINDOWS_DRIVE.test(a) || process.platform === 'win32'
     ? a.toLowerCase() === b.toLowerCase()
     : a === b;
-}
-
-function resolveDataDirPrefix(dataDir: string, resolve: (p: string) => string): string {
-  const mod = WINDOWS_DRIVE.test(dataDir) ? path.win32 : path.posix;
-  const rest: string[] = [];
-  let head = mod.resolve(dataDir);
-  for (;;) {
-    try {
-      return mod.join(resolve(head), ...rest);
-    } catch {
-      const parent = mod.dirname(head);
-      if (parent === head) return mod.resolve(dataDir);
-      rest.unshift(mod.basename(head));
-      head = parent;
-    }
-  }
 }
 
 function describePermission(toolCall: unknown): { toolName: string; summary: string } {

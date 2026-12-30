@@ -150,6 +150,20 @@ A worker can't post: `AcpWorkerAdapter` rejects every permission request except 
 - **The credential:** the app's key stays in the broker. Each post makes a new installation token for that one repo with `pull_requests: write`, kept in memory for the call.
 - **Not checked live (blocked 2026-12-27):** the first real review under the app's name did not run because `AGENT_BUS_CLAUDE_EXE` was unset and `claude.exe` was not on `PATH`, so `takeUnclaimedReview` failed closed with `worker.spawn_refused` (`managed policy unreadable`) before spawning the worker.
 
+### A review worker's own checkout ([#485](https://github.com/nickmagruder/agent-bus/issues/485), 2026-12-29)
+
+Before, a review worker read the allowlisted folder at whatever commit it was on. Now `ReviewCheckouts` (`src/broker/workers/review-checkout.ts`) gives each review worker, auto-approved or clicked, a temporary checkout of exactly the task's `headSha`.
+
+- **Where:** `AGENT_BUS_DATA_DIR/worktrees/.reviews/<task>-<random>`. It is its own small repo, not a `git worktree`, so the allowlisted folder is never written to, not even its `.git`. The commit is fetched from GitHub by PR number and must equal `headSha`. `.git` is deleted before the worker starts.
+- **No PR code runs:** the checkout ignores the PC's git config and templates, and hooks, filters, Git LFS and submodules are off.
+- **Links:** checked out as text files that hold their target, so none can lead outside the checkout. There is no `node_modules`.
+- **Rules come from the base branch:** the broker reads the review skill and agent rules there and sends them as `rules`, apart from the untrusted `material`. The brief says that rule files on disk are part of the PR. The Claude worker loads no settings, hooks or `CLAUDE.md` from its folder (`CLAUDE_SESSION_META`).
+- **No new credential:** the broker's fetch uses the git login already on the PC, never asks for one, and passes none to the worker, whose environment is unchanged.
+- **If it fails:** no worker starts, `worker.review_refused` records a reason without a path, and the review passes on as `worker_failed`. Chosen over reviewing the local files with a note, because a review of the wrong files can look right and still count as the PR's review.
+- **Removed** when the run ends in any way. A hibernated run keeps its checkout. At broker start every checkout that no live or hibernated run owns is removed. If a hibernated run's checkout is gone, the run fails and never falls back to the local folder.
+- **Takeover:** `resume-worker.ts` refuses a review's run, since its checkout is gone.
+- **Not checked live:** a headless review of a PR newer than the local folder that quotes a file only that PR has.
+
 ### Whose review counts, and for which task (#321, 2026-12-22)
 
 - **Trusted authors:** `findPostedReview` takes a marked review only from a login in `AGENT_BUS_REVIEW_AUTHORS`, compared without case. `author_association` is read but never enough. Unset trusts nobody. An app's login is `<app name>[bot]`.

@@ -82,6 +82,8 @@ export interface GitHubApi {
 export interface ReviewMaterial {
   title: string;
   body: string;
+  /** The branch it merges into. */
+  baseRef: string;
   diff: string;
   /** The issues its description links; no `text` for one that couldn't be read. */
   issues: { number: number; text?: string }[];
@@ -130,6 +132,7 @@ const pullHeadSchema = z.object({
   user: z.object({ login: z.string() }).nullish(),
 });
 const titledSchema = z.object({ title: z.string(), body: z.string().nullable() });
+const pullTextSchema = titledSchema.extend({ base: z.object({ ref: z.string() }) });
 const submittedReviewSchema = z.object({
   id: z.number().int().positive(),
   user: z.object({ login: z.string() }).nullish(),
@@ -369,7 +372,7 @@ export function createGitHubApi(
       const endpoint = pullEndpoint(repo, number);
       const pull = await request(repo, endpoint, 'error');
       requireOk(pull, repo);
-      const { title, body } = titledSchema.parse(await pull.json());
+      const { title, body, base } = pullTextSchema.parse(await pull.json());
       const diff = await request(repo, endpoint, 'error', 'application/vnd.github.diff');
       requireOk(diff, repo);
       const issues = linkedIssues(body ?? '', repo).map(async (issue, index) => {
@@ -386,6 +389,7 @@ export function createGitHubApi(
       return {
         title,
         body: body ?? '',
+        baseRef: base.ref,
         diff: await diff.text(),
         issues: await Promise.all(issues),
       };

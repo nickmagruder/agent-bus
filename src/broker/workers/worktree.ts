@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { childEnv } from '../../shared/child-env.ts';
-import { isAbsoluteRepoPath, isTooWideRoot } from '../../shared/repo-root.ts';
+import { isAbsoluteRepoPath, isTooWideRoot, WINDOWS_DRIVE } from '../../shared/repo-root.ts';
 import { NO_PROJECT, PROJECT_PATTERN } from '../../shared/session-id.ts';
 
 const execFileAsync = promisify(execFile);
@@ -15,7 +15,7 @@ export const WORKTREE_TASK_ID_PATTERN = /^t-[0-9a-f]{6}$/;
 const BRANCH_PATTERN = /^[a-z0-9][a-z0-9/_-]{0,79}$/;
 const GIT_TIMEOUT_MS = 30_000;
 const GIT_MAX_BUFFER = 4 * 1024 * 1024;
-const WORKTREES_DIR = 'worktrees';
+export const WORKTREES_DIR = 'worktrees';
 const NODE_MODULES_DIR = 'node_modules';
 const NODE_MODULES_LINK_TYPE = process.platform === 'win32' ? 'junction' : 'dir';
 const IS_WIN = process.platform === 'win32';
@@ -97,7 +97,8 @@ const errCode = (err: unknown): unknown =>
   typeof err === 'object' && err !== null && 'code' in err ? (err as ExecErrorLike).code : null;
 const isEnoent = (err: unknown): boolean => errCode(err) === 'ENOENT';
 const errMsg = (err: unknown): string => (err instanceof Error ? err.message : String(err));
-const normPath = (p: string): string => (IS_WIN ? path.resolve(p).toLowerCase() : path.resolve(p));
+export const normPath = (p: string): string =>
+  IS_WIN ? path.resolve(p).toLowerCase() : path.resolve(p);
 const normSeg = (s: string): string => (IS_WIN ? s.toLowerCase() : s);
 
 function isSameOrWithin(base: string, candidate: string): boolean {
@@ -228,7 +229,8 @@ async function lstatOrNull(target: string) {
   }
 }
 
-async function ensureRealDir(
+/** `parent/name` as a real folder, created if asked; refuses a link. `undefined` when missing. */
+export async function ensureRealDir(
   parent: string,
   name: string,
   create: boolean,
@@ -257,6 +259,22 @@ async function ensureRealDir(
   const created = await lstatOrNull(expected);
   if (!created) throw new WorktreeError('fs_failed', `Directory missing after mkdir: ${expected}`);
   return verify(created);
+}
+
+export function resolveDataDirPrefix(dataDir: string, resolve: (p: string) => string): string {
+  const mod = WINDOWS_DRIVE.test(dataDir) ? path.win32 : path.posix;
+  const rest: string[] = [];
+  let head = mod.resolve(dataDir);
+  for (;;) {
+    try {
+      return mod.join(resolve(head), ...rest);
+    } catch {
+      const parent = mod.dirname(head);
+      if (parent === head) return mod.resolve(dataDir);
+      rest.unshift(mod.basename(head));
+      head = parent;
+    }
+  }
 }
 
 /** Resolves `dataDir` via its nearest existing ancestor and checks it before any mkdir. */

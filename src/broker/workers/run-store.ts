@@ -91,6 +91,11 @@ export interface NewWorkerRun {
   worktreePath?: string | null;
 }
 
+/** Whether a run is a review in a temporary checkout, which is removed when it ends (#485). */
+export function isCheckoutRun(run: Pick<WorkerRunRecord, 'mode' | 'worktreePath'>): boolean {
+  return run.mode === 'read_only' && run.worktreePath !== null;
+}
+
 /** Columns a move may set (undefined: unchanged), and the audit reason. */
 export interface WorkerRunPatch {
   hibernatedAt?: Date | null;
