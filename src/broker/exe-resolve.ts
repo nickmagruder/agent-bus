@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, type ExecFileException } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -161,6 +161,11 @@ function findPlatformExe(platform: WorkerPlatform, env: NodeJS.ProcessEnv): stri
   return found;
 }
 
+/** True for `execFile`'s own timeout: only that kills the child without an error code. */
+export function execTimedOut(error: ExecFileException): boolean {
+  return error.killed === true && typeof error.code !== 'string';
+}
+
 /**
  * `claude --version`, without a shell and with the stripped environment.
  * `args` and `timeoutMs` are for tests.
@@ -180,11 +185,9 @@ export function readClaudeVersion(
           resolve(stdout);
           return;
         }
-        // Only the timeout kills the child without an error code of its own.
-        const timedOut = error.killed === true && typeof error.code !== 'string';
         reject(
           new WorkerCommandError(
-            timedOut ? 'version_timed_out' : 'version_failed',
+            execTimedOut(error) ? 'version_timed_out' : 'version_failed',
             `claude --version failed: ${error.message}`,
           ),
         );

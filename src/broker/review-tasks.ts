@@ -82,7 +82,7 @@ export const REVIEW_REFUSALS = {
   pr_closed: 'the PR is not open',
   sha_mismatch: "`head_sha` is not the PR's current head",
   github_rate_limited: 'GitHub is limiting how often agent-bus may ask, so the PR was not read',
-  github_no_access: 'GitHub refused agent-bus access to the PR',
+  github_no_access: 'GitHub refused agent-bus access to the PR, or limited it without saying so',
   github_unavailable: 'agent-bus could not reach GitHub, or got no usable answer',
 } as const;
 export type ReviewRefusal = keyof typeof REVIEW_REFUSALS;

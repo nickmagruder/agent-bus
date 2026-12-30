@@ -59,7 +59,10 @@ export class GitHubStatusError extends Error {
   }
 }
 
-/** GitHub uses 429 or 403 for its limits; the headers tell such a 403 from a denied one. */
+/**
+ * GitHub uses 429 or 403 for its limits; the headers tell such a 403 from a
+ * denied one. A secondary limit may send neither header, so it reads as denied.
+ */
 function isRateLimited({ status, headers }: Response): boolean {
   if (status === 429) return true;
   return (

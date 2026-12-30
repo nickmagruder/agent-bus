@@ -242,6 +242,7 @@ describe('checkWorkerPolicy', () => {
     await expect(result).rejects.toMatchObject({
       kind: 'unreadable',
       message: 'managed policy could not be read: the reader failed',
+      code: 'reader_failed',
     });
   });
 

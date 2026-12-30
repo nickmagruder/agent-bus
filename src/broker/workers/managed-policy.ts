@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { z } from 'zod';
-import type { WorkerCommand } from '../exe-resolve.ts';
+import { execTimedOut, type WorkerCommand } from '../exe-resolve.ts';
 
 /**
  * What a Claude managed policy would set in a worker (#225, #230), with no
@@ -94,9 +94,7 @@ export const readManagedPolicy: ReadManagedPolicy = async (command, env) => {
               new ManagedPolicyError(
                 'unreadable',
                 'managed policy could not be read: the reader failed',
-                error.killed === true && typeof error.code !== 'string'
-                  ? 'reader_timed_out'
-                  : 'reader_failed',
+                execTimedOut(error) ? 'reader_timed_out' : 'reader_failed',
               ),
             )
           : resolve(out),
