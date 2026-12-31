@@ -28,6 +28,8 @@ export interface PullRequestHead {
   state: 'open' | 'closed';
   /** Set when it was closed by a merge. */
   merged?: true;
+  /** When it was closed or merged. */
+  closedAt?: string;
   headSha: string;
   url: string;
   /** Who opened it (an app's login ends in `[bot]`); null when GitHub names nobody. */
@@ -132,6 +134,7 @@ const pullHeadSchema = z.object({
   number: z.number().int().positive(),
   state: z.enum(['open', 'closed']),
   merged_at: z.string().nullish(),
+  closed_at: z.string().nullish(),
   head: z.object({ sha: fullSha }),
   html_url: z.string(),
   user: z.object({ login: z.string() }).nullish(),
@@ -343,6 +346,7 @@ export function createGitHubApi(
         number,
         state: pull.state,
         ...(pull.merged_at && { merged: true }),
+        ...(pull.closed_at && { closedAt: pull.closed_at }),
         headSha: pull.head.sha,
         url: pull.html_url,
         author: pull.user?.login ?? null,

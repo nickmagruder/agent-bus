@@ -22,8 +22,10 @@ describe('mergeQuestionPr', () => {
     'Do you want me to merge gears PR 25 now? (yes/no)',
     'OK to merge gears PR 25?',
     'gears PR 25 is reviewed and green. Should I merge it?',
-    `The PR is ready: ${URL}\nMerge it?`,
+    'gears PR 25 is reviewed, approved, and CI is green. Should I merge it?',
+    'I fixed the lint. gears PR 25 is now ready to merge. Merge it?',
     `gears PR 25 is green. Should I merge [PR 25](${URL})?`,
+    `I fixed the two findings and pushed. Should I merge ${URL}?`,
   ])('reads %j', (question) => {
     expect(mergeQuestionPr(question, REPOS)).toEqual({ repo: 'octo/gears', number: 25 });
   });
@@ -68,6 +70,26 @@ describe('mergeQuestionPr', () => {
     'Should I merge gears PR 25?\n- Squash\n- Rebase',
     'Should I close gears PR 25?',
     "Shouldn't I merge gears PR 25 after the release?",
+    // "it" may be another PR than the one named.
+    'gears PR 25 is merged. The follow-up is ready. Should I merge it?',
+    'This fixes the bug from gears#25. Should I merge it?',
+    'gears PR 25 is blocked by this fix. Should I merge it?',
+    'gears PR 25 is green, and so is the follow-up. Should I merge it?',
+    `The PR is ready: ${URL}\nMerge it?`,
+    'Should I merge it? Should I merge gears PR 25?',
+    // Only the second half of a choice.
+    'Should I deploy the API first, or\nmerge gears PR 25?',
+    'Do you want me to:\n1. deploy the API, or\n2. merge gears PR 25?',
+    'Do you want me to:\n1. Deploy the API, or\n2. Merge gears PR 25?',
+    'Do you want me to:\n- deploy the API, or\n- merge gears PR 25?',
+    'Should I deploy to prod vs. merge gears PR 25?',
+    'Should I deploy to prod vs. Merge gears PR 25?',
+    'What should I do after the deploy: merge gears PR 25?',
+    'Should I deploy the API now... or merge gears PR 25?',
+    // A request with no question mark.
+    'Tell me which region to use. Should I merge gears PR 25?',
+    'I need the name of the region. Should I merge gears PR 25?',
+    'Please rotate the token. Should I merge gears PR 25?',
   ])('leaves a question about something else alone: %j', (question) => {
     expect(mergeQuestionPr(question, REPOS)).toBeUndefined();
   });

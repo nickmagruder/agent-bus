@@ -114,8 +114,15 @@ describe('closingQuestion', () => {
     ['Merge now?\n\n**Option A (recommended)**: merge\n\nOption B: wait', 'Merge now?'],
     ['Run this?\n\n```sh\nnpm ci\n```', 'Run this?'],
     ['Merge it?\n- A\n- B\n```npm ci```', 'Merge it?\n- A\n- B\n```npm ci```'],
+    // Something above it was left out that asks me too (#490).
+    ['Which region?\n\nMerge it?', '…Merge it?'],
+    ['Tell me the region.\n\nMerge it?', '…Merge it?'],
+    [`Which region?\n${'x'.repeat(400)}\nMerge it?`, '…Merge it?'],
+    [`Tell me the region.\n${'x'.repeat(400)}\nMerge it?`, '…Merge it?'],
+    ['I fixed a…d b.\n\nMerge it?', '…Merge it?'],
+    [`Which region?\n\n${'x'.repeat(299)}?`, `…${'x'.repeat(298)}?`],
     // Cut inside a code block: the first fence closes it.
-    ['x…code\n```\n\nRun this?\n\n```sh\nnpm ci\n```', 'Run this?'],
+    ['x…code\n```\n\nRun this?\n\n```sh\nnpm ci\n```', '…Run this?'],
   ])('finds the question in %j', (message, question) => {
     expect(closingQuestion(message)).toBe(question);
   });
@@ -466,7 +473,7 @@ describe('the DM', () => {
     });
     stop(request?.lastMessage);
     expect(pass(5 * MINUTE)).toBe(1);
-    expect(dms()[0]?.text).toContain('> Which way should I go?');
+    expect(dms()[0]?.text).toContain('> …Which way should I go?');
   });
 
   it("carries the held task's project (#301)", () => {
@@ -579,12 +586,13 @@ describe('Snooze and Stop reminding', () => {
 describe('a question about merging a PR (#490)', () => {
   const MERGE = 'gears PR 25 is reviewed and green. Should I merge it?';
 
-  function pull(state: 'open' | 'closed', merged = false): PullRequestHead {
+  function pull(state: 'open' | 'closed', merged = false, closedAt = now): PullRequestHead {
     return {
       repo: 'octo/gears',
       number: 25,
       state,
       ...(merged && { merged }),
+      ...(state === 'closed' && { closedAt: closedAt.toISOString() }),
       headSha: 'a'.repeat(40),
       url: 'https://github.com/octo/gears/pull/25',
       author: null,
@@ -634,11 +642,34 @@ describe('a question about merging a PR (#490)', () => {
     expect(edits).toEqual([]);
   });
 
+  it('ends when the PR was closed during the turn, not when it was closed before', async () => {
+    const before = now;
+    now = new Date(now.getTime() + MINUTE);
+    hook('UserPromptSubmit');
+    const during = (now = new Date(now.getTime() + MINUTE));
+    now = new Date(now.getTime() + MINUTE);
+    stop(MERGE);
+    getPullRequest.mockResolvedValue(pull('closed', true, before));
+    expect(await passRead(5 * MINUTE)).toBe(1);
+    getPullRequest.mockResolvedValue(pull('closed', true, during));
+    expect(await passRead(30 * MINUTE)).toBe(0);
+    expect(states()).toEqual(['answered']);
+  });
+
+  it('still reminds when GitHub gives no closing time', async () => {
+    const head = pull('closed', true);
+    delete head.closedAt;
+    getPullRequest.mockResolvedValue(head);
+    stop(MERGE);
+    expect(await passRead(5 * MINUTE)).toBe(1);
+  });
+
   it.each([
     ['names no PR', ASKS],
     ['names two', 'Should I merge gears PR 25 and gears PR 26?'],
     ['names a repo the broker may not read', 'Should I merge octo/secret#25?'],
     ['asks about something else', 'gears PR 25 is merged. Should I deploy it?'],
+    ['follows another question', 'Which region?\n\nShould I merge gears PR 25?'],
   ])('reminds without asking GitHub when the question %s', async (_name, message) => {
     getPullRequest.mockResolvedValue(pull('closed', true));
     stop(message);

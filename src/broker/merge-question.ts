@@ -39,6 +39,33 @@ const MERGE = new RegExp(
     String.raw`${TAIL}$`,
   'i',
 );
+/**
+ * The sentence before "Should I merge it?" when "it" can only be that PR:
+ * "gears PR 25 is reviewed and CI is green." Anything more may bring in another.
+ */
+const STATE =
+  String.raw`(?:(?:(?:CI|it)\s+is|(?:all\s+)?(?:the\s+)?(?:checks|tests)(?:\s+are)?)\s+)?(?:now\s+)?` +
+  String.raw`(?:ready(?:\s+to\s+merge)?|reviewed|approved|green|mergeable|open|up|done|finished|pass(?:ed|ing)?)`;
+const ABOUT_PR = new RegExp(
+  String.raw`^${PR}\s+(?:is|has)\s+${STATE}(?:(?:,\s*|,?\s+and\s+)${STATE})*[.!]$`,
+  'i',
+);
+/** A full stop that ends no sentence: `vs.`, `e.g.`, a list's `2.`. */
+const NO_END = /(?:^|[\s(])(?:\d+|[a-z]|e\.g|i\.e|or|and|vs|etc|incl|approx|resp|no)\.$/i;
+/** Wording that wants something from me without a question mark. */
+const REQUEST = new RegExp(
+  String.raw`\b(?:tell\s+me|let\s+me\s+know|please|your\s+call|up\s+to\s+you|I(?:\s+still)?\s+need|` +
+    String.raw`needs?\s+(?:you|a\s+decision)|(?:waiting|blocked)\s+(?:for|on)\s+you|` +
+    String.raw`you(?:'ll|’ll)?\s+(?:need|have|must|should|can|could|decide|pick|choose)|` +
+    String.raw`pick|choose|decide|confirm|reply|answer|specify|which|whether)\b`,
+  'i',
+);
+
+/** Whether a text asks me for something, though it holds no question mark. */
+export function requests(text: string): boolean {
+  return REQUEST.test(text);
+}
+
 /** `(yes/no)` and the like after the question. */
 const YES_NO = /^\s*[([]y(?:es)?\s?\/\s?no?[)\]]$/i;
 
@@ -47,7 +74,7 @@ const YES_NO = /^\s*[([]y(?:es)?\s?\/\s?no?[)\]]$/i;
  * names exactly one PR and its repo is one the broker may read.
  */
 export function mergeQuestionPr(question: string, repos: readonly string[]): PrRef | undefined {
-  // Cut at the start: what was dropped may have asked something else.
+  // Something above was left out, and may have asked for something else.
   if (question.startsWith('…')) return undefined;
   const found: (PrRef | undefined)[] = [];
   const add = (repo: string, number: string): string => {
@@ -71,13 +98,25 @@ export function mergeQuestionPr(question: string, repos: readonly string[]): PrR
   if (found.some((other) => other?.repo !== pr.repo || other.number !== pr.number)) {
     return undefined;
   }
-  const sentences = text.replaceAll('？', '?').split(/(?<=[.!?:])\s+|\n+/);
+  // Only at the end of a sentence: a line break or a colon may stand inside a choice.
+  const sentences = text
+    .trim()
+    .replaceAll('？', '?')
+    .split(/(?<=[.!?])\s+/);
   const first = sentences.findIndex((sentence) => sentence.includes('?'));
-  if (first === -1) return undefined;
+  if (first === -1 || sentences.slice(0, first).some(requests)) return undefined;
+  const before = sentences[first - 1];
+  if (before !== undefined && NO_END.test(before)) return undefined;
+  // Only the sentence right before can say which PR "it" is.
+  if (!sentences[first]?.includes(PR) && !ABOUT_PR.test(before ?? '')) return undefined;
   // Everything from the first question on must ask about the merge.
   const asks = sentences.slice(first).filter((sentence) => !YES_NO.test(sentence));
   return asks.every(
-    (sentence) => sentence.endsWith('?') && MERGE.test(sentence.slice(0, -1).trim()),
+    (sentence, i) =>
+      sentence.endsWith('?') &&
+      MERGE.test(sentence.slice(0, -1).trim()) &&
+      // A small letter after a full stop: more likely the rest of a sentence.
+      (first + i === 0 || !/^\p{Ll}/u.test(sentence)),
   )
     ? pr
     : undefined;
