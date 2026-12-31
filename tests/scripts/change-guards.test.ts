@@ -4,7 +4,7 @@
 // in tests/scripts/ for its vitest include).
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -120,6 +120,25 @@ describe('checkDiff', () => {
     expect(checkDiff(diffOf('frontend/package-lock.json', big)).changedLines).toBe(0);
     expect(checkDiff(diffOf('lib/graphql/__generated__/types.ts', big)).changedLines).toBe(0);
     expect(checkDiff(diffOf('lib/big.ts', big)).changedLines).toBe(SIZE_WARNING + 1);
+  });
+
+  it('leaves snapshots out of the size count, but not other files beside them', () => {
+    expect(
+      checkDiff(diffOf('lib/__tests__/__snapshots__/x.test.ts.snap', ['a'])).changedLines,
+    ).toBe(0);
+    expect(checkDiff(diffOf('lib/__snapshots__/helper.ts', ['a'])).changedLines).toBe(1);
+    expect(checkDiff(diffOf('lib/notes.snap', ['a'])).changedLines).toBe(1);
+  });
+
+  it('leaves renamed files out of the size count, but still checks them', () => {
+    const lines = ['expect(a).toBe(1)', 'expect(b).toBe(2)'];
+    const diff = [diffOf('lib/x.test.ts', [], lines), diffOf('lib/x.old.ts', lines)].join('\n');
+    const renamed = new Set(['lib/x.test.ts', 'lib/x.old.ts']);
+    expect(checkDiff(diff, DEFAULT_CONFIG, renamed)).toEqual({
+      problems: ['lib/x.test.ts: removes 2 assertion(s) net'],
+      changedLines: 0,
+    });
+    expect(checkDiff(diff).changedLines).toBe(4);
   });
 
   it('skips generated code, which carries its own suppressions', () => {
@@ -259,6 +278,13 @@ describe('parseDiff', () => {
     const files = parseDiff(diffOf('a.ts', ['new'], ['old']));
     expect(files).toEqual([{ path: 'a.ts', added: ['new'], removed: ['old'] }]);
   });
+
+  it('drops the tab git puts after a path with a space', () => {
+    const header = 'diff --git a/a b.ts b/a b.ts\n--- a/a b.ts\t\n+++ b/a b.ts\t\n@@ -1 +1 @@';
+    expect(parseDiff(`${header}\n-old\n+new`)).toEqual([
+      { path: 'a b.ts', added: ['new'], removed: ['old'] },
+    ]);
+  });
 });
 
 describe('OVERRIDE', () => {
@@ -330,6 +356,48 @@ describe('change-guards.ts in a repo whose default branch is master', () => {
       GITHUB_REF: 'refs/pull/1/merge',
     });
     expect(output).toContain('::error::b.ts: adds a');
+    expect(status).toBe(1);
+  }, 30_000);
+
+  it('counts a file that only moved as no change, and an edited one in full', () => {
+    git('switch', '--quiet', '--create', 'moves', 'master');
+    git('mv', 'a.ts', 'moved.ts');
+    git('commit', '--quiet', '--message', 'Move a.ts');
+    expect(runGuards({ GUARDS_BASE: 'master' }).output).toContain('ok (0 changed lines)');
+    commit('moved.ts', 'export const a = 2\n');
+    expect(runGuards({ GUARDS_BASE: 'master' }).output).toContain('ok (2 changed lines)');
+  }, 30_000);
+
+  // Git writes these paths differently in a patch than in a list of names.
+  it.each(['has space.ts', 'caf\u00e9.ts'])(
+    'handles the path "%s" like any other',
+    (name) => {
+      git('switch', '--quiet', 'master');
+      commit(name, 'export const c = 1\n');
+      git('update-ref', 'refs/remotes/origin/master', 'HEAD');
+      git('switch', '--quiet', '--create', 'odd-paths');
+      git('mv', name, `moved ${name}`);
+      git('commit', '--quiet', '--message', 'Move it');
+      mkdirSync(join(repo, '__snapshots__'));
+      commit(`__snapshots__/${name}.snap`, 'exports[`x 1`] = `1`;\n');
+      expect(runGuards({ GUARDS_BASE: 'master' }).output).toContain('ok (0 changed lines)');
+      commit(`new ${name}`, '// eslint-disable-next-line no-console\n');
+      const { status, output } = runGuards({ GUARDS_BASE: 'master' });
+      expect(output).toContain(`::error::new ${name}: adds a`);
+      expect(status).toBe(1);
+    },
+    30_000,
+  );
+
+  it('fails when a test file is renamed to a name that is not a test', () => {
+    git('switch', '--quiet', 'master');
+    commit('c.test.ts', "it('c', () => expect(1).toBe(1))\n");
+    git('update-ref', 'refs/remotes/origin/master', 'HEAD');
+    git('switch', '--quiet', '--create', 'hide-test');
+    git('mv', 'c.test.ts', 'c.old.ts');
+    git('commit', '--quiet', '--message', 'Rename c.test.ts');
+    const { status, output } = runGuards({ GUARDS_BASE: 'master' });
+    expect(output).toContain('::error::c.test.ts: removes 1 assertion(s) net');
     expect(status).toBe(1);
   }, 30_000);
 

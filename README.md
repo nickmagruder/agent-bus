@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.67.1 · [MIT license](LICENSE)
+**Version:** 0.67.4 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1074,6 +1074,15 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.67.4 (2026-12-30)
+
+- **The task issue form** has new **Out of scope** and **Verify with** fields.
+- **Change guards re-synced** from clankers
+  ([nickmagruder/clankers#81](https://github.com/nickmagruder/clankers/issues/81)):
+  the size warning no longer counts test snapshots or files that move with no
+  edits, and paths with spaces or non-ASCII characters are now checked. Nothing
+  changes for the broker.
 
 ### 0.67.1 (2026-12-30)
 
