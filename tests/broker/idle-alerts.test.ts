@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { App } from '@slack/bolt';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { GitHubApi, PullRequestHead } from '../../src/broker/github.ts';
 import { closingQuestion, IDLE_REPLIES, IdleAlerts } from '../../src/broker/idle-alerts.ts';
 import { silentLogger } from '../../src/broker/log.ts';
 import { startBroker as startRealBroker } from '../../src/broker/main.ts';
@@ -26,6 +27,7 @@ let store: Store;
 let service: BusService;
 let alerts: IdleAlerts;
 let edits: { ts: string; text: string; blocks: unknown[] }[];
+let getPullRequest: ReturnType<typeof vi.fn<GitHubApi['getPullRequest']>>;
 
 /** A broker (re)started on the current database. */
 function startBroker(): void {
@@ -36,6 +38,8 @@ function startBroker(): void {
     allowed: (session) => service.urgentDmAllowed(session, 'idle_alert'),
     humanUserId: USER_ID,
     editor: { update: (_channel, ts, text, blocks) => edits.push({ ts, text, blocks }) },
+    github: { getPullRequest },
+    repos: ['octo/gears'],
     log: silentLogger,
     now: () => now,
     timeZone: 'UTC',
@@ -47,6 +51,7 @@ beforeEach(() => {
   now = new Date('2026-11-17T12:00:00Z');
   store = new Store(':memory:', { now: () => now });
   edits = [];
+  getPullRequest = vi.fn<GitHubApi['getPullRequest']>(() => Promise.resolve(null));
   startBroker();
 });
 
@@ -568,6 +573,128 @@ describe('Snooze and Stop reminding', () => {
     expect(toIdleClick(body, { ...action, type: 'static_select' })).toBeUndefined();
     expect(toIdleClick({}, action)).toBeUndefined();
     expect(toIdleClick(body, null)).toBeUndefined();
+  });
+});
+
+describe('a question about merging a PR (#490)', () => {
+  const MERGE = 'gears PR 25 is reviewed and green. Should I merge it?';
+
+  function pull(state: 'open' | 'closed', merged = false): PullRequestHead {
+    return {
+      repo: 'octo/gears',
+      number: 25,
+      state,
+      ...(merged && { merged }),
+      headSha: 'a'.repeat(40),
+      url: 'https://github.com/octo/gears/pull/25',
+      author: null,
+    };
+  }
+
+  /** Like `pass`, and lets GitHub answer; returns how many DMs were sent. */
+  async function passRead(ms: number): Promise<number> {
+    const before = dms().length;
+    pass(ms);
+    await new Promise((resolve) => setImmediate(resolve));
+    pass(0);
+    return dms().length - before;
+  }
+
+  it('sends reminders while the PR is open, then none, and the last DM says why', async () => {
+    getPullRequest.mockResolvedValue(pull('open'));
+    stop(MERGE);
+    expect(await passRead(5 * MINUTE)).toBe(1);
+    expect(getPullRequest).toHaveBeenCalledExactlyOnceWith('octo/gears', 25);
+    expect(await passRead(30 * MINUTE)).toBe(1);
+    getPullRequest.mockResolvedValue(pull('closed', true));
+    expect(await passRead(30 * MINUTE)).toBe(0);
+    expect(states()).toEqual(['answered']);
+    expect(edits.at(-1)?.ts).toBe(`ts-${dms().at(-1)?.id}`);
+    const blocks = JSON.stringify(edits.at(-1)?.blocks);
+    expect(blocks).toContain('<https://github.com/octo/gears/pull/25|gears PR 25> is merged');
+    expect(blocks).not.toContain('agentbus_idle');
+    expect(store.latestEventOfKind('idle.closed')?.data).toMatchObject({ reason: 'pr_closed' });
+    expect(await passRead(3 * HOUR)).toBe(0);
+  });
+
+  it('says when the PR was closed without a merge', async () => {
+    getPullRequest.mockResolvedValue(pull('open'));
+    stop(MERGE);
+    await passRead(5 * MINUTE);
+    getPullRequest.mockResolvedValue(pull('closed'));
+    expect(await passRead(30 * MINUTE)).toBe(0);
+    expect(JSON.stringify(edits.at(-1)?.blocks)).toContain('closed without a merge');
+  });
+
+  it('sends no DM at all when the PR was merged before the first', async () => {
+    getPullRequest.mockResolvedValue(pull('closed', true));
+    stop(MERGE);
+    expect(await passRead(5 * MINUTE)).toBe(0);
+    expect(states()).toEqual(['answered']);
+    expect(edits).toEqual([]);
+  });
+
+  it.each([
+    ['names no PR', ASKS],
+    ['names two', 'Should I merge gears PR 25 and gears PR 26?'],
+    ['names a repo the broker may not read', 'Should I merge octo/secret#25?'],
+    ['asks about something else', 'gears PR 25 is merged. Should I deploy it?'],
+  ])('reminds without asking GitHub when the question %s', async (_name, message) => {
+    getPullRequest.mockResolvedValue(pull('closed', true));
+    stop(message);
+    expect(await passRead(5 * MINUTE)).toBe(1);
+    expect(getPullRequest).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['fails', () => Promise.reject(new Error('GitHub answered 503'))],
+    [
+      'throws',
+      () => {
+        throw new Error('repo name');
+      },
+    ],
+    ['has no such PR', () => Promise.resolve(null)],
+  ])('still reminds when GitHub %s', async (_name, answer) => {
+    getPullRequest.mockImplementation(answer);
+    stop(MERGE);
+    expect(await passRead(5 * MINUTE)).toBe(1);
+    expect(await passRead(30 * MINUTE)).toBe(1);
+  });
+
+  it('a slow answer delays no other session and is asked for once', async () => {
+    let answer: (head: PullRequestHead) => void = () => undefined;
+    getPullRequest.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    stop(MERGE);
+    const other = stop(ASKS, { appSessionId: 'app-2' });
+    expect(pass(5 * MINUTE)).toBe(1);
+    expect(dms()[0]?.text).toContain(`\`${other}\` needs you`);
+    expect(await passRead(MINUTE)).toBe(0);
+    expect(getPullRequest).toHaveBeenCalledOnce();
+    answer(pull('open'));
+    expect(await passRead(0)).toBe(1);
+  });
+
+  it.each(['open', 'closed'] as const)(
+    'a session that moved on while GitHub was read is left alone (%s)',
+    async (state) => {
+      getPullRequest.mockResolvedValue(pull(state));
+      stop(MERGE);
+      pass(5 * MINUTE);
+      hook('UserPromptSubmit');
+      expect(await passRead(0)).toBe(0);
+      expect(states()).toEqual(['moved']);
+    },
+  );
+
+  it('does nothing with an answer that comes after the broker stopped', async () => {
+    getPullRequest.mockResolvedValue(pull('open'));
+    stop(MERGE);
+    pass(5 * MINUTE);
+    alerts.stop();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(dms()).toEqual([]);
+    expect(states()).toEqual(['open']);
   });
 });
 

@@ -1,7 +1,9 @@
 import { redactSessionKeys } from '../shared/session-key.ts';
 import { localTime } from './digest.ts';
+import type { GitHubApi, PullRequestHead } from './github.ts';
 import { sessionStyle } from './session-style.ts';
 import { errorMessage, type Logger } from './log.ts';
+import { mergeQuestionPr, type PrRef } from './merge-question.ts';
 import type { MessageEditor } from './questions.ts';
 import { quote, urgentText, type IdleAlertHooks } from './service.ts';
 import { DM_TARGET, type SessionRecord, type Store } from './store.ts';
@@ -12,6 +14,8 @@ import { DM_TARGET, type SessionRecord, type Store } from './store.ts';
  * the session moves on. The final message decides, so it works when the agent
  * forgets `ask_human`. Rows live in SQLite, so alerts survive a restart,
  * and a long outage sends one DM, not a backlog. Nothing is ever answered for me.
+ * A question about merging a PR ends once GitHub says the PR is merged or
+ * closed (#490).
  */
 export const IDLE_ALERT = {
   /** The first DM goes out this long after the turn ended. */
@@ -131,6 +135,11 @@ export class IdleAlerts implements IdleAlertHooks {
   private readonly allowed: (session: SessionRecord) => boolean;
   private readonly humanUserId: string | undefined;
   private readonly editor: MessageEditor | undefined;
+  private readonly github: Pick<GitHubApi, 'getPullRequest'> | undefined;
+  private readonly repos: readonly string[];
+  /** Alerts whose PR is being read on GitHub right now. */
+  private readonly reading = new Set<number>();
+  private stopped = false;
   private readonly log: Logger | undefined;
   private readonly now: () => Date;
   private readonly timeZone: string;
@@ -143,6 +152,10 @@ export class IdleAlerts implements IdleAlertHooks {
     allowed: (session: SessionRecord) => boolean;
     humanUserId?: string;
     editor?: MessageEditor;
+    /** Reads the PR a question asks me to merge; without it every reminder is sent. */
+    github?: Pick<GitHubApi, 'getPullRequest'> | undefined;
+    /** The repos the broker may read (`owner/name`): a PR anywhere else is never looked up. */
+    repos?: readonly string[];
     log?: Logger;
     now?: () => Date;
     timeZone?: string;
@@ -152,6 +165,8 @@ export class IdleAlerts implements IdleAlertHooks {
     this.allowed = options.allowed;
     this.humanUserId = options.humanUserId;
     this.editor = options.editor;
+    this.github = options.github;
+    this.repos = options.repos ?? [];
     this.log = options.log;
     this.now = options.now ?? (() => new Date());
     this.timeZone = options.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -172,6 +187,7 @@ export class IdleAlerts implements IdleAlertHooks {
   }
 
   stop(): void {
+    this.stopped = true;
     clearInterval(this.timer);
   }
 
@@ -210,13 +226,17 @@ export class IdleAlerts implements IdleAlertHooks {
     }
   }
 
-  /** Sends the DMs that are due; returns how many. */
+  /** Sends the DMs that are due; returns how many. One that waits for GitHub goes out later. */
   tick(): number {
+    return this.run(this.open('1 = 1'));
+  }
+
+  private run(alerts: Alert[], prChecked = false): number {
     let sent = 0;
-    for (const alert of this.open('1 = 1')) {
+    for (const alert of alerts) {
       // One alert that fails must not hold up the others, or the DMs already queued.
       try {
-        if (this.store.transaction(() => this.step(alert))) sent++;
+        if (this.store.transaction(() => this.step(alert, prChecked))) sent++;
       } catch (error) {
         this.log?.('error', 'idle alert failed', { alert: alert.id, error: errorMessage(error) });
       }
@@ -251,8 +271,37 @@ export class IdleAlerts implements IdleAlertHooks {
     });
   }
 
+  /**
+   * Reads the PR a due reminder is about, outside the tick so that a slow
+   * GitHub holds up no other session. Merged or closed ends the alert; any
+   * other answer, or none, sends the reminder.
+   */
+  private async checkPr(alert: Alert, pr: PrRef): Promise<void> {
+    if (this.reading.has(alert.id)) return;
+    this.reading.add(alert.id);
+    let head: PullRequestHead | null | undefined;
+    try {
+      head = await this.github?.getPullRequest(pr.repo, pr.number);
+    } catch (error) {
+      const data = { repo: pr.repo, pr: pr.number, error: errorMessage(error) };
+      this.log?.('warn', 'could not read the PR of an idle question', data);
+    } finally {
+      this.reading.delete(alert.id);
+    }
+    if (this.stopped) return;
+    // Read again: the session may have moved on meanwhile.
+    const current = this.open('id = ?', alert.id);
+    if (head?.state !== 'closed') {
+      this.run(current, true);
+      return;
+    }
+    this.guarded(() => {
+      if (current[0]) this.close(current[0], 'answered', prNote(pr, head.merged === true));
+    });
+  }
+
   /** One alert's turn in a tick; true when it queued a DM. */
-  private step(alert: Alert): boolean {
+  private step(alert: Alert, prChecked: boolean): boolean {
     const now = this.now();
     const session = this.store.getSession(alert.sessionId);
     if (!session) return false;
@@ -284,6 +333,13 @@ export class IdleAlerts implements IdleAlertHooks {
     }
     if (!this.allowed(session)) {
       this.setDue(alert, later(now, 'retryMs'));
+      return false;
+    }
+    const pr = this.github && !prChecked && mergeQuestionPr(alert.question, this.repos);
+    if (pr) {
+      void this.checkPr(alert, pr).catch((error: unknown) => {
+        this.log?.('error', 'idle alert failed', { alert: alert.id, error: errorMessage(error) });
+      });
       return false;
     }
     this.settle(alert, ':repeat: Still waiting: reminded again below.');
@@ -369,12 +425,17 @@ export class IdleAlerts implements IdleAlertHooks {
     return typeof row.at === 'string' ? row.at : undefined;
   }
 
-  private close(alert: Alert, state: Closed): void {
+  /** `prClosed`: the note for a question that ended because its PR did. */
+  private close(alert: Alert, state: Closed, prClosed?: string): void {
     this.store.db
       .prepare('UPDATE idle_alerts SET state = ?, closed_at = ? WHERE id = ?')
       .run(state, this.now().toISOString(), alert.id);
-    this.audit(alert.sessionId, 'idle.closed', { alert: alert.id, state });
-    this.settle(alert, CLOSED_NOTE[state], true);
+    this.audit(alert.sessionId, 'idle.closed', {
+      alert: alert.id,
+      state,
+      ...(prClosed !== undefined && { reason: 'pr_closed' }),
+    });
+    this.settle(alert, prClosed ?? CLOSED_NOTE[state], true);
   }
 
   /** Swaps the last DM's buttons for a note; one not sent yet is dropped when the alert is over. */
@@ -417,6 +478,15 @@ export class IdleAlerts implements IdleAlertHooks {
 
 function later(from: Date, delay: 'afterMs' | 'repeatMs' | 'snoozeMs' | 'retryMs'): string {
   return new Date(from.getTime() + IDLE_ALERT[delay]).toISOString();
+}
+
+/** Why the reminders ended: "derailleur PR 25 is merged". */
+function prNote({ repo, number }: PrRef, merged: boolean): string {
+  const name = `${repo.split('/')[1] ?? repo} PR ${number}`;
+  return (
+    `:white_check_mark: <https://github.com/${repo}/pull/${number}|${name}> is ` +
+    `${merged ? 'merged' : 'closed without a merge'}, so there are no more reminders.`
+  );
 }
 
 function context(text: string): unknown {
