@@ -1084,6 +1084,13 @@ are made.
   edits, and paths with spaces or non-ASCII characters are now checked. Nothing
   changes for the broker.
 
+### 0.67.1 (2026-12-30)
+
+- **Change-guards test re-synced with the clankers#339 change** (part of
+  [clankers#294](https://github.com/nickmagruder/clankers/issues/294)): the
+  test's git environment names `NODE_ENV` instead of casting the object to
+  `NodeJS.ProcessEnv`. Nothing changes for the broker.
+
 ### 0.67.0 (2026-12-29)
 
 - **A review worker reads the PR's own files** (part of
