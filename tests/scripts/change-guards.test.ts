@@ -272,11 +272,13 @@ describe('change-guards.ts in a repo whose default branch is master', () => {
   let repo = '';
 
   // Without the variables a hook or CI sets, which would point git or the
-  // guards at the real repo. The cast is for Next.js repos, whose types require
-  // NODE_ENV.
-  const cleanEnv = Object.fromEntries(
-    Object.entries(process.env).filter(([name]) => !/^(GIT|GITHUB|GUARDS)_/i.test(name)),
-  ) as NodeJS.ProcessEnv;
+  // guards at the real repo. NODE_ENV is named because Next.js types require it.
+  const cleanEnv = {
+    NODE_ENV: process.env.NODE_ENV,
+    ...Object.fromEntries(
+      Object.entries(process.env).filter(([name]) => !/^(GIT|GITHUB|GUARDS)_/i.test(name)),
+    ),
+  };
   const git = (...args: string[]) =>
     execFileSync('git', args, { cwd: repo, env: cleanEnv, stdio: 'pipe' });
 
