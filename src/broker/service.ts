@@ -1018,7 +1018,10 @@ export class BusService {
         // claim a lease it wouldn't hear of (Copilot Desktop, P5-3).
         if (!this.canInjectContext(session)) break;
         action = 'context';
-        keyContext = sessionContext(session, this.issueKey(session, 'hook'));
+        keyContext = sessionContext(
+          session,
+          this.issueKey(session, 'hook', input.source === 'compact'),
+        );
         context = joinContext(
           keyContext,
           this.leases?.atSessionStart(
@@ -1040,7 +1043,11 @@ export class BusService {
         // Give the agent credentials after a missed or deferred SessionStart.
         keyContext = this.contextDelivered(session)
           ? undefined
-          : sessionContext(session, this.issueKey(session, 'hook'));
+          : sessionContext(
+              session,
+              // Nothing used since a compaction: the agent may still hold any of them.
+              this.issueKey(session, 'hook', this.store.oldSessionKeyHashes(session.id).length > 0),
+            );
         context = joinContext(keyContext, this.leases?.atPrompt(session));
         if (context) action = 'context';
         break;
@@ -1916,7 +1923,7 @@ export class BusService {
       );
     }
     const stored = this.store.sessionKeyHash(id);
-    if (!stored || !sessionKeyMatches(key, stored)) {
+    if (!stored || !this.acceptKey(id, key, stored)) {
       this.deny(platform, null, 'bad_key', action, id);
       throw new BusError(
         'bad_key',
@@ -1947,11 +1954,37 @@ export class BusService {
     );
   }
 
-  /** Gives a session a new key, replacing any earlier one; returns the key (#65). */
-  private issueKey(session: SessionRecord, source: 'register' | 'hook' | 'worker'): string {
+  /**
+   * Whether the key is the session's newest, or one replaced since a
+   * compaction that it may still hold (#492). Using a key ends the older ones:
+   * the agent has moved past them.
+   */
+  private acceptKey(id: string, key: string, newest: string): boolean {
+    if (sessionKeyMatches(key, newest)) {
+      this.store.keepOldSessionKeys(id, 0);
+      return true;
+    }
+    const old = this.store.oldSessionKeyHashes(id);
+    const used = old.findIndex((hash) => sessionKeyMatches(key, hash));
+    if (used === -1) return false;
+    this.store.keepOldSessionKeys(id, old.length - used);
+    return true;
+  }
+
+  /**
+   * Gives a session a new key; returns the key (#65). It replaces any earlier
+   * one at once, unless `keepOld`: a compacted agent goes on with the key in its
+   * summary until it sees the new one, which can take until the next prompt
+   * when the hook gave up waiting for the broker (#492).
+   */
+  private issueKey(
+    session: SessionRecord,
+    source: 'register' | 'hook' | 'worker',
+    keepOld = false,
+  ): string {
     const key = mintSessionKey();
     this.store.transaction(() => {
-      this.store.setSessionKeyHash(session.id, hashSessionKey(key));
+      this.store.setSessionKeyHash(session.id, hashSessionKey(key), keepOld);
       this.store.appendEvent({
         kind: 'session.key_issued',
         platform: session.platform,

@@ -6,7 +6,8 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
  * session's own context (SessionStart, UserPromptSubmit) or `register`
  * result and keeps only its SHA-256 hash, so a key can't be read back from
  * the database, the audit log or the log files. Handing a session a new key
- * replaces the old one.
+ * replaces the old one; after a compaction the old one works until a newer
+ * one is used (#492).
  */
 
 /** Prefix that makes a key easy to spot (and to redact) in text. */
