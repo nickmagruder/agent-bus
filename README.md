@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.67.2 · [MIT license](LICENSE)
+**Version:** 0.67.5 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1081,6 +1081,18 @@ are made.
 
 ## Changelog
 
+### 0.67.5 (2026-12-31)
+
+- **A session keeps its key through a compaction**
+  ([#492](https://github.com/nickmagruder/agent-bus/issues/492)). The broker
+  replaced the key the moment a compaction started, but the new one often reached
+  the agent late, or never when the hook stopped waiting for the broker, so its
+  next call got `bad_key`. Now the old key works until a newer one is used, and
+  then never again.
+- Resume, `/clear`, `register` and a revoked key still end the old key at once.
+- Schema v28 adds `sessions.old_key_hashes`. Like the current key, only hashes
+  are stored.
+
 ### 0.67.4 (2026-12-30)
 
 - **The task issue form** has new **Out of scope** and **Verify with** fields.
@@ -1096,18 +1108,6 @@ are made.
   [clankers#294](https://github.com/nickmagruder/clankers/issues/294)): the
   test's git environment names `NODE_ENV` instead of casting the object to
   `NodeJS.ProcessEnv`. Nothing changes for the broker.
-
-### 0.67.2 (2026-12-30)
-
-- **A session keeps its key through a compaction**
-  ([#492](https://github.com/nickmagruder/agent-bus/issues/492)). The broker
-  replaced the key the moment a compaction started, but the new one often reached
-  the agent late, or never when the hook stopped waiting for the broker, so its
-  next call got `bad_key`. Now the old key works until a newer one is used, and
-  then never again.
-- Resume, `/clear`, `register` and a revoked key still end the old key at once.
-- Schema v28 adds `sessions.old_key_hashes`. Like the current key, only hashes
-  are stored.
 
 ### 0.67.0 (2026-12-29)
 
