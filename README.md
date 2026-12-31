@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.67.3 · [MIT license](LICENSE)
+**Version:** 0.67.6 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1087,6 +1087,22 @@ are made.
 
 ## Changelog
 
+### 0.67.6 (2026-12-31)
+
+- **No more reminders about a PR that is merged or closed**
+  ([#490](https://github.com/nickmagruder/agent-bus/issues/490)): when a session
+  waits on "Should I merge it?", the broker reads the PR on GitHub before each
+  idle DM. Once it's merged or closed, the reminders end and the last DM says
+  why ("gears PR 25 is merged").
+- **Only when that's certain:** the question asks only about the merge and names
+  one PR in a repo of `AGENT_BUS_REVIEW_REPOS` or `AGENT_BUS_DIGEST_REPOS`, and
+  that PR is merged, or was closed after the turn began. Any other question, and
+  a GitHub error, still gets its reminders, and a slow answer holds up no other
+  session's.
+- **Idle DMs show when something was left out:** the question starts with "…"
+  when more above it asks for an answer or the message was cut, and ends with
+  "…" when options follow it.
+
 ### 0.67.4 (2026-12-30)
 
 - **The task issue form** has new **Out of scope** and **Verify with** fields.
@@ -1102,22 +1118,6 @@ are made.
   [clankers#294](https://github.com/nickmagruder/clankers/issues/294)): the
   test's git environment names `NODE_ENV` instead of casting the object to
   `NodeJS.ProcessEnv`. Nothing changes for the broker.
-
-### 0.67.3 (2026-12-30)
-
-- **No more reminders about a PR that is merged or closed**
-  ([#490](https://github.com/nickmagruder/agent-bus/issues/490)): when a session
-  waits on "Should I merge it?", the broker reads the PR on GitHub before each
-  idle DM. Once it's merged or closed, the reminders end and the last DM says
-  why ("gears PR 25 is merged").
-- **Only when that's certain:** the question asks only about the merge and names
-  one PR in a repo of `AGENT_BUS_REVIEW_REPOS` or `AGENT_BUS_DIGEST_REPOS`, and
-  that PR is merged, or was closed after the turn began. Any other question, and
-  a GitHub error, still gets its reminders, and a slow answer holds up no other
-  session's.
-- **Idle DMs show when something was left out:** the question starts with "…"
-  when more above it asks for an answer or the message was cut, and ends with
-  "…" when options follow it.
 
 ### 0.67.0 (2026-12-29)
 
