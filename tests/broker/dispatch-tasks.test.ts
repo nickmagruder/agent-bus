@@ -800,6 +800,23 @@ describe('a task nobody claims (#410)', () => {
     expect(states(t, t.id)).toEqual(['canceled', 'submitted']);
   });
 
+  it('sends a second notice for a task that was given back', async () => {
+    const t = await waiting();
+    t.advance(noticeMs);
+    await t.tick();
+    expect(t.inboxOf(t.boss)).toContain('"notice":"unclaimed"');
+    const worker = t.agent(t.task.targetPlatform);
+    t.claim(t.task, worker);
+    t.tasks.updateTask({ ...worker, task: t.task.id, state: 'submitted', note: 'Not mine.' });
+    t.advance(noticeMs - 1);
+    await t.tick();
+    expect(noticesOf(t, t.boss.session)).toHaveLength(1);
+    t.advance(1);
+    await t.tick();
+    expect(noticesOf(t, t.boss.session)).toHaveLength(2);
+    expect(t.inboxOf(t.boss)).toContain('"notice":"unclaimed"');
+  });
+
   it("doesn't count time before the broker started", async () => {
     const t = await waiting();
     t.advance(withdrawMs);
@@ -1044,6 +1061,37 @@ describe('a task nobody claims (#410)', () => {
       await t.tick();
       expect(t.item(t.id)).toMatchObject({ state: 'held', reasonCode: 'task_failed' });
       expect(t.tasksOf(t.id)).toHaveLength(1);
+    });
+
+    it("doesn't count a task withdrawn unclaimed as a try", async () => {
+      const t = await waiting();
+      t.advance(withdrawMs);
+      await t.tick();
+      await fail(t, t.id);
+      expect(states(t, t.id)).toEqual(['canceled', 'failed', 'submitted']);
+      await fail(t, t.id);
+      expect(states(t, t.id)).toEqual(['canceled', 'failed', 'failed']);
+      expect(t.item(t.id)).toMatchObject({ state: 'held', reasonCode: 'task_failed' });
+    });
+
+    it('counts a task that was given back and claimed again as one try', async () => {
+      const t = await waiting();
+      const worker = t.agent(t.task.targetPlatform);
+      t.claim(t.task, worker);
+      t.tasks.updateTask({ ...worker, task: t.task.id, state: 'submitted', note: 'Not mine.' });
+      await fail(t, t.id);
+      expect(states(t, t.id)).toEqual(['failed', 'submitted']);
+    });
+
+    it('never retries failed work of an item that was canceled', async () => {
+      const t = await waiting();
+      const worker = t.agent(t.task.targetPlatform);
+      t.claim(t.task, worker);
+      t.queue.updateWork(t.term(), { id: t.id, action: 'cancel' });
+      t.finish(t.task, worker, 'failed');
+      await t.tick();
+      expect(t.item(t.id).state).toBe('canceled');
+      expect(states(t, t.id)).toEqual(['failed']);
     });
 
     it('holds the item when the second claimed task is given back and nobody takes it', async () => {
