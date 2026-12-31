@@ -215,6 +215,14 @@ Decided with Nick before building (all as recommended):
   that replaces the last; a holder of an older key gets `bad_key` telling it
   to use the newest. A subagent still holding a replaced key is refused the
   same way.
+- **Except after a compaction** ([#492](https://github.com/nickmagruder/agent-bus/issues/492),
+  0.67.2, 2026-12-30): the replaced key works until a newer one is used. The hook
+  waits 2 s for the broker, and when that ran out the new key was lost; at other
+  times the agent called the bus with the key in its summary before it saw the
+  new one. Keys re-sent by prompts before the agent's next call follow the same
+  rule, and at most 4 replaced keys work at once. There is no time limit, since
+  an unreplaced key has none. Startup, resume, `/clear`, `register` and a revoked
+  key still end every older key at once.
 - **Codex Desktop resume** ([#260](https://github.com/nickmagruder/agent-bus/issues/260))
   revokes the previous key at `SessionStart` and issues its replacement on
   `UserPromptSubmit`. Only a response carrying a key can confirm key delivery.
@@ -247,7 +255,7 @@ Re-`register` always swaps the key, and every `register` result carries
 one. The startup context now says to pass the key to every tool.
 
 Shape: `abk_` plus 32 random bytes (base64url); SHA-256 in `sessions.key_hash`
-(migration 7), compared in constant time, and kept out of `SessionRecord`.
+(migration 7; replaced keys that still work in `old_key_hashes`, migration 28), compared in constant time, and kept out of `SessionRecord`.
 `requireKeyedSession` checks session, platform, then key, and audits
 `missing_key` / `bad_key` without the key. The Phase 3 tools call it,
 starting with #58.

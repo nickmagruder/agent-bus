@@ -2,7 +2,7 @@ import { request } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { RunningHttpServer } from '../../src/broker/http.ts';
 import { BusError, BusService, sessionContext } from '../../src/broker/service.ts';
-import { Store } from '../../src/broker/store.ts';
+import { MAX_OLD_SESSION_KEYS, Store } from '../../src/broker/store.ts';
 import { runHook } from '../../src/cli/hook.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import {
@@ -102,7 +102,7 @@ describe('issuing keys', () => {
     const resumed = service.hook('claude', {
       event: 'SessionStart',
       appSessionId: 'app-1',
-      source: 'compact',
+      source: 'resume',
     });
     expect(resumed.session).toBe(first.session);
     const secondKey = keyFrom(resumed.context);
@@ -179,6 +179,120 @@ describe('issuing keys', () => {
       );
     }
     service.requireKeyedSession('claude', start.session, last, 'x');
+  });
+});
+
+/**
+ * After a compaction the agent goes on with the key in its summary: the new one
+ * may reach it late, or not at all when the hook gave up waiting (#492).
+ */
+describe('a key replaced at a compaction (#492)', () => {
+  const appSessionId = 'app-compacted';
+  const start = (source: string) =>
+    service.hook('claude', { event: 'SessionStart', appSessionId, source });
+  const prompt = () => service.hook('claude', { event: 'UserPromptSubmit', appSessionId });
+  const use = (session: string, key: string) =>
+    service.requireKeyedSession('claude', session, key, 'test');
+  const refused = (session: string, key: string) =>
+    expectBusError(() => use(session, key), 'bad_key');
+
+  /** A session that has used its key; `session` and `key`. */
+  function started() {
+    const { session, context } = start('startup');
+    const key = keyFrom(context);
+    use(session, key);
+    return { session, key };
+  }
+
+  it('works until the new key is used, then never again', () => {
+    const { session, key } = started();
+    const newKey = keyFrom(start('compact').context);
+    use(session, key);
+    use(session, key);
+    expect(denials()).toEqual([]);
+    use(session, newKey);
+    refused(session, key);
+    use(session, newKey);
+  });
+
+  it('works on when the new key never arrived, through later compactions', () => {
+    const { session, key } = started();
+    for (let i = 0; i < MAX_OLD_SESSION_KEYS + 3; i++) start('compact');
+    expect(store.oldSessionKeyHashes(session)).toHaveLength(MAX_OLD_SESSION_KEYS);
+    use(session, key);
+  });
+
+  it('works on when the next prompt re-sends a key, until that one is used', () => {
+    const { session, key } = started();
+    const atCompaction = keyFrom(start('compact').context);
+    const atPrompt = keyFrom(prompt().context);
+    use(session, key);
+    use(session, atCompaction);
+    refused(session, key);
+    use(session, atPrompt);
+    refused(session, atCompaction);
+  });
+
+  it('accepts a key handed over between two compactions and ends the older one', () => {
+    const { session, key } = started();
+    const between = keyFrom(start('compact').context);
+    const newest = keyFrom(start('compact').context);
+    use(session, between);
+    refused(session, key);
+    use(session, newest);
+    refused(session, between);
+  });
+
+  it.each(['startup', 'resume', 'clear'])('ends at once on a later %s', (source) => {
+    const { session, key } = started();
+    const atCompaction = keyFrom(start('compact').context);
+    const newKey = keyFrom(start(source).context);
+    refused(session, key);
+    refused(session, atCompaction);
+    use(session, newKey);
+  });
+
+  it('ends at once when the session registers again or its key is revoked', () => {
+    const { session, key } = started();
+    const atCompaction = keyFrom(start('compact').context);
+    const again = service.register({
+      platform: 'claude',
+      session,
+      key,
+      project: 'agent-bus',
+      purpose: 'again',
+    });
+    refused(session, key);
+    refused(session, atCompaction);
+
+    const last = again.key ?? '';
+    start('compact');
+    use(session, last);
+    service.revokeKey(session);
+    refused(session, last);
+    expect(store.oldSessionKeyHashes(session)).toEqual([]);
+  });
+
+  it('ends at once on a Codex Desktop resume (#260)', () => {
+    const codex = (source: string) =>
+      service.hook('codex', { event: 'SessionStart', appSessionId, source, surface: 'desktop' });
+    const { session, context } = codex('startup');
+    codex('compact');
+    codex('resume');
+    expectBusError(
+      () => service.requireKeyedSession('codex', session, keyFrom(context), 'test'),
+      'bad_key',
+    );
+  });
+
+  it("doesn't help another session, and stores no key", () => {
+    const { session, key } = started();
+    start('compact');
+    const other = registered();
+    expectBusError(() => service.requireKeyedSession('codex', other.id, key, 'test'), 'bad_key');
+    refused(session, mintSessionKey());
+    expect(everythingStored()).not.toContain(key);
+    expect(store.getSession(session)).not.toHaveProperty('oldKeyHashes');
   });
 });
 
@@ -699,13 +813,15 @@ describe('over HTTP', () => {
     expect(await compact('agent-1')).toBe('');
     service.requireKeyedSession('claude', parent.session, key, 'x');
 
-    // The main conversation's own compaction still swaps the key.
+    // The main conversation's own compaction still swaps the key, once the new
+    // one is used (#492).
     const next = keyFrom(await compact());
+    service.requireKeyedSession('claude', parent.session, key, 'x');
+    service.requireKeyedSession('claude', parent.session, next, 'x');
     expectBusError(
       () => service.requireKeyedSession('claude', parent.session, key, 'x'),
       'bad_key',
     );
-    service.requireKeyedSession('claude', parent.session, next, 'x');
   });
 
   it('known scope: /hook trusts the platform token, so a caller with the token and the app session ID gets a new key', async () => {
