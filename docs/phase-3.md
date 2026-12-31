@@ -272,7 +272,9 @@ this behaviour.
 Known limits:
 
 - If a hook times out, or its audit write fails, after a new key was
-  minted, the agent keeps the old (now refused) key until the next re-send.
+  minted, the agent keeps the old key until the next re-send. That key is
+  refused, except after a compaction, or while a key replaced at one is
+  still unused (#492).
 - Sessions from before 0.13.0, and Copilot sessions (no hooks), have no key
   until they register a new session; `register` with any key then gives
   `bad_key`.

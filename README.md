@@ -271,8 +271,9 @@ broker enforces its rules itself rather than trusting agent instructions:
 - **Per-session keys.** The platform token can't tell two sessions of the
   same app apart, so each session also gets a secret key (`abk_…`) in its
   startup context or `register` result. The broker keeps only its SHA-256
-  hash, a new key replaces the old one, and a missing or wrong key is
-  refused and audited. Phase 3's task and lease tools require it. The
+  hash, a new key replaces the old one (after a compaction, once the new one
+  is used), and a missing or wrong key is refused and audited. Phase 3's
+  task and lease tools require it. The
   Phase 1–2 tools (`register` on an existing session, `notify_human`,
   `ask_human`, `check_inbox`, `wait_for_reply`) require it too
   ([#66](https://github.com/nickmagruder/agent-bus/issues/66)): every tool

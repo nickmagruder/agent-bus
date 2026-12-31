@@ -1118,7 +1118,8 @@ export class Store {
   setSessionKeyHash(id: string, keyHash: string, keepOld = false): void {
     const replaced = this.sessionKeyHash(id);
     const old = keepOld && replaced ? [...this.oldSessionKeyHashes(id), replaced] : [];
-    // The oldest is the last one the agent used, so it's never the one to go.
+    // The oldest is the last one the agent used, or the first it was given if it used none
+    // since: the one it most likely still has, so it's never the one to go.
     if (old.length > MAX_OLD_SESSION_KEYS) old.splice(1, old.length - MAX_OLD_SESSION_KEYS);
     this.cancelCandidate(id);
     this.db

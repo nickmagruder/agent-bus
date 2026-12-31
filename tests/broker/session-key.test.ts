@@ -218,8 +218,21 @@ describe('a key replaced at a compaction (#492)', () => {
   it('works on when the new key never arrived, through later compactions', () => {
     const { session, key } = started();
     for (let i = 0; i < MAX_OLD_SESSION_KEYS + 3; i++) start('compact');
-    expect(store.oldSessionKeyHashes(session)).toHaveLength(MAX_OLD_SESSION_KEYS);
     use(session, key);
+  });
+
+  it('keeps the oldest key and the newest ones, and refuses those between', () => {
+    const { session, key } = started();
+    const issued = Array.from({ length: MAX_OLD_SESSION_KEYS + 3 }, () =>
+      keyFrom(start('compact').context),
+    );
+    expect(store.oldSessionKeyHashes(session)).toHaveLength(MAX_OLD_SESSION_KEYS);
+    // The last one issued is the current key; the oldest replaced one fills the other place.
+    const kept = issued.slice(-MAX_OLD_SESSION_KEYS);
+    const dropped = issued.slice(0, -MAX_OLD_SESSION_KEYS);
+    expect(dropped).toHaveLength(3);
+    for (const old of dropped) refused(session, old);
+    for (const works of [key, ...kept]) use(session, works);
   });
 
   it('works on when the next prompt re-sends a key, until that one is used', () => {
