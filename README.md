@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.67.4 · [MIT license](LICENSE)
+**Version:** 0.67.5 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -204,6 +204,11 @@ is compacted) carries its parent's session ID plus an `agent_id`. It gets no key
 and claims no lease, so the parent's key keeps working
 ([#309](https://github.com/nickmagruder/agent-bus/issues/309)).
 
+After a compaction the session's old key works until it uses a newer one, since
+the new key can reach the agent late or not at all
+([#492](https://github.com/nickmagruder/agent-bus/issues/492)). At every other
+start (a new session, resume or `/clear`) the old key stops at once.
+
 For a Codex session classified as Desktop, `SessionStart` with `source=resume`
 revokes the old key. The first `UserPromptSubmit` provides the replacement.
 `SessionStart` with `source=fork` stays passive on repo leases so Desktop's
@@ -266,8 +271,9 @@ broker enforces its rules itself rather than trusting agent instructions:
 - **Per-session keys.** The platform token can't tell two sessions of the
   same app apart, so each session also gets a secret key (`abk_…`) in its
   startup context or `register` result. The broker keeps only its SHA-256
-  hash, a new key replaces the old one, and a missing or wrong key is
-  refused and audited. Phase 3's task and lease tools require it. The
+  hash, a new key replaces the old one (after a compaction, once the new one
+  is used), and a missing or wrong key is refused and audited. Phase 3's
+  task and lease tools require it. The
   Phase 1–2 tools (`register` on an existing session, `notify_human`,
   `ask_human`, `check_inbox`, `wait_for_reply`) require it too
   ([#66](https://github.com/nickmagruder/agent-bus/issues/66)): every tool
@@ -1074,6 +1080,18 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.67.5 (2026-12-31)
+
+- **A session keeps its key through a compaction**
+  ([#492](https://github.com/nickmagruder/agent-bus/issues/492)). The broker
+  replaced the key the moment a compaction started, but the new one often reached
+  the agent late, or never when the hook stopped waiting for the broker, so its
+  next call got `bad_key`. Now the old key works until a newer one is used, and
+  then never again.
+- Resume, `/clear`, `register` and a revoked key still end the old key at once.
+- Schema v28 adds `sessions.old_key_hashes`. Like the current key, only hashes
+  are stored.
 
 ### 0.67.4 (2026-12-30)
 

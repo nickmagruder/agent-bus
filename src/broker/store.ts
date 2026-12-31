@@ -605,9 +605,14 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE task_inbox_v27 RENAME TO task_inbox;
   CREATE INDEX task_inbox_undelivered ON task_inbox (session_id, delivered_at, id);
   `,
+  // v28 (#492): keys replaced since a compaction that the agent may still hold.
+  `ALTER TABLE sessions ADD COLUMN old_key_hashes TEXT NOT NULL DEFAULT '[]';`,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
+
+/** Replaced keys a session may have working at once (#492). */
+export const MAX_OLD_SESSION_KEYS = 4;
 
 /** A lease lapses this long after its holder's last activity (#31, Q22). */
 export const LEASE_IDLE_MS = 2 * 60 * 60_000;
@@ -1105,18 +1110,47 @@ export class Store {
       .run(id);
   }
 
-  /** Keep the hash out of SessionRecord so it cannot travel to a post or log (#65). */
-  setSessionKeyHash(id: string, keyHash: string): void {
+  /**
+   * Keep the hash out of SessionRecord so it cannot travel to a post or log (#65).
+   * The key it replaces stops working at once, and so does any older one,
+   * unless `keepOld` (#492).
+   */
+  setSessionKeyHash(id: string, keyHash: string, keepOld = false): void {
+    const replaced = this.sessionKeyHash(id);
+    const old = keepOld && replaced ? [...this.oldSessionKeyHashes(id), replaced] : [];
+    // The oldest is the last one the agent used, or the first it was given if it used none
+    // since: the one it most likely still has, so it's never the one to go.
+    if (old.length > MAX_OLD_SESSION_KEYS) old.splice(1, old.length - MAX_OLD_SESSION_KEYS);
     this.cancelCandidate(id);
     this.db
-      .prepare('UPDATE sessions SET key_hash = ?, key_issued_at = ? WHERE id = ?')
-      .run(keyHash, this.timestamp(), id);
+      .prepare(
+        'UPDATE sessions SET key_hash = ?, key_issued_at = ?, old_key_hashes = ? WHERE id = ?',
+      )
+      .run(keyHash, this.timestamp(), JSON.stringify(old), id);
+  }
+
+  /** Replaced keys that still work, oldest first (#492). */
+  oldSessionKeyHashes(id: string): string[] {
+    const row = this.db.prepare('SELECT old_key_hashes FROM sessions WHERE id = ?').get(id) as
+      Row | undefined;
+    return row ? (JSON.parse(String(row.old_key_hashes)) as string[]) : [];
+  }
+
+  /** Ends every replaced key but the newest `count` (#492). */
+  keepOldSessionKeys(id: string, count: number): void {
+    const old = this.oldSessionKeyHashes(id);
+    if (old.length <= count) return;
+    this.db
+      .prepare('UPDATE sessions SET old_key_hashes = ? WHERE id = ?')
+      .run(JSON.stringify(old.slice(old.length - count)), id);
   }
 
   clearSessionKey(id: string): void {
     this.cancelCandidate(id);
     this.db
-      .prepare('UPDATE sessions SET key_hash = NULL, key_issued_at = NULL WHERE id = ?')
+      .prepare(
+        "UPDATE sessions SET key_hash = NULL, key_issued_at = NULL, old_key_hashes = '[]' WHERE id = ?",
+      )
       .run(id);
   }
 
