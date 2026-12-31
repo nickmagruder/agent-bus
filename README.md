@@ -1077,7 +1077,7 @@ are made.
 
 ### 0.67.1 (2026-12-30)
 
-- **Change-guards test re-synced with the clankers template** (part of
+- **Change-guards test re-synced with the clankers#339 change** (part of
   [clankers#294](https://github.com/nickmagruder/clankers/issues/294)): the
   test's git environment names `NODE_ENV` instead of casting the object to
   `NodeJS.ProcessEnv`. Nothing changes for the broker.
