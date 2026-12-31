@@ -216,7 +216,7 @@ Decided with Nick before building (all as recommended):
   to use the newest. A subagent still holding a replaced key is refused the
   same way.
 - **Except after a compaction** ([#492](https://github.com/nickmagruder/agent-bus/issues/492),
-  0.67.2, 2026-12-30): the replaced key works until a newer one is used. The hook
+  0.67.5, 2026-12-31): the replaced key works until a newer one is used. The hook
   waits 2 s for the broker, and when that ran out the new key was lost; at other
   times the agent called the bus with the key in its summary before it saw the
   new one. Keys re-sent by prompts before the agent's next call follow the same
