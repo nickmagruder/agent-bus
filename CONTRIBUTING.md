@@ -29,7 +29,8 @@ below, and [`AGENTS.md`](AGENTS.md) holds the agent-facing version.
   PR. PRs are sized at about 500 changed lines when issues and plans are
   written; whoever writes the code gets no size target and asks the
   maintainer only before a PR goes over 1,000. The count leaves out
-  lockfiles and generated or tool-written files; tests and docs count. A
+  lockfiles, generated or tool-written files, test snapshots and files that
+  move with no edits; tests and docs count. A
   PR over about 1,000 changed lines that touches security-relevant code
   splits into stacked PRs unless the maintainer approves its size. CI
   warns above 1,000 changed lines.

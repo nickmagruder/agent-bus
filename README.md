@@ -1075,6 +1075,22 @@ are made.
 
 ## Changelog
 
+### 0.67.4 (2026-12-30)
+
+- **The task issue form** has new **Out of scope** and **Verify with** fields.
+- **Change guards re-synced** from clankers
+  ([nickmagruder/clankers#81](https://github.com/nickmagruder/clankers/issues/81)):
+  the size warning no longer counts test snapshots or files that move with no
+  edits, and paths with spaces or non-ASCII characters are now checked. Nothing
+  changes for the broker.
+
+### 0.67.1 (2026-12-30)
+
+- **Change-guards test re-synced with the clankers#339 change** (part of
+  [clankers#294](https://github.com/nickmagruder/clankers/issues/294)): the
+  test's git environment names `NODE_ENV` instead of casting the object to
+  `NodeJS.ProcessEnv`. Nothing changes for the broker.
+
 ### 0.67.1 (2026-12-30)
 
 - Removed the unused follow-up module for dispatched tasks and its tests
