@@ -48,6 +48,8 @@ const QUESTION_CHARS = 300;
 
 /** A `?` ending a line, with any `(yes/no)`, closing quotes, brackets or Markdown marks after it. */
 const ASKS = /[?？]["'”’»)\]*_`~]*(?:\s*[([]y(?:es)?\s?\/\s?no?[)\]][*_]*)?$/iu;
+/** A `?` ending any sentence, for text that isn't shown: `Deploy too? I would.` */
+const ASKED = /[?？]["'”’)\]*_]*(?=\s|$)/u;
 const HEADING = /^#{1,6}\s/;
 const FENCE = /^\s*(?:`{3,}[^`]*|~{3,}.*)$/;
 
@@ -111,15 +113,23 @@ export function closingQuestion(message: string | undefined): string | undefined
     below.unshift(...lines.slice(line + 1));
   }
   // What the hook cut out may have asked for anything.
-  const more = wasClipped(message ?? '') || above.some((part) => asks(part) || requests(part));
+  const more = wasClipped(message ?? '') || above.some(wantsMore);
   const end = below.every(plainAdvice) ? '' : ' …';
   const room = QUESTION_CHARS - end.length;
   if (shown.length <= room && !more) return shown + end;
   return `…${shown.slice(1 - room)}${end}`;
 }
 
+/** Text above the question that asks for something too, or is the first half of a choice. */
+function wantsMore(text: string): boolean {
+  const lines = text.split('\n').filter((line) => !HEADING.test(line.trim()));
+  const asked = asks(text) || lines.some((line) => ASKED.test(line));
+  return asked || requests(text) || /(?:\bor|,)$/i.test(text.trim());
+}
+
 /** A recommendation of one sentence that asks for nothing: no loss when it isn't shown. */
 function plainAdvice(text: string): boolean {
+  if (text.split('\n').some((line) => LIST_LINE.test(line))) return false;
   return RECOMMENDS.test(text) && !/[.!?:;]\s+\S/.test(text) && !requests(text);
 }
 

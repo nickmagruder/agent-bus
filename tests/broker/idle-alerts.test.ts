@@ -122,6 +122,13 @@ describe('closingQuestion', () => {
     // Something above it was left out that asks me too (#490).
     ['Which region?\n\nMerge it?', '…Merge it?'],
     ['Tell me the region.\n\nMerge it?', '…Merge it?'],
+    ['Deploy to prod too? I would suggest yes.\n\nMerge it?', '…Merge it?'],
+    [`Deploy too? I would.\n${'x'.repeat(400)}\nMerge it?`, '…Merge it?'],
+    ['Run `deploy?`\n\nMerge it?', '…Merge it?'],
+    ['Should I deploy first, or\n\nmerge it?', '…merge it?'],
+    ['Should I deploy first,\n\nor merge it?', '…or merge it?'],
+    ['## What changed?\n\nA fix:\n\n- One\n\nMerge it?', 'Merge it?'],
+    ['Merge it?\n\nI recommend merging\n- and deploying\n- or staging only', 'Merge it? …'],
     [`Which region?\n${'x'.repeat(400)}\nMerge it?`, '…Merge it?'],
     [`Tell me the region.\n${'x'.repeat(400)}\nMerge it?`, '…Merge it?'],
     [clipMessage(`${'x'.repeat(3000)}\n\nMerge it?`), '…Merge it?'],
@@ -686,6 +693,12 @@ describe('a question about merging a PR (#490)', () => {
     ['asks about something else', 'gears PR 25 is merged. Should I deploy it?'],
     ['has options below it', `${MERGE}\n\n1. Merge and deploy to prod\n2. Merge only\n3. Wait`],
     ['has a request below it', `${MERGE}\n\nI recommend merging. Also tell me which region.`],
+    ['follows a question with advice', `Also deploy it to prod? I would suggest yes.\n\n${MERGE}`],
+    [
+      'follows a question with a reason',
+      `Can I delete the old database? It is unused.\n\n${MERGE}`,
+    ],
+    ['follows an open choice', `Which region do you want? East is cheapest.\n\n${MERGE}`],
     ['follows another question', 'Which region?\n\nShould I merge gears PR 25?'],
   ])('reminds without asking GitHub when the question %s', async (_name, message) => {
     getPullRequest.mockResolvedValue(pull('closed', true));
