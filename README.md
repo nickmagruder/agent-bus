@@ -239,15 +239,16 @@ the agent forgot `ask_human`:
   answers the agent, and neither does time.
 - **Merge questions stop with the PR** ([#490](https://github.com/nickmagruder/agent-bus/issues/490)):
   before a DM about a question like "Should I merge gears PR 25?", the broker
-  reads that PR on GitHub. Merged or closed since the turn began ends the
+  reads that PR on GitHub. Merged, or closed since the turn began, ends the
   alert, and the last DM says so. The message must ask for nothing but the
-  merge and name one PR with its repo (a link, `owner/repo#25` or
+  merge, with no list of options below it, and name one PR with its repo (a link, `owner/repo#25` or
   `repo PR 25`), in the question or, for "Should I merge it?", in a short
   sentence right before it ("gears PR 25 is reviewed and green."). The repo
   must be in `AGENT_BUS_REVIEW_REPOS` or `AGENT_BUS_DIGEST_REPOS`. For anything
   else, or when GitHub doesn't answer, the reminders go on.
-- **A question that isn't all of it starts with "…":** something above it in the
-  message also asks for an answer, or the message was too long to arrive whole.
+- **"…" marks what the DM leaves out:** before the question, something above it
+  also asks for an answer, or the message was too long to arrive whole. After
+  it, options or more than one sentence of advice follow in the app.
 - **Never twice for one thing:** when I already got a DM about an open
   `ask_human`, a task awaiting approval or an urgent `notify_human` from that
   turn, the first alert waits until 30 minutes after it. The DMs count towards
@@ -1095,10 +1096,12 @@ are made.
   why ("gears PR 25 is merged").
 - **Only when that's certain:** the question asks only about the merge and names
   one PR in a repo of `AGENT_BUS_REVIEW_REPOS` or `AGENT_BUS_DIGEST_REPOS`, and
-  that PR was closed after the turn began. Any other question, and a GitHub
-  error, still gets its reminders, and a slow answer holds up no other session's.
+  that PR is merged, or was closed after the turn began. Any other question, and
+  a GitHub error, still gets its reminders, and a slow answer holds up no other
+  session's.
 - **Idle DMs show when something was left out:** the question starts with "…"
-  when more above it asks for an answer, or when the message was cut.
+  when more above it asks for an answer or the message was cut, and ends with
+  "…" when options follow it.
 
 ### 0.67.0 (2026-12-29)
 

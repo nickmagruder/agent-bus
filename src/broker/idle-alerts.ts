@@ -1,3 +1,4 @@
+import { wasClipped } from '../shared/hook-protocol.ts';
 import { redactSessionKeys } from '../shared/session-key.ts';
 import { localTime } from './digest.ts';
 import type { GitHubApi, PullRequestHead } from './github.ts';
@@ -84,7 +85,8 @@ function withoutCode(message: string): string {
  * of it ends in a question mark. Options and a recommendation below it are
  * skipped, and code and headings never ask. Undefined when the turn just
  * finished. Keys are blanked first: half of one, after the cut, would not be.
- * It starts with `…` when what was left out above it asks for something too.
+ * It starts with `…` when what was left out above it asks for something too, and
+ * ends with one when options or a longer recommendation follow it.
  */
 export function closingQuestion(message: string | undefined): string | undefined {
   const paragraphs = withoutCode(redactSessionKeys(message ?? ''))
@@ -100,12 +102,25 @@ export function closingQuestion(message: string | undefined): string | undefined
   const whole = last.length <= QUESTION_CHARS;
   const shown = whole ? last : (asking.at(-1) ?? last);
   const above = paragraphs.slice(0, at);
-  if (!whole) above.push(...last.split('\n').filter((line) => line.trim() !== shown));
-  // A long message arrives with its middle cut out, maybe inside code, marked by a `…`.
-  const cut = (message ?? '').replace(shown, '').includes('…');
-  const more = cut || above.some((part) => asks(part) || requests(part));
-  if (shown.length <= QUESTION_CHARS && !more) return shown;
-  return `…${shown.slice(1 - QUESTION_CHARS)}`;
+  const below = paragraphs.slice(at + 1);
+  if (!whole) {
+    // Only the asking line is shown of a long paragraph.
+    const lines = last.split('\n');
+    const line = lines.findLastIndex((text) => text.trim() === shown);
+    above.push(...lines.slice(0, line));
+    below.unshift(...lines.slice(line + 1));
+  }
+  // What the hook cut out may have asked for anything.
+  const more = wasClipped(message ?? '') || above.some((part) => asks(part) || requests(part));
+  const end = below.every(plainAdvice) ? '' : ' …';
+  const room = QUESTION_CHARS - end.length;
+  if (shown.length <= room && !more) return shown + end;
+  return `…${shown.slice(1 - room)}${end}`;
+}
+
+/** A recommendation of one sentence that asks for nothing: no loss when it isn't shown. */
+function plainAdvice(text: string): boolean {
+  return RECOMMENDS.test(text) && !/[.!?:;]\s+\S/.test(text) && !requests(text);
 }
 
 function asks(paragraph: string): boolean {
@@ -281,9 +296,10 @@ export class IdleAlerts implements IdleAlertHooks {
 
   /**
    * Reads the PR a due reminder is about, outside the tick so that a slow
-   * GitHub holds up no other session. Merged or closed since the turn began
-   * ends the alert; any other answer, or none, sends the reminder. A PR closed
-   * earlier can't be the one the question wants merged.
+   * GitHub holds up no other session. Merged ends the alert, whenever that was:
+   * nobody can merge it again. So does closed since the turn began. One closed
+   * before that was closed when the session asked, so it may want it reopened.
+   * Any other answer, or none, sends the reminder.
    */
   private async checkPr(alert: Alert, pr: PrRef): Promise<void> {
     if (this.reading.has(alert.id)) return;
@@ -301,7 +317,8 @@ export class IdleAlerts implements IdleAlertHooks {
     // Read again: the session may have moved on meanwhile.
     const current = this.open('id = ?', alert.id);
     const since = Date.parse(this.turnStart(alert) || alert.armedAt);
-    if (head?.state !== 'closed' || !(Date.parse(head.closedAt ?? '') >= since)) {
+    const over = head?.merged === true || Date.parse(head?.closedAt ?? '') >= since;
+    if (head?.state !== 'closed' || !over) {
       this.run(current, true);
       return;
     }

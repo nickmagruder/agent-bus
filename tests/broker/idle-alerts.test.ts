@@ -12,6 +12,7 @@ import { registerIdleActions, toIdleClick } from '../../src/broker/slack/inbound
 import { DM_TARGET, Store } from '../../src/broker/store.ts';
 import { TaskStore } from '../../src/broker/task-store.ts';
 import { extractHookRequest } from '../../src/cli/hook-extract.ts';
+import { clipMessage } from '../../src/shared/hook-protocol.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { hashSessionKey, mintSessionKey } from '../../src/shared/session-key.ts';
 import { FakeSlack, holdTask, TOKENS, USER_ID } from './fakes.ts';
@@ -103,26 +104,32 @@ describe('closingQuestion', () => {
     ['**Merge it?**', '**Merge it?**'],
     ['Keep it (yes/no?)', 'Keep it (yes/no?)'],
     ['よい？', 'よい？'],
-    ['Which one?\n\n1. A\n2. B', 'Which one?'],
+    // It ends with a mark when options, or more than plain advice, are left out (#490).
+    ['Which one?\n\n1. A\n2. B', 'Which one? …'],
     ['Merge now?\n\nI recommend yes.', 'Merge now?'],
-    ['Merge now?\n\n- A: yes\n  now\n- B: no\n\n**Recommended:** A.', 'Merge now?'],
+    ['Merge now?\n\n- A: yes\n  now\n- B: no\n\n**Recommended:** A.', 'Merge now? …'],
     [`${'x'.repeat(400)}\nMerge it?`, 'Merge it?'],
     [`${'x'.repeat(400)}?`, `…${'x'.repeat(298)}?`],
     ['Should I merge it? (yes/no)', 'Should I merge it? (yes/no)'],
     ['**Merge it?** [y/n]', '**Merge it?** [y/n]'],
-    ['Merge now?\n\n**Option A:** merge\n\n**Option B:** wait', 'Merge now?'],
-    ['Merge now?\n\n**Option A (recommended)**: merge\n\nOption B: wait', 'Merge now?'],
+    ['Merge now?\n\n**Option A:** merge\n\n**Option B:** wait', 'Merge now? …'],
+    ['Merge now?\n\n**Option A (recommended)**: merge\n\nOption B: wait', 'Merge now? …'],
     ['Run this?\n\n```sh\nnpm ci\n```', 'Run this?'],
     ['Merge it?\n- A\n- B\n```npm ci```', 'Merge it?\n- A\n- B\n```npm ci```'],
+    ['Merge now?\n\nI recommend merging. Also tell me the region.', 'Merge now? …'],
+    [`Merge now?\n1. ${'x'.repeat(400)}`, 'Merge now? …'],
+    [`${'x'.repeat(299)}?\n\n- A\n- B`, `…${'x'.repeat(296)}? …`],
     // Something above it was left out that asks me too (#490).
     ['Which region?\n\nMerge it?', '…Merge it?'],
     ['Tell me the region.\n\nMerge it?', '…Merge it?'],
     [`Which region?\n${'x'.repeat(400)}\nMerge it?`, '…Merge it?'],
     [`Tell me the region.\n${'x'.repeat(400)}\nMerge it?`, '…Merge it?'],
-    ['I fixed a…d b.\n\nMerge it?', '…Merge it?'],
+    [clipMessage(`${'x'.repeat(3000)}\n\nMerge it?`), '…Merge it?'],
+    ['Waiting for CI… green.\n\nMerge it?', 'Merge it?'],
+    ['I fixed the crash, which was in the parser.\n\nMerge it?', 'Merge it?'],
     [`Which region?\n\n${'x'.repeat(299)}?`, `…${'x'.repeat(298)}?`],
     // Cut inside a code block: the first fence closes it.
-    ['x…code\n```\n\nRun this?\n\n```sh\nnpm ci\n```', '…Run this?'],
+    ['x…code\n```\n\nRun this?\n\n```sh\nnpm ci\n```', 'Run this?'],
   ])('finds the question in %j', (message, question) => {
     expect(closingQuestion(message)).toBe(question);
   });
@@ -473,7 +480,7 @@ describe('the DM', () => {
     });
     stop(request?.lastMessage);
     expect(pass(5 * MINUTE)).toBe(1);
-    expect(dms()[0]?.text).toContain('> …Which way should I go?');
+    expect(dms()[0]?.text).toContain('> …Which way should I go? …');
   });
 
   it("carries the held task's project (#301)", () => {
@@ -649,15 +656,23 @@ describe('a question about merging a PR (#490)', () => {
     const during = (now = new Date(now.getTime() + MINUTE));
     now = new Date(now.getTime() + MINUTE);
     stop(MERGE);
-    getPullRequest.mockResolvedValue(pull('closed', true, before));
+    getPullRequest.mockResolvedValue(pull('closed', false, before));
     expect(await passRead(5 * MINUTE)).toBe(1);
-    getPullRequest.mockResolvedValue(pull('closed', true, during));
+    getPullRequest.mockResolvedValue(pull('closed', false, during));
     expect(await passRead(30 * MINUTE)).toBe(0);
     expect(states()).toEqual(['answered']);
   });
 
+  it('ends when the PR was merged before the turn began', async () => {
+    getPullRequest.mockResolvedValue(pull('closed', true, new Date(now.getTime() - HOUR)));
+    hook('UserPromptSubmit');
+    stop(MERGE);
+    expect(await passRead(5 * MINUTE)).toBe(0);
+    expect(states()).toEqual(['answered']);
+  });
+
   it('still reminds when GitHub gives no closing time', async () => {
-    const head = pull('closed', true);
+    const head = pull('closed');
     delete head.closedAt;
     getPullRequest.mockResolvedValue(head);
     stop(MERGE);
@@ -669,6 +684,8 @@ describe('a question about merging a PR (#490)', () => {
     ['names two', 'Should I merge gears PR 25 and gears PR 26?'],
     ['names a repo the broker may not read', 'Should I merge octo/secret#25?'],
     ['asks about something else', 'gears PR 25 is merged. Should I deploy it?'],
+    ['has options below it', `${MERGE}\n\n1. Merge and deploy to prod\n2. Merge only\n3. Wait`],
+    ['has a request below it', `${MERGE}\n\nI recommend merging. Also tell me which region.`],
     ['follows another question', 'Which region?\n\nShould I merge gears PR 25?'],
   ])('reminds without asking GitHub when the question %s', async (_name, message) => {
     getPullRequest.mockResolvedValue(pull('closed', true));

@@ -52,12 +52,19 @@ const ABOUT_PR = new RegExp(
 );
 /** A full stop that ends no sentence: `vs.`, `e.g.`, a list's `2.`. */
 const NO_END = /(?:^|[\s(])(?:\d+|[a-z]|e\.g|i\.e|or|and|vs|etc|incl|approx|resp|no)\.$/i;
-/** Wording that wants something from me without a question mark. */
+/**
+ * Wording that wants something from me without a question mark. Only request
+ * forms: a plain "which" or "answer" is in too many ordinary sentences.
+ */
 const REQUEST = new RegExp(
   String.raw`\b(?:tell\s+me|let\s+me\s+know|please|your\s+call|up\s+to\s+you|I(?:\s+still)?\s+need|` +
     String.raw`needs?\s+(?:you|a\s+decision)|(?:waiting|blocked)\s+(?:for|on)\s+you|` +
-    String.raw`you(?:'ll|’ll)?\s+(?:need|have|must|should|can|could|decide|pick|choose)|` +
-    String.raw`pick|choose|decide|confirm|reply|answer|specify|which|whether)\b`,
+    String.raw`you(?:'ll|’ll)?\s+(?:(?:need|have)\s+to|must|should|(?:(?:can|could|may)\s+)?(?:decide|pick|choose))|` +
+    String.raw`(?:which|what|whether)\s+(?:\w+\s+){0,4}?to\s|(?:which|whether)\s+(?:\w+\s+){1,4}?should|` +
+    String.raw`open\s+question|undecided|(?:not\s+|un)sure)\b|` +
+    // An order, at the start of a sentence, line or list item.
+    String.raw`(?:^|[.!?:;,]\s|\n)[\s\-*•\d.)]*(?:(?:also|and|then|so)\s+)?` +
+    String.raw`(?:pick|choose|decide|confirm|reply|answer|specify|say)\b`,
   'i',
 );
 
@@ -74,8 +81,8 @@ const YES_NO = /^\s*[([]y(?:es)?\s?\/\s?no?[)\]]$/i;
  * names exactly one PR and its repo is one the broker may read.
  */
 export function mergeQuestionPr(question: string, repos: readonly string[]): PrRef | undefined {
-  // Something above was left out, and may have asked for something else.
-  if (question.startsWith('…')) return undefined;
+  // Something above or below was left out, and may ask for something else.
+  if (question.startsWith('…') || question.endsWith('…')) return undefined;
   const found: (PrRef | undefined)[] = [];
   const add = (repo: string, number: string): string => {
     const known = knownRepo(repo, repos);

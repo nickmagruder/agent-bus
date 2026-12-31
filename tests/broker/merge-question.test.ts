@@ -26,6 +26,8 @@ describe('mergeQuestionPr', () => {
     'I fixed the lint. gears PR 25 is now ready to merge. Merge it?',
     `gears PR 25 is green. Should I merge [PR 25](${URL})?`,
     `I fixed the two findings and pushed. Should I merge ${URL}?`,
+    'I fixed the crash, which was in the parser. Should I merge gears PR 25?',
+    'The answer was in the logs. You can test it locally. Should I merge gears PR 25?',
   ])('reads %j', (question) => {
     expect(mergeQuestionPr(question, REPOS)).toEqual({ repo: 'octo/gears', number: 25 });
   });
@@ -90,6 +92,12 @@ describe('mergeQuestionPr', () => {
     'Tell me which region to use. Should I merge gears PR 25?',
     'I need the name of the region. Should I merge gears PR 25?',
     'Please rotate the token. Should I merge gears PR 25?',
+    'You can pick the region. Should I merge gears PR 25?',
+    'Pick a region. Should I merge gears PR 25?',
+    'Still open: which region to use. Should I merge gears PR 25?',
+    'Not decided: whether we should deploy. Should I merge gears PR 25?',
+    // Options or a request below it were left out.
+    'Should I merge gears PR 25? …',
   ])('leaves a question about something else alone: %j', (question) => {
     expect(mergeQuestionPr(question, REPOS)).toBeUndefined();
   });
