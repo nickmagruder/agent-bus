@@ -29,6 +29,9 @@ export const DEFAULT_CONFIG: GuardConfig = {
 const LOCKFILES =
   /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|uv\.lock|poetry\.lock|Pipfile\.lock)$/;
 
+/** Test snapshots, which the test runner writes: out of the size count only. */
+const SNAPSHOTS = /(^|\/)__snapshots__\/.+\.snap$/;
+
 /**
  * The guard's own files, in the places repos keep them. They name the patterns
  * they look for, so the pattern rules skip them; the assertion check doesn't.
@@ -79,11 +82,18 @@ const RULES: Rule[] = [
 
 export type FileDiff = { path: string; added: string[]; removed: string[] };
 
+/** The path in a `---`/`+++` header line, without git's prefix and trailing tab. */
+function headerPath(line: string, prefix: string) {
+  const path = line.slice(4).replace(/\t$/, '');
+  return path.startsWith(prefix) ? path.slice(prefix.length) : path;
+}
+
 /**
  * Splits a `git diff --no-renames` into files. `---`/`+++` lines count as
  * headers only between `diff --git` and the first `@@`, so content lines such
  * as a removed `-- comment` (shown as `--- comment`) stay content. A deleted
- * file (`+++ /dev/null`) keeps its old path and its removed lines.
+ * file (`+++ /dev/null`) keeps its old path and its removed lines. Git ends a
+ * header path that has a space with a tab, which isn't part of the path.
  */
 export function parseDiff(diff: string): FileDiff[] {
   const files: FileDiff[] = [];
@@ -99,8 +109,8 @@ export function parseDiff(diff: string): FileDiff[] {
       continue;
     }
     if (inHeader) {
-      if (line.startsWith('--- ')) oldPath = line.slice(4).replace(/^a\//, '');
-      else if (line.startsWith('+++ ')) newPath = line.slice(4).replace(/^b\//, '');
+      if (line.startsWith('--- ')) oldPath = headerPath(line, 'a/');
+      else if (line.startsWith('+++ ')) newPath = headerPath(line, 'b/');
       else if (line.startsWith('@@')) {
         inHeader = false;
         current = { path: newPath === '/dev/null' ? oldPath : newPath, added: [], removed: [] };
@@ -126,8 +136,17 @@ const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 export type GuardResult = { problems: string[]; changedLines: number };
 
-/** Checks a diff for weakened tests and suppressions, and counts its size. */
-export function checkDiff(diff: string, config: GuardConfig = DEFAULT_CONFIG): GuardResult {
+/**
+ * Checks a diff for weakened tests and suppressions, and counts its size.
+ * `renamed` holds the old and new paths of files that moved with no edits. They
+ * add nothing to the size, but the rules still see them as a removed and an
+ * added file, so moving a test file that has assertions counts as losing them.
+ */
+export function checkDiff(
+  diff: string,
+  config: GuardConfig = DEFAULT_CONFIG,
+  renamed: ReadonlySet<string> = new Set(),
+): GuardResult {
   const inTestDir = new RegExp(`(?:^|/)(?:${config.testDirs.map(escapeRegExp).join('|')})/`);
   // Copies without `g`/`y`, whose `lastIndex` would carry over between paths.
   const generated = config.generated.map((g) => new RegExp(g.source, g.flags.replace(/[gy]/g, '')));
@@ -137,7 +156,8 @@ export function checkDiff(diff: string, config: GuardConfig = DEFAULT_CONFIG): G
     // Generated code carries its own suppressions (codegen's
     // `/* eslint-disable */`), so it's out of the rules and the size count.
     if (LOCKFILES.test(file.path) || generated.some((g) => g.test(file.path))) continue;
-    changedLines += file.added.length + file.removed.length;
+    if (!SNAPSHOTS.test(file.path) && !renamed.has(file.path))
+      changedLines += file.added.length + file.removed.length;
     const python = PY_CODE.test(file.path);
     if (!python && !JS_CODE.test(file.path)) continue;
     const isTest =

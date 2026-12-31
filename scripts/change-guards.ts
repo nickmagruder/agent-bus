@@ -59,13 +59,21 @@ const base = onDefault
   ? 'HEAD~1'
   : git('merge-base', `refs/remotes/origin/${defaultBranch}`, 'HEAD').trim();
 
-const diff = git('diff', '--no-renames', '--unified=0', base, 'HEAD');
+// quotePath=false keeps non-ASCII paths as they are, so they match the rules and
+// the renamed paths below, which `-z` never quotes.
+const diff = git('-c', 'core.quotePath=false', 'diff', '--no-renames', '--unified=0', base, 'HEAD');
+// Files that only moved: `R100`, old path, new path, each ending in a NUL.
+const renamed = new Set(
+  git('diff', '--find-renames=100%', '--diff-filter=R', '--name-status', '-z', base, 'HEAD')
+    .split('\0')
+    .filter((_, i) => i % 3 !== 0),
+);
 const messages = git('log', '--format=%B', `${base}..HEAD`);
-const { problems, changedLines } = checkDiff(diff, config);
+const { problems, changedLines } = checkDiff(diff, config, renamed);
 
 if (changedLines > SIZE_WARNING) {
   console.log(
-    `::warning::This change touches ${changedLines} lines (over ${SIZE_WARNING}, not counting lockfiles and generated code). A PR this size needs the maintainer's approval.`,
+    `::warning::This change touches ${changedLines} lines (over ${SIZE_WARNING}, not counting lockfiles, generated code, snapshots and files that only moved). A PR this size needs the maintainer's approval.`,
   );
 }
 

@@ -16,6 +16,11 @@ body:
     validations:
       required: true
   - type: textarea
+    id: out-of-scope
+    attributes:
+      label: Out of scope
+      description: What the agent should not change.
+  - type: textarea
     id: done
     attributes:
       label: Done when
@@ -24,3 +29,8 @@ body:
         - [ ]
     validations:
       required: true
+  - type: textarea
+    id: verify
+    attributes:
+      label: Verify with
+      description: The commands that check it (tests, lint, typecheck).
