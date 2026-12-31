@@ -250,10 +250,14 @@ the agent forgot `ask_human`:
   `repo PR 25`), in the question or, for "Should I merge it?", in a short
   sentence right before it ("gears PR 25 is reviewed and green."). The repo
   must be in `AGENT_BUS_REVIEW_REPOS` or `AGENT_BUS_DIGEST_REPOS`. For anything
-  else, or when GitHub doesn't answer, the reminders go on.
+  else, for a message that arrived cut, or when GitHub doesn't answer, the
+  reminders go on. Only common wordings of a request are recognized ("tell me",
+  "confirm", "pick"): one worded another way above the merge question ("Rotate
+  the key first.") is missed, and its reminders end with the PR's.
 - **"…" marks what the DM leaves out:** before the question, something above it
-  also asks for an answer, or the message was too long to arrive whole. After
-  it, options or more than one sentence of advice follow in the app.
+  also asks for an answer or may spell out a choice, or the message was too long
+  to arrive whole. After it, options or more than one sentence of advice follow
+  in the app.
 - **Never twice for one thing:** when I already got a DM about an open
   `ask_human`, a task awaiting approval or an urgent `notify_human` from that
   turn, the first alert waits until 30 minutes after it. The DMs count towards
@@ -1106,8 +1110,8 @@ are made.
   a GitHub error, still gets its reminders, and a slow answer holds up no other
   session's.
 - **Idle DMs show when something was left out:** the question starts with "…"
-  when more above it asks for an answer or the message was cut, and ends with
-  "…" when options follow it.
+  when more above it asks for an answer or may spell out a choice, or the
+  message was cut, and ends with "…" when options follow it.
 
 ### 0.67.5 (2026-12-31)
 

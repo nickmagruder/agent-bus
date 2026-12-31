@@ -113,7 +113,7 @@ export function closingQuestion(message: string | undefined): string | undefined
     below.unshift(...lines.slice(line + 1));
   }
   // What the hook cut out may have asked for anything.
-  const more = wasClipped(message ?? '') || above.some(wantsMore);
+  const more = wasClipped(message ?? '') || above.some(wantsMore) || introducesProse(above);
   const end = below.every(plainAdvice) ? '' : ' …';
   const room = QUESTION_CHARS - end.length;
   if (shown.length <= room && !more) return shown + end;
@@ -125,6 +125,14 @@ function wantsMore(text: string): boolean {
   const lines = text.split('\n').filter((line) => !HEADING.test(line.trim()));
   const asked = asks(text) || lines.some((line) => ASKED.test(line));
   return asked || requests(text) || /(?:\bor|,)$/i.test(text.trim());
+}
+
+/** `I can do one of two things:` above a paragraph, not a list: a choice may be spelled out there. */
+function introducesProse(above: readonly string[]): boolean {
+  return above.some((text, i) => {
+    const next = above[i + 1];
+    return next !== undefined && /:[*_]*$/.test(text.trim()) && !LIST_LINE.test(next);
+  });
 }
 
 /** A recommendation of one sentence that asks for nothing: no loss when it isn't shown. */
