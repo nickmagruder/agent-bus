@@ -69,9 +69,9 @@ here). Prettier style stays agent-bus's own (semicolons).
 | Notes vault   | code-notes                         | Its own `Ship-Session`: worktree → PR (direct pushes to `main` allowed) | none                                             | Agent, squash                                                                |
 
 _Review column superseded 2026-11-22 by [#90](https://github.com/nickmagruder/agent-bus/issues/90)
-and clankers `standards/git.md`: every PR gets an AI review from the best
-reviewer available, never its author, requested by the agent that opened it;
-merges still wait for Nick's ask (code-notes excepted)._
+and clankers `standards/git.md`, which decides which PRs need an AI review and
+who may merge them. A review is never by the PR's author, and the agent that
+opened the PR requests it._
 
 ## Plan
 
