@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { BusService, sessionContext, urgentText } from '../../src/broker/service.ts';
-import { Store, type SessionRecord } from '../../src/broker/store.ts';
+import {
+  BusService,
+  permissionText,
+  sessionContext,
+  urgentText,
+} from '../../src/broker/service.ts';
+import { questionMessage, reminderText } from '../../src/broker/questions.ts';
+import { Store, type QuestionRecord, type SessionRecord } from '../../src/broker/store.ts';
 import { mintSessionKey } from '../../src/shared/session-key.ts';
 
 let store: Store;
@@ -51,15 +57,15 @@ describe('the task next to the bus ID in urgent posts (#479)', () => {
 
   it('shows the purpose on one line with Slack markup escaped', () => {
     expect(firstLine('<!channel> see\n<https://x.test|here> & there')).toBe(
-      ':rotating_light: `ID` (&lt;!channel&gt; see &lt;https://x.test|here&gt; &amp; there) needs you',
+      ':rotating_light: `ID` (task: "&lt;!channel&gt; see &lt;https://x.test|here&gt; &amp; there") needs you',
     );
   });
 
   it('cuts a long purpose at 80 characters without splitting one', () => {
     expect(firstLine('🚲'.repeat(81))).toBe(
-      `:rotating_light: \`ID\` (${'🚲'.repeat(79)}…) needs you`,
+      `:rotating_light: \`ID\` (task: "${'🚲'.repeat(79)}…") needs you`,
     );
-    expect(firstLine('a'.repeat(80))).toContain(`(${'a'.repeat(80)})`);
+    expect(firstLine('a'.repeat(80))).toContain(`(task: "${'a'.repeat(80)}")`);
   });
 
   it('redacts a session key, even one the cut would have split', () => {
@@ -68,7 +74,46 @@ describe('the task next to the bus ID in urgent posts (#479)', () => {
     expect(line).not.toContain(key.slice(0, 12));
   });
 
+  it('turns backticks and quote marks into apostrophes (#507)', () => {
+    expect(firstLine('``` "safe"')).toBe(":rotating_light: `ID` (task: \"''' 'safe'\") needs you");
+  });
+
+  it('leaves the approval command as the only code block (#507)', () => {
+    const command = permissionText({
+      event: 'PermissionRequest',
+      appSessionId: 'app-1',
+      toolName: 'Bash',
+      toolSummary: 'rm *_old~',
+    });
+    const post = urgentText(session({ purpose: '```' }), command);
+    expect(post.match(/```/g)).toHaveLength(2);
+    expect(post).toContain('```rm *_old~```');
+  });
+
   it.each([null, '', ' \n '])('adds nothing for the purpose %j', (purpose) => {
     expect(firstLine(purpose)).toBe(':rotating_light: `ID` needs you');
+  });
+});
+
+describe('the task next to the bus ID in question DMs (#479)', () => {
+  const question = {
+    id: 'q-1',
+    text: 'Go?',
+    options: [],
+    defaultAnswer: 'no',
+    state: 'open',
+    closeReason: null,
+    expiresAt: '2027-01-01T20:00:00.000Z',
+  } as unknown as QuestionRecord;
+
+  it('labels the question, its fallback text and the reminder', () => {
+    const record = session({ purpose: 'Ship it' });
+    const named = `\`${record.id}\` (task: "Ship it")`;
+    const message = questionMessage(record, question);
+    expect(JSON.stringify(message.blocks)).toContain(
+      JSON.stringify(`:question: ${named} asks (\`q-1\`):`).slice(1, -1),
+    );
+    expect(message.text).toBe(`:question: ${record.id} (task: "Ship it") asks: Go?`);
+    expect(reminderText(record, question)).toContain(`${named} is still waiting on`);
   });
 });

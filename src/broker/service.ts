@@ -9,7 +9,7 @@ import type { TokenTotals } from '../shared/task-usage.ts';
 import { SHOWN_CHARS } from './approval-tier.ts';
 import type { Approvals } from './approvals.ts';
 import type { Headroom } from './budget.ts';
-import { sessionStyle } from './session-style.ts';
+import { sessionStyle, taskLabel } from './session-style.ts';
 import { FALLBACK_CHANNEL } from './slack/directory.ts';
 import {
   newQuestionId,
@@ -2060,24 +2060,6 @@ function scopeLine(scope: SessionScope): string {
     : '*Scope:* takes pool tasks in its own project only';
 }
 
-/** How much of a session's purpose shows next to its bus ID (#479). */
-const LABEL_PURPOSE_CHARS = 80;
-
-/** The purpose as one short escaped line in parentheses, or nothing. */
-function taskLabel(purpose: string | null): string {
-  // Redacted before it is cut, so a cut can't leave part of a key (#107).
-  const line = redactSessionKeys(purpose ?? '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  const chars = Array.from(line);
-  if (chars.length === 0) return '';
-  const short =
-    chars.length > LABEL_PURPOSE_CHARS
-      ? `${chars.slice(0, LABEL_PURPOSE_CHARS - 1).join('')}…`
-      : line;
-  return ` (${escapeSlackText(short)})`;
-}
-
 /** `mrkdwn` must already be escaped. */
 export function urgentText(session: SessionRecord, mrkdwn: string): string {
   return `:rotating_light: \`${session.id}\`${taskLabel(session.purpose)} needs you\n${mrkdwn}`;
@@ -2148,7 +2130,7 @@ function titleRequest(session: SessionRecord): string {
     ' If you have the `set_session_title` tool, once you know your task call it with ' +
     `\`session_id: "self"\` and the title \`${shortId} · <repo> #<issue>: <task>\` ` +
     '(leave out an issue number you lack), update it when the task changes, ' +
-    'and give `register` the same task as `purpose`. Keep a title I chose myself.'
+    'and give `register` the same task as `purpose`. Keep a title the user chose.'
   );
 }
 

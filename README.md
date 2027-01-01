@@ -223,10 +223,12 @@ title, with the `set_session_title` tool, to
 `<short ID> · <repo> #<issue>: <task>`, for example
 `fb60 · agent-bus #411: closed PRs`. The short ID is the last part of the bus
 ID, and comes first so it survives the sidebar cutting the title off. It is a
-request: a session without the tool skips it, and a title you chose stays.
+request: a session without the tool skips it, and a title you chose stays. A
+Claude CLI session gets the request too, unless its hook says `--surface cli`.
 
-In Slack, an urgent post shows the start of the purpose the session gave
-`register` next to its bus ID. There is no link from Slack to the session yet
+In Slack, urgent DMs (needs-you, questions and their reminders) show the start
+of the purpose the session gave `register` next to its bus ID, as
+`(task: "…")`. There is no link from Slack to the session yet
 ([#479](https://github.com/nickmagruder/agent-bus/issues/479)).
 
 ### Idle alerts
@@ -1117,7 +1119,7 @@ are made.
 ### 0.68.0 (2027-01-01)
 
 - **Match Slack posts to desktop sessions (#479):** a Claude desktop session is
-  asked to title itself `<short ID> · <repo> #<issue>: <task>`, and urgent posts
+  asked to title itself `<short ID> · <repo> #<issue>: <task>`, and urgent DMs
   show its registered purpose next to its bus ID. Restart the broker to use it.
 
 ### 0.67.13 (2027-01-01)
