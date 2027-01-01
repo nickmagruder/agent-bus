@@ -550,9 +550,18 @@ export class TaskService {
     const task = this.store.transaction(() => {
       const target = this.resolveTarget(caller, input.to, refuse);
       const decision = evaluateReviewAutoApproval({ ...rulesFor(target), ...lookup });
-      const choice = decision.approved
-        ? this.reviewRouter.selectInitialTarget(target, caller.platform, project, caller.id)
-        : { target, attempts: [] };
+      // Who may not claim it: the requester and, for a sub-task, its parent's chain.
+      const choose = () => {
+        const parent = this.parentFor(caller, input.forTask, refuse);
+        const chain = parent ? chainCreators(this.tasks, parent) : [];
+        return this.reviewRouter.selectInitialTarget(
+          target,
+          caller.platform,
+          project,
+          new Set([caller.id, ...chain]),
+        );
+      };
+      const choice = decision.approved ? choose() : { target, attempts: [] };
       const prepared = this.prepare(
         caller,
         {

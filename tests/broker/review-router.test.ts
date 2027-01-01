@@ -181,6 +181,21 @@ describe('a platform with nobody to take the review (#491)', () => {
     expect(serves('codex')).toBe(true);
   });
 
+  it('does not count a Codex Desktop helper (#259)', () => {
+    const start = (appSessionId: string, ephemeral?: true) =>
+      service.hook('codex', {
+        event: 'SessionStart',
+        appSessionId,
+        project: 'agent-bus',
+        surface: 'desktop',
+        ...(ephemeral ? { ephemeral } : {}),
+      });
+    start('helper', true);
+    expect(serves('codex')).toBe(false);
+    start('real');
+    expect(serves('codex')).toBe(true);
+  });
+
   it('counts a platform the broker can start a worker for', () => {
     const canStart = vi.fn((platform: Platform) => platform === 'claude');
     const check = servesReview(store, () => now, canStart);
@@ -215,7 +230,7 @@ describe('a platform with nobody to take the review (#491)', () => {
       { platform: 'codex', project: 'agent-bus' },
       'claude',
       'agent-bus',
-      requester.id,
+      new Set([requester.id]),
     );
     // Not Antigravity (no session), and not the requester's own Claude.
     expect(target?.platform).toBe('copilot');

@@ -5,7 +5,7 @@ import { errorMessage, type Logger } from './log.ts';
 import type { ReviewRef } from './review-tasks.ts';
 // Cyclic with service.ts and tasks.ts, so read only when called, never while loading.
 import { AGENT_CARDS } from './service.ts';
-import type { Store } from './store.ts';
+import type { SessionRecord, Store } from './store.ts';
 import type { TaskEvents } from './task-slack.ts';
 import {
   ACTOR,
@@ -85,6 +85,14 @@ export function servesReview(
 ): ServesReview {
   const ended = (sessionId: string) =>
     store.latestSessionEvent(sessionId, ['hook'])?.data['event'] === 'SessionEnd';
+  // A Codex Desktop helper (#259) is recent but nobody there takes tasks.
+  const helper = (session: SessionRecord) =>
+    session.platform === 'codex' &&
+    store.latestEvent({
+      kind: 'hook',
+      sessionId: session.id,
+      dataField: { name: 'event', value: 'SessionStart' },
+    })?.['helper'] === true;
   return (platform, project, excluded) =>
     canStartWorker(platform, project) ||
     store
@@ -95,7 +103,8 @@ export function servesReview(
           session.surface !== 'worker' &&
           (session.project === project || session.crossProject) &&
           !excluded.has(session.id) &&
-          !ended(session.id),
+          !ended(session.id) &&
+          !helper(session),
       );
 }
 
@@ -709,7 +718,7 @@ export class ReviewRouter {
     initialTarget: Target,
     authorPlatform: Platform,
     project: string,
-    requester?: string,
+    excluded: ReadonlySet<string> = new Set(),
   ): InitialSelection<Target> {
     const requested = initialTarget.platform;
     const outcome = skipReason(
@@ -722,7 +731,7 @@ export class ReviewRouter {
       authorPlatform,
       project,
       new Set([requested]),
-      new Set(requester === undefined ? [] : [requester]),
+      excluded,
     );
     return {
       target: next ? { platform: next, project } : null,
