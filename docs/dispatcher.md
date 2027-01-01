@@ -509,7 +509,8 @@ estimates of changed lines. Migrations start at schema 23, or the next free one.
   unclaimed one stays open until there is room.
 - Items whose window ended are scored with the queued ones, in the queue's order.
 - Only the retry of a failed read may use a route again, and only the one that just
-  failed: never one nobody claimed, or one Nick moved the task away from.
+  failed: never one nobody claimed, or one Nick moved the task away from and didn't
+  move it back to.
 - An item from an earlier lock term isn't retried or re-routed: it becomes `held`
   until the new holder releases it.
 - An item with two claimed tasks can't be dispatched again, even after a release:

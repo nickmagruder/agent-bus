@@ -711,6 +711,7 @@ describe('a release after Nick moved a task (#472)', () => {
       t.records.setFlag(first.id, 'waiting');
       const until = new Date(t.clock().getTime() + 60_000);
       t.records.rerouteTask(first.id, platform, ACTOR.nick, until);
+      await t.tick();
     }
     const release = async () => {
       t.records.decideApproval(first.id, 'canceled', ACTOR.nick);
