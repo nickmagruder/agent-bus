@@ -1133,6 +1133,9 @@ export class TaskSlack implements TaskEvents {
     const since = new Date(this.now().getTime() - AGENT_CARDS.seenWithinMs);
     const hours = AGENT_CARDS.seenWithinMs / 3_600_000;
     if (task.targetSession) {
+      if (barredClaimers(this.tasks, task).has(task.targetSession)) {
+        return `\`${task.targetSession}\` worked on this PR, so it can't review it.`;
+      }
       const target = this.store.getSession(task.targetSession);
       if (target && target.lastSeenAt >= since.toISOString()) return undefined;
       return `\`${task.targetSession}\` hasn't been seen in ${hours} hours.`;

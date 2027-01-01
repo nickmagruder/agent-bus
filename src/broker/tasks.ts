@@ -535,6 +535,13 @@ export class TaskService {
     let wakeTarget: string | undefined;
     const task = this.store.transaction(() => {
       const target = this.resolveTarget(caller, input.to, refuse);
+      if ('session' in target && this.tasks.prWorkers(reviewRef).includes(target.session)) {
+        refuse(
+          'task_loop',
+          `${target.session} worked on this PR, so it can't review it. Name another session, ` +
+            'or send the review to a platform.',
+        );
+      }
       const decision = evaluateReviewAutoApproval({ ...rulesFor(target), ...lookup });
       const choice = decision.approved
         ? this.reviewRouter.selectInitialTarget(target, caller.platform, project)

@@ -430,7 +430,10 @@ export class TaskInbox {
     if (
       kind === 'notice' &&
       row.notice === 'approved' &&
-      (task.targetSession !== session.id || (task.autoApproved && task.state !== 'submitted'))
+      (task.targetSession !== session.id ||
+        (task.autoApproved && task.state !== 'submitted') ||
+        // The target may have become one of the PR's authors since (#460).
+        (task.state === 'submitted' && barredClaimers(this.tasks, task).has(session.id)))
     ) {
       return undefined;
     }

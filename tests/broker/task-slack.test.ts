@@ -533,6 +533,21 @@ Check agent-bus for task ${id} and claim it, then follow its brief.
       slackTasks.created(review);
       slackTasks.decideByButton(review.id, 'approve', USER_ID);
       expect(threadLines(review).join('\n')).toContain('No Codex session in `clankers`');
+
+      const named = records.insertTask({
+        createdBy: claude.id,
+        title: 'Review',
+        brief: 'Review it.',
+        targetSession: author.id,
+        targetProject: 'clankers',
+        targetPlatform: 'codex',
+        approvalExpiresAt: new Date(now.getTime() + 60_000),
+        kind: 'review',
+        review: { ...REVIEW, authorPlatform: 'claude', rule: 'typed_review_v1', attempts: [] },
+      });
+      slackTasks.created(named);
+      slackTasks.decideByButton(named.id, 'approve', USER_ID);
+      expect(threadLines(named).join('\n')).toContain('worked on this PR');
     });
 
     it('holds only the task ID: no brief, key or token', () => {

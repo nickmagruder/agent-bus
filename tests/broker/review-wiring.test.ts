@@ -982,6 +982,29 @@ describe("a typed review and the PR's author (#460)", () => {
     expect(claim(other, task.id).holder).toBe(other.id);
   });
 
+  it('refuses a review that names the author', async () => {
+    const { claude, author } = setup();
+    await expect(
+      makeTasks(() => Promise.resolve(OPEN_PR)).createReviewTask(
+        reviewReq(claude, { to: { session: author.id } }),
+      ),
+    ).rejects.toThrow('worked on this PR');
+    expect(offered(author)).toEqual([]);
+  });
+
+  it('drops the approval notice to a named target that became an author', () => {
+    const claude = agent('claude');
+    const author = agent('codex');
+    const task = records.insertAutoApprovedTask({
+      ...reviewRow(claude.id),
+      targetSession: author.id,
+      targetPlatform: 'codex',
+    });
+    records.addNotice(author.id, task.id, 'approved');
+    finish(author, PR_URL, claude);
+    expect(offered(author)).not.toContain(task.id);
+  });
+
   it('drops an offer made before the task linking the PR was finished', () => {
     const claude = agent('claude');
     const author = agent('codex');
