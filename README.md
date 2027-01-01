@@ -1101,6 +1101,12 @@ are made.
 
 ## Changelog
 
+### 2026-12-31
+
+- The note under the review table in `docs/going-public.md` now says the shared
+  policy decides which PRs need an AI review and who may merge them
+  ([#487](https://github.com/nickmagruder/agent-bus/issues/487)).
+
 ### 0.67.8 (2026-12-31)
 
 - The scheduled task now runs the broker at normal priority
