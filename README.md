@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.67.11 · [MIT license](LICENSE)
+**Version:** 0.67.12 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1100,6 +1100,12 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.67.12 (2026-12-31)
+
+- A release, or the retry of a failed read, can ask again on a platform Nick moved
+  a work item's task away from and then back to
+  ([#472](https://github.com/nickmagruder/agent-bus/issues/472)).
 
 ### 0.67.11 (2026-12-31)
 
