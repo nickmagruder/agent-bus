@@ -11,7 +11,7 @@ import { DM_TARGET, type Store } from './store.ts';
 import {
   ACTOR,
   TaskStore,
-  chainCreators,
+  barredClaimers,
   type ReviewAttempt,
   type TaskFlag,
   type TaskMessageRecord,
@@ -1126,19 +1126,23 @@ export class TaskSlack implements TaskEvents {
    * Why no live session can take the task now, or undefined when one can: a
    * named target seen in the last 2 hours, or any session seen in that time
    * (the window `list_agents` uses) that takes the pool's tasks. A session that
-   * created it, or a task up its chain, doesn't count: its claim is refused (#301, #455).
+   * created it, or a task up its chain, or worked on a review's PR, doesn't count: its
+   * claim is refused (#301, #455, #460).
    */
   private noRecipientGap(task: TaskRecord): string | undefined {
     const since = new Date(this.now().getTime() - AGENT_CARDS.seenWithinMs);
     const hours = AGENT_CARDS.seenWithinMs / 3_600_000;
     if (task.targetSession) {
+      if (barredClaimers(this.tasks, task).has(task.targetSession)) {
+        return `\`${task.targetSession}\` worked on this PR, so it can't review it.`;
+      }
       const target = this.store.getSession(task.targetSession);
       if (target && target.lastSeenAt >= since.toISOString()) return undefined;
       return `\`${task.targetSession}\` hasn't been seen in ${hours} hours.`;
     }
     const pool = this.store.sessionsSeenFiltered({
       since,
-      excludeIds: [...chainCreators(this.tasks, task)],
+      excludeIds: [...barredClaimers(this.tasks, task)],
       project: task.targetProject,
       platform: task.targetPlatform,
       limit: 1,

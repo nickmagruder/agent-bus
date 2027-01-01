@@ -506,6 +506,50 @@ Check agent-bus for task ${id} and claim it, then follow its brief.
       expect(claude.id).not.toBe(later.id);
     });
 
+    it("does not count a session that worked on a review's PR (#460)", () => {
+      const claude = agent('claude');
+      const author = agent('codex');
+      const work = create(claude, { session: author.id });
+      slackTasks.decideByButton(work.id, 'approve', USER_ID);
+      tasks.claimTask({ platform: 'codex', session: author.id, key: author.key, task: work.id });
+      records.moveTask(work.id, {
+        from: 'working',
+        to: 'completed',
+        by: author.id,
+        expectedHolder: author.id,
+        result: { text: 'Done.', links: [`https://github.com/${REVIEW.repo}/pull/42`] },
+      });
+      const review = records.insertTask({
+        createdBy: claude.id,
+        title: 'Review',
+        brief: 'Review it.',
+        targetSession: null,
+        targetProject: 'clankers',
+        targetPlatform: 'codex',
+        approvalExpiresAt: new Date(now.getTime() + 60_000),
+        kind: 'review',
+        review: { ...REVIEW, authorPlatform: 'claude', rule: 'typed_review_v1', attempts: [] },
+      });
+      slackTasks.created(review);
+      slackTasks.decideByButton(review.id, 'approve', USER_ID);
+      expect(threadLines(review).join('\n')).toContain('No Codex session in `clankers`');
+
+      const named = records.insertTask({
+        createdBy: claude.id,
+        title: 'Review',
+        brief: 'Review it.',
+        targetSession: author.id,
+        targetProject: 'clankers',
+        targetPlatform: 'codex',
+        approvalExpiresAt: new Date(now.getTime() + 60_000),
+        kind: 'review',
+        review: { ...REVIEW, authorPlatform: 'claude', rule: 'typed_review_v1', attempts: [] },
+      });
+      slackTasks.created(named);
+      slackTasks.decideByButton(named.id, 'approve', USER_ID);
+      expect(threadLines(named).join('\n')).toContain('worked on this PR');
+    });
+
     it('holds only the task ID: no brief, key or token', () => {
       const claude = agent('claude');
       const task = create(

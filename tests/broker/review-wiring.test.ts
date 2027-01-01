@@ -913,6 +913,178 @@ describe('initial-target fallback (#313)', () => {
   });
 });
 
+describe("a typed review and the PR's author (#460)", () => {
+  const PR_URL = `https://github.com/${REPO}/pull/42`;
+  /** `worker` holds a task to its end, with this link in its result. */
+  const finish = (worker: Agent, link: string, by: Agent) => {
+    const task = records.insertTask({
+      createdBy: by.id,
+      title: 'Work',
+      brief: 'Do it.',
+      targetSession: worker.id,
+      targetPlatform: worker.platform,
+      targetProject: 'agent-bus',
+      approvalExpiresAt: new Date(now.getTime() + 60_000),
+    });
+    records.decideApproval(task.id, 'approved', ACTOR.nick);
+    records.moveTask(task.id, {
+      from: 'submitted',
+      to: 'working',
+      by: worker.id,
+      holder: worker.id,
+    });
+    const done = records.moveTask(task.id, {
+      from: 'working',
+      to: 'completed',
+      by: worker.id,
+      expectedHolder: worker.id,
+      result: { text: 'Done.', links: [link] },
+    });
+    expect(done?.state).toBe('completed');
+  };
+  const review = (createdBy: string) =>
+    records.insertAutoApprovedTask({ ...reviewRow(createdBy), targetPlatform: 'codex' });
+  const claim = (who: Agent, task: string) =>
+    makeTasks(() => Promise.resolve(OPEN_PR)).claimTask({
+      platform: who.platform,
+      session: who.id,
+      key: who.key,
+      task,
+    });
+  const offered = (who: Agent) => {
+    const session = store.getSession(who.id);
+    if (!session) throw new Error('no session');
+    return new TaskInbox(store, () => now)
+      .take(session, 'check_inbox')
+      .items.map((item) => item.task.id);
+  };
+  const setup = (link = PR_URL) => {
+    const claude = agent('claude');
+    const author = agent('codex');
+    finish(author, link, claude);
+    return { claude, author, other: agent('codex') };
+  };
+
+  it('is not offered to a session that worked on the PR, which cannot claim it', () => {
+    const { claude, author, other } = setup();
+    const task = review(claude.id);
+    expect(offered(author)).toEqual([]);
+    expect(offered(other)).toEqual([task.id]);
+    expect(() => claim(author, task.id)).toThrow('a PR you worked on');
+    expect(
+      store.db.prepare("SELECT session_id, data FROM events WHERE kind = 'denied'").all(),
+    ).toMatchObject([
+      {
+        session_id: author.id,
+        data: JSON.stringify({ action: 'claim_task', reason: 'task_loop' }),
+      },
+    ]);
+    expect(claim(other, task.id).holder).toBe(other.id);
+  });
+
+  it('refuses a review that names the author', async () => {
+    const { claude, author } = setup();
+    await expect(
+      makeTasks(() => Promise.resolve(OPEN_PR)).createReviewTask(
+        reviewReq(claude, { to: { session: author.id } }),
+      ),
+    ).rejects.toThrow('worked on this PR');
+    // The refusal is audited, so it survives outside any rolled-back transaction.
+    expect(
+      store.db.prepare("SELECT session_id, data FROM events WHERE kind = 'denied'").all(),
+    ).toMatchObject([
+      {
+        session_id: claude.id,
+        data: JSON.stringify({ action: 'create_task', reason: 'task_loop' }),
+      },
+    ]);
+    expect(offered(author)).toEqual([]);
+  });
+
+  it('drops the approval notice to a named target that became an author', () => {
+    const claude = agent('claude');
+    const author = agent('codex');
+    const task = records.insertAutoApprovedTask({
+      ...reviewRow(claude.id),
+      targetSession: author.id,
+      targetPlatform: 'codex',
+    });
+    records.addNotice(author.id, task.id, 'approved');
+    finish(author, PR_URL, claude);
+    expect(offered(author)).not.toContain(task.id);
+  });
+
+  it('drops an offer made before the task linking the PR was finished', () => {
+    const claude = agent('claude');
+    const author = agent('codex');
+    const task = review(claude.id);
+    const inbox = new TaskInbox(store, () => now);
+    const session = store.getSession(author.id);
+    if (!session) throw new Error('no session');
+    inbox.take(session, 'check_inbox', { limit: 0 });
+    finish(author, PR_URL, claude);
+    expect(inbox.take(session, 'check_inbox').items.map((item) => item.task.id)).not.toContain(
+      task.id,
+    );
+  });
+
+  it.each([
+    ['another PR whose number starts the same', `${PR_URL}0`],
+    ['the same number in another repo', 'https://github.com/octo/other/pull/42'],
+    ['a review of the PR, so an earlier reviewer', `${PR_URL}#pullrequestreview-7`],
+  ])('is open to a session whose result links %s', (_what, link) => {
+    const { claude, author } = setup(link);
+    expect(claim(author, review(claude.id).id).holder).toBe(author.id);
+  });
+
+  it('is open to a session whose earlier review task links the PR', () => {
+    const claude = agent('claude');
+    const reviewer = agent('codex');
+    const first = review(claude.id);
+    claim(reviewer, first.id);
+    records.moveTask(first.id, {
+      from: 'working',
+      to: 'completed',
+      by: reviewer.id,
+      expectedHolder: reviewer.id,
+      result: { text: 'Done.', links: [PR_URL] },
+    });
+    expect(claim(reviewer, review(claude.id).id).holder).toBe(reviewer.id);
+  });
+
+  it("keeps the author out after a fallback to the author's platform", () => {
+    const claude = agent('claude');
+    const author = agent('codex');
+    finish(author, `${PR_URL}/files`, claude);
+    const task = records.insertAutoApprovedTask(reviewRow(claude.id));
+    records.advanceReviewTarget(task.id, 0, 'codex', {
+      platform: 'antigravity',
+      route: 'session',
+      startedAt: now.toISOString(),
+      outcome: 'claim_timeout',
+    });
+    expect(offered(author)).toEqual([]);
+    expect(() => claim(author, task.id)).toThrow('a PR you worked on');
+  });
+
+  it('keeps the author out after a re-route', () => {
+    const { claude, author } = setup();
+    const task = records.insertTask(reviewRow(claude.id));
+    records.decideApproval(task.id, 'approved', ACTOR.nick);
+    records.setFlag(task.id, 'waiting');
+    const moved = records.rerouteTask(
+      task.id,
+      'codex',
+      ACTOR.nick,
+      new Date(now.getTime() + 60_000),
+    );
+    expect(moved?.targetPlatform).toBe('codex');
+    records.decideApproval(task.id, 'approved', ACTOR.nick);
+    expect(offered(author)).toEqual([]);
+    expect(() => claim(author, task.id)).toThrow('a PR you worked on');
+  });
+});
+
 describe('a platform with nobody to take a review, at creation (#491)', () => {
   /** Claude's review request, with Antigravity over quota and a Codex and a Copilot option. */
   const request = async (tasks: TaskService, claude: Agent) => {
@@ -938,6 +1110,40 @@ describe('a platform with nobody to take a review, at creation (#491)', () => {
       holder: claude.id,
     });
     expect(held?.holder).toBe(claude.id);
+    const task = await request(
+      makeTasks(() => Promise.resolve(OPEN_PR)),
+      claude,
+    );
+    expect(task.targetPlatform).toBe('copilot');
+  });
+
+  it("does not count the PR's author (#460)", async () => {
+    const claude = agent('claude');
+    const author = agent('codex');
+    agent('copilot');
+    const work = records.insertTask({
+      createdBy: claude.id,
+      title: 'Work',
+      brief: 'Do it.',
+      targetSession: author.id,
+      targetPlatform: 'codex',
+      targetProject: 'agent-bus',
+      approvalExpiresAt: new Date(now.getTime() + 60_000),
+    });
+    records.decideApproval(work.id, 'approved', ACTOR.nick);
+    records.moveTask(work.id, {
+      from: 'submitted',
+      to: 'working',
+      by: author.id,
+      holder: author.id,
+    });
+    records.moveTask(work.id, {
+      from: 'working',
+      to: 'completed',
+      by: author.id,
+      expectedHolder: author.id,
+      result: { text: 'Done.', links: [`https://github.com/${REPO}/pull/42`] },
+    });
     const task = await request(
       makeTasks(() => Promise.resolve(OPEN_PR)),
       claude,

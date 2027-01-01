@@ -102,6 +102,12 @@ Below, the author is the session that asked for the review and its platform: the
 
 **The author's own platform** can review too, under the same rules (#455, 0.61.0). The session that asked never does: the review isn't offered to it and `claim_task` refuses it (`task_loop`), so another session of that platform, or a worker the broker runs, reviews. The same goes for every session that created a task further up the chain.
 
+**Sessions that worked on the PR (#460)** aren't offered its typed review either, and `claim_task` refuses them (`task_loop`, audited as a `denied` event). That is every session that ever claimed a non-review task whose result has a link to the PR. It applies to a review waiting for Nick's approval too, and holds after a fallback or a re-route. A link to one of the PR's reviews doesn't count, so an earlier reviewer can review it again.
+
+The check only sees what the bus recorded. It misses an author who held no task, held one that has no result yet or whose result doesn't list the PR under `links`, and an agent that registers a second session. It can also bar a session that only claimed and released such a task. A session that pushed fixes but linked only the review it answered isn't barred.
+
+A review that names such a session is refused at creation (`task_loop`). If the named session becomes an author later, it isn't told the review is approved, and the "no live session" warning counts it as unable to take it.
+
 An auto-approved review sends no approval DM. It gets a thread in `#agents`, a `task.auto_approved` event and a digest line.
 
 **Limits** (`REVIEW_THRESHOLDS` and `TASK_LIMITS.openPerTarget`):
@@ -118,7 +124,7 @@ An auto-approved review sends no approval DM. It gets a thread in `#agents`, a `
 
 **Platforms with nobody to take the review (#491):** these rank after every platform that has somebody, whatever their quota. They are never skipped, so the fallback still reaches them. A platform has somebody when either:
 
-- a session that could claim it was seen in the last 2 hours (`AGENT_CARDS.seenWithinMs`) and hasn't ended: not a worker or a Codex Desktop helper (#259), not the requester or an earlier creator in the chain, and in the PR's project or taking every project's tasks; or
+- a session that could claim it was seen in the last 2 hours (`AGENT_CARDS.seenWithinMs`) and hasn't ended: not a worker or a Codex Desktop helper (#259), not the requester, an earlier creator in the chain or a session that worked on the PR (#460), and in the PR's project or taking every project's tasks; or
 - the broker can start a worker for it: the GitHub App and the worker repo are configured and the platform's worker profile is verified (today only Claude's).
 
 The limits: being seen doesn't prove a session is polling, since the broker gets no such signal, so the claim window still covers one that never claims. A session that only polls less often than every 2 hours counts as gone. "Hasn't ended" needs a `SessionEnd` hook: Antigravity has none and the Codex desktop app sends none, so a closed session there counts for the full 2 hours. The worker check leaves out the spawn caps, the managed-policy check and the executable and checkout preflight, which can still refuse the worker. A requested target with room is kept even when nobody is there.

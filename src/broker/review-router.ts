@@ -9,7 +9,7 @@ import type { SessionRecord, Store } from './store.ts';
 import type { TaskEvents } from './task-slack.ts';
 import {
   ACTOR,
-  chainCreators,
+  barredClaimers,
   reviewIdsIn,
   type ReviewAttempt,
   type TaskRecord,
@@ -587,7 +587,7 @@ export class ReviewRouter {
         authorPlatform,
         current.targetProject,
         new Set([from, ...spent.map((attempt) => attempt.platform)]),
-        chainCreators(this.tasks, current),
+        barredClaimers(this.tasks, current),
       );
       if (!next && askAgain) return false;
       const ended = [

@@ -26,6 +26,7 @@ import {
   reviewIdsIn,
   TASK_MODES,
   TaskStore,
+  barredClaimers,
   chainCreators,
   inPool,
   type NewTask,
@@ -540,6 +541,15 @@ export class TaskService {
       hasFreeTextBrief,
       allowlist: this.reviewRepos,
     });
+    // Outside the transaction below, which would roll the refusal's audit back.
+    const named = 'session' in preDraft.target ? preDraft.target.session : undefined;
+    if (named && this.tasks.prWorkers(reviewRef).includes(named)) {
+      refuse(
+        'task_loop',
+        `${named} worked on this PR, so it can't review it. Name another session, ` +
+          'or send the review to a platform.',
+      );
+    }
     const shouldFetch = refusalBeforeLookup(rulesFor(preDraft.target)) === undefined;
     if (!shouldFetch) this.checkOpenPerTarget(caller, preDraft.target, refuse, []);
     const lookup: PullRequestLookup = shouldFetch
@@ -550,7 +560,8 @@ export class TaskService {
     const task = this.store.transaction(() => {
       const target = this.resolveTarget(caller, input.to, refuse);
       const decision = evaluateReviewAutoApproval({ ...rulesFor(target), ...lookup });
-      // Who may not claim it: the requester and, for a sub-task, its parent's chain.
+      // Who may not claim it: the requester, the PR's authors and, for a sub-task,
+      // its parent's chain.
       const choose = () => {
         const parent = this.parentFor(caller, input.forTask, refuse);
         const chain = parent ? chainCreators(this.tasks, parent) : [];
@@ -558,7 +569,7 @@ export class TaskService {
           target,
           caller.platform,
           project,
-          new Set([caller.id, ...chain]),
+          new Set([caller.id, ...chain, ...this.tasks.prWorkers(reviewRef)]),
         );
       };
       const choice = decision.approved ? choose() : { target, attempts: [] };
@@ -895,6 +906,13 @@ export class TaskService {
       refuse(
         'task_loop',
         `${task.id} is work you handed out yourself, or part of it, so you can't take it. ` +
+          'Leave it for another session and go on to other tasks.',
+      );
+    }
+    if (task.state === 'submitted' && barredClaimers(this.tasks, task).has(caller.id)) {
+      refuse(
+        'task_loop',
+        `${task.id} reviews a PR you worked on, so you can't take it. ` +
           'Leave it for another session and go on to other tasks.',
       );
     }

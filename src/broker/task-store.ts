@@ -319,6 +319,22 @@ export function chainCreators(
   return creators;
 }
 
+/**
+ * Every session that may not take `task`, so isn't offered it and can't claim
+ * it: its chain's creators and, for a typed review, the sessions known to have
+ * worked on its PR (#460).
+ */
+export function barredClaimers(
+  tasks: Pick<TaskStore, 'getTask' | 'prWorkers'>,
+  task: TaskRecord,
+): ReadonlySet<string> {
+  const barred = new Set(chainCreators(tasks, task));
+  if (task.review) {
+    for (const session of tasks.prWorkers(task.review)) barred.add(session);
+  }
+  return barred;
+}
+
 export class TaskStore {
   private readonly store: Store;
   private readonly now: () => Date;
@@ -328,6 +344,29 @@ export class TaskStore {
     this.attempts = new TaskAttempts(store);
     this.store = store;
     this.now = now;
+  }
+
+  /**
+   * The sessions that ever claimed a task whose result links this PR: they
+   * worked on it (#460). Review tasks don't count, nor does a link to one of
+   * the PR's reviews, so an earlier reviewer can review it again.
+   */
+  prWorkers({ repo, prNumber }: Pick<ReviewMetadata, 'repo' | 'prNumber'>): string[] {
+    const link = new RegExp(
+      `github\\.com/${repo.replaceAll('.', '\\.')}/pull/${String(prNumber)}(?!\\d|#pullrequestreview-)`,
+      'i',
+    );
+    const rows = this.store.db
+      .prepare(
+        `SELECT a.session_id, t.result FROM tasks t
+         JOIN task_attempts a ON a.task_id = t.id
+         WHERE t.kind <> 'review' AND t.result LIKE ?`,
+      )
+      .all(`%/pull/${String(prNumber)}%`) as Row[];
+    const worked = rows.filter((row) =>
+      (JSON.parse(String(row.result)) as TaskResult).links.some((url) => link.test(url)),
+    );
+    return [...new Set(worked.map((row) => String(row.session_id)))];
   }
 
   /**
