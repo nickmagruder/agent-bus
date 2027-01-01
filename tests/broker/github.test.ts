@@ -233,7 +233,7 @@ describe('createGitHubApi', () => {
     'names the permission GitHub accepts when it denies a token: %s (#480)',
     async (permissions) => {
       await expect(refusal(403, accepted(permissions), 't')).resolves.toBe(
-        `GitHub answered 403 for octo/clankers (the token may lack access: GitHub accepts ${permissions} for this call)`,
+        `GitHub answered 403 for octo/clankers (the token may lack access: GitHub accepts ${permissions} for this call; or a secondary rate limit)`,
       );
     },
   );

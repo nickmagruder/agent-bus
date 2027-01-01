@@ -299,7 +299,7 @@ export function createGitHubApi(
     const accepted = answered.get('x-accepted-github-permissions') ?? '';
     const denied = status === 403 && !isRateLimited(response);
     if (denied && options.token && ACCEPTED_PERMISSIONS.test(accepted)) {
-      return ` (the token may lack access: GitHub accepts ${accepted} for this call)`;
+      return ` (the token may lack access: GitHub accepts ${accepted} for this call; or a secondary rate limit)`;
     }
     if (status === 403 || status === 429) return ' (rate limited? try again later)';
     return '';
