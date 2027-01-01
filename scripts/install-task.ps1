@@ -9,7 +9,7 @@
     - action: hidden Windows PowerShell running scripts\run-broker.ps1, which
       starts the broker with file logging and restarts it after a crash
     - one instance at a time, no time limit, runs on battery
-    - normal CPU and disk priority, not Task Scheduler's lower default
+    - normal CPU priority, not Task Scheduler's lower default
   It reads SLACK_*, AGENT_BUS_TOKEN_* etc. from your user environment when it
   starts. Logs: %LOCALAPPDATA%\agent-bus\logs (or AGENT_BUS_DATA_DIR\logs).
 

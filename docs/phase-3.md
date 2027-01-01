@@ -303,11 +303,32 @@ reporting a timeout; those weren't looked into.
 **Where the time goes: in the broker.** Its audit records
 (`hook.context_delivered`, `elapsedMs`) show 76 of 2,078 `SessionStart`
 answers over 2 s, across all three platforms: for Claude Code the median was
-25 ms, p95 1.7 s and the longest 26.8 s. They start when the request reaches
-the handler, so they miss any wait before that. In the slow ones the delay was
+25 ms, p95 1.7 s and the longest 26.8 s. In the slow ones the delay was
 spread over all of the hook's database commits. No one query was slow, and in
 all but one no other session's event came in between, so it isn't a lock or a
 queue of other work.
+
+Those records start when the request reaches the handler, so they miss any wait
+before that. Matching each timed-out Claude Code hook to its record (101 of the
+107 since 2026-11-20 had one) shows how much that leaves out:
+
+| Where the 2 s went                     | Compaction | Startup |
+| -------------------------------------- | ---------- | ------- |
+| in the handler alone                   | 50         | 11      |
+| waiting before the handler, then in it | 26         | 13      |
+| not explained by either                | 0          | 1       |
+
+The wait is an estimate: from 2 s before the hook ended to the handler's start.
+It can be the connection, or the broker's process not getting to run. The
+records can't tell which. A broker short of CPU time would cause the second, so
+the new priority should help there too, but that is a guess until it's measured
+again. If timeouts stay common, look at this wait first.
+
+**Agrees with #492:** there, a compaction replaced the key and the session never
+saw the new one. Of the 78 Claude Code calls refused for a wrong key, 39 (from
+18 sessions) used a session whose newest key came from a compaction hook that
+had timed out, while only 9.3% of compaction hooks time out. The other 39 had
+other causes or no matching transcript.
 
 **Cause:** the broker ran at a background priority. Task Scheduler gives a task
 without a priority 7, which is below-normal CPU priority
@@ -340,8 +361,9 @@ takes effect when the task is registered again (`-Update`), not with
   `NORMAL` the probe's median fell from 29 to 1 ms, but a power cut could lose
   the last commits. It's the next thing to try if timeouts stay common.
 
-**Still to measure:** the share of hooks that time out once the broker runs
-with this change.
+**Still to measure**, once the broker runs with this change: the share of hooks
+that time out, and the disk priority of the broker's process. Microsoft's page
+gives only the CPU priority for 5.
 
 ### Records ([#57](https://github.com/nickmagruder/agent-bus/issues/57), 0.14.0, 2026-11-22)
 
