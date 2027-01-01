@@ -365,12 +365,12 @@ takes effect when the task is registered again (`-Update`), not with
 change (2026-12-31 18:03 local) to about 11:20 the next day. Its process ran at
 normal CPU and normal disk (I/O) priority.
 
-| Measure                                       | Result  |
-| --------------------------------------------- | ------- |
-| `SessionStart` answers over 2 s (broker)      | 0 of 16 |
-| longest handler time (broker)                 | 57 ms   |
-| compaction hooks that timed out (transcripts) | 0 of 16 |
-| startup hooks that timed out (transcripts)    | 0 of 1  |
+| Measure                                              | Result  |
+| ---------------------------------------------------- | ------- |
+| `SessionStart` answers over 2 s (broker)             | 0 of 16 |
+| longest handler time (broker)                        | 57 ms   |
+| compaction hooks that hit the 2 s wait (transcripts) | 0 of 16 |
+| startup hooks that hit the 2 s wait (transcripts)    | 0 of 1  |
 
 In the 24 hours before the restart, 4 of 66 answers took over 2 s.
 
@@ -379,10 +379,10 @@ rate of 9.3%, 17 hook runs in a row would still have no timeout about one time
 in five. All 16 answers were to Claude Code.
 
 One of the 16 compaction hooks was cancelled by the app after 11 s and gave the
-session no context. It reported no timeout, and the broker has no hook record
-around that time, so if it was agent-bus's hook (the transcript doesn't name
-its command), the time went before the broker handled the request. The cause
-wasn't found.
+session no context. It didn't report the 2 s abort; the app cancelled it at its
+own 10 s limit. The broker has no hook record around that time, so if it was
+agent-bus's hook (the transcript doesn't name its command), the time went before
+the broker handled the request. The cause wasn't found.
 
 ### Records ([#57](https://github.com/nickmagruder/agent-bus/issues/57), 0.14.0, 2026-11-22)
 
