@@ -362,7 +362,7 @@ takes effect when the task is registered again (`-Update`), not with
   the last commits. It's the next thing to try if timeouts stay common.
 
 **Measured again** on the same computer, from the broker's restart with this
-change (2026-12-31 18:03 local) to about 11:30 the next day. Its process ran at
+change (2026-12-31 18:03 local) to about 11:20 the next day. Its process ran at
 normal CPU and normal disk (I/O) priority.
 
 | Measure                                       | Result  |
