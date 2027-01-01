@@ -434,7 +434,10 @@ describe('outcomes', () => {
 
   it('catches up on an outcome it missed, and goes on past an item that throws', async () => {
     const t = await setup();
-    const [bad, id] = [t.add(), t.add()];
+    const bad = t.add();
+    // Later than the first item, so that the one that throws is always handled first.
+    t.advance(1);
+    const id = t.add();
     const badTask = t.dispatch(bad);
     const task = t.dispatch(id);
     t.store.db.exec("UPDATE tasks SET state = 'canceled', approval = 'canceled'");
@@ -966,6 +969,8 @@ describe('a task nobody claims (#410)', () => {
 
   it('goes on past a notice that throws, and sends it on a later tick', async () => {
     const t = await waiting();
+    // Later than the first item, so that the one that throws is always handled first.
+    t.advance(1);
     const other = t.add({ project: 'b', routes: [{ platform: 'copilot' }] });
     await t.tick();
     for (const task of t.tasksOf(other)) t.approve(task);
@@ -984,6 +989,8 @@ describe('a task nobody claims (#410)', () => {
 
   it('goes on past an item that throws', async () => {
     const t = await waiting();
+    // Later than the first item, so that the one that throws is always handled first.
+    t.advance(1);
     const other = t.add({
       project: 'b',
       routes: [{ platform: 'copilot' }, { platform: 'claude' }],
