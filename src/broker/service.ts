@@ -2060,9 +2060,27 @@ function scopeLine(scope: SessionScope): string {
     : '*Scope:* takes pool tasks in its own project only';
 }
 
+/** How much of a session's purpose shows next to its bus ID (#479). */
+const LABEL_PURPOSE_CHARS = 80;
+
+/** The purpose as one short escaped line in parentheses, or nothing. */
+function taskLabel(purpose: string | null): string {
+  // Redacted before it is cut, so a cut can't leave part of a key (#107).
+  const line = redactSessionKeys(purpose ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const chars = Array.from(line);
+  if (chars.length === 0) return '';
+  const short =
+    chars.length > LABEL_PURPOSE_CHARS
+      ? `${chars.slice(0, LABEL_PURPOSE_CHARS - 1).join('')}…`
+      : line;
+  return ` (${escapeSlackText(short)})`;
+}
+
 /** `mrkdwn` must already be escaped. */
 export function urgentText(session: SessionRecord, mrkdwn: string): string {
-  return `:rotating_light: \`${session.id}\` needs you\n${mrkdwn}`;
+  return `:rotating_light: \`${session.id}\`${taskLabel(session.purpose)} needs you\n${mrkdwn}`;
 }
 
 /**
@@ -2113,7 +2131,24 @@ export function sessionContext(session: SessionRecord, key: string): string {
     `agent-bus: this session's bus ID is ${session.id}. ` +
     'Pass it as `session` to every agent-bus MCP tool. ' +
     `Its secret key is ${key}: pass it as \`key\` to every agent-bus tool. ` +
-    'Never post, share or write the key anywhere else; a newer key replaces this one.'
+    'Never post, share or write the key anywhere else; a newer key replaces this one.' +
+    titleRequest(session)
+  );
+}
+
+/**
+ * Asks a Claude desktop session to name itself after its bus ID, so its sidebar
+ * entry can be matched to its Slack posts (#479). The ID goes first to survive
+ * the sidebar cutting the title off.
+ */
+function titleRequest(session: SessionRecord): string {
+  if (session.platform !== 'claude' || session.surface !== 'desktop') return '';
+  const shortId = session.id.slice(session.id.lastIndexOf('/') + 1);
+  return (
+    ' If you have the `set_session_title` tool, once you know your task call it with ' +
+    `\`session_id: "self"\` and the title \`${shortId} · <repo> #<issue>: <task>\` ` +
+    '(leave out an issue number you lack), update it when the task changes, ' +
+    'and give `register` the same task as `purpose`. Keep a title I chose myself.'
   );
 }
 
