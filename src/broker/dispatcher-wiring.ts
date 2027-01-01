@@ -392,11 +392,13 @@ export function createShadowDispatcher(deps: ShadowDispatcherDeps): Dispatcher {
     const reusable = last && (isRetry || isReleased) ? routeKey(last) : null;
     const tried = links.filter((link) => routeKey(link) === reusable).map(toTried);
     const barred: TriedRoute[] = links.filter((link) => routeKey(link) !== reusable).map(toTried);
-    // Routes Nick moved a task away from.
+    // Routes Nick moved a task away from. If the last task ended on one again, he moved
+    // it back: a failed read or a release may use that platform, as the last route.
     for (const from of deps.workQueueStore.reroutedFrom(workItem.id)) {
       const platform = parseSessionId(from)?.platform ?? from;
+      const movedBack = reusable !== null && platform === last?.platform;
       for (const route of routes.filter((r) => r.platform === platform)) {
-        barred.push({
+        (movedBack ? tried : barred).push({
           platform: route.platform,
           model: route.model ?? null,
           effort: route.effort ?? null,

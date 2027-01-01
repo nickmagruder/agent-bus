@@ -697,6 +697,81 @@ describe('AGENT_BUS_DISPATCH', () => {
   });
 });
 
+describe('a release after Nick moved a task (#472)', () => {
+  /** An `on` broker, and Nick re-routing the item's open task through each platform. */
+  async function moved(routes: QueueWorkInput['routes'], ...path: Platform[]) {
+    const t = await setup('on');
+    const id = t.add({ routes });
+    await t.tick();
+    const [first] = t.tasksOf(id);
+    if (!first) throw new Error(`Not dispatched: ${t.item(id).reason}`);
+    for (const platform of path) {
+      // A re-route asks Nick again, and only an approved task waits for a claim.
+      t.approve(first);
+      t.records.setFlag(first.id, 'waiting');
+      const until = new Date(t.clock().getTime() + 60_000);
+      t.records.rerouteTask(first.id, platform, ACTOR.nick, until);
+      await t.tick();
+    }
+    const release = async () => {
+      t.records.decideApproval(first.id, 'canceled', ACTOR.nick);
+      await t.tick();
+      t.queue.updateWork(t.term(), { id, action: 'release' });
+      await t.tick();
+    };
+    const platforms = () => t.tasksOf(id).map((task) => task.targetPlatform);
+    return { ...t, id, first, release, platforms };
+  }
+
+  it.each([undefined, 'a-model'])(
+    'asks again on the platform he moved it back to (model %s)',
+    async (model) => {
+      const codex = { platform: 'codex', ...(model && { model }) } as const;
+      const routes = [codex, { platform: 'antigravity' }] as const;
+      const t = await moved(routes, 'antigravity', 'codex');
+      await t.release();
+      expect(t.platforms()).toEqual(['codex', 'codex']);
+    },
+  );
+
+  it('retries a failed read there too', async () => {
+    const t = await moved([{ platform: 'codex' }], 'antigravity', 'codex');
+    const worker = t.agent('codex');
+    t.claim(t.first, worker);
+    t.finish(t.first, worker, 'failed');
+    await t.tick();
+    expect(t.platforms()).toEqual(['codex', 'codex']);
+  });
+
+  it('never asks on one he moved it from and not back to', async () => {
+    const routes = [{ platform: 'antigravity' }, { platform: 'codex' }] as const;
+    // Listed first, so the item starts there; he moves it to codex for good.
+    const t = await moved(routes, 'codex');
+    await t.release();
+    expect(t.platforms()).toEqual(['codex', 'codex']);
+  });
+
+  it('still never follows an unclaimed task back there when its window ends', async () => {
+    const t = await moved([{ platform: 'codex', model: 'a-model' }], 'antigravity', 'codex');
+    t.approve(t.first);
+    t.advance(CLAIM_WINDOW.withdrawMs);
+    await t.tick();
+    expect(t.platforms()).toEqual(['codex']);
+    expect(t.item(t.id).state).toBe('held');
+  });
+
+  it('needs an unlisted platform added to the routes first', async () => {
+    const t = await moved([{ platform: 'codex' }], 'copilot');
+    await t.release();
+    expect(t.platforms()).toEqual(['copilot']);
+    expect(t.item(t.id)).toMatchObject({ state: 'queued', reasonCode: 'no_eligible_route' });
+    const routes = [{ platform: 'codex' }, { platform: 'copilot' }] as const;
+    t.queue.updateWork(t.term(), { id: t.id, action: 'update', routes });
+    await t.tick();
+    expect(t.platforms()).toEqual(['copilot', 'copilot']);
+  });
+});
+
 describe('a task nobody claims (#410)', () => {
   const { noticeMs, withdrawMs } = CLAIM_WINDOW;
   const BOTH = { routes: [{ platform: 'codex' }, { platform: 'antigravity' }] } as const;

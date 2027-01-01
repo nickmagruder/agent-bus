@@ -242,7 +242,11 @@ highest score wins.
 - **Also skipped:** a platform with a full queue, and a route already tried. Two
   cases may use the last task's route again when no other fits: the retry of a
   failed `read_only` task, and an item the Orchestrator released from `held`.
-  Neither uses a route Nick moved the task away from.
+  Neither uses a route Nick moved the task away from, unless he moved it back and
+  the last task ended there. If he moved it to a platform that `routes` doesn't
+  list, add that route (`update`) before releasing the item. Without it, a release
+  can still withdraw the open task and leave the item `queued` as
+  `no_eligible_route`.
 - **Unknown quota** ranks after every known one, and the decision says so.
 - **Ties:** the earlier reset, then a platform with a session seen recently that
   can claim the task, then the order of `routes`. Being seen is only a tie-break:
@@ -505,7 +509,8 @@ estimates of changed lines. Migrations start at schema 23, or the next free one.
   unclaimed one stays open until there is room.
 - Items whose window ended are scored with the queued ones, in the queue's order.
 - Only the retry of a failed read may use a route again, and only the one that just
-  failed: never one nobody claimed, or one Nick moved the task away from.
+  failed: never one nobody claimed, or one Nick moved the task away from and didn't
+  move it back to.
 - An item from an earlier lock term isn't retried or re-routed: it becomes `held`
   until the new holder releases it.
 - An item with two claimed tasks can't be dispatched again, even after a release:
