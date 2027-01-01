@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { escapeSlackText, toSlackMrkdwn } from '../shared/slack-text.ts';
-import { sessionStyle } from './session-style.ts';
+import { sessionStyle, taskLabel } from './session-style.ts';
 import { errorMessage, type Logger } from './log.ts';
 import {
   DM_TARGET,
@@ -394,12 +394,13 @@ export function questionMessage(
   question: QuestionRecord,
   workerEnded = false,
 ): { text: string; blocks: unknown[] } {
-  const header = `:question: \`${session.id}\` asks (\`${question.id}\`):`;
+  const label = taskLabel(session.purpose);
+  const header = `:question: \`${session.id}\`${label} asks (\`${question.id}\`):`;
   const section = {
     type: 'section',
     text: { type: 'mrkdwn', text: `${header}\n${toSlackMrkdwn(question.text)}` },
   };
-  const fallback = `:question: ${session.id} asks: ${escapeSlackText(snippet(question.text, 200))}`;
+  const fallback = `:question: ${session.id}${label} asks: ${escapeSlackText(snippet(question.text, 200))}`;
   const defaultText = escapeSlackText(snippet(question.defaultAnswer, 300));
 
   if (question.state === 'open') {
@@ -459,7 +460,7 @@ export function questionPointer(question: QuestionRecord): string {
 
 export function reminderText(session: SessionRecord, question: QuestionRecord): string {
   return (
-    `:alarm_clock: Reminder: \`${session.id}\` is still waiting on \`${question.id}\`: ` +
+    `:alarm_clock: Reminder: \`${session.id}\`${taskLabel(session.purpose)} is still waiting on \`${question.id}\`: ` +
     `${escapeSlackText(snippet(question.text, 200))}\n` +
     `Answer with the buttons above or reply here. Expires at ${localTime(question.expiresAt)}.`
   );
