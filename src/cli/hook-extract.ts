@@ -3,6 +3,7 @@ import { redactSessionKeys, SESSION_KEY_IN_TEXT } from '../shared/session-key.ts
 import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import {
+  clipMessage,
   HOOK_LIMITS,
   type ApprovalOutcome,
   type HookRequest,
@@ -78,7 +79,7 @@ export function extractHookRequest(
     toolIdRejected,
     toolInputHash: hashToolInvocation(toolName, dialect.invocationInput(toolName, toolInput)),
     toolAction: computerAction(toolName, toolInput),
-    lastMessage: clipMiddle(str(payload.last_assistant_message), HOOK_LIMITS.text),
+    lastMessage: finalMessage(str(payload.last_assistant_message)),
     stopHookActive: dialect.extractStopActive(payload),
     invocationNum: nonNegativeInt(payload.invocationNum),
     surface: options.surface,
@@ -383,17 +384,8 @@ function clip(value: string | undefined, max: number): string | undefined {
   return value.length > max ? `${value.slice(0, max - 1)}…` : value;
 }
 
-/**
- * How much of a long final message's end is kept: it holds the question to me,
- * with its options and recommendation (#341). The snippet in the thread needs
- * only the start.
- */
-const TAIL_CHARS = 1_600;
-
-function clipMiddle(value: string | undefined, max: number): string | undefined {
-  if (value === undefined || value.length <= max) return value;
+function finalMessage(value: string | undefined): string | undefined {
+  if (value === undefined || value.length <= HOOK_LIMITS.text) return value;
   // Before the cut: half a key no longer looks like one, so nothing would blank it.
-  const safe = redactSessionKeys(value);
-  if (safe.length <= max) return safe;
-  return `${safe.slice(0, max - TAIL_CHARS - 1)}…${safe.slice(-TAIL_CHARS)}`;
+  return clipMessage(redactSessionKeys(value));
 }

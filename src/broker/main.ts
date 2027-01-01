@@ -307,6 +307,8 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     (hasDigestRepos || hasReviewRepos
       ? createGitHubApi({ token: config.github?.token, fetch: deps.digest?.fetch })
       : undefined);
+  /** The repos the broker may read on GitHub. */
+  const readableRepos = [...(config.github?.repos ?? []), ...(config.reviewRepos ?? [])];
   const reviewApp = deps.reviewApp ?? (config.githubApp && createReviewApp(config.githubApp));
   const tasks = new TaskService(
     store,
@@ -339,7 +341,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
       github &&
       new ClosedPrs({
         github,
-        repos: [...(config.github?.repos ?? []), ...(config.reviewRepos ?? [])],
+        repos: readableRepos,
         now: service.clock,
         log,
       }),
@@ -390,6 +392,8 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     allowed: (session) => service.urgentDmAllowed(session, 'idle_alert'),
     humanUserId: config.slack.userId,
     editor,
+    github,
+    repos: readableRepos,
     log,
     now: service.clock,
     timeZone: deps.digest?.timeZone,

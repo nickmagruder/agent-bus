@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { App } from '@slack/bolt';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { GitHubApi, PullRequestHead } from '../../src/broker/github.ts';
 import { closingQuestion, IDLE_REPLIES, IdleAlerts } from '../../src/broker/idle-alerts.ts';
 import { silentLogger } from '../../src/broker/log.ts';
 import { startBroker as startRealBroker } from '../../src/broker/main.ts';
@@ -11,6 +12,7 @@ import { registerIdleActions, toIdleClick } from '../../src/broker/slack/inbound
 import { DM_TARGET, Store } from '../../src/broker/store.ts';
 import { TaskStore } from '../../src/broker/task-store.ts';
 import { extractHookRequest } from '../../src/cli/hook-extract.ts';
+import { clipMessage } from '../../src/shared/hook-protocol.ts';
 import type { Platform } from '../../src/shared/platform.ts';
 import { hashSessionKey, mintSessionKey } from '../../src/shared/session-key.ts';
 import { FakeSlack, holdTask, TOKENS, USER_ID } from './fakes.ts';
@@ -26,6 +28,7 @@ let store: Store;
 let service: BusService;
 let alerts: IdleAlerts;
 let edits: { ts: string; text: string; blocks: unknown[] }[];
+let getPullRequest: ReturnType<typeof vi.fn<GitHubApi['getPullRequest']>>;
 
 /** A broker (re)started on the current database. */
 function startBroker(): void {
@@ -36,6 +39,8 @@ function startBroker(): void {
     allowed: (session) => service.urgentDmAllowed(session, 'idle_alert'),
     humanUserId: USER_ID,
     editor: { update: (_channel, ts, text, blocks) => edits.push({ ts, text, blocks }) },
+    github: { getPullRequest },
+    repos: ['octo/gears'],
     log: silentLogger,
     now: () => now,
     timeZone: 'UTC',
@@ -47,6 +52,7 @@ beforeEach(() => {
   now = new Date('2026-11-17T12:00:00Z');
   store = new Store(':memory:', { now: () => now });
   edits = [];
+  getPullRequest = vi.fn<GitHubApi['getPullRequest']>(() => Promise.resolve(null));
   startBroker();
 });
 
@@ -98,17 +104,40 @@ describe('closingQuestion', () => {
     ['**Merge it?**', '**Merge it?**'],
     ['Keep it (yes/no?)', 'Keep it (yes/no?)'],
     ['よい？', 'よい？'],
-    ['Which one?\n\n1. A\n2. B', 'Which one?'],
+    // It ends with a mark when options, or more than plain advice, are left out (#490).
+    ['Which one?\n\n1. A\n2. B', 'Which one? …'],
     ['Merge now?\n\nI recommend yes.', 'Merge now?'],
-    ['Merge now?\n\n- A: yes\n  now\n- B: no\n\n**Recommended:** A.', 'Merge now?'],
+    ['Merge now?\n\n- A: yes\n  now\n- B: no\n\n**Recommended:** A.', 'Merge now? …'],
     [`${'x'.repeat(400)}\nMerge it?`, 'Merge it?'],
     [`${'x'.repeat(400)}?`, `…${'x'.repeat(298)}?`],
     ['Should I merge it? (yes/no)', 'Should I merge it? (yes/no)'],
     ['**Merge it?** [y/n]', '**Merge it?** [y/n]'],
-    ['Merge now?\n\n**Option A:** merge\n\n**Option B:** wait', 'Merge now?'],
-    ['Merge now?\n\n**Option A (recommended)**: merge\n\nOption B: wait', 'Merge now?'],
+    ['Merge now?\n\n**Option A:** merge\n\n**Option B:** wait', 'Merge now? …'],
+    ['Merge now?\n\n**Option A (recommended)**: merge\n\nOption B: wait', 'Merge now? …'],
     ['Run this?\n\n```sh\nnpm ci\n```', 'Run this?'],
     ['Merge it?\n- A\n- B\n```npm ci```', 'Merge it?\n- A\n- B\n```npm ci```'],
+    ['Merge now?\n\nI recommend merging. Also tell me the region.', 'Merge now? …'],
+    [`Merge now?\n1. ${'x'.repeat(400)}`, 'Merge now? …'],
+    [`${'x'.repeat(299)}?\n\n- A\n- B`, `…${'x'.repeat(296)}? …`],
+    // Something above it was left out that asks me too (#490).
+    ['Which region?\n\nMerge it?', '…Merge it?'],
+    ['Tell me the region.\n\nMerge it?', '…Merge it?'],
+    ['Deploy to prod too? I would suggest yes.\n\nMerge it?', '…Merge it?'],
+    [`Deploy too? I would.\n${'x'.repeat(400)}\nMerge it?`, '…Merge it?'],
+    ['Run `deploy?`\n\nMerge it?', '…Merge it?'],
+    ['Should I deploy first, or\n\nmerge it?', '…merge it?'],
+    ['Should I deploy first,\n\nor merge it?', '…or merge it?'],
+    ['I can do one of two things:\n\nDeploy first.\n\nMerge it?', '…Merge it?'],
+    ['**Two ways:**\n\nDeploy first.\n\nMerge it?', '…Merge it?'],
+    ['One question:\n\nMerge it?', 'Merge it?'],
+    ['## What changed?\n\nA fix:\n\n- One\n\nMerge it?', 'Merge it?'],
+    ['Merge it?\n\nI recommend merging\n- and deploying\n- or staging only', 'Merge it? …'],
+    [`Which region?\n${'x'.repeat(400)}\nMerge it?`, '…Merge it?'],
+    [`Tell me the region.\n${'x'.repeat(400)}\nMerge it?`, '…Merge it?'],
+    [clipMessage(`${'x'.repeat(3000)}\n\nMerge it?`), '…Merge it?'],
+    ['Waiting for CI… green.\n\nMerge it?', 'Merge it?'],
+    ['I fixed the crash, which was in the parser.\n\nMerge it?', 'Merge it?'],
+    [`Which region?\n\n${'x'.repeat(299)}?`, `…${'x'.repeat(298)}?`],
     // Cut inside a code block: the first fence closes it.
     ['x…code\n```\n\nRun this?\n\n```sh\nnpm ci\n```', 'Run this?'],
   ])('finds the question in %j', (message, question) => {
@@ -461,7 +490,7 @@ describe('the DM', () => {
     });
     stop(request?.lastMessage);
     expect(pass(5 * MINUTE)).toBe(1);
-    expect(dms()[0]?.text).toContain('> Which way should I go?');
+    expect(dms()[0]?.text).toContain('> …Which way should I go? …');
   });
 
   it("carries the held task's project (#301)", () => {
@@ -568,6 +597,168 @@ describe('Snooze and Stop reminding', () => {
     expect(toIdleClick(body, { ...action, type: 'static_select' })).toBeUndefined();
     expect(toIdleClick({}, action)).toBeUndefined();
     expect(toIdleClick(body, null)).toBeUndefined();
+  });
+});
+
+describe('a question about merging a PR (#490)', () => {
+  const MERGE = 'gears PR 25 is reviewed and green. Should I merge it?';
+
+  function pull(state: 'open' | 'closed', merged = false, closedAt = now): PullRequestHead {
+    return {
+      repo: 'octo/gears',
+      number: 25,
+      state,
+      ...(merged && { merged }),
+      ...(state === 'closed' && { closedAt: closedAt.toISOString() }),
+      headSha: 'a'.repeat(40),
+      url: 'https://github.com/octo/gears/pull/25',
+      author: null,
+    };
+  }
+
+  /** Like `pass`, and lets GitHub answer; returns how many DMs were sent. */
+  async function passRead(ms: number): Promise<number> {
+    const before = dms().length;
+    pass(ms);
+    await new Promise((resolve) => setImmediate(resolve));
+    pass(0);
+    return dms().length - before;
+  }
+
+  it('sends reminders while the PR is open, then none, and the last DM says why', async () => {
+    getPullRequest.mockResolvedValue(pull('open'));
+    stop(MERGE);
+    expect(await passRead(5 * MINUTE)).toBe(1);
+    expect(getPullRequest).toHaveBeenCalledExactlyOnceWith('octo/gears', 25);
+    expect(await passRead(30 * MINUTE)).toBe(1);
+    getPullRequest.mockResolvedValue(pull('closed', true));
+    expect(await passRead(30 * MINUTE)).toBe(0);
+    expect(states()).toEqual(['answered']);
+    expect(edits.at(-1)?.ts).toBe(`ts-${dms().at(-1)?.id}`);
+    const blocks = JSON.stringify(edits.at(-1)?.blocks);
+    expect(blocks).toContain('<https://github.com/octo/gears/pull/25|gears PR 25> is merged');
+    expect(blocks).not.toContain('agentbus_idle');
+    expect(store.latestEventOfKind('idle.closed')?.data).toMatchObject({ reason: 'pr_closed' });
+    expect(await passRead(3 * HOUR)).toBe(0);
+  });
+
+  it('says when the PR was closed without a merge', async () => {
+    getPullRequest.mockResolvedValue(pull('open'));
+    stop(MERGE);
+    await passRead(5 * MINUTE);
+    getPullRequest.mockResolvedValue(pull('closed'));
+    expect(await passRead(30 * MINUTE)).toBe(0);
+    expect(JSON.stringify(edits.at(-1)?.blocks)).toContain('closed without a merge');
+  });
+
+  it('sends no DM at all when the PR was merged before the first', async () => {
+    getPullRequest.mockResolvedValue(pull('closed', true));
+    stop(MERGE);
+    expect(await passRead(5 * MINUTE)).toBe(0);
+    expect(states()).toEqual(['answered']);
+    expect(edits).toEqual([]);
+  });
+
+  it('ends when the PR was closed during the turn, not when it was closed before', async () => {
+    const before = now;
+    now = new Date(now.getTime() + MINUTE);
+    hook('UserPromptSubmit');
+    const during = (now = new Date(now.getTime() + MINUTE));
+    now = new Date(now.getTime() + MINUTE);
+    stop(MERGE);
+    getPullRequest.mockResolvedValue(pull('closed', false, before));
+    expect(await passRead(5 * MINUTE)).toBe(1);
+    getPullRequest.mockResolvedValue(pull('closed', false, during));
+    expect(await passRead(30 * MINUTE)).toBe(0);
+    expect(states()).toEqual(['answered']);
+  });
+
+  it('ends when the PR was merged before the turn began', async () => {
+    getPullRequest.mockResolvedValue(pull('closed', true, new Date(now.getTime() - HOUR)));
+    hook('UserPromptSubmit');
+    stop(MERGE);
+    expect(await passRead(5 * MINUTE)).toBe(0);
+    expect(states()).toEqual(['answered']);
+  });
+
+  it('still reminds when GitHub gives no closing time', async () => {
+    const head = pull('closed');
+    delete head.closedAt;
+    getPullRequest.mockResolvedValue(head);
+    stop(MERGE);
+    expect(await passRead(5 * MINUTE)).toBe(1);
+  });
+
+  it.each([
+    ['names no PR', ASKS],
+    ['names two', 'Should I merge gears PR 25 and gears PR 26?'],
+    ['names a repo the broker may not read', 'Should I merge octo/secret#25?'],
+    ['asks about something else', 'gears PR 25 is merged. Should I deploy it?'],
+    ['has options below it', `${MERGE}\n\n1. Merge and deploy to prod\n2. Merge only\n3. Wait`],
+    ['has a request below it', `${MERGE}\n\nI recommend merging. Also tell me which region.`],
+    ['follows a question with advice', `Also deploy it to prod? I would suggest yes.\n\n${MERGE}`],
+    [
+      'follows a question with a reason',
+      `Can I delete the old database? It is unused.\n\n${MERGE}`,
+    ],
+    ['follows an open choice', `Which region do you want? East is cheapest.\n\n${MERGE}`],
+    ['follows another question', 'Which region?\n\nShould I merge gears PR 25?'],
+  ])('reminds without asking GitHub when the question %s', async (_name, message) => {
+    getPullRequest.mockResolvedValue(pull('closed', true));
+    stop(message);
+    expect(await passRead(5 * MINUTE)).toBe(1);
+    expect(getPullRequest).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['fails', () => Promise.reject(new Error('GitHub answered 503'))],
+    [
+      'throws',
+      () => {
+        throw new Error('repo name');
+      },
+    ],
+    ['has no such PR', () => Promise.resolve(null)],
+  ])('still reminds when GitHub %s', async (_name, answer) => {
+    getPullRequest.mockImplementation(answer);
+    stop(MERGE);
+    expect(await passRead(5 * MINUTE)).toBe(1);
+    expect(await passRead(30 * MINUTE)).toBe(1);
+  });
+
+  it('a slow answer delays no other session and is asked for once', async () => {
+    let answer: (head: PullRequestHead) => void = () => undefined;
+    getPullRequest.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    stop(MERGE);
+    const other = stop(ASKS, { appSessionId: 'app-2' });
+    expect(pass(5 * MINUTE)).toBe(1);
+    expect(dms()[0]?.text).toContain(`\`${other}\` needs you`);
+    expect(await passRead(MINUTE)).toBe(0);
+    expect(getPullRequest).toHaveBeenCalledOnce();
+    answer(pull('open'));
+    expect(await passRead(0)).toBe(1);
+  });
+
+  it.each(['open', 'closed'] as const)(
+    'a session that moved on while GitHub was read is left alone (%s)',
+    async (state) => {
+      getPullRequest.mockResolvedValue(pull(state));
+      stop(MERGE);
+      pass(5 * MINUTE);
+      hook('UserPromptSubmit');
+      expect(await passRead(0)).toBe(0);
+      expect(states()).toEqual(['moved']);
+    },
+  );
+
+  it('does nothing with an answer that comes after the broker stopped', async () => {
+    getPullRequest.mockResolvedValue(pull('open'));
+    stop(MERGE);
+    pass(5 * MINUTE);
+    alerts.stop();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(dms()).toEqual([]);
+    expect(states()).toEqual(['open']);
   });
 });
 

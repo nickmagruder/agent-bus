@@ -13,6 +13,25 @@ export const HOOK_LIMITS = {
   text: 2000,
 } as const;
 
+/**
+ * How much of a long final message's end is kept: it holds the question to me,
+ * with its options and recommendation (#341). The snippet in the thread needs
+ * only the start.
+ */
+const TAIL_CHARS = 1_600;
+const CUT_AT = HOOK_LIMITS.text - TAIL_CHARS - 1;
+
+/** Cuts the middle out of a final message that is too long to send. */
+export function clipMessage(message: string): string {
+  if (message.length <= HOOK_LIMITS.text) return message;
+  return `${message.slice(0, CUT_AT)}…${message.slice(-TAIL_CHARS)}`;
+}
+
+/** Whether `clipMessage` cut this message. */
+export function wasClipped(message: string): boolean {
+  return message.length === HOOK_LIMITS.text && message[CUT_AT] === '…';
+}
+
 /** Where a hook's app runs, when the hook command says (`--surface`); the broker assumes `desktop` otherwise. */
 export const HOOK_SURFACES = ['desktop', 'cli'] as const;
 

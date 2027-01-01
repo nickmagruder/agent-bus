@@ -336,6 +336,21 @@ describe('review GitHub lookups', () => {
     });
   });
 
+  it.each([
+    ['2026-12-30T17:00:00Z', true],
+    [null, undefined],
+  ])('tells a merged PR from one closed without a merge: %s (#490)', async (merged_at, merged) => {
+    const closed_at = '2026-12-30T17:00:00Z';
+    const pull = {
+      ...{ number: 42, state: 'closed', html_url: url, head: { sha: headSha } },
+      ...{ merged_at, closed_at },
+    };
+    const fetch = () => Promise.resolve(Response.json(pull));
+    const result = await createGitHubApi({ fetch }).getPullRequest(REPO, 42);
+    expect(result).toMatchObject({ state: 'closed', closedAt: closed_at });
+    expect(result?.merged).toBe(merged);
+  });
+
   it.each([{ user: null }, {}])('gives no author when GitHub names none (%j)', async (user) => {
     const pull = { number: 42, state: 'open', html_url: url, head: { sha: headSha }, ...user };
     const fetch = () => Promise.resolve(Response.json(pull));
