@@ -102,6 +102,10 @@ Below, the author is the session that asked for the review and its platform: the
 
 **The author's own platform** can review too, under the same rules (#455, 0.61.0). The session that asked never does: the review isn't offered to it and `claim_task` refuses it (`task_loop`), so another session of that platform, or a worker the broker runs, reviews. The same goes for every session that created a task further up the chain.
 
+**Sessions that worked on the PR (#460)** aren't offered its typed review either, and `claim_task` refuses them (`task_loop`, audited as a `denied` event). That is every session that ever claimed a non-review task whose result has a link to the PR. It applies to a review waiting for Nick's approval too, and holds after a fallback or a re-route. A link to one of the PR's reviews doesn't count, so an earlier reviewer can review it again.
+
+The check only sees what the bus recorded. It misses an author who held no task, held one that has no result yet or whose result doesn't list the PR under `links`, and an agent that registers a second session. It can also bar a session that only claimed and released such a task.
+
 An auto-approved review sends no approval DM. It gets a thread in `#agents`, a `task.auto_approved` event and a digest line.
 
 **Limits** (`REVIEW_THRESHOLDS` and `TASK_LIMITS.openPerTarget`):

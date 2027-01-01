@@ -193,7 +193,8 @@ Enforced in the broker, not left to agent instructions:
   claim, a task it created or one further down that task's chain (#301, #455).
   This compares session IDs, so between two sessions of one platform it's only
   as strong as the session key: an agent that registers a second session gets a
-  second ID.
+  second ID. A typed review is also kept from a session that held a task whose
+  result links the PR (#460; [limits](phase-5.md#typed-review-auto-approval-200)).
 - **Trust labels travel in both text and the structured result.** Codex and
   VS Code Copilot show the model only `structuredContent` when it's present
   (#64), whereas Antigravity shows only `content` text (AG3/spike), so who a

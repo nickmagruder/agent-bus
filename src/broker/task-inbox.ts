@@ -4,7 +4,7 @@ import { FALLBACK_CHANNEL } from './slack/directory.ts';
 import type { DeliveryVia, SessionRecord, Store } from './store.ts';
 import {
   TaskStore,
-  chainCreators,
+  barredClaimers,
   inPool,
   POOL_SQL,
   poolParams,
@@ -385,7 +385,7 @@ export class TaskInbox {
     );
     for (const row of rows) {
       const task = this.tasks.getTask(String(row.id));
-      if (!task || chainCreators(this.tasks, task).has(session.id)) continue;
+      if (!task || barredClaimers(this.tasks, task).has(session.id)) continue;
       insert.run(session.id, task.id, at);
     }
   }
@@ -419,7 +419,10 @@ export class TaskInbox {
     const kind = row.kind as TaskInboxKind;
     if (kind === 'offer') {
       const open =
-        task.approval === 'approved' && task.state === 'submitted' && inPool(task, session);
+        task.approval === 'approved' &&
+        task.state === 'submitted' &&
+        inPool(task, session) &&
+        !barredClaimers(this.tasks, task).has(session.id);
       if (!open) return undefined;
     }
     // An approval for a task sent elsewhere since (#202), or an auto-approved

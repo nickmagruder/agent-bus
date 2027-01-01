@@ -26,6 +26,7 @@ import {
   reviewIdsIn,
   TASK_MODES,
   TaskStore,
+  barredClaimers,
   chainCreators,
   inPool,
   type NewTask,
@@ -871,6 +872,13 @@ export class TaskService {
       refuse(
         'task_loop',
         `${task.id} is work you handed out yourself, or part of it, so you can't take it. ` +
+          'Leave it for another session and go on to other tasks.',
+      );
+    }
+    if (task.state === 'submitted' && barredClaimers(this.tasks, task).has(caller.id)) {
+      refuse(
+        'task_loop',
+        `${task.id} reviews a PR you worked on, so you can't take it. ` +
           'Leave it for another session and go on to other tasks.',
       );
     }
