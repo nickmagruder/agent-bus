@@ -7,9 +7,11 @@ import {
   REVIEW_PLATFORM_TIEBREAK,
   REVIEW_THRESHOLDS,
   ReviewRouter,
+  servesReview,
   type ReviewFollowUp,
+  type ServesReview,
 } from '../../src/broker/review-router.ts';
-import { BusService } from '../../src/broker/service.ts';
+import { AGENT_CARDS, BusService } from '../../src/broker/service.ts';
 import { DM_TARGET, Store, type SessionRecord } from '../../src/broker/store.ts';
 import { TaskInbox } from '../../src/broker/task-inbox.ts';
 import { TASK_SLACK, TaskSlack } from '../../src/broker/task-slack.ts';
@@ -130,6 +132,108 @@ describe('rankReviewCandidates', () => {
       expect(rank([platform]).ranked).toEqual(all.filter((other) => other !== platform));
     }
     expect(rank([...PLATFORMS])).toEqual({ ranked: [], skipped: [] });
+  });
+});
+
+describe('a platform with nobody to take the review (#491)', () => {
+  const HOUR = 60 * 60_000;
+  const register = (platform: Platform, project = 'agent-bus') =>
+    service.register({ platform, purpose: 'x', project }).session;
+  const noWorker = () => false;
+  const serves = (platform: Platform, excluded: string[] = []) =>
+    servesReview(store, () => now, noWorker)(platform, 'agent-bus', new Set(excluded));
+
+  it('ranks it last, whatever its quota, and keeps it in the list', () => {
+    read('antigravity', window(0));
+    read('codex', window(70));
+    const live = new Set<Platform>(['codex', 'claude']);
+    expect(
+      rankReviewCandidates(new Set(), budget, {}, (platform) => live.has(platform)).ranked,
+    ).toEqual(['codex', 'claude', 'antigravity', 'copilot']);
+  });
+
+  it('is one with no session seen recently that could claim it', () => {
+    expect(serves('codex')).toBe(false);
+    const session = register('codex');
+    expect(serves('codex')).toBe(true);
+    expect(serves('antigravity')).toBe(false);
+    expect(serves('codex', [session.id])).toBe(false);
+    now = new Date(now.getTime() + AGENT_CARDS.seenWithinMs + 1);
+    expect(serves('codex')).toBe(false);
+  });
+
+  it('does not count a worker or a session in another project', () => {
+    service.registerWorker({ platform: 'claude', project: 'agent-bus', taskId: 'task-1' });
+    register('codex', 'clankers');
+    expect(serves('claude')).toBe(false);
+    expect(serves('codex')).toBe(false);
+  });
+
+  it('does not count a session that ended, until it starts again', () => {
+    const hook = (event: string) =>
+      service.hook('codex', { event, appSessionId: 'app-1', project: 'agent-bus' });
+    hook('SessionStart');
+    expect(serves('codex')).toBe(true);
+    now = new Date(now.getTime() + HOUR / 60);
+    hook('SessionEnd');
+    expect(serves('codex')).toBe(false);
+    hook('SessionStart');
+    expect(serves('codex')).toBe(true);
+  });
+
+  it('does not count a Codex Desktop helper (#259)', () => {
+    const start = (appSessionId: string, ephemeral?: true) =>
+      service.hook('codex', {
+        event: 'SessionStart',
+        appSessionId,
+        project: 'agent-bus',
+        surface: 'desktop',
+        ...(ephemeral ? { ephemeral } : {}),
+      });
+    start('helper', true);
+    expect(serves('codex')).toBe(false);
+    start('real');
+    expect(serves('codex')).toBe(true);
+  });
+
+  it('counts a platform the broker can start a worker for', () => {
+    const canStart = vi.fn((platform: Platform) => platform === 'claude');
+    const check = servesReview(store, () => now, canStart);
+    expect(check('claude', 'agent-bus', new Set())).toBe(true);
+    expect(check('codex', 'agent-bus', new Set())).toBe(false);
+    expect(canStart).toHaveBeenCalledWith('claude', 'agent-bus');
+  });
+
+  it('is passed over when a full queue moves the first choice', () => {
+    const requester = register('claude');
+    register('copilot');
+    read('antigravity', window(0));
+    read('copilot', window(60));
+    for (let i = 0; i < TASK_LIMITS.openPerTarget; i++) {
+      records.insertTask({
+        createdBy: requester.id,
+        title: 'Open',
+        brief: 'Wait.',
+        targetSession: null,
+        targetPlatform: 'codex',
+        targetProject: 'agent-bus',
+        approvalExpiresAt: now,
+      });
+    }
+    const router = new ReviewRouter({
+      tasks: records,
+      budget,
+      now: () => now,
+      serves: servesReview(store, () => now, noWorker),
+    });
+    const { target } = router.selectInitialTarget(
+      { platform: 'codex', project: 'agent-bus' },
+      'claude',
+      'agent-bus',
+      new Set([requester.id]),
+    );
+    // Not Antigravity (no session), and not the requester's own Claude.
+    expect(target?.platform).toBe('copilot');
   });
 });
 
@@ -949,6 +1053,29 @@ describe('ReviewRouter.tick', () => {
     expect(get(broken)).toMatchObject({ state: 'working', holder: holder.id });
     expect(outcomes(broken)).toEqual([]);
     expect(get(fine).targetPlatform).toBe('codex');
+  });
+
+  it('passes an unclaimed review to a platform that can serve it first (#491)', async () => {
+    const task = review();
+    const serves: ServesReview = (platform) => platform === 'copilot';
+    const router = new ReviewRouter({
+      tasks: records,
+      budget,
+      now: () => now,
+      serves,
+      followUp: {
+        store,
+        events: slack,
+        github: { listPullRequestReviews: listReviews, getPullRequest },
+        reviewAuthors: ['octocat'],
+        prAuthorApp: undefined,
+        wake: (id) => woken.push(id),
+        log: silentLogger,
+      },
+    });
+    pass(claimWindowMs + 1);
+    await router.tick();
+    expect(get(task).targetPlatform).toBe('copilot');
   });
 
   describe('onClaimTimeout', () => {

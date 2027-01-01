@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.67.9 · [MIT license](LICENSE)
+**Version:** 0.67.10 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1100,6 +1100,12 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.67.10 (2026-12-31)
+
+- Typed review routing ranks last a platform with no session seen recently and no
+  worker the broker can start, so a review goes first to one that can be picked up
+  ([#491](https://github.com/nickmagruder/agent-bus/issues/491)).
 
 ### 0.67.9 (2026-12-31)
 

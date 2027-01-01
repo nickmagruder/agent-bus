@@ -116,6 +116,13 @@ An auto-approved review sends no approval DM. It gets a thread in `#agents`, a `
 
 **Choosing the reviewer:** the requested target is kept when it has room, even if its quota is unknown. Otherwise the review goes to the pool, for the PR's repo, of the platform with the most left in its tightest window. Unknown or stale quota ranks after every known fit, and ties go Antigravity, Codex, Claude, Copilot. The author's platform ranks like the others.
 
+**Platforms with nobody to take the review (#491):** these rank after every platform that has somebody, whatever their quota. They are never skipped, so the fallback still reaches them. A platform has somebody when either:
+
+- a session that could claim it was seen in the last 2 hours (`AGENT_CARDS.seenWithinMs`) and hasn't ended: not a worker or a Codex Desktop helper (#259), not the requester or an earlier creator in the chain, and in the PR's project or taking every project's tasks; or
+- the broker can start a worker for it: the GitHub App and the worker repo are configured and the platform's worker profile is verified (today only Claude's).
+
+The limits: being seen doesn't prove a session is polling, since the broker gets no such signal, so the claim window still covers one that never claims. A session that only polls less often than every 2 hours counts as gone. "Hasn't ended" needs a `SessionEnd` hook: Antigravity has none and the Codex desktop app sends none, so a closed session there counts for the full 2 hours. The worker check leaves out the spawn caps, the managed-policy check and the executable and checkout preflight, which can still refuse the worker. A requested target with room is kept even when nobody is there.
+
 **Fallback:**
 
 - **Unclaimed after 2 minutes** (as when the requester is the only session in that pool): the broker first tries a read-only worker on that platform ([below](#workers-for-auto-approved-reviews-315-2026-12-21)). If none starts, the review goes to the next platform's pool.
