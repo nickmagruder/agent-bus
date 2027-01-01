@@ -361,9 +361,28 @@ takes effect when the task is registered again (`-Update`), not with
   `NORMAL` the probe's median fell from 29 to 1 ms, but a power cut could lose
   the last commits. It's the next thing to try if timeouts stay common.
 
-**Still to measure**, once the broker runs with this change: the share of hooks
-that time out, and the disk priority of the broker's process. Microsoft's page
-gives only the CPU priority for 5.
+**Measured again** on the same computer, from the broker's restart with this
+change (2026-12-31 18:03 local) to about 11:30 the next day. Its process ran at
+normal CPU and normal disk (I/O) priority.
+
+| Measure                                       | Result  |
+| --------------------------------------------- | ------- |
+| `SessionStart` answers over 2 s (broker)      | 0 of 16 |
+| longest handler time (broker)                 | 57 ms   |
+| compaction hooks that timed out (transcripts) | 0 of 16 |
+| startup hooks that timed out (transcripts)    | 0 of 1  |
+
+In the 24 hours before the restart, 4 of 66 answers took over 2 s.
+
+**This is too small a sample to say the fix worked.** At the earlier timeout
+rate of 9.3%, 17 hook runs in a row would still have no timeout about one time
+in five. All 16 answers were to Claude Code.
+
+One of the 16 compaction hooks was cancelled by the app after 11 s and gave the
+session no context. It reported no timeout, and the broker has no hook record
+around that time, so if it was agent-bus's hook (the transcript doesn't name
+its command), the time went before the broker handled the request. The cause
+wasn't found.
 
 ### Records ([#57](https://github.com/nickmagruder/agent-bus/issues/57), 0.14.0, 2026-11-22)
 
