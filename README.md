@@ -1103,7 +1103,7 @@ are made.
 
 ### 0.67.9 (2026-12-31)
 
-- Two claim-window tests no longer depend on the order of items queued at the
+- Three work-queue dispatch tests no longer depend on the order of items queued at the
   same instant, which made them miss a broken loop in some runs
   ([#486](https://github.com/nickmagruder/agent-bus/issues/486)).
 
