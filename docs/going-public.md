@@ -68,7 +68,7 @@ here). Prettier style stays agent-bus's own (semicolons).
 | Shared config | clankers                           | Short-lived branch → PR (several agents may edit at once)               | Copilot review, requested by the agent           | Agent, after the review is addressed, `--rebase`; listed in the daily digest |
 | Notes vault   | code-notes                         | Its own `Ship-Session`: worktree → PR (direct pushes to `main` allowed) | none                                             | Agent, squash                                                                |
 
-_Review column superseded 2026-11-22 by [#90](https://github.com/nickmagruder/agent-bus/issues/90)
+_Review and Merge columns superseded 2026-11-22 by [#90](https://github.com/nickmagruder/agent-bus/issues/90)
 and clankers `standards/git.md`, which decides which PRs need an AI review and
 who may merge them. A review is never by the PR's author, and the agent that
 opened the PR requests it._
