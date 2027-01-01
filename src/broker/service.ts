@@ -9,7 +9,7 @@ import type { TokenTotals } from '../shared/task-usage.ts';
 import { SHOWN_CHARS } from './approval-tier.ts';
 import type { Approvals } from './approvals.ts';
 import type { Headroom } from './budget.ts';
-import { sessionStyle } from './session-style.ts';
+import { sessionStyle, taskLabel } from './session-style.ts';
 import { FALLBACK_CHANNEL } from './slack/directory.ts';
 import {
   newQuestionId,
@@ -2062,7 +2062,7 @@ function scopeLine(scope: SessionScope): string {
 
 /** `mrkdwn` must already be escaped. */
 export function urgentText(session: SessionRecord, mrkdwn: string): string {
-  return `:rotating_light: \`${session.id}\` needs you\n${mrkdwn}`;
+  return `:rotating_light: \`${session.id}\`${taskLabel(session.purpose)} needs you\n${mrkdwn}`;
 }
 
 /**
@@ -2113,7 +2113,24 @@ export function sessionContext(session: SessionRecord, key: string): string {
     `agent-bus: this session's bus ID is ${session.id}. ` +
     'Pass it as `session` to every agent-bus MCP tool. ' +
     `Its secret key is ${key}: pass it as \`key\` to every agent-bus tool. ` +
-    'Never post, share or write the key anywhere else; a newer key replaces this one.'
+    'Never post, share or write the key anywhere else; a newer key replaces this one.' +
+    titleRequest(session)
+  );
+}
+
+/**
+ * Asks a Claude desktop session to name itself after its bus ID, so its sidebar
+ * entry can be matched to its Slack posts (#479). The ID goes first to survive
+ * the sidebar cutting the title off.
+ */
+function titleRequest(session: SessionRecord): string {
+  if (session.platform !== 'claude' || session.surface !== 'desktop') return '';
+  const shortId = session.id.slice(session.id.lastIndexOf('/') + 1);
+  return (
+    ' If you have the `set_session_title` tool, once you know your task call it with ' +
+    `\`session_id: "self"\` and the title \`${shortId} · <repo> #<issue>: <task>\` ` +
+    '(leave out an issue number you lack), update it when the task changes, ' +
+    'and give `register` the same task as `purpose`. Keep a title the user chose.'
   );
 }
 
