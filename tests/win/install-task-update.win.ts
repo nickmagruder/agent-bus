@@ -295,6 +295,15 @@ describe('install-task.ps1 -Update', () => {
     expect(readBackup(madeBackups()[0] ?? '', 'commit.txt')).toBe(oldCommit);
   });
 
+  it('registers the task at normal priority, not the default background one', () => {
+    const extra = `function New-ScheduledTaskSettingsSet([int]$Priority) { Write-Call "priority $Priority"; 'stand-in' }`;
+    const run = update({ extra });
+    expect(run).toMatchObject({
+      error: '',
+      calls: [...STOPPED, 'priority 5', 'register', 'start'],
+    });
+  });
+
   it('goes ahead when no task is registered, as after a failed update', () => {
     const extra = moduleFailure('Get-ScheduledTask', 'ObjectNotFound');
     const run = update({ broker: null, extra });

@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.67.7 · [MIT license](LICENSE)
+**Version:** 0.67.8 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -494,6 +494,10 @@ admin rights). At logon a hidden Windows PowerShell runs
 restarts it after a crash (5 s, doubling to 5 min). It stops retrying on exit
 code 78: an invalid environment or the port already in use, which a restart
 can't fix. Stop any broker you started by hand before `-StartNow`.
+The task runs at normal priority. `-Restart` keeps the registered task as it
+is; to apply a changed task setting, use `-Update` or `-Uninstall` and then
+`-StartNow`.
+
 `-Restart` and `-Uninstall` stop the launcher first, then the broker it
 started (matched by its absolute `main.ts` path, so a hand-started broker is
 left alone).
@@ -1096,6 +1100,15 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.67.8 (2026-12-31)
+
+- The scheduled task now runs the broker at normal priority
+  ([#496](https://github.com/nickmagruder/agent-bus/issues/496)). Task
+  Scheduler's default is a background priority, so on a busy computer the
+  broker answered about 1 in 10 compaction hooks after the hook had stopped
+  waiting, and the session got no startup context. `-Update` applies it;
+  `-Restart` doesn't.
 
 ### 0.67.7 (2026-12-31)
 

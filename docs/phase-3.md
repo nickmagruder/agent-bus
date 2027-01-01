@@ -223,6 +223,9 @@ Decided with Nick before building (all as recommended):
   rule, and at most 4 replaced keys work at once. There is no time limit, since
   an unreplaced key has none. Startup, resume, `/clear`, `register` and a revoked
   key still end every older key at once.
+- **Late `SessionStart` answers**
+  ([#496](https://github.com/nickmagruder/agent-bus/issues/496), 0.67.8,
+  2026-12-31): see [below](#late-sessionstart-answers-496-0678-2026-12-31).
 - **Codex Desktop resume** ([#260](https://github.com/nickmagruder/agent-bus/issues/260))
   revokes the previous key at `SessionStart` and issues its replacement on
   `UserPromptSubmit`. Only a response carrying a key can confirm key delivery.
@@ -278,6 +281,89 @@ Known limits:
 - Sessions from before 0.13.0, and Copilot sessions (no hooks), have no key
   until they register a new session; `register` with any key then gives
   `bad_key`.
+
+### Late SessionStart answers (#496, 0.67.8, 2026-12-31)
+
+The hook waits 2 s for the broker at `SessionStart`, then prints nothing, and
+the session starts without its bus ID, key and instructions
+([#496](https://github.com/nickmagruder/agent-bus/issues/496)).
+
+**How often**, from the Claude Code transcripts on one computer:
+
+| Start      | Hook runs | Timed out |
+| ---------- | --------- | --------- |
+| compaction | 998       | 93 (9.3%) |
+| startup    | 373       | 25 (6.7%) |
+| resume     | 76        | 0         |
+| `/clear`   | 0         | not seen  |
+
+Another 7 runs couldn't reach the broker, and 49 printed nothing without
+reporting a timeout; those weren't looked into.
+
+**Where the time goes: in the broker.** Its audit records
+(`hook.context_delivered`, `elapsedMs`) show 76 of 2,078 `SessionStart`
+answers over 2 s, across all three platforms: for Claude Code the median was
+25 ms, p95 1.7 s and the longest 26.8 s. In the slow ones the delay was
+spread over all of the hook's database commits. No one query was slow, and in
+all but one no other session's event came in between, so it isn't a lock or a
+queue of other work.
+
+Those records start when the request reaches the handler, so they miss any wait
+before that. Matching each timed-out Claude Code hook to its record (101 of the
+107 since 2026-11-20 had one) shows how much that leaves out:
+
+| Where the 2 s went                     | Compaction | Startup |
+| -------------------------------------- | ---------- | ------- |
+| in the handler alone                   | 50         | 11      |
+| waiting before the handler, then in it | 26         | 13      |
+| not explained by either                | 0          | 1       |
+
+The wait is an estimate: from 2 s before the hook ended to the handler's start.
+It can be the connection, or the broker's process not getting to run. The
+records can't tell which. A broker short of CPU time would cause the second, so
+the new priority should help there too, but that is a guess until it's measured
+again. If timeouts stay common, look at this wait first.
+
+**Agrees with #492:** there, a compaction replaced the key and the session never
+saw the new one. Of the 78 Claude Code calls refused for a wrong key, 39 (from
+18 sessions) used a session whose newest key came from a compaction hook that
+had timed out, while only 9.3% of compaction hooks time out. The other 39 had
+other causes or no matching transcript.
+
+**Cause:** the broker ran at a background priority. Task Scheduler gives a task
+without a priority 7, which is below-normal CPU priority
+([Microsoft's table](https://learn.microsoft.com/windows/win32/taskschd/tasksettings-priority)),
+and child processes inherit it. On the running broker Windows also showed low
+disk priority. A probe made five commits like a `SessionStart`'s on copies of
+the database, with the test suite as load:
+
+| Priority                                   | Runs | Median | p90    | Longest |
+| ------------------------------------------ | ---- | ------ | ------ | ------- |
+| normal                                     | 255  | 29 ms  | 157 ms | 2.4 s   |
+| below-normal CPU                           | 74   | 45 ms  | 2.5 s  | 24.1 s  |
+| below-normal CPU, low disk (as the broker) | 54   | 206 ms | 2.7 s  | 25.8 s  |
+
+That was one run of the probe, on a computer under full load.
+
+**Fix:** `install-task.ps1` registers the task with priority 5, which is
+normal. Programs the broker starts, such as workers, are then normal too. It
+takes effect when the task is registered again (`-Update`), not with
+`-Restart`.
+
+**Kept as they are:**
+
+- **The 2 s timeout.** The apps allow this hook 10 s, so a longer wait is
+  possible, but every session start would then hang longer when the broker is
+  stuck or overloaded. At normal priority the probe's p99 was 1.6 s, so 2 s
+  should cover all but rare cases, and after a compaction a lost answer no
+  longer locks the session out (#492).
+- **A disk flush for each commit** (SQLite `synchronous=FULL`). With
+  `NORMAL` the probe's median fell from 29 to 1 ms, but a power cut could lose
+  the last commits. It's the next thing to try if timeouts stay common.
+
+**Still to measure**, once the broker runs with this change: the share of hooks
+that time out, and the disk priority of the broker's process. Microsoft's page
+gives only the CPU priority for 5.
 
 ### Records ([#57](https://github.com/nickmagruder/agent-bus/issues/57), 0.14.0, 2026-11-22)
 

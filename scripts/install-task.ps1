@@ -9,6 +9,7 @@
     - action: hidden Windows PowerShell running scripts\run-broker.ps1, which
       starts the broker with file logging and restarts it after a crash
     - one instance at a time, no time limit, runs on battery
+    - normal CPU priority, not Task Scheduler's lower default
   It reads SLACK_*, AGENT_BUS_TOKEN_* etc. from your user environment when it
   starts. Logs: %LOCALAPPDATA%\agent-bus\logs (or AGENT_BUS_DATA_DIR\logs).
 
@@ -347,8 +348,11 @@ if ($Uninstall -or $Restart) {
 $arguments = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Runner`""
 $action    = New-ScheduledTaskAction -Execute $Shell -Argument $arguments -WorkingDirectory $Repo
 $trigger   = New-ScheduledTaskTrigger -AtLogOn -User $User
+# Without -Priority a task gets 7, a background one: on a busy computer the
+# broker then answers hooks too late (#496). 5 is normal, and node inherits it.
 $settings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-    -StartWhenAvailable -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+    -StartWhenAvailable -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew `
+    -Priority 5
 $principal = New-ScheduledTaskPrincipal -UserId $User -LogonType Interactive -RunLevel Limited
 $task      = New-ScheduledTask -Action $action -Trigger $trigger -Settings $settings -Principal $principal `
     -Description 'Starts the agent-bus broker (Slack + local MCP endpoint) at logon. Installed by agent-bus scripts\install-task.ps1.'
