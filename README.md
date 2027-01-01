@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.67.8 · [MIT license](LICENSE)
+**Version:** 0.67.9 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1100,6 +1100,12 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.67.9 (2026-12-31)
+
+- Two claim-window tests no longer depend on the order of items queued at the
+  same instant, which made them miss a broken loop in some runs
+  ([#486](https://github.com/nickmagruder/agent-bus/issues/486)).
 
 ### 0.67.8 (2026-12-31)
 

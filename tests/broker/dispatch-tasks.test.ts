@@ -966,6 +966,8 @@ describe('a task nobody claims (#410)', () => {
 
   it('goes on past a notice that throws, and sends it on a later tick', async () => {
     const t = await waiting();
+    // Later than the first item, so that the one that throws is always handled first.
+    t.advance(1);
     const other = t.add({ project: 'b', routes: [{ platform: 'copilot' }] });
     await t.tick();
     for (const task of t.tasksOf(other)) t.approve(task);
@@ -984,6 +986,8 @@ describe('a task nobody claims (#410)', () => {
 
   it('goes on past an item that throws', async () => {
     const t = await waiting();
+    // Later than the first item, so that the one that throws is always handled first.
+    t.advance(1);
     const other = t.add({
       project: 'b',
       routes: [{ platform: 'copilot' }, { platform: 'claude' }],
