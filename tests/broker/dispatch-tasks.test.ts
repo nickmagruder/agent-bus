@@ -391,6 +391,40 @@ describe('limits', () => {
     t.create(blocked);
     expect(t.tasksOf(blocked)).toEqual([]);
   });
+
+  it('reads the limits again when it creates, after an item was found ready', async () => {
+    const t = await setup();
+    const write = () => t.add({ mode: 'workspace_edit' });
+    const first = write();
+    const second = write();
+    expect(t.live.isReady(t.item(second))).toBe(true);
+    t.create(first);
+    t.create(second);
+    expect(t.tasksOf(second)).toEqual([]);
+    expect(t.item(second)).toMatchObject({ state: 'queued', reasonCode: 'waiting_limit' });
+  });
+
+  it('reads nothing for each finished item in a tick', async () => {
+    const t = await setup('on');
+    const codex = t.agent('codex');
+    const accepted = t.add();
+    const task = t.dispatch(accepted);
+    t.claim(task, codex);
+    t.finish(task, codex, 'completed');
+    t.queue.updateWork(t.term(), { id: accepted, action: 'accept' });
+    const canceled = t.add();
+    t.dispatch(canceled);
+    t.queue.updateWork(t.term(), { id: canceled, action: 'cancel' });
+    const queued = t.add();
+    const reads = vi.spyOn(SqliteWorkQueueStore.prototype, 'listTasks');
+    cleanup.push(() => reads.mockRestore());
+    await t.tick();
+    expect(t.tasksOf(queued)).toHaveLength(1);
+    const read = reads.mock.calls.map(([id]) => id);
+    expect(read).toContain(queued);
+    expect(read).not.toContain(accepted);
+    expect(read).not.toContain(canceled);
+  });
 });
 
 describe('outcomes', () => {

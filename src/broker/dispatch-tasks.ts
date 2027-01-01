@@ -174,8 +174,7 @@ export class DispatchTasks {
 
   /** Catches up on every item, for example after a restart. */
   followAll(): void {
-    for (const { id, state } of this.deps.workQueueStore.list()) {
-      if (state === 'accepted') continue;
+    for (const id of this.deps.workQueueStore.listToFollow()) {
       try {
         this.follow(id);
       } catch (error) {
@@ -412,20 +411,17 @@ export class DispatchTasks {
    * the Orchestrator's check, and while it is done outside the bus.
    */
   private limits(itemId: string): LiveDispatchLimits {
-    const projects: string[] = [];
-    let awaitingApprovalCount = 0;
-    for (const item of this.deps.workQueueStore.list()) {
-      const open = this.openTasks(item.id);
-      awaitingApprovalCount += open.filter((task) => task.approval === 'pending').length;
-      if (item.id === itemId || item.mode !== 'workspace_edit') continue;
-      if (open.length > 0 || item.state === 'dispatched' || item.state === 'reported') {
-        projects.push(item.project);
-      }
-    }
+    const holders = this.deps.workQueueStore.listLimitHolders();
+    const projects = holders
+      .filter(({ id, mode }) => id !== itemId && mode === 'workspace_edit')
+      .map(({ project }) => project);
     return {
       activeWriters: projects.length,
       activeWriterProjects: new Set(projects),
-      awaitingApprovalCount,
+      awaitingApprovalCount: holders.reduce(
+        (sum, { awaitingApproval }) => sum + awaitingApproval,
+        0,
+      ),
     };
   }
 

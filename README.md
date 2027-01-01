@@ -1120,6 +1120,10 @@ are made.
   asked to title itself `<short ID> · <repo> #<issue>: <task>`, and urgent posts
   show its registered purpose next to its bus ID. Restart the broker to use it.
 
+### 0.67.13 (2027-01-01)
+
+- The dispatcher's work for each tick no longer grows with finished items (#467). The writer and approval limits are read with one query, still fresh when a task is created, and accepted or canceled items with no open task are no longer followed.
+
 ### 0.67.12 (2026-12-31)
 
 - A release, or the retry of a failed read, can ask again on a platform Nick moved
