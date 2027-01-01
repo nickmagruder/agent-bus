@@ -4,7 +4,7 @@ import type { Platform } from '../shared/platform.ts';
 import { NO_PROJECT, projectSlug } from '../shared/session-id.ts';
 import { Budget } from './budget.ts';
 import { GitHubStatusError, type GitHubApi, type PullRequestHead } from './github.ts';
-import { ReviewRouter } from './review-router.ts';
+import { ReviewRouter, servesReview } from './review-router.ts';
 import {
   buildReviewBrief,
   buildReviewTitle,
@@ -373,6 +373,7 @@ export class TaskService {
   private readonly prAuthorApp: string | undefined;
   private readonly reviewRouter: ReviewRouter;
   private postReview?: PostReview;
+  private reviewWorkers?: (platform: Platform, project: string) => boolean;
   private readonly sleep: (ms: number) => Promise<unknown>;
 
   constructor(
@@ -395,7 +396,16 @@ export class TaskService {
     this.prAuthorApp = review?.prAuthorApp;
     this.sleep = review?.sleep ?? ((ms) => delay(ms));
     const budget = new Budget(store, now);
-    this.reviewRouter = new ReviewRouter({ tasks: this.tasks, budget, now });
+    this.reviewRouter = new ReviewRouter({
+      tasks: this.tasks,
+      budget,
+      now,
+      serves: servesReview(
+        store,
+        now,
+        (platform, project) => this.reviewWorkers?.(platform, project) ?? false,
+      ),
+    });
     this.taskUsage = new TaskUsage({
       store,
       budget,
@@ -403,6 +413,11 @@ export class TaskService {
       tasks: this.tasks,
       now,
     });
+  }
+
+  /** Tells review routing which platforms the broker can start a review worker for (#491). */
+  setReviewWorkers(canReview: (platform: Platform, project: string) => boolean): void {
+    this.reviewWorkers = canReview;
   }
 
   /** Posts a worker's auto-approved review: it's completed only once that's on GitHub (#326). */
@@ -536,7 +551,7 @@ export class TaskService {
       const target = this.resolveTarget(caller, input.to, refuse);
       const decision = evaluateReviewAutoApproval({ ...rulesFor(target), ...lookup });
       const choice = decision.approved
-        ? this.reviewRouter.selectInitialTarget(target, caller.platform, project)
+        ? this.reviewRouter.selectInitialTarget(target, caller.platform, project, caller.id)
         : { target, attempts: [] };
       const prepared = this.prepare(
         caller,
