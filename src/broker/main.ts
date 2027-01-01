@@ -44,7 +44,7 @@ import { PostQueue } from './slack/queue.ts';
 import { makeShutdown } from './shutdown.ts';
 import { createReviewApp, type ReviewApp } from './github-app.ts';
 import { ReviewPoster } from './review-poster.ts';
-import { ReviewRouter } from './review-router.ts';
+import { ReviewRouter, servesReview } from './review-router.ts';
 import { SlackWatchdog } from './slack/watchdog.ts';
 import { Store } from './store.ts';
 import { TaskInbox } from './task-inbox.ts';
@@ -57,7 +57,12 @@ import {
   SqliteWorkQueueStore,
 } from './work-queue-store.ts';
 import { MCP_BRIDGE_ENTRY } from './workers/acp-adapter.ts';
-import { checkWorkerPolicy, createWorkerAdapter, type AdapterFactory } from './workers/factory.ts';
+import {
+  checkWorkerPolicy,
+  createWorkerAdapter,
+  isVerifiedWorker,
+  type AdapterFactory,
+} from './workers/factory.ts';
 import { resolveWorkerRepos, WorkerRepos, WorkerReposError } from './workers/repos.ts';
 import { WorkerRunStore } from './workers/run-store.ts';
 import { spawnInJob } from './workers/spawn.ts';
@@ -318,6 +323,13 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     (sessionId) => notifier.notify(sessionId),
     { github, reviewRepos: config.reviewRepos, prAuthorApp },
   );
+  // A review worker needs the GitHub App to post with, a verified profile and
+  // a configured repo, as in `WorkerSupervisor.canSpawnApproved`.
+  const canStartReviewWorker = (platform: Platform, project: string) =>
+    Boolean(github && reviewApp) &&
+    isVerifiedWorker(platform) &&
+    workerRepos.forProject(project) !== undefined;
+  tasks.setReviewWorkers(canStartReviewWorker);
   const taskInbox = new TaskInbox(store, service.clock, (task) => tasks.overseer(task));
   const workQueueStore = new SqliteWorkQueueStore(store);
   const workQueue = createWorkQueue(
@@ -539,6 +551,7 @@ export async function startBroker(config: BrokerConfig, deps: BrokerDeps = {}): 
     tasks: new TaskStore(store, service.clock),
     budget,
     now: service.clock,
+    serves: servesReview(store, service.clock, canStartReviewWorker),
     followUp: {
       store,
       events: taskSlack,

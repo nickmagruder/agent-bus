@@ -164,7 +164,8 @@ chooses the platform by quota and re-routes unclaimed tasks is built but off by 
 **One kind of task can skip my approval:** a typed, read-only review of an open
 PR, at its current head commit, in a repo listed in `AGENT_BUS_REVIEW_REPOS`,
 by any session but the one asking, on any platform (#200, #455). The broker
-writes the title and brief. It then chooses the reviewer by quota and open tasks, and passes the
+writes the title and brief. It then chooses the reviewer by quota and open tasks, ranking last a
+platform with nobody to take it (#491), and passes the
 review on when nobody claims or finishes it in time. A review that fails one of
 the auto-approval rules waits for my approval like any other task, and says which
 rule (#480).

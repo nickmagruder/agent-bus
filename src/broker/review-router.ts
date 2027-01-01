@@ -3,16 +3,18 @@ import type { Budget } from './budget.ts';
 import type { GitHubApi, PullRequestReviewSummary } from './github.ts';
 import { errorMessage, type Logger } from './log.ts';
 import type { ReviewRef } from './review-tasks.ts';
-import type { Store } from './store.ts';
+// Cyclic with service.ts and tasks.ts, so read only when called, never while loading.
+import { AGENT_CARDS } from './service.ts';
+import type { SessionRecord, Store } from './store.ts';
 import type { TaskEvents } from './task-slack.ts';
 import {
   ACTOR,
+  barredClaimers,
   reviewIdsIn,
   type ReviewAttempt,
   type TaskRecord,
   type TaskStore,
 } from './task-store.ts';
-// Cyclic with tasks.ts, so read only when called, never while loading.
 import { TASK_LIMITS } from './tasks.ts';
 
 /**
@@ -20,8 +22,9 @@ import { TASK_LIMITS } from './tasks.ts';
  * author asked for when that one has room, else the platform with the most
  * quota left. The author's own platform ranks like the others (#455): the
  * requesting session can't claim it (`TaskService.claimTask`), so a separate
- * session or a worker reviews. `tick` then moves on a review nobody claims or
- * finishes in time.
+ * session or a worker reviews. A platform with nobody to take the review
+ * ranks last (#491). `tick` then moves on a review nobody claims or finishes in
+ * time.
  */
 export const REVIEW_THRESHOLDS = {
   /** A platform with any window used more than this (unrounded) is skipped. */
@@ -58,6 +61,53 @@ interface SkippedCandidate {
 
 type QuotaReader = Pick<Budget, 'quota'>;
 
+/**
+ * Whether anyone on `platform` could take a review in `project`. `excluded`:
+ * sessions that may not claim it.
+ */
+export type ServesReview = (
+  platform: Platform,
+  project: string,
+  excluded: ReadonlySet<string>,
+) => boolean;
+
+/**
+ * A platform serves a review when a session that may claim it (not a worker,
+ * in the project or taking every project's tasks) was seen in the last
+ * `AGENT_CARDS.seenWithinMs` and hasn't ended, or the broker can start a
+ * worker for it. Seen isn't proof the session is polling: the broker gets no
+ * such signal, so the claim window still covers one that never claims.
+ */
+export function servesReview(
+  store: Store,
+  now: () => Date,
+  canStartWorker: (platform: Platform, project: string) => boolean,
+): ServesReview {
+  const ended = (sessionId: string) =>
+    store.latestSessionEvent(sessionId, ['hook'])?.data['event'] === 'SessionEnd';
+  // A Codex Desktop helper (#259) is recent but nobody there takes tasks.
+  const helper = (session: SessionRecord) =>
+    session.platform === 'codex' &&
+    store.latestEvent({
+      kind: 'hook',
+      sessionId: session.id,
+      dataField: { name: 'event', value: 'SessionStart' },
+    })?.['helper'] === true;
+  return (platform, project, excluded) =>
+    canStartWorker(platform, project) ||
+    store
+      .sessionsSeenSince(new Date(now().getTime() - AGENT_CARDS.seenWithinMs))
+      .some(
+        (session) =>
+          session.platform === platform &&
+          session.surface !== 'worker' &&
+          (session.project === project || session.crossProject) &&
+          !excluded.has(session.id) &&
+          !ended(session.id) &&
+          !helper(session),
+      );
+}
+
 /** Open tasks per platform for the review's project; a missing one counts as 0. */
 type OpenCounts = Readonly<Partial<Record<Platform, number>>>;
 
@@ -78,8 +128,9 @@ function skipReason(openCount: number, used: number | null): SkipOutcome | undef
 }
 
 /**
- * Orders the platforms that could take a review: known quota first, by the
- * most left in the tightest window, then unknown or stale quota; ties go by
+ * Orders the platforms that could take a review: those that can serve it
+ * first, and within each group known quota first, by the most left in the
+ * tightest window, then unknown or stale quota; ties go by
  * `REVIEW_PLATFORM_TIEBREAK`. Those in `tried` are left out;
  * `skipped` holds the rest with no room, and why.
  */
@@ -87,8 +138,9 @@ export function rankReviewCandidates(
   tried: ReadonlySet<Platform>,
   budget: QuotaReader,
   openCounts: OpenCounts,
+  serves: (platform: Platform) => boolean = () => true,
 ): { ranked: Platform[]; skipped: SkippedCandidate[] } {
-  const fits: { platform: Platform; used: number }[] = [];
+  const fits: { platform: Platform; used: number; unserved: number }[] = [];
   const skipped: SkippedCandidate[] = [];
   for (const platform of REVIEW_PLATFORM_TIEBREAK) {
     if (tried.has(platform)) continue;
@@ -96,10 +148,12 @@ export function rankReviewCandidates(
     const outcome = skipReason(openCounts[platform] ?? 0, used);
     if (outcome) skipped.push({ platform, outcome });
     // Unknown sorts after any known fit, which is at most 80.
-    else fits.push({ platform, used: used ?? Number.MAX_VALUE });
+    else {
+      fits.push({ platform, used: used ?? Number.MAX_VALUE, unserved: serves(platform) ? 0 : 1 });
+    }
   }
   // The sort is stable, so equal candidates keep the tie-break order.
-  fits.sort((a, b) => a.used - b.used);
+  fits.sort((a, b) => a.unserved - b.unserved || a.used - b.used);
   return { ranked: fits.map((fit) => fit.platform), skipped };
 }
 
@@ -291,6 +345,7 @@ export class ReviewRouter {
   private readonly budget: QuotaReader;
   private readonly now: () => Date;
   private readonly followUp: ReviewFollowUp | undefined;
+  private readonly serves: ServesReview | undefined;
   private timer: NodeJS.Timeout | undefined;
   /** Reviews a tick is waiting on GitHub or the hook for. */
   private readonly following = new Set<string>();
@@ -304,11 +359,14 @@ export class ReviewRouter {
     now: () => Date;
     /** Only for the router that ticks. */
     followUp?: ReviewFollowUp;
+    /** Left out: every platform counts as able to serve a review. */
+    serves?: ServesReview;
   }) {
     this.tasks = options.tasks;
     this.budget = options.budget;
     this.now = options.now;
     this.followUp = options.followUp;
+    this.serves = options.serves;
   }
 
   /** Runs a tick now (deadlines missed while the broker was off) and then every `tickMs`. */
@@ -529,6 +587,7 @@ export class ReviewRouter {
         authorPlatform,
         current.targetProject,
         new Set([from, ...spent.map((attempt) => attempt.platform)]),
+        barredClaimers(this.tasks, current),
       );
       if (!next && askAgain) return false;
       const ended = [
@@ -611,18 +670,25 @@ export class ReviewRouter {
 
   /**
    * The best platform left for a review, and an attempt for each one passed
-   * over. `spent`: platforms already considered.
+   * over. `spent`: platforms already considered. `excluded`: sessions that may
+   * not claim it.
    */
   private nextReviewer(
     authorPlatform: Platform,
     project: string,
     spent: ReadonlySet<Platform>,
+    excluded: ReadonlySet<string>,
   ): { next: Platform | undefined; skipped: ReviewAttempt[] } {
     const openCounts: Partial<Record<Platform, number>> = {};
     for (const platform of REVIEW_PLATFORM_TIEBREAK) {
       openCounts[platform] = this.tasks.countOpenForTarget({ platform, project }, authorPlatform);
     }
-    const { ranked, skipped } = rankReviewCandidates(spent, this.budget, openCounts);
+    const { ranked, skipped } = rankReviewCandidates(
+      spent,
+      this.budget,
+      openCounts,
+      (platform) => this.serves?.(platform, project, excluded) ?? true,
+    );
     return {
       next: ranked[0],
       skipped: skipped.map((skip) => this.skippedAttempt(skip.platform, skip.outcome)),
@@ -652,6 +718,7 @@ export class ReviewRouter {
     initialTarget: Target,
     authorPlatform: Platform,
     project: string,
+    excluded: ReadonlySet<string> = new Set(),
   ): InitialSelection<Target> {
     const requested = initialTarget.platform;
     const outcome = skipReason(
@@ -660,7 +727,12 @@ export class ReviewRouter {
     );
     if (!outcome) return { target: initialTarget, attempts: [] };
 
-    const { next, skipped } = this.nextReviewer(authorPlatform, project, new Set([requested]));
+    const { next, skipped } = this.nextReviewer(
+      authorPlatform,
+      project,
+      new Set([requested]),
+      excluded,
+    );
     return {
       target: next ? { platform: next, project } : null,
       attempts: [this.skippedAttempt(requested, outcome), ...skipped],

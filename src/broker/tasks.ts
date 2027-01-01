@@ -4,7 +4,7 @@ import type { Platform } from '../shared/platform.ts';
 import { NO_PROJECT, projectSlug } from '../shared/session-id.ts';
 import { Budget } from './budget.ts';
 import { GitHubStatusError, type GitHubApi, type PullRequestHead } from './github.ts';
-import { ReviewRouter } from './review-router.ts';
+import { ReviewRouter, servesReview } from './review-router.ts';
 import {
   buildReviewBrief,
   buildReviewTitle,
@@ -374,6 +374,7 @@ export class TaskService {
   private readonly prAuthorApp: string | undefined;
   private readonly reviewRouter: ReviewRouter;
   private postReview?: PostReview;
+  private reviewWorkers?: (platform: Platform, project: string) => boolean;
   private readonly sleep: (ms: number) => Promise<unknown>;
 
   constructor(
@@ -396,7 +397,16 @@ export class TaskService {
     this.prAuthorApp = review?.prAuthorApp;
     this.sleep = review?.sleep ?? ((ms) => delay(ms));
     const budget = new Budget(store, now);
-    this.reviewRouter = new ReviewRouter({ tasks: this.tasks, budget, now });
+    this.reviewRouter = new ReviewRouter({
+      tasks: this.tasks,
+      budget,
+      now,
+      serves: servesReview(
+        store,
+        now,
+        (platform, project) => this.reviewWorkers?.(platform, project) ?? false,
+      ),
+    });
     this.taskUsage = new TaskUsage({
       store,
       budget,
@@ -404,6 +414,11 @@ export class TaskService {
       tasks: this.tasks,
       now,
     });
+  }
+
+  /** Tells review routing which platforms the broker can start a review worker for (#491). */
+  setReviewWorkers(canReview: (platform: Platform, project: string) => boolean): void {
+    this.reviewWorkers = canReview;
   }
 
   /** Posts a worker's auto-approved review: it's completed only once that's on GitHub (#326). */
@@ -526,6 +541,15 @@ export class TaskService {
       hasFreeTextBrief,
       allowlist: this.reviewRepos,
     });
+    // Outside the transaction below, which would roll the refusal's audit back.
+    const named = 'session' in preDraft.target ? preDraft.target.session : undefined;
+    if (named && this.tasks.prWorkers(reviewRef).includes(named)) {
+      refuse(
+        'task_loop',
+        `${named} worked on this PR, so it can't review it. Name another session, ` +
+          'or send the review to a platform.',
+      );
+    }
     const shouldFetch = refusalBeforeLookup(rulesFor(preDraft.target)) === undefined;
     if (!shouldFetch) this.checkOpenPerTarget(caller, preDraft.target, refuse, []);
     const lookup: PullRequestLookup = shouldFetch
@@ -535,17 +559,20 @@ export class TaskService {
     let wakeTarget: string | undefined;
     const task = this.store.transaction(() => {
       const target = this.resolveTarget(caller, input.to, refuse);
-      if ('session' in target && this.tasks.prWorkers(reviewRef).includes(target.session)) {
-        refuse(
-          'task_loop',
-          `${target.session} worked on this PR, so it can't review it. Name another session, ` +
-            'or send the review to a platform.',
-        );
-      }
       const decision = evaluateReviewAutoApproval({ ...rulesFor(target), ...lookup });
-      const choice = decision.approved
-        ? this.reviewRouter.selectInitialTarget(target, caller.platform, project)
-        : { target, attempts: [] };
+      // Who may not claim it: the requester, the PR's authors and, for a sub-task,
+      // its parent's chain.
+      const choose = () => {
+        const parent = this.parentFor(caller, input.forTask, refuse);
+        const chain = parent ? chainCreators(this.tasks, parent) : [];
+        return this.reviewRouter.selectInitialTarget(
+          target,
+          caller.platform,
+          project,
+          new Set([caller.id, ...chain, ...this.tasks.prWorkers(reviewRef)]),
+        );
+      };
+      const choice = decision.approved ? choose() : { target, attempts: [] };
       const prepared = this.prepare(
         caller,
         {

@@ -989,6 +989,15 @@ describe("a typed review and the PR's author (#460)", () => {
         reviewReq(claude, { to: { session: author.id } }),
       ),
     ).rejects.toThrow('worked on this PR');
+    // The refusal is audited, so it survives outside any rolled-back transaction.
+    expect(
+      store.db.prepare("SELECT session_id, data FROM events WHERE kind = 'denied'").all(),
+    ).toMatchObject([
+      {
+        session_id: claude.id,
+        data: JSON.stringify({ action: 'create_task', reason: 'task_loop' }),
+      },
+    ]);
     expect(offered(author)).toEqual([]);
   });
 
@@ -1076,6 +1085,80 @@ describe("a typed review and the PR's author (#460)", () => {
   });
 });
 
+describe('a platform with nobody to take a review, at creation (#491)', () => {
+  /** Claude's review request, with Antigravity over quota and a Codex and a Copilot option. */
+  const request = async (tasks: TaskService, claude: Agent) => {
+    budget.record('antigravity', 'self-reported', [
+      { window: 'weekly', usedPercent: 95, windowMinutes: null, resetsAt: null },
+    ]);
+    return tasks.createReviewTask(reviewReq(claude));
+  };
+
+  it("does not count the creators of the requester's own task", async () => {
+    const codex = agent('codex');
+    const claude = agent('claude');
+    agent('copilot');
+    const parent = records.insertAutoApprovedTask({
+      ...reviewRow(codex.id),
+      targetSession: claude.id,
+      targetPlatform: 'claude',
+    });
+    const held = records.moveTask(parent.id, {
+      from: 'submitted',
+      to: 'working',
+      by: claude.id,
+      holder: claude.id,
+    });
+    expect(held?.holder).toBe(claude.id);
+    const task = await request(
+      makeTasks(() => Promise.resolve(OPEN_PR)),
+      claude,
+    );
+    expect(task.targetPlatform).toBe('copilot');
+  });
+
+  it("does not count the PR's author (#460)", async () => {
+    const claude = agent('claude');
+    const author = agent('codex');
+    agent('copilot');
+    const work = records.insertTask({
+      createdBy: claude.id,
+      title: 'Work',
+      brief: 'Do it.',
+      targetSession: author.id,
+      targetPlatform: 'codex',
+      targetProject: 'agent-bus',
+      approvalExpiresAt: new Date(now.getTime() + 60_000),
+    });
+    records.decideApproval(work.id, 'approved', ACTOR.nick);
+    records.moveTask(work.id, {
+      from: 'submitted',
+      to: 'working',
+      by: author.id,
+      holder: author.id,
+    });
+    records.moveTask(work.id, {
+      from: 'working',
+      to: 'completed',
+      by: author.id,
+      expectedHolder: author.id,
+      result: { text: 'Done.', links: [`https://github.com/${REPO}/pull/42`] },
+    });
+    const task = await request(
+      makeTasks(() => Promise.resolve(OPEN_PR)),
+      claude,
+    );
+    expect(task.targetPlatform).toBe('copilot');
+  });
+
+  it('counts a platform the broker can start a worker for', async () => {
+    const claude = agent('claude');
+    const tasks = makeTasks(() => Promise.resolve(OPEN_PR));
+    tasks.setReviewWorkers((platform) => platform === 'copilot');
+    expect((await request(tasks, claude)).targetPlatform).toBe('copilot');
+  });
+});
+
 describe('MCP & broker wiring for typed reviews', () => {
   let broker: Broker | undefined;
 
@@ -1119,6 +1202,34 @@ describe('MCP & broker wiring for typed reviews', () => {
     expect(
       broker.store.db.prepare('SELECT id FROM outbox WHERE target = ?').all(DM_TARGET),
     ).toEqual([]);
+  });
+
+  it('passes an unclaimed review to a platform with a session first (#491)', async () => {
+    broker = await startBroker(
+      {
+        port: 0,
+        dataDir: '',
+        tokens: TOKENS,
+        slack: { botToken: 'xoxb-test', appToken: 'xapp-test', userId: USER_ID },
+      },
+      {
+        dbFile: ':memory:',
+        log: silentLogger,
+        slackApi: new FakeSlack(),
+        connection: null,
+        digest: null,
+        now: () => now,
+        tickMs: 10,
+      },
+    );
+    const [author] = (['claude', 'copilot'] as const).map(
+      (platform) =>
+        broker?.service.register({ platform, purpose: 'x', project: 'agent-bus' }).session.id,
+    );
+    const running = new TaskStore(broker.store, () => now);
+    const task = running.insertAutoApprovedTask(reviewRow(author ?? ''));
+    now = new Date(now.getTime() + REVIEW_THRESHOLDS.claimWindowMs + 1);
+    await vi.waitFor(() => expect(running.getTask(task.id)?.targetPlatform).toBe('copilot'));
   });
 
   it(
