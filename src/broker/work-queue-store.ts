@@ -21,6 +21,18 @@ import {
 } from './work-queue.ts';
 
 type Row = Record<string, unknown>;
+
+/** An item that holds a place under a live-dispatch limit. */
+export interface LimitHolder {
+  id: string;
+  project: string;
+  mode: TaskMode;
+  awaitingApproval: number;
+}
+
+const TERMINAL = [...TERMINAL_TASK_STATES];
+/** A `tasks t` row that is still open; takes `TERMINAL` as its parameters. */
+const OPEN_TASK = `t.state NOT IN (${TERMINAL.map(() => '?').join(', ')})`;
 const nStr = (v: unknown): string | null => (v == null ? null : String(v));
 const nJson = <T>(v: unknown): T | null => (v == null ? null : (JSON.parse(String(v)) as T));
 const toJson = (v: unknown): string | null => (v == null ? null : JSON.stringify(v));
@@ -127,6 +139,43 @@ export class SqliteWorkQueueStore implements WorkQueueStore {
       .prepare('SELECT * FROM work_items ORDER BY priority, created_at, id')
       .all() as Row[];
     return rows.map(toWorkItem);
+  }
+
+  /**
+   * The ids of the items the dispatcher still follows, in the queue's order: not
+   * `accepted`, and a `canceled` one only while a task of it is open.
+   */
+  listToFollow(): string[] {
+    const rows = this.store.db
+      .prepare(
+        `SELECT id FROM work_items w WHERE state <> 'accepted' AND (state <> 'canceled' OR
+           EXISTS (SELECT 1 FROM work_item_tasks l JOIN tasks t ON t.id = l.task_id
+             WHERE l.work_item_id = w.id AND ${OPEN_TASK}))
+         ORDER BY priority, created_at, id`,
+      )
+      .all(...TERMINAL) as Row[];
+    return rows.map((r) => String(r.id));
+  }
+
+  /** The items with an open task, or work that is out or unchecked, in one read. */
+  listLimitHolders(): LimitHolder[] {
+    const rows = this.store.db
+      .prepare(
+        `SELECT w.id, w.project, w.mode,
+           COUNT(*) FILTER (WHERE t.approval = 'pending') AS awaiting
+         FROM work_items w
+         LEFT JOIN work_item_tasks l ON l.work_item_id = w.id
+         LEFT JOIN tasks t ON t.id = l.task_id AND ${OPEN_TASK}
+         GROUP BY w.id
+         HAVING COUNT(t.id) > 0 OR w.state IN ('dispatched', 'reported')`,
+      )
+      .all(...TERMINAL) as Row[];
+    return rows.map((r) => ({
+      id: String(r.id),
+      project: String(r.project),
+      mode: String(r.mode) as TaskMode,
+      awaitingApproval: Number(r.awaiting),
+    }));
   }
 
   insert(item: WorkItem): void {

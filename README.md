@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.67.12 · [MIT license](LICENSE)
+**Version:** 0.67.13 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1100,6 +1100,10 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.67.13 (2027-01-01)
+
+- The dispatcher's work for each tick no longer grows with finished items (#467). The writer and approval limits are read with one query, still fresh when a task is created, and accepted or canceled items with no open task are no longer followed.
 
 ### 0.67.12 (2026-12-31)
 
