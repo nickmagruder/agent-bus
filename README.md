@@ -245,8 +245,13 @@ builds it from an ID it checks, never from a URL an agent sends.
   Claude session whose hook sent no ID. A `claude` run started inside a desktop
   session inherits its ID, so it links there unless its hook says
   `--surface cli`.
-- A thread root posted before the Claude hook first ran has no link; later
-  urgent DMs do. Codex's ephemeral helper sessions have no thread to open.
+- A Codex CLI session recorded as Desktop (a plain `codex` run, or one on the
+  shared daemon) gets a link too. Whether the app can open a CLI thread is not
+  checked.
+- A thread root posted before the hook first sent the ID (an existing session,
+  or one started while an older broker ran) has no link; later urgent DMs do.
+- Codex's ephemeral helper sessions have no thread to open, so a link on one of
+  their messages does not work.
 - The links work only on the computer running the apps, not on a phone.
 
 ### Idle alerts
