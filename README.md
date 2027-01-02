@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.68.1 · [MIT license](LICENSE)
+**Version:** 0.69.1 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -1173,6 +1173,8 @@ are made.
   prompt in the session has them, and the DM says an identical call finished.
   Those completions no longer clear the idle alert, and the run time is recorded
   ([#465](https://github.com/nickmagruder/agent-bus/issues/465)).
+  Restart the broker after updating: an older one refuses completions with the
+  run time.
 
 ### 0.69.0 (2027-01-02)
 
