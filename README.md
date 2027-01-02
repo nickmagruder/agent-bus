@@ -1151,6 +1151,13 @@ are made.
   Those completions no longer clear the idle alert, and the run time is recorded
   ([#465](https://github.com/nickmagruder/agent-bus/issues/465)).
 
+### 2027-01-01
+
+- Docs only: [`docs/claude-approval-clearing.md`](docs/claude-approval-clearing.md)
+  designs how to clear a Claude approval ping that was answered in the app
+  ([#465](https://github.com/nickmagruder/agent-bus/issues/465)): completion
+  hooks first, and no mod yet. Nothing is built.
+
 ### 0.68.3 (2027-01-01)
 
 - The hook starts faster: it no longer loads `zod`, which only the broker

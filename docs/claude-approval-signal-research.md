@@ -216,5 +216,18 @@ ran once per app, using Bash calls that only started a timer or printed a word.
 Before building it, test two prompts waiting at once and the order of `tool.run` and
 `PermissionRequest`. Installing any mod is still my decision.
 
+## Follow-up (2027-01-01)
+
+The design and its recommendation are in
+[clearing a stale Claude approval ping](claude-approval-clearing.md)
+([#465](https://github.com/nickmagruder/agent-bus/issues/465)). It corrects one
+assumption above: a Claude ping isn't cleared at `PostToolUse` today, because it
+has no call ID to match.
+
+**The two gaps are still not tested.** Two prompts waiting at once needs only a
+log-only `PermissionRequest` hook. The order of `tool.run` and
+`PermissionRequest` needs a mod loaded, which I haven't approved. The design note
+says how to test them.
+
 [types]: https://github.com/anthropics/claude-code/blob/9ec81ab821ef357344c499f9bdaa9d5b55e0950d/mods/types/claude-code.d.ts
 [first-run]: https://github.com/anthropics/claude-code/blob/f1f87e56d3b823cedf87c55d7b972150644ae310/mods/types/claude-code.d.ts
