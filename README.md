@@ -1139,7 +1139,7 @@ are made.
 
 ## Changelog
 
-### 0.69.0 (2027-01-01)
+### 0.69.0 (2027-01-02)
 
 - **Open a session from Slack (#479):** urgent DMs, question DMs, reminders
   and a session's thread root carry an **Open session** link for Claude and
@@ -1147,6 +1147,13 @@ are made.
   [restart it after updating](#updating-a-running-broker); until then the hook
   sends events without the new ID
   ([#479](https://github.com/nickmagruder/agent-bus/issues/479)).
+
+### 0.68.3 (2027-01-01)
+
+- The hook starts faster: it no longer loads `zod`, which only the broker
+  needs. Loading it was a large part of the start time, and on a busy computer a hook
+  could pass the app's time limit and be cancelled
+  ([#511](https://github.com/nickmagruder/agent-bus/issues/511)).
 
 ### 0.68.2 (2027-01-01)
 

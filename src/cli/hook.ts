@@ -9,17 +9,16 @@
  * down, token missing, bad payload) is noted on stderr and it exits 0.
  */
 import { parseArgs } from 'node:util';
-import { DEFAULT_PORT } from '../shared/config.ts';
 import {
   APPROVAL_OUTCOMES,
   type ApprovalOutcome,
-  type ApprovalRequest,
+  DEFAULT_PORT,
   HOOK_SURFACES,
   HOST_SESSION_ID,
-  type HookRequest,
   type HookResponse,
   type HookSurface,
-} from '../shared/hook-protocol.ts';
+} from '../shared/hook-constants.ts';
+import type { ApprovalRequest, HookRequest } from '../shared/hook-protocol.ts';
 import { PLATFORMS, type Platform } from '../shared/platform.ts';
 import {
   extractHookRequest,
