@@ -520,7 +520,7 @@ export interface StopOffers {
  * open `Stop` offer before the next `Stop` confirms it (AG6).
  */
 const TURN_EVENTS = ['Stop', 'UserPromptSubmit', 'SessionStart'] as const;
-/** Every hook event the broker logs, the completions aside. */
+/** The hook events the broker knows, the completions aside. */
 const NOT_COMPLETION_EVENTS = [
   ...TURN_EVENTS,
   'PermissionRequest',

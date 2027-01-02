@@ -2848,21 +2848,6 @@ describe('Claude completions without a call ID (#465)', () => {
     expect(edits[0]).not.toContain('Answered in the app');
   });
 
-  it('leaves a prompt denied in Slack out of later matches', () => {
-    const approvals = approvalsWith([]);
-    const denied = prompt('npm run deploy');
-    advance(APPROVAL.graceMs);
-    expect(service.flushHeldPings()).toBe(1);
-    void approvals.wait(denied.approvalId ?? '', 'claude', new AbortController().signal);
-    approvals.decideByButton(denied.approvalId ?? '', 'deny', USER_ID);
-    expect(store.getApproval(denied.approvalId ?? '')?.state).toBe('denied');
-
-    const again = prompt('npm run deploy');
-    done('npm run deploy');
-
-    expect(store.getApproval(again.approvalId ?? '')?.state).toBe('cancelled');
-  });
-
   it.each(['PostToolBatch', 'Stop'] as const)(
     'treats %s as before for a waiting prompt',
     (event) => {

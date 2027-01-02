@@ -83,8 +83,7 @@ the same `agent-bus hook` command, with a matcher for the tools that can prompt.
   closed by a newer prompt or a keyed call while its command still ran, which
   today's code doesn't record. Even then, a denied call never completes and two
   identical calls that overlapped are never told apart: both only leave DMs as
-  they are today. A prompt denied from Slack never
-  runs, so it is not a candidate.
+  they are today.
 - A Claude completion doesn't clear the idle alert. The hooks are `async`, so one
   can arrive after the `Stop` that armed the alert.
 - Pass on `duration_ms` and record it when a ping is cleared. The call's end
