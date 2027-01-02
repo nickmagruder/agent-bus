@@ -98,7 +98,8 @@ match over the whole session; an extra one only leaves a DM as it is today. For 
 call that never pinged the risk remains. I lose that DM and its buttons; the
 app's prompt stays, and nothing is ever approved by clearing. The wrongly
 cleared call is then recorded as done while it still waits, so if an identical
-prompt follows, its completion can clear that one too.
+prompt follows, its completion can clear that one too, and so on while
+identical prompts keep overlapping.
 
 **Cost:** one hook process per matched call. Process start can take seconds on a
 loaded machine, which `async` keeps out of the call's way but not off the CPU.
@@ -196,7 +197,7 @@ left alone, and step 2 handles either order.
    ([#262](https://github.com/nickmagruder/agent-bus/issues/262)). It can only
    take Slack buttons away, never approve, but it can take them from a prompt
    that still waits when an identical call that never pinged finishes, and
-   then from one later identical prompt.
+   then, in turn, from later identical prompts.
    **Decided 2027-01-01: yes**, with the limits above.
 2. **Add the two hooks to my Claude settings** once the broker change is out, and
    a log-only one first for the checks above. Recommended: yes.
