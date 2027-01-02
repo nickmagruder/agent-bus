@@ -1,3 +1,4 @@
+import { HOST_SESSION_ID } from '../shared/hook-protocol.ts';
 import { postStyle } from '../shared/platform.ts';
 import { redactSessionKeys } from '../shared/session-key.ts';
 import { escapeSlackText } from '../shared/slack-text.ts';
@@ -38,4 +39,26 @@ export function taskLabel(purpose: string | null): string {
       ? `${chars.slice(0, LABEL_PURPOSE_CHARS - 1).join('')}…`
       : line;
   return ` (task: "${escapeSlackText(short)}")`;
+}
+
+const THREAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * An "Open session" link into the desktop app on this computer, or nothing.
+ * The broker builds the URL from an ID it checks here; no agent supplies one
+ * (#479). Codex's hook session ID is its thread ID. Antigravity has no link
+ * to a conversation.
+ */
+export function sessionLink(
+  session: Pick<SessionRecord, 'platform' | 'surface' | 'appSessionId' | 'hostSessionId'>,
+): string {
+  if (session.surface !== 'desktop') return '';
+  const { platform, appSessionId, hostSessionId } = session;
+  let url: string | undefined;
+  if (platform === 'claude' && hostSessionId && HOST_SESSION_ID.test(hostSessionId)) {
+    url = `claude://claude.ai/epitaxy/${hostSessionId}`;
+  } else if (platform === 'codex' && appSessionId && THREAD_ID.test(appSessionId)) {
+    url = `codex://threads/${appSessionId}`;
+  }
+  return url ? ` · <${url}|Open session>` : '';
 }

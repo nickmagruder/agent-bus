@@ -37,6 +37,13 @@ export const HOOK_SURFACES = ['desktop', 'cli'] as const;
 
 export type HookSurface = (typeof HOOK_SURFACES)[number];
 
+/**
+ * The desktop app's own ID for a Claude Code session, which it puts in the
+ * session's environment. Not the hook payload's `session_id`.
+ */
+export const HOST_SESSION_ID =
+  /^local_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 const count = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 
 /** One entry of a session's token counts (#360): numbers and two plain names, nothing else. */
@@ -55,6 +62,8 @@ const text = (max: number) => z.string().max(max).optional();
 export const hookRequestSchema = z.strictObject({
   event: z.string().min(1).max(64),
   appSessionId: z.string().min(1).max(HOOK_LIMITS.id),
+  /** Claude desktop only: what its "Open session" link is built from (#479). */
+  hostSessionId: z.string().regex(HOST_SESSION_ID).optional(),
   project: text(HOOK_LIMITS.name),
   branch: text(HOOK_LIMITS.name),
   cwd: text(HOOK_LIMITS.path),

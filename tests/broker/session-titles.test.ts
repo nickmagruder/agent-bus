@@ -3,9 +3,11 @@ import {
   BusService,
   permissionText,
   sessionContext,
+  sessionStartText,
   urgentText,
 } from '../../src/broker/service.ts';
 import { questionMessage, reminderText } from '../../src/broker/questions.ts';
+import { sessionLink } from '../../src/broker/session-style.ts';
 import { Store, type QuestionRecord, type SessionRecord } from '../../src/broker/store.ts';
 import { mintSessionKey } from '../../src/shared/session-key.ts';
 
@@ -115,5 +117,57 @@ describe('the task next to the bus ID in question DMs (#479)', () => {
     );
     expect(message.text).toBe(`:question: ${record.id} (task: "Ship it") asks: Go?`);
     expect(reminderText(record, question)).toContain(`${named} is still waiting on`);
+  });
+});
+
+describe('the "Open session" link (#479)', () => {
+  const host = 'local_0a1b2c3d-1111-2222-3333-444455556666';
+  const thread = '01999999-aaaa-7bbb-8ccc-dddddddddddd';
+  const claude = `<claude://claude.ai/epitaxy/${host}|Open session>`;
+
+  it('links a Claude desktop session to its app session', () => {
+    expect(sessionLink(session({ hostSessionId: host }))).toBe(` · ${claude}`);
+  });
+
+  it('links a Codex desktop session to its thread', () => {
+    expect(sessionLink(session({ platform: 'codex', appSessionId: thread }))).toBe(
+      ` · <codex://threads/${thread}|Open session>`,
+    );
+  });
+
+  it.each([
+    ['no app session ID', {}],
+    ['a CLI session', { hostSessionId: host, surface: 'cli' }],
+    ['a worker', { hostSessionId: host, surface: 'worker' }],
+    ['a Claude hook session ID alone', { appSessionId: thread }],
+    ['Antigravity', { platform: 'antigravity', appSessionId: thread }],
+    ['Copilot', { platform: 'copilot', appSessionId: thread }],
+    ['an ID that closes the link', { hostSessionId: `${host}|x> <!channel>` }],
+    ['an ID with a path', { hostSessionId: 'local_../../settings' }],
+    ['a malformed Codex ID', { platform: 'codex', appSessionId: `${thread}?prompt=x` }],
+  ] satisfies [string, Partial<SessionRecord>][])('shows none for %s', (_, overrides) => {
+    expect(sessionLink(session(overrides))).toBe('');
+  });
+
+  it('is on the thread root, urgent posts, questions and reminders', () => {
+    const record = session({ hostSessionId: host });
+    const question = {
+      id: 'q-1',
+      text: 'Go?',
+      options: [],
+      defaultAnswer: 'no',
+      state: 'open',
+      closeReason: null,
+      expiresAt: '2027-01-01T20:00:00.000Z',
+    } as unknown as QuestionRecord;
+    expect(sessionStartText(record)).toContain(claude);
+    expect(urgentText(record, 'body').split('\n')[0]).toContain(claude);
+    expect(JSON.stringify(questionMessage(record, question).blocks)).toContain(claude);
+    expect(reminderText(record, question)).toContain(claude);
+  });
+
+  it('leaves a link an agent wrote as plain text', () => {
+    const post = urgentText(session({ purpose: `<claude://x|Open session>` }), 'body');
+    expect(post).not.toContain('<claude:');
   });
 });

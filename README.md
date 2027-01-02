@@ -228,8 +228,26 @@ Claude CLI session gets the request too, unless its hook says `--surface cli`.
 
 In Slack, urgent DMs (needs-you, questions and their reminders) show the start
 of the purpose the session gave `register` next to its bus ID, as
-`(task: "…")`. There is no link from Slack to the session yet
-([#479](https://github.com/nickmagruder/agent-bus/issues/479)).
+`(task: "…")`.
+
+Those DMs and the session's thread root also carry an **Open session** link
+into the desktop app on this computer
+([#479](https://github.com/nickmagruder/agent-bus/issues/479)). The broker
+builds it from an ID it checks, never from a URL an agent sends.
+
+| Desktop session | Link                                 | From                                                             |
+| --------------- | ------------------------------------ | ---------------------------------------------------------------- |
+| Claude          | `claude://claude.ai/epitaxy/local_…` | The hook sends `CLAUDE_CODE_HOST_SESSION_ID`, which the app sets |
+| Codex           | `codex://threads/<thread ID>`        | The hook's session ID, which is the thread ID                    |
+| Antigravity     | none                                 | The app has no link to a conversation                            |
+
+- There is no link for a CLI session (`--surface cli`), a worker, Copilot, or a
+  Claude session whose hook sent no ID. A `claude` run started inside a desktop
+  session inherits its ID, so it links there unless its hook says
+  `--surface cli`.
+- A thread root posted before the Claude hook first ran has no link; later
+  urgent DMs do. Codex's ephemeral helper sessions have no thread to open.
+- The links work only on the computer running the apps, not on a phone.
 
 ### Idle alerts
 
@@ -1115,6 +1133,15 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.69.0 (2027-01-01)
+
+- **Open a session from Slack (#479):** urgent DMs, question DMs, reminders
+  and a session's thread root carry an **Open session** link for Claude and
+  Codex desktop sessions. The broker gets a new database column (schema v29), so
+  [restart it after updating](#updating-a-running-broker); until then the hook
+  sends events without the new ID
+  ([#479](https://github.com/nickmagruder/agent-bus/issues/479)).
 
 ### 0.68.2 (2027-01-01)
 
