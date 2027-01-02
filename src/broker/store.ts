@@ -1743,7 +1743,8 @@ export class Store {
 
   /**
    * A session's permission pings for this tool name and input hash, of any age
-   * and state, whose call hasn't been seen to finish (#465).
+   * and state, whose call hasn't been seen to finish (#465). One denied from
+   * Slack never runs, so it isn't one of them.
    */
   unfinishedPings(sessionId: string, toolName: string, toolInputHash: string): HeldPingRecord[] {
     const rows = this.db
@@ -1759,7 +1760,8 @@ export class Store {
                AND json_extract(e.data, '$.reason') IS 'PostToolUse')
            AND NOT EXISTS (
              SELECT 1 FROM approvals a
-             WHERE a.held_ping_id = hp.id AND a.state = 'cancelled' AND a.reason IS 'PostToolUse')
+             WHERE a.held_ping_id = hp.id
+               AND (a.state = 'denied' OR (a.state = 'cancelled' AND a.reason IS 'PostToolUse')))
          ORDER BY hp.id`,
       )
       .all(sessionId, toolName, toolInputHash) as Row[];

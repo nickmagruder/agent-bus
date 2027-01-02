@@ -2,7 +2,9 @@
 
 Design for [#465](https://github.com/nickmagruder/agent-bus/issues/465),
 2027-01-01. **Status: step 1's broker change is built (0.68.4). Nothing is
-installed**, and step 2 is only proposed. The [decisions](#decisions) are mine to
+installed**, and step 2 is only proposed. The checks under
+"Check before building" have not been run: run them before adding the hooks.
+The [decisions](#decisions) are mine to
 make; the first is made. Background:
 [in-app approval signals](claude-approval-signal-research.md).
 
@@ -17,7 +19,7 @@ do anything.
 2. **Don't install a mod yet.** Have step 1 record how long each call ran, and
    decide from those numbers.
 
-## What happens today
+## What happened before 0.68.4
 
 Nothing clears a Claude permission ping because its call ran.
 `PermissionRequest` sends no `tool_use_id`, so the held ping has none, and the
@@ -81,7 +83,8 @@ the same `agent-bus hook` command, with a matcher for the tools that can prompt.
   closed by a newer prompt or a keyed call while its command still ran, which
   today's code doesn't record. Even then, a denied call never completes and two
   identical calls that overlapped are never told apart: both only leave DMs as
-  they are today.
+  they are today. A prompt denied from Slack never
+  runs, so it is not a candidate.
 - A Claude completion doesn't clear the idle alert. The hooks are `async`, so one
   can arrive after the `Stop` that armed the alert.
 - Pass on `duration_ms` and record it when a ping is cleared. The call's end

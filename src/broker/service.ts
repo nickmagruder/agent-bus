@@ -520,8 +520,17 @@ export interface StopOffers {
  * open `Stop` offer before the next `Stop` confirms it (AG6).
  */
 const TURN_EVENTS = ['Stop', 'UserPromptSubmit', 'SessionStart'] as const;
-/** The hook events Claude Code can send between a prompt and its Notification, completions aside. */
-const NOT_COMPLETION_EVENTS = [...TURN_EVENTS, 'PermissionRequest', 'Notification', 'SessionEnd'];
+/** Every hook event the broker logs, the completions aside. */
+const NOT_COMPLETION_EVENTS = [
+  ...TURN_EVENTS,
+  'PermissionRequest',
+  'Notification',
+  'SessionEnd',
+  'PreToolUse',
+  'PreInvocation',
+  'PostToolBatch',
+  'Interrupt',
+];
 
 /** The hooks that count the session's tokens, and the platforms they do it on (#360). */
 const COUNTED_EVENTS: ReadonlySet<string> = new Set(['SessionStart', 'Stop']);
