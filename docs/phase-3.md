@@ -404,6 +404,28 @@ So a busy computer can spend much of the 10 s starting the hook. That may be
 what cancelled this one, but nothing recorded shows it. The 2 s timeout can't
 help there.
 
+### Hook start time (#511, 0.68.3, 2027-01-01)
+
+The app's time limit for a hook includes starting its process. From the
+transcripts on the same computer, hooks were still cancelled after the priority
+fix above, mostly `UserPromptSubmit`, which allows 5 s.
+
+`hook.ts` loaded 106 modules, 95 of them from `zod`, which it imported only
+for a few constants. Those now live in `src/shared/hook-constants.ts`, and the
+hook loads 8 modules and no package. Over 20 runs each on the computer when it
+wasn't busy:
+
+| Process                   | Median | p90    |
+| ------------------------- | ------ | ------ |
+| `node -e 0`               | 73 ms  | 114 ms |
+| the hook, before          | 340 ms | 415 ms |
+| the hook, after           | 201 ms | 275 ms |
+| after, with compile cache | 114 ms | 158 ms |
+
+The compile cache (`NODE_COMPILE_CACHE`) has to be set before the process
+starts, or the entry point restructured, so it isn't used. Not measured under
+full load, and whether the cancellations stop is still to be seen.
+
 ### Records ([#57](https://github.com/nickmagruder/agent-bus/issues/57), 0.14.0, 2026-11-22)
 
 Migration 8 adds four tables; the store API is

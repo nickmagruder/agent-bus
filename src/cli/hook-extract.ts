@@ -6,10 +6,10 @@ import {
   clipMessage,
   HOOK_LIMITS,
   type ApprovalOutcome,
-  type HookRequest,
   type HookResponse,
   type HookSurface,
-} from '../shared/hook-protocol.ts';
+} from '../shared/hook-constants.ts';
+import type { HookRequest } from '../shared/hook-protocol.ts';
 import type { Platform } from '../shared/platform.ts';
 import {
   dialectFor,
