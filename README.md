@@ -1,6 +1,6 @@
 # agent-bus
 
-**Version:** 0.68.0 · [MIT license](LICENSE)
+**Version:** 0.68.1 · [MIT license](LICENSE)
 
 [![ci](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/ci.yml)
 [![codeql](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml/badge.svg)](https://github.com/nickmagruder/agent-bus/actions/workflows/codeql.yml)
@@ -430,7 +430,7 @@ User environment variables, never files:
 | `AGENT_BUS_PORT`                   | Optional; default `47823`                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `AGENT_BUS_DATA_DIR`               | Optional; default `%LOCALAPPDATA%\agent-bus`                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `AGENT_BUS_DIGEST_REPOS`           | Optional; comma-separated `owner/name` repos whose merged PRs the daily digest lists. Before an [idle alert](#idle-alerts) about merging a PR in them, the broker reads that PR. With dispatch `on`, the dispatcher also reads the PRs that work items name in them                                                                                                                                                                                                              |
-| `AGENT_BUS_GITHUB_TOKEN`           | Optional; read-only token (fine-grained: Pull requests: read, plus Issues: read for review workers) for private repos. Public repos need none, but set one with dispatch `on`: each open PR on a work item takes up to 6 reads an hour, and GitHub allows 60 without a token                                                                                                                                                                                                     |
+| `AGENT_BUS_GITHUB_TOKEN`           | Optional; read-only token (fine-grained: Pull requests: read; for review workers also Contents: read, to read a PR's diff, and Issues: read) for private repos. Public repos need none, but set one with dispatch `on`: each open PR on a work item takes up to 6 reads an hour, and GitHub allows 60 without a token                                                                                                                                                            |
 | `AGENT_BUS_GITHUB_APP_ID`          | Optional; Client ID or App ID of the GitHub App that posts review workers' reviews. Set it together with the key, or neither. Unset: no review workers start                                                                                                                                                                                                                                                                                                                     |
 | `AGENT_BUS_GITHUB_APP_PRIVATE_KEY` | Optional; that app's `.pem` file as one line of base64                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `AGENT_BUS_REVIEW_REPOS`           | Optional; comma-separated GitHub repos (`owner/name`) whose typed PR reviews may open without your approval ([rules](docs/phase-5.md#typed-review-auto-approval-200)). The PR lookup uses `AGENT_BUS_GITHUB_TOKEN` when it's set. Unset: every typed review waits for your approval. Before an [idle alert](#idle-alerts) about merging a PR in these repos, the broker reads that PR. With dispatch `on`, the dispatcher also reads the PRs that work items name in these repos |
@@ -1115,6 +1115,14 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.68.1 (2027-01-01)
+
+- When GitHub denies the read-only token with a 403, the error names the
+  permission GitHub says the call accepts, and keeps a secondary rate limit as
+  the other possibility
+  ([#480](https://github.com/nickmagruder/agent-bus/issues/480)). Review workers
+  on a private repo need `Contents: read` as well as `Pull requests: read`.
 
 ### 0.68.0 (2027-01-01)
 

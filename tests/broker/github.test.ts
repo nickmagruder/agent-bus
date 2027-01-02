@@ -216,6 +216,40 @@ describe('createGitHubApi', () => {
     );
   });
 
+  const refusal = async (
+    status: number,
+    headers: Record<string, string>,
+    token?: string,
+  ): Promise<string> => {
+    const fetch = () => Promise.resolve(Response.json({}, { status, headers }));
+    const error: unknown = await createGitHubApi({ fetch, token })
+      .getPullRequest(REPO, 42)
+      .catch((caught: unknown) => caught);
+    return error instanceof Error ? error.message : 'no error';
+  };
+  const accepted = (value: string) => ({ 'x-accepted-github-permissions': value });
+
+  it.each(['contents=read', 'pull_requests=read,contents=read', 'issues=read; pull_requests=read'])(
+    'names the permission GitHub accepts when it denies a token: %s (#480)',
+    async (permissions) => {
+      await expect(refusal(403, accepted(permissions), 't')).resolves.toBe(
+        `GitHub answered 403 for octo/clankers (the token may lack access: GitHub accepts ${permissions} for this call; or a secondary rate limit)`,
+      );
+    },
+  );
+
+  it.each([
+    ['a rate limit', 403, { ...accepted('contents=read'), 'retry-after': '60' }, 't'],
+    ['a 429', 429, accepted('contents=read'), 't'],
+    ['an anonymous call', 403, accepted('contents=read'), undefined],
+    ['other text in the header', 403, accepted('contents=read <!channel>'), 't'],
+    ['an unknown level', 403, accepted('contents=all'), 't'],
+  ])('keeps the rate limit hint for %s (#480)', async (_, status, headers, token) => {
+    await expect(refusal(status, headers, token)).resolves.toBe(
+      `GitHub answered ${status} for octo/clankers (rate limited? try again later)`,
+    );
+  });
+
   it('throws on a bad repo name or a malformed answer, never echoing the token', async () => {
     await expect(
       createGitHubApi({ fetch: fakeFetch([[]]).doFetch }).mergedPullRequests('octo/..', SINCE),

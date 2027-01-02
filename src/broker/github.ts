@@ -76,6 +76,10 @@ function isRateLimited({ status, headers }: Response): boolean {
   );
 }
 
+/** The shape of `X-Accepted-GitHub-Permissions`: only such text is repeated in an error. */
+const ACCEPTED_PERMISSIONS =
+  /^[a-z_]{1,40}=(?:read|write|admin)(?:[;,] ?[a-z_]{1,40}=(?:read|write|admin)){0,5}$/;
+
 /** Read-only GitHub access for digests and typed reviews. */
 export interface GitHubApi {
   mergedPullRequests(repo: string, since: Date): Promise<MergedPrs>;
@@ -272,7 +276,7 @@ export function createGitHubApi(
   const requireOk = (response: Response, repo: string): void => {
     if (!response.ok) {
       throw new GitHubStatusError(
-        `GitHub answered ${response.status} for ${repo}${statusHint(response.status)}`,
+        `GitHub answered ${response.status} for ${repo}${statusHint(response)}`,
         response.status,
         isRateLimited(response),
       );
@@ -288,9 +292,15 @@ export function createGitHubApi(
     return z.array(pullSchema).parse(await response.json());
   };
 
-  const statusHint = (status: number): string => {
+  const statusHint = (response: Response): string => {
+    const { status, headers: answered } = response;
     // GitHub hides private repos from anonymous callers behind a 404.
     if (status === 404 && !options.token) return ' (private repo? set AGENT_BUS_GITHUB_TOKEN)';
+    const accepted = answered.get('x-accepted-github-permissions') ?? '';
+    const denied = status === 403 && !isRateLimited(response);
+    if (denied && options.token && ACCEPTED_PERMISSIONS.test(accepted)) {
+      return ` (the token may lack access: GitHub accepts ${accepted} for this call; or a secondary rate limit)`;
+    }
     if (status === 403 || status === 429) return ' (rate limited? try again later)';
     return '';
   };
