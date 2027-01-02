@@ -18,17 +18,18 @@ do anything.
 
 ## What happens today
 
-Nothing clears a Claude permission ping because its call ran. `PermissionRequest`
-sends no `tool_use_id`, so the held ping has none, and the broker won't match a
-completion that has an ID to a ping that doesn't (Codex is the one exception).
-The documented optional `PostToolUse` hook therefore doesn't help Claude either.
-The ping is cleared only by a later session signal: `Stop`, `UserPromptSubmit`,
-`SessionStart`, `SessionEnd`, a keyed agent-bus call or a newer prompt. So any
-prompt approved in the app can still DM, not only one for a long command.
-Separately, the DM's buttons go at the approval's deadline (10 minutes after the
-grace) or at a broker restart, and it then reads "Expired". They also go when
-its hook stops listening, and it then says the app stopped waiting. A command running longer than that has no live buttons by the time its
-completion arrives.
+Nothing clears a Claude permission ping because its call ran.
+`PermissionRequest` sends no `tool_use_id`, so the held ping has none, and the
+broker won't match a completion that has an ID to a ping that doesn't (Codex is
+the one exception). The documented optional `PostToolUse` hook therefore doesn't
+help Claude either. The ping is cleared only by a later session signal: `Stop`,
+`UserPromptSubmit`, `SessionStart`, `SessionEnd`, a keyed agent-bus call or a
+newer prompt. So any prompt approved in the app can still DM, not only one for a
+long command. Separately, the DM's buttons go at the approval's deadline (10
+minutes after the grace) or at a broker restart, and it then reads "Expired".
+They also go when its hook stops listening, and it then says the app stopped
+waiting. A command running longer than the deadline has no live buttons by the
+time its completion arrives.
 
 ## How often it happens
 
@@ -75,7 +76,11 @@ the same `agent-bus hook` command, with a matcher for the tools that can prompt.
 - Either way the completion records the call as done, separately from the DM's
   wording. `store.ts` treats only the `PostToolUse` reason as done, so a new
   reason for the wording would leave the finished call a candidate, and later
-  runs of the same command would never be cleared.
+  runs of the same command would never be cleared. This includes a ping already
+  closed by a newer prompt or a keyed call while its command still ran, which
+  today's code doesn't record. Even then, a denied call never completes and two
+  identical calls that overlapped are never told apart: both only leave DMs as
+  they are today.
 - A Claude completion doesn't clear the idle alert. The hooks are `async`, so one
   can arrive after the `Stop` that armed the alert.
 - Pass on `duration_ms` and record it when a ping is cleared. The call's end
@@ -91,7 +96,9 @@ ping is older than the 15 minutes (`APPROVAL.staleMs`) candidates go back, which
 a long command can easily be. So the build should count candidates for this
 match over the whole session; an extra one only leaves a DM as it is today. For a
 call that never pinged the risk remains. I lose that DM and its buttons; the
-app's prompt stays, and nothing is ever approved by clearing.
+app's prompt stays, and nothing is ever approved by clearing. The wrongly
+cleared call is then recorded as done while it still waits, so if an identical
+prompt follows, its completion can clear that one too.
 
 **Cost:** one hook process per matched call. Process start can take seconds on a
 loaded machine, which `async` keeps out of the call's way but not off the CPU.
@@ -131,9 +138,10 @@ loaded machine, which `async` keeps out of the call's way but not off the CPU.
   the hook sends its process start time, and a ping is dropped only for a report
   newer than that start, so an earlier identical call can't suppress it.
 - **Excluded:** `AskUserQuestion` and `ExitPlanMode` until their timing is tested.
-- **Identical waiting calls:** a newer prompt already supersedes the older ping, so
-  only the newest DM stays, and the superseded one still counts as a candidate:
-  neither report clears the newest by hash. A subagent's calls are in the same session and follow the same rule.
+- **Identical waiting calls:** a newer prompt already supersedes the older ping,
+  so only the newest DM stays, and the superseded one still counts as a
+  candidate: neither report clears the newest by hash. A subagent's calls are in
+  the same session and follow the same rule.
 - **Missing or broken mod:** today's behaviour, plus step 1. No report is ever
   read as a denial or as "still waiting".
 
@@ -187,7 +195,8 @@ left alone, and step 2 handles either order.
    and input?** This relaxes the strict identity rule for approvals
    ([#262](https://github.com/nickmagruder/agent-bus/issues/262)). It can only
    take Slack buttons away, never approve, but it can take them from a prompt
-   that still waits when an identical call that never pinged finishes.
+   that still waits when an identical call that never pinged finishes, and
+   then from one later identical prompt.
    **Decided 2027-01-01: yes**, with the limits above.
 2. **Add the two hooks to my Claude settings** once the broker change is out, and
    a log-only one first for the checks above. Recommended: yes.
