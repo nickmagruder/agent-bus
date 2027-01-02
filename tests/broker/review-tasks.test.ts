@@ -82,11 +82,15 @@ describe('buildReviewBrief', () => {
     expect(brief).toContain('standards/git.md');
   });
 
-  it('asks for only the review URL and finding counts, or the blocker', () => {
-    expect(brief).toContain(
-      'Return only the review URL and the counts of blocking and non-blocking findings, or the blocker.',
-    );
-  });
+  it.each([undefined, 'pr-app[bot]'])(
+    'ends with the shared closing line, said once (PR author app %s)',
+    (prAuthorApp) => {
+      const built = buildReviewBrief(REVIEW, prAuthorApp);
+      const line = 'Final message: only the review URL and the blocking and non-blocking counts.';
+      expect(built.endsWith(`\n\n${line}`)).toBe(true);
+      expect(built.match(/only the review URL/gi)).toHaveLength(1);
+    },
+  );
 
   it('keeps the findings when the review could not be posted', () => {
     expect(brief).toContain(

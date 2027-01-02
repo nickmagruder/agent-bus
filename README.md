@@ -1116,6 +1116,14 @@ are made.
 
 ## Changelog
 
+### 0.68.2 (2027-01-01)
+
+- The brief the broker builds for a typed review ends with the closing line
+  every reviewer brief uses: "Final message: only the review URL and the
+  blocking and non-blocking counts." A review that could not be posted still
+  says what blocked it and gives the findings
+  ([#489](https://github.com/nickmagruder/agent-bus/issues/489)).
+
 ### 0.68.1 (2027-01-01)
 
 - When GitHub denies the read-only token with a 403, the error names the

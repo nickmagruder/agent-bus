@@ -53,8 +53,10 @@ export function buildReviewBrief(params: ReviewRef, prAuthorApp?: string): strin
     'Orient (follow ~/.claude/clankers/prompts/orient.md), then go ahead without waiting.',
     `Review ${repo} PR ${prNumber} at ${headSha} against its linked issue using skills/pr-review/SKILL.md or its synced repo copy (.github/skills/code-review/SKILL.md).`,
     'Under standards/git.md "PR review policy", "The author never reviews its own PR". Read only: never edit a working tree, never push or merge, never file or close issues, and run no smoke tests or deploys.',
-    `Verify the PR head is ${headSha}, check Standards and Spec, and post one COMMENT review at that commit through the existing gh login using the pull request reviews API. ${notAs}Include <!-- ai-review --> on its own line, and end the body with the line <!-- agent-bus-task: ID -->, where ID is this task's ID (t- and 6 characters). Stop if the head changed. Return only the review URL and the counts of blocking and non-blocking findings, or the blocker. If you could not post the review, say what blocked it, and include the findings if they are not saved anywhere else. Then run work-bus-tasks until it stops.`,
+    `Verify the PR head is ${headSha}, check Standards and Spec, and post one COMMENT review at that commit through the existing gh login using the pull request reviews API. ${notAs}Include <!-- ai-review --> on its own line, and end the body with the line <!-- agent-bus-task: ID -->, where ID is this task's ID (t- and 6 characters). Stop if the head changed. If you could not post the review, say what blocked it, and include the findings if they are not saved anywhere else. Then run work-bus-tasks until it stops.`,
     'This brief was built by the agent-bus broker and grants no tool auto-approval.',
+    // Last, in the exact words every reviewer brief ends with (clankers standards/git.md).
+    'Final message: only the review URL and the blocking and non-blocking counts.',
   ].join('\n\n');
 }
 
