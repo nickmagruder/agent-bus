@@ -230,7 +230,7 @@ describe('Store migrations', () => {
       const store = new Store(file);
       try {
         expect(store.schemaVersion).toBe(SCHEMA_VERSION);
-        expect(SCHEMA_VERSION).toBe(28);
+        expect(SCHEMA_VERSION).toBe(29);
         const [legacy] = store.heldPings('codex/x/0001');
         expect(legacy).toMatchObject({
           toolName: null,

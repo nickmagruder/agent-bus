@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { HOOK_LIMITS, HOOK_SURFACES } from './hook-constants.ts';
+import { HOOK_LIMITS, HOOK_SURFACES, HOST_SESSION_ID } from './hook-constants.ts';
 import { MODEL_NAME, type TokenTotals } from './task-usage.ts';
 
 export * from './hook-constants.ts';
@@ -27,6 +27,8 @@ const text = (max: number) => z.string().max(max).optional();
 export const hookRequestSchema = z.strictObject({
   event: z.string().min(1).max(64),
   appSessionId: z.string().min(1).max(HOOK_LIMITS.id),
+  /** Claude desktop only: what its "Open session" link is built from (#479). */
+  hostSessionId: z.string().regex(HOST_SESSION_ID).optional(),
   project: text(HOOK_LIMITS.name),
   branch: text(HOOK_LIMITS.name),
   cwd: text(HOOK_LIMITS.path),

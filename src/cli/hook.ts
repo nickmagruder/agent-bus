@@ -14,10 +14,11 @@ import {
   type ApprovalOutcome,
   DEFAULT_PORT,
   HOOK_SURFACES,
+  HOST_SESSION_ID,
   type HookResponse,
   type HookSurface,
 } from '../shared/hook-constants.ts';
-import type { ApprovalRequest } from '../shared/hook-protocol.ts';
+import type { ApprovalRequest, HookRequest } from '../shared/hook-protocol.ts';
 import { PLATFORMS, type Platform } from '../shared/platform.ts';
 import {
   extractHookRequest,
@@ -146,12 +147,22 @@ export async function runHook(options: HookRunOptions): Promise<HookRunResult> {
   const port = Number(options.env.AGENT_BUS_PORT ?? DEFAULT_PORT);
   const timeout = timeoutFor(request.event);
   const doFetch = options.fetch ?? fetch;
-  const response = await doFetch(`http://127.0.0.1:${port}/hook`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-    body: JSON.stringify(request),
-    signal: AbortSignal.timeout(timeout),
-  });
+  const post = () =>
+    doFetch(`http://127.0.0.1:${port}/hook`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify(request),
+      signal: AbortSignal.timeout(timeout),
+    });
+  const hostSessionId = desktopSessionId(platform, request, options.env);
+  if (hostSessionId) request.hostSessionId = hostSessionId;
+  let response = await post();
+  // A broker started before this field existed rejects it. Send the event
+  // without it rather than lose the session's context until the restart.
+  if (response.status === 400 && request.hostSessionId) {
+    delete request.hostSessionId;
+    response = await post();
+  }
   if (!response.ok) {
     return { stdout: '', note: `broker answered ${response.status}` };
   }
@@ -172,6 +183,22 @@ export async function runHook(options: HookRunOptions): Promise<HookRunResult> {
     };
   }
   return { stdout: renderHookOutput(platform, request.event, result) };
+}
+
+/**
+ * The Claude desktop app's ID for this session, from the environment it starts
+ * Claude Code with (#479). A CLI run started inside a desktop session inherits
+ * it, and so links to that session.
+ */
+function desktopSessionId(
+  platform: Platform,
+  request: HookRequest,
+  env: NodeJS.ProcessEnv,
+): string | undefined {
+  if (platform !== 'claude' || request.surface === 'cli') return undefined;
+  if (request.event !== 'SessionStart' && request.event !== 'UserPromptSubmit') return undefined;
+  const id = env.CLAUDE_CODE_HOST_SESSION_ID;
+  return id && HOST_SESSION_ID.test(id) ? id : undefined;
 }
 
 /**
