@@ -321,8 +321,9 @@ before that. Matching each timed-out Claude Code hook to its record (101 of the
 The wait is an estimate: from 2 s before the hook ended to the handler's start.
 It can be the connection, or the broker's process not getting to run. The
 records can't tell which. A broker short of CPU time would cause the second, so
-the new priority should help there too, but that is a guess until it's measured
-again. If timeouts stay common, look at this wait first.
+the new priority should help there too, but that is a guess: no hook hit the
+2 s wait when measured again (below), so there was no new wait to break down. If
+timeouts become common, look at this wait first.
 
 **Agrees with #492:** there, a compaction replaced the key and the session never
 saw the new one. Of the 78 Claude Code calls refused for a wrong key, 39 (from
@@ -363,7 +364,7 @@ takes effect when the task is registered again (`-Update`), not with
 
 **Measured again** on the same computer, from the broker's restart with this
 change (2026-12-31 18:03 local) to 2027-01-01 19:10. Its process ran at normal
-CPU priority; its disk (I/O) priority was also normal when first checked.
+CPU and disk (I/O) priority.
 
 | Measure                                              | Result       |
 | ---------------------------------------------------- | ------------ |
@@ -373,11 +374,14 @@ CPU priority; its disk (I/O) priority was also normal when first checked.
 | startup hooks that hit the 2 s wait (transcripts)    | 0 of 10      |
 | resume and `/clear` hooks                            | none ran     |
 
-In the 24 hours before the restart, 4 of 66 answers took over 2 s. At the
-earlier timeout rates, 31 compaction and 10 startup runs would all get through
-about one time in 40, if runs were independent. They aren't quite (slow spells
-come with load), so read this as good evidence that the priority was the main
-cause, not as a new rate. All 40 answers were to Claude Code.
+In the 24 hours before the restart, 4 of 66 answers took over 2 s. At that rate,
+40 answers would all be in time about one time in 12. At the earlier hook
+timeout rates, 31 compaction and 10 startup runs would all get through about one
+time in 40. Both figures assume independent runs. Slow spells come with load,
+which makes a clean stretch more likely than that, and load wasn't compared
+between the periods. So timeouts have probably become rarer, but this doesn't
+give a new rate, and that the priority was the main cause rests on the probe
+above. All 40 answers were to Claude Code.
 
 **One hook was still lost, before the broker.** One of the 31 compaction hooks
 was cancelled by the app after 11 s and gave the session no context. It didn't
