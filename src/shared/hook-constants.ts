@@ -40,6 +40,13 @@ export const HOOK_SURFACES = ['desktop', 'cli'] as const;
 export type HookSurface = (typeof HOOK_SURFACES)[number];
 
 /**
+ * The desktop app's own ID for a Claude Code session, which it puts in the
+ * session's environment. Not the hook payload's `session_id`.
+ */
+export const HOST_SESSION_ID =
+  /^local_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
  * What one `/approval` round answers (Phase 4): the approval's closed state,
  * `unknown` for an ID the caller can't wait on, or `waiting` (this round
  * ended; ask again).

@@ -607,6 +607,8 @@ export const MIGRATIONS: readonly string[] = [
   `,
   // v28 (#492): keys replaced since a compaction that the agent may still hold.
   `ALTER TABLE sessions ADD COLUMN old_key_hashes TEXT NOT NULL DEFAULT '[]';`,
+  // v29 (#479): the Claude desktop app's ID for a session, for its link.
+  `ALTER TABLE sessions ADD COLUMN host_session_id TEXT;`,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
@@ -637,6 +639,8 @@ export interface SessionRecord {
   threadTs: string | null;
   /** The app's own session ID (from hooks), when known. */
   appSessionId: string | null;
+  /** The Claude desktop app's own ID for the session (`local_…`), when its hook sent one. */
+  hostSessionId: string | null;
   /** When the session's thread root was queued; null until its first post. */
   announcedAt: string | null;
   /** Where the session runs; `desktop` until a hook says otherwise. Internal: never on an AgentCard (T14). */
@@ -1036,6 +1040,10 @@ export class Store {
          WHERE id = ?`,
       )
       .run(surface ?? null, id);
+  }
+
+  setHostSessionId(id: string, hostSessionId: string): void {
+    this.db.prepare('UPDATE sessions SET host_session_id = ? WHERE id = ?').run(hostSessionId, id);
   }
 
   markAnnounced(id: string): void {
@@ -2524,6 +2532,7 @@ function toSession(row: Row): SessionRecord {
     slackChannelId: nullableString(row.slack_channel_id),
     threadTs: nullableString(row.thread_ts),
     appSessionId: nullableString(row.app_session_id),
+    hostSessionId: nullableString(row.host_session_id),
     announcedAt: nullableString(row.announced_at),
     surface: row.surface as SessionSurface,
     hookVerified: Number(row.hook_verified) === 1,

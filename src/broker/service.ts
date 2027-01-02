@@ -9,7 +9,7 @@ import type { TokenTotals } from '../shared/task-usage.ts';
 import { SHOWN_CHARS } from './approval-tier.ts';
 import type { Approvals } from './approvals.ts';
 import type { Headroom } from './budget.ts';
-import { sessionStyle, taskLabel } from './session-style.ts';
+import { sessionLink, sessionStyle, taskLabel } from './session-style.ts';
 import { FALLBACK_CHANNEL } from './slack/directory.ts';
 import {
   newQuestionId,
@@ -289,6 +289,8 @@ export interface NotifyInput {
 export interface HookInput {
   event: string;
   appSessionId: string;
+  /** Claude desktop's own session ID, format already checked (#479). */
+  hostSessionId?: string | undefined;
   project?: string | undefined;
   branch?: string | undefined;
   cwd?: string | undefined;
@@ -1320,11 +1322,12 @@ export class BusService {
       this.store.transaction(() => {
         this.store.touchSession(existing.id, input.branch ? { branch: input.branch } : {});
         this.store.markHookVerified(existing.id, surface);
+        this.keepHostSessionId(platform, existing.id, input);
       });
       return this.reload(existing.id);
     }
-    return this.store.transaction(() =>
-      this.createSession({
+    return this.store.transaction(() => {
+      const created = this.createSession({
         platform,
         project: input.project,
         branch: input.branch,
@@ -1334,8 +1337,16 @@ export class BusService {
         cwd: input.cwd,
         surface: input.surface ?? 'desktop',
         hookVerified: true,
-      }),
-    );
+      });
+      this.keepHostSessionId(platform, created.id, input);
+      return this.reload(created.id);
+    });
+  }
+
+  private keepHostSessionId(platform: Platform, id: string, input: HookInput): void {
+    if (platform === 'claude' && input.hostSessionId) {
+      this.store.setHostSessionId(id, input.hostSessionId);
+    }
   }
 
   /**
@@ -2129,7 +2140,7 @@ export function sessionStartText(session: SessionRecord): string {
   const branch = session.branch ? ` on \`${escapeSlackText(session.branch)}\`` : '';
   const purpose = session.purpose ? `\n> ${toSlackMrkdwn(session.purpose)}` : '';
   const scope = session.crossProject ? `\n${scopeLine('all')}` : '';
-  return `:large_green_circle: *Session started* \`${session.id}\`${branch}${purpose}${scope}`;
+  return `:large_green_circle: *Session started* \`${session.id}\`${branch}${sessionLink(session)}${purpose}${scope}`;
 }
 
 function scopeLine(scope: SessionScope): string {
@@ -2140,7 +2151,7 @@ function scopeLine(scope: SessionScope): string {
 
 /** `mrkdwn` must already be escaped. */
 export function urgentText(session: SessionRecord, mrkdwn: string): string {
-  return `:rotating_light: \`${session.id}\`${taskLabel(session.purpose)} needs you\n${mrkdwn}`;
+  return `:rotating_light: \`${session.id}\`${taskLabel(session.purpose)} needs you${sessionLink(session)}\n${mrkdwn}`;
 }
 
 /**

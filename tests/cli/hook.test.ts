@@ -212,6 +212,68 @@ describe('runHook against the broker', () => {
     await expect.poll(() => slack.reactions).toContainEqual(confirmed);
   });
 
+  const HOST = 'local_0a1b2c3d-1111-2222-3333-444455556666';
+  const hostOf = (platform: 'claude' | 'codex', appSessionId: string) =>
+    broker.store.findByAppSession(platform, appSessionId)?.hostSessionId;
+  const startWithHost = (
+    appSessionId: string,
+    hostId: string,
+    argv = ['claude'],
+    extra: Partial<Parameters<typeof runHook>[0]> = {},
+  ) =>
+    runHook({
+      argv,
+      stdin: payload({ session_id: appSessionId, hook_event_name: 'SessionStart' }),
+      env: {
+        ...env(argv[0] === 'codex' ? 'CODEX' : 'CLAUDE'),
+        CLAUDE_CODE_HOST_SESSION_ID: hostId,
+      },
+      cwd: repoRoot,
+      ...extra,
+    });
+
+  it('records the desktop app session ID for a Claude desktop session (#479)', async () => {
+    await startWithHost('app-host', HOST);
+    expect(hostOf('claude', 'app-host')).toBe(HOST);
+  });
+
+  it.each([
+    ['a CLI session', 'app-host-cli', HOST, ['claude', '--surface', 'cli']],
+    ['a malformed ID', 'app-host-bad', 'local_<!channel>', ['claude']],
+    ['another platform', 'app-host-codex', HOST, ['codex']],
+  ])('records no app session ID for %s', async (_, appSessionId, hostId, argv) => {
+    await startWithHost(appSessionId, hostId, argv);
+    const platform = argv[0] === 'codex' ? 'codex' : 'claude';
+    expect(broker.store.findByAppSession(platform, appSessionId)).toBeDefined();
+    expect(hostOf(platform, appSessionId)).toBeNull();
+  });
+
+  it('the broker rejects a malformed app session ID', async () => {
+    const response = await fetch(`http://127.0.0.1:${broker.port}/hook`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${TOKENS.claude}` },
+      body: JSON.stringify({
+        event: 'SessionStart',
+        appSessionId: 'app-host-refused',
+        hostSessionId: `${HOST}|evil>`,
+      }),
+    });
+    expect(response.status).toBe(400);
+    expect(broker.store.findByAppSession('claude', 'app-host-refused')).toBeUndefined();
+  });
+
+  it('sends the event without the ID to a broker that predates it', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const oldBroker = (async (url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      bodies.push(body);
+      return 'hostSessionId' in body ? new Response('', { status: 400 }) : fetch(url, init);
+    }) as typeof fetch;
+    const result = await startWithHost('app-host-old', HOST, ['claude'], { fetch: oldBroker });
+    expect(bodies.map((body) => body.hostSessionId)).toEqual([HOST, undefined]);
+    expect(result.stdout).toContain('claude/agent-bus/');
+  });
+
   it('Stop prints nothing when the broker fails', async () => {
     const result = await runHook({
       argv: ['claude'],

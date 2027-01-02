@@ -126,8 +126,8 @@ describe('schema v25 and SqliteWorkQueueStore', () => {
     buildV24Db(file);
     const store = new Store(file);
     cleanup.push(() => store.close());
-    expect(SCHEMA_VERSION).toBe(28);
-    expect(store.schemaVersion).toBe(28);
+    expect(SCHEMA_VERSION).toBe(29);
+    expect(store.schemaVersion).toBe(29);
     expect(store.getSession('claude/app/0001')).toBeDefined();
     expect(store.db.prepare('SELECT id FROM tasks').all()).toEqual([{ id: 't-100001' }]);
     expect(store.db.prepare('SELECT epoch FROM orchestrator_lock').get()).toEqual({ epoch: 2 });
