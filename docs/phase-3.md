@@ -321,8 +321,9 @@ before that. Matching each timed-out Claude Code hook to its record (101 of the
 The wait is an estimate: from 2 s before the hook ended to the handler's start.
 It can be the connection, or the broker's process not getting to run. The
 records can't tell which. A broker short of CPU time would cause the second, so
-the new priority should help there too, but that is a guess until it's measured
-again. If timeouts stay common, look at this wait first.
+the new priority should help there too, but that is a guess: no hook hit the
+2 s wait when measured again (below), so there was no new wait to break down. If
+timeouts become common, look at this wait first.
 
 **Agrees with #492:** there, a compaction replaced the key and the session never
 saw the new one. Of the 78 Claude Code calls refused for a wrong key, 39 (from
@@ -362,27 +363,46 @@ takes effect when the task is registered again (`-Update`), not with
   the last commits. It's the next thing to try if timeouts stay common.
 
 **Measured again** on the same computer, from the broker's restart with this
-change (2026-12-31 18:03 local) to about 11:20 the next day. Its process ran at
-normal CPU and normal disk (I/O) priority.
+change (2026-12-31 18:03 local) to 2027-01-01 19:10. Its process ran at normal
+CPU and disk (I/O) priority.
 
-| Measure                                              | Result  |
-| ---------------------------------------------------- | ------- |
-| `SessionStart` answers over 2 s (broker)             | 0 of 16 |
-| longest handler time (broker)                        | 57 ms   |
-| compaction hooks that hit the 2 s wait (transcripts) | 0 of 16 |
-| startup hooks that hit the 2 s wait (transcripts)    | 0 of 1  |
+| Measure                                              | Result       |
+| ---------------------------------------------------- | ------------ |
+| `SessionStart` answers over 2 s (broker)             | 0 of 40      |
+| handler time (broker): median, longest               | 26 ms, 1.8 s |
+| compaction hooks that hit the 2 s wait (transcripts) | 0 of 31      |
+| startup hooks that hit the 2 s wait (transcripts)    | 0 of 10      |
+| resume and `/clear` hooks                            | none ran     |
 
-In the 24 hours before the restart, 4 of 66 answers took over 2 s.
+In the 24 hours before the restart, 4 of 66 answers took over 2 s. At that rate,
+40 answers would all be in time about one time in 12. At the earlier hook
+timeout rates, 31 compaction and 10 startup runs would all get through about one
+time in 40. Both figures assume independent runs. Slow spells come with load,
+which makes a clean stretch more likely than that, and load wasn't compared
+between the periods. So timeouts have probably become rarer, but this doesn't
+give a new rate, and that the priority was the main cause rests on the probe
+above. All 40 answers were to Claude Code.
 
-**This is too small a sample to say the fix worked.** At the earlier timeout
-rate of 9.3%, 17 hook runs in a row would still have no timeout about one time
-in five. All 16 answers were to Claude Code.
+**One hook was still lost, before the broker.** One of the 31 compaction hooks
+was cancelled by the app after 11 s and gave the session no context. It didn't
+report the 2 s abort; the app cancelled it at its own 10 s limit. The broker has
+no hook record around that time, so if it was agent-bus's hook (the transcript
+doesn't name its command), the time went before the broker handled the request.
 
-One of the 16 compaction hooks was cancelled by the app after 11 s and gave the
-session no context. It didn't report the 2 s abort; the app cancelled it at its
-own 10 s limit. The broker has no hook record around that time, so if it was
-agent-bus's hook (the transcript doesn't name its command), the time went before
-the broker handled the request. The cause wasn't found.
+The 2 s wait starts only once the hook process is running, but the app's 10 s
+limit includes starting it. Over the same period the 41 hook runs took 1.2 s at
+the median and 4.0 s at p90 in total, far more than the broker's share. Started
+20 times each on the fully loaded computer, with input it rejects before
+contacting the broker:
+
+| Process                | Median | p90   | Longest |
+| ---------------------- | ------ | ----- | ------- |
+| `node -e 0`            | 0.8 s  | 1.4 s | 3.5 s   |
+| `node src/cli/hook.ts` | 2.5 s  | 3.5 s | 4.6 s   |
+
+So a busy computer can spend much of the 10 s starting the hook. That may be
+what cancelled this one, but nothing recorded shows it. The 2 s timeout can't
+help there.
 
 ### Records ([#57](https://github.com/nickmagruder/agent-bus/issues/57), 0.14.0, 2026-11-22)
 
