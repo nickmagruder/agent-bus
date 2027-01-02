@@ -16,21 +16,26 @@ process.on('exit', () => process.stderr.write('packages: ' + JSON.stringify(load
 `;
 
 // The app's hook limit includes starting the process, and on a busy computer
-// loading packages (`zod` above all) is most of that (#511).
+// loading packages (`zod` above all) adds much to that (#511).
 describe('what the hook processes load at start', () => {
   it.each([
     ['hook.ts', ['claude'], 'hook payload is not JSON'],
-    // With no transcript to read it ends in an error, after its imports.
-    ['session-tokens.ts', [], ''],
-  ])('%s loads no package', (script, args, note) => {
-    const path = fileURLToPath(new URL(`../../src/cli/${script}`, import.meta.url));
-    const probe = `data:text/javascript,${encodeURIComponent(PROBE)}`;
-    const { stderr } = spawnSync(process.execPath, ['--import', probe, path, ...args], {
-      input: 'not JSON',
-      encoding: 'utf8',
-      env: { ...process.env, AGENT_BUS_TOKEN_CLAUDE: 'test', AGENT_BUS_WORKER_HOOK_SKIP: '' },
-    });
-    expect(stderr).toContain(note);
-    expect(stderr).toContain('packages: []');
-  });
+    // Its input isn't JSON either, and it says so only after its imports.
+    ['session-tokens.ts', [], 'not valid JSON'],
+  ])(
+    '%s loads no package',
+    (script, args, note) => {
+      const path = fileURLToPath(new URL(`../../src/cli/${script}`, import.meta.url));
+      const probe = `data:text/javascript,${encodeURIComponent(PROBE)}`;
+      const { stderr } = spawnSync(process.execPath, ['--import', probe, path, ...args], {
+        input: 'not JSON',
+        encoding: 'utf8',
+        env: { ...process.env, AGENT_BUS_TOKEN_CLAUDE: 'test', AGENT_BUS_WORKER_HOOK_SKIP: '' },
+      });
+      expect(stderr).toContain(note);
+      expect(stderr).toContain('packages: []');
+      // Starting a process can take seconds on a busy computer.
+    },
+    30_000,
+  );
 });

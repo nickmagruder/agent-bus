@@ -1,7 +1,7 @@
 /**
  * The parts of the hook protocol the hook CLI needs at run time, and the types
  * it shares with the broker. No imports but types: the hook starts once per
- * event, and loading `zod` is most of its start time (#511). The schemas are
+ * event, and loading `zod` adds much to its start time (#511). The schemas are
  * in `hook-protocol.ts`, which re-exports everything here.
  */
 
