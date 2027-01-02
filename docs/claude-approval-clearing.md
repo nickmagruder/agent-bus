@@ -25,6 +25,10 @@ The documented optional `PostToolUse` hook therefore doesn't help Claude either.
 The ping is cleared only by a later session signal: `Stop`, `UserPromptSubmit`,
 `SessionStart`, `SessionEnd`, a keyed agent-bus call or a newer prompt. So any
 prompt approved in the app can still DM, not only one for a long command.
+Separately, the DM's buttons go at the approval's deadline (10 minutes after the
+grace), when its hook stops listening or at a broker restart, and it then reads
+"Expired". A command running longer than that has no live buttons by the time its
+completion arrives.
 
 ## How often it happens
 
@@ -64,6 +68,12 @@ the same `agent-bus hook` command, with a matcher for the tools that can prompt.
   hash, **only when exactly one candidate ping has them**. The sibling check in
   `matchesToolScope` already does this for Codex's plain pings. Applying it to a
   waiting approval is [decision 1](#decisions).
+- A ping cleared that way doesn't say "Answered in the app", which is what
+  `movedOnLine` writes for `PostToolUse`: a name and hash match doesn't prove
+  that this prompt was answered. It says an identical call finished and to check
+  the app.
+- A Claude completion doesn't clear the idle alert. The hooks are `async`, so one
+  can arrive after the `Stop` that armed the alert.
 - Pass on `duration_ms` and record it when a ping is cleared. The call's end
   minus its run time shows when it was approved, so the log then says how many
   DMs a signal at approval would have prevented.
@@ -71,15 +81,22 @@ the same `agent-bus hook` command, with a matcher for the tools that can prompt.
 **What it leaves:** a command still running at 60 seconds still gets the DM. Its
 message is edited when the command ends instead of at `Stop`.
 
-**Risk:** a completion from an identical call that never pinged could clear the
-ping of one still waiting. I lose that DM and its buttons; the app's prompt
-stays, and nothing is ever approved by clearing.
+**Risk:** a completion from an identical call could clear the ping of one still
+waiting, if the finished call isn't among the candidates: it never pinged, or its
+ping is older than the 15 minutes (`APPROVAL.staleMs`) candidates go back, which
+a long command can easily be. So the build should count candidates for this
+match over the whole session; an extra one only leaves a DM as it is today. For a
+call that never pinged the risk remains. I lose that DM and its buttons; the
+app's prompt stays, and nothing is ever approved by clearing.
 
 **Cost:** one hook process per matched call. Process start can take seconds on a
 loaded machine, which `async` keeps out of the call's way but not off the CPU.
 
 **Check before building**, with a log-only hook:
 
+- Two background subagents that each need approval, neither answered: does the
+  second `PermissionRequest` arrive while the first waits? This is the first of
+  the issue's two gaps.
 - `tool_input` hashes the same at `PermissionRequest` and `PostToolUse`,
   `AskUserQuestion` above all: its answer may be added to the input. If so, its 9
   pings aren't fixed this way.
@@ -94,10 +111,14 @@ loaded machine, which `async` keeps out of the call's way but not off the CPU.
   it returns a decision.
 - **Sends:** session ID, tool name, input hash and call ID, which the completion
   hooks already send. Not the command or its output.
-- **Broker:** a new `ToolRun` event that clears like a completion, in
-  `TOOL_EVENTS` and wherever `PostToolUse` is the reason that marks a call as
-  done (`store.ts`, `movedOnLine`). Broker first: an older one would treat the
-  unknown event as the session moving on and drop every ping.
+- **Broker:** a new `ToolRun` event in `TOOL_EVENTS` that clears the DM but
+  doesn't mark the call done: the call has only started. Its ping stays a
+  candidate (as any reason other than `PostToolUse` does in `store.ts`), and the
+  broker stores the call ID on it. The completion with that ID then matches that
+  ping only, never an identical waiting one by hash. Broker first: an older one
+  would treat the unknown event as the session moving on and drop every ping.
+- **Risk added:** `tool.run` fires for allowed calls too, so an identical call
+  that needed no prompt could clear a waiting ping, as in step 1.
 - **Order:** the report may arrive before the `PermissionRequest` request does.
   If the test below shows it can, the broker keeps each report for 30 seconds,
   the hook sends its process start time, and a ping is dropped only for a report
@@ -129,33 +150,39 @@ token and hashing stay in one place, wasn't checked.
 
 ## Not covered by either step
 
-A denial or an interruption at the prompt sends no event, so those pings still
-wait for a session signal.
+A denial or an interruption at the prompt sends no completion, so those pings
+still wait for a session signal. So does cancelling a command that is running:
+the [hooks reference](https://code.claude.com/docs/en/hooks) says that doesn't
+fire `PostToolUseFailure`. It also describes an `Interrupt` event for an
+interrupt that ends the turn, which the broker already treats as the session
+moving on; whether adding that hook covers these cases wasn't tested.
 
 ## Not tested
 
-Both need a mod to be loaded, which I haven't approved:
+Neither of the issue's two gaps was tested:
 
 - **Two prompts waiting at once** in one session. The
   [Phase 4 live check](phase-4.md#results-claude-code-2026-12-06) saw a second
   parallel subagent prompt supersede the first, but that doesn't show they
-  overlapped: an in-app answer leaves the first ping held either way.
-- **The order of `tool.run` and `PermissionRequest`.**
+  overlapped: an in-app answer leaves the first ping held either way. This needs
+  only the log-only `PermissionRequest` hook in step 1's checks, no mod.
+- **The order of `tool.run` and `PermissionRequest`.** This needs a mod loaded,
+  which I haven't approved: a throwaway log-only one beside that hook, both
+  writing timestamps, removed afterwards.
 
-To test both: a throwaway log-only mod and a log-only `PermissionRequest` hook in
-a scratch project, both writing timestamps; then two background subagents that
-each need approval, answered at once and after a wait; then remove both. The
-design above is safe either way: identical calls are left alone, and step 2
-handles either order.
+The design above doesn't depend on either answer: identical waiting calls are
+left alone, and step 2 handles either order.
 
 ## Decisions
 
 1. **May a completion clear a waiting Claude approval matched only by tool name
    and input?** This relaxes the strict identity rule for approvals
    ([#262](https://github.com/nickmagruder/agent-bus/issues/262)). It can only
-   take Slack buttons away, never approve. Recommended: yes.
+   take Slack buttons away, never approve, but it can take them from a prompt
+   that still waits when an identical call that never pinged finishes.
+   Recommended: yes.
 2. **Add the two hooks to my Claude settings** once the broker change is out, and
    a log-only one first for the checks above. Recommended: yes.
 3. **Install a mod?** Recommended: not now.
-4. **Load a throwaway mod to test the two gaps?** Recommended: only if the
+4. **Load a throwaway mod to test the event order?** Recommended: only if the
    numbers from step 1 make step 2 worth considering.
