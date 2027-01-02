@@ -1116,6 +1116,13 @@ are made.
 
 ## Changelog
 
+### 0.68.3 (2027-01-01)
+
+- The hook starts faster: it no longer loads `zod`, which only the broker
+  needs. Loading it was most of the start time, and on a busy computer a hook
+  could pass the app's time limit and be cancelled
+  ([#511](https://github.com/nickmagruder/agent-bus/issues/511)).
+
 ### 0.68.2 (2027-01-01)
 
 - The brief the broker builds for a typed review ends with the closing line

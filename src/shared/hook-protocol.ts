@@ -1,42 +1,14 @@
 import { z } from 'zod';
+import { HOOK_LIMITS, HOOK_SURFACES } from './hook-constants.ts';
 import { MODEL_NAME, type TokenTotals } from './task-usage.ts';
+
+export * from './hook-constants.ts';
 
 /**
  * The hook CLI → broker request (`POST /hook`). The CLI picks these fields
  * out of each app's hook payload and truncates them; the broker validates
  * again and rejects anything larger.
  */
-export const HOOK_LIMITS = {
-  id: 200,
-  name: 200,
-  path: 1000,
-  text: 2000,
-} as const;
-
-/**
- * How much of a long final message's end is kept: it holds the question to me,
- * with its options and recommendation (#341). The snippet in the thread needs
- * only the start.
- */
-const TAIL_CHARS = 1_600;
-const CUT_AT = HOOK_LIMITS.text - TAIL_CHARS - 1;
-
-/** Cuts the middle out of a final message that is too long to send. */
-export function clipMessage(message: string): string {
-  if (message.length <= HOOK_LIMITS.text) return message;
-  return `${message.slice(0, CUT_AT)}…${message.slice(-TAIL_CHARS)}`;
-}
-
-/** Whether `clipMessage` cut this message. */
-export function wasClipped(message: string): boolean {
-  return message.length === HOOK_LIMITS.text && message[CUT_AT] === '…';
-}
-
-/** Where a hook's app runs, when the hook command says (`--surface`); the broker assumes `desktop` otherwise. */
-export const HOOK_SURFACES = ['desktop', 'cli'] as const;
-
-export type HookSurface = (typeof HOOK_SURFACES)[number];
-
 const count = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 
 /** One entry of a session's token counts (#360): numbers and two plain names, nothing else. */
@@ -96,22 +68,6 @@ export const hookRequestSchema = z.strictObject({
 export type HookRequest = z.infer<typeof hookRequestSchema>;
 
 /**
- * What one `/approval` round answers (Phase 4): the approval's closed state,
- * `unknown` for an ID the caller can't wait on, or `waiting` (this round
- * ended; ask again).
- */
-export const APPROVAL_OUTCOMES = [
-  'approved',
-  'denied',
-  'cancelled',
-  'expired',
-  'unknown',
-  'waiting',
-] as const;
-
-export type ApprovalOutcome = (typeof APPROVAL_OUTCOMES)[number];
-
-/**
  * The hook CLI → broker request (`POST /approval`): one round of waiting on
  * the approval `/hook` handed back. The app session ID ties it to the hook's
  * own session; any other session's approval answers `unknown`.
@@ -122,18 +78,3 @@ export const approvalRequestSchema = z.strictObject({
 });
 
 export type ApprovalRequest = z.infer<typeof approvalRequestSchema>;
-
-export interface ApprovalResponse {
-  outcome: ApprovalOutcome;
-}
-
-export interface HookResponse {
-  session: string;
-  action: string;
-  /** SessionStart, and UserPromptSubmit / PreInvocation until delivered: the bus ID as added context. */
-  context?: string;
-  /** Stop with action `blocked`: my Slack replies, for `{"decision":"block"|"continue","reason":…}`. */
-  reason?: string;
-  /** PermissionRequest held with remote approvals on: the approval to wait on at `/approval`. */
-  approvalId?: string;
-}

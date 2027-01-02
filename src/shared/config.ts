@@ -2,11 +2,12 @@ import { createPrivateKey } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
+import { DEFAULT_PORT } from './hook-constants.ts';
 import { type Platform } from './platform.ts';
 import { isAbsoluteRepoPath } from './repo-root.ts';
 import { NO_PROJECT, PROJECT_PATTERN } from './session-id.ts';
 
-export const DEFAULT_PORT = 47823;
+export { DEFAULT_PORT };
 
 /** Copilot Pro's monthly AI credits, the `AGENT_BUS_COPILOT_CREDITS` default (#121). */
 export const COPILOT_PRO_CREDITS = 1500;
