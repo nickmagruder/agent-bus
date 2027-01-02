@@ -2,7 +2,7 @@
 
 Design for [#465](https://github.com/nickmagruder/agent-bus/issues/465),
 2027-01-01. **Status: proposed. Nothing is built or installed**, and the
-[decisions](#decisions) are mine to make. Background:
+[decisions](#decisions) are mine to make; the first is made. Background:
 [in-app approval signals](claude-approval-signal-research.md).
 
 The problem: I approve a Claude Code prompt in the app, and the Slack DM for it
@@ -188,7 +188,7 @@ left alone, and step 2 handles either order.
    ([#262](https://github.com/nickmagruder/agent-bus/issues/262)). It can only
    take Slack buttons away, never approve, but it can take them from a prompt
    that still waits when an identical call that never pinged finishes.
-   Recommended: yes.
+   **Decided 2027-01-01: yes**, with the limits above.
 2. **Add the two hooks to my Claude settings** once the broker change is out, and
    a log-only one first for the checks above. Recommended: yes.
 3. **Install a mod?** Recommended: not now.
