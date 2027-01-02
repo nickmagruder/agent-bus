@@ -26,8 +26,8 @@ The ping is cleared only by a later session signal: `Stop`, `UserPromptSubmit`,
 `SessionStart`, `SessionEnd`, a keyed agent-bus call or a newer prompt. So any
 prompt approved in the app can still DM, not only one for a long command.
 Separately, the DM's buttons go at the approval's deadline (10 minutes after the
-grace), when its hook stops listening or at a broker restart, and it then reads
-"Expired". A command running longer than that has no live buttons by the time its
+grace) or at a broker restart, and it then reads "Expired". They also go when
+its hook stops listening, and it then says the app stopped waiting. A command running longer than that has no live buttons by the time its
 completion arrives.
 
 ## How often it happens
@@ -72,6 +72,10 @@ the same `agent-bus hook` command, with a matcher for the tools that can prompt.
   `movedOnLine` writes for `PostToolUse`: a name and hash match doesn't prove
   that this prompt was answered. It says an identical call finished and to check
   the app.
+- Either way the completion records the call as done, separately from the DM's
+  wording. `store.ts` treats only the `PostToolUse` reason as done, so a new
+  reason for the wording would leave the finished call a candidate, and later
+  runs of the same command would never be cleared.
 - A Claude completion doesn't clear the idle alert. The hooks are `async`, so one
   can arrive after the `Stop` that armed the alert.
 - Pass on `duration_ms` and record it when a ping is cleared. The call's end
@@ -115,7 +119,10 @@ loaded machine, which `async` keeps out of the call's way but not off the CPU.
   doesn't mark the call done: the call has only started. Its ping stays a
   candidate (as any reason other than `PostToolUse` does in `store.ts`), and the
   broker stores the call ID on it. The completion with that ID then matches that
-  ping only, never an identical waiting one by hash. Broker first: an older one
+  ping only, never an identical waiting one by hash. It also records that
+  already closed ping's call as done, which today's code can't: it only closes
+  pings still held or sent. The DM gets its own line after `ToolRun`, that an
+  identical call started and to check the app. Broker first: an older one
   would treat the unknown event as the session moving on and drop every ping.
 - **Risk added:** `tool.run` fires for allowed calls too, so an identical call
   that needed no prompt could clear a waiting ping, as in step 1.
@@ -124,8 +131,9 @@ loaded machine, which `async` keeps out of the call's way but not off the CPU.
   the hook sends its process start time, and a ping is dropped only for a report
   newer than that start, so an earlier identical call can't suppress it.
 - **Excluded:** `AskUserQuestion` and `ExitPlanMode` until their timing is tested.
-- **Identical waiting calls:** more than one candidate, so both pings stay, as
-  today. A subagent's calls are in the same session and follow the same rule.
+- **Identical waiting calls:** a newer prompt already supersedes the older ping, so
+  only the newest DM stays, and the superseded one still counts as a candidate:
+  neither report clears the newest by hash. A subagent's calls are in the same session and follow the same rule.
 - **Missing or broken mod:** today's behaviour, plus step 1. No report is ever
   read as a denial or as "still waiting".
 
