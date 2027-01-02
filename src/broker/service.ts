@@ -120,7 +120,11 @@ const PROMPT_EVENTS: ReadonlySet<string> = new Set(['PermissionRequest', 'Notifi
  * prompts (and clear sent plain DMs) for the same tool call (#262), so a
  * different command finishing first cannot cancel a genuine pending approval.
  */
-const TOOL_EVENTS: ReadonlySet<string> = new Set(['PostToolUse', 'PreToolUse']);
+const TOOL_EVENTS: ReadonlySet<string> = new Set([
+  'PostToolUse',
+  'PostToolUseFailure',
+  'PreToolUse',
+]);
 
 const ANSWER_IN_APP = 'Answer in the app.';
 /** Ends a plain DM whose approval lost its hook: the prompt may be gone (#369). */
@@ -128,12 +132,21 @@ const HOOK_STOPPED = 'The app stopped waiting: if it still asks, answer there.';
 /** A `PostToolUse` that names no call, so it proves no prompt was answered. */
 const UNNAMED_COMPLETION = 'PostToolUse_unnamed';
 
+/** The events that report a call as finished. */
+const COMPLETION_EVENTS: ReadonlySet<string> = new Set(['PostToolUse', 'PostToolUseFailure']);
+/** A completion matched to a Claude prompt by name and input only (#465). */
+const IDENTICAL_COMPLETION = 'PostToolUse_identical';
+
 /**
  * What a permission DM says once its session moved on, by the hook event (or
  * `mcp`) that showed it. Only a finished call proves the prompt was answered:
  * a turn can also end or be stopped with nobody answering (#369).
  */
 export function movedOnLine(reason: string): string {
+  // A name and input match doesn't prove this prompt was the one answered.
+  if (reason === IDENTICAL_COMPLETION) {
+    return ':grey_question: An identical call finished: if the app still asks, answer there';
+  }
   return reason === 'PostToolUse'
     ? ':ballot_box_with_check: Answered in the app'
     : ':arrow_right: No longer waiting: the session moved on';
@@ -294,6 +307,8 @@ export interface HookInput {
   toolIdRejected?: boolean | undefined;
   /** SHA-256 hex digest of canonical `(toolName, toolInput)` (#262). */
   toolInputHash?: string | undefined;
+  /** How long a finished Claude call ran, without its permission prompt (#465). */
+  durationMs?: number | undefined;
   /** A browser `computer` call's `action` argument (screenshot, left_click, …). */
   toolAction?: string | undefined;
   lastMessage?: string | undefined;
@@ -507,6 +522,17 @@ export interface StopOffers {
  * open `Stop` offer before the next `Stop` confirms it (AG6).
  */
 const TURN_EVENTS = ['Stop', 'UserPromptSubmit', 'SessionStart'] as const;
+/** The hook events the broker knows, the completions aside. */
+const NOT_COMPLETION_EVENTS = [
+  ...TURN_EVENTS,
+  'PermissionRequest',
+  'Notification',
+  'SessionEnd',
+  'PreToolUse',
+  'PreInvocation',
+  'PostToolBatch',
+  'Interrupt',
+];
 
 /** The hooks that count the session's tokens, and the platforms they do it on (#360). */
 const COUNTED_EVENTS: ReadonlySet<string> = new Set(['SessionStart', 'Stop']);
@@ -994,7 +1020,10 @@ export class BusService {
     if (!PROMPT_EVENTS.has(input.event)) this.cancelHeldPings(session, input.event, input);
     // Anything it does itself ends its idle alert; an idle notification or a
     // background subagent's work says nothing about the question to me (#341).
-    if (input.event !== 'Notification' && !input.subagent) {
+    // A Claude completion hook runs in the background, so it can arrive after
+    // the `Stop` that armed the alert (#465).
+    const lateCompletion = platform === 'claude' && COMPLETION_EVENTS.has(input.event);
+    if (input.event !== 'Notification' && !input.subagent && !lateCompletion) {
       this.idleAlerts?.clear(session.id, 'moved');
     }
 
@@ -1373,7 +1402,12 @@ export class BusService {
    * within READ_ONLY_PAIR_MS: Claude's Notification for it follows at once.
    */
   private justSkippedReadOnly(session: SessionRecord): boolean {
-    const last = this.store.latestEvent({ kind: 'hook', sessionId: session.id });
+    // A completion from a parallel call may land between the two (#465).
+    const last = this.store.latestEvent({
+      kind: 'hook',
+      sessionId: session.id,
+      dataField: { name: 'event', value: NOT_COMPLETION_EVENTS },
+    });
     if (last?.event !== 'PermissionRequest' || last.action !== 'read_only') return false;
     const at = typeof last.eventAt === 'string' ? Date.parse(last.eventAt) : Number.NaN;
     return this.now().getTime() - at <= READ_ONLY_PAIR_MS;
@@ -1386,11 +1420,12 @@ export class BusService {
    */
   private cancelHeldPings(session: SessionRecord, reason: string, input?: HookInput): void {
     const toolCallId = exactToolCallId(input?.toolCallId);
+    const completion = COMPLETION_EVENTS.has(reason);
     // Claude's batch completion does not identify an ID-less PermissionRequest.
     // Neither it nor a fieldless tool completion can prove the session moved on.
     if (
       session.platform === 'claude' &&
-      (reason === 'PostToolBatch' || (reason === 'PostToolUse' && toolCallId === null))
+      (reason === 'PostToolBatch' || (completion && toolCallId === null))
     ) {
       return;
     }
@@ -1409,6 +1444,9 @@ export class BusService {
             toolInputHash: input.toolInputHash ?? null,
           }
         : undefined;
+    if (session.platform === 'claude' && completion && toolScope !== undefined) {
+      this.clearIdenticalCall(session, toolScope, input?.durationMs);
+    }
     const staleSince = new Date(this.now().getTime() - APPROVAL.staleMs);
     // Every held, sent, recently cancelled (without a matching completion),
     // throttled or flushed-approval DM of the session: a fingerprint (name plus
@@ -1435,7 +1473,7 @@ export class BusService {
     // because codex.exe omits tool_use_id on PermissionRequest but sends it on
     // PostToolUse, so only a completion may use it: another call's PreToolUse
     // with identical arguments says nothing about this one (#262).
-    const codexCompletion = session.platform === 'codex' && reason === 'PostToolUse';
+    const codexCompletion = session.platform === 'codex' && completion;
     const fingerprintOk = !(session.platform === 'codex' && reason === 'PreToolUse');
     // A command hash alone can't say which call finished, so a Codex completion
     // without an ID leaves a waiting approval open.
@@ -1460,7 +1498,9 @@ export class BusService {
     const sentToClear = this.store
       .sentHeldPingsWithPost(session.id, staleSince)
       .filter(matchesPlain);
-    const why = reason === 'PostToolUse' && toolScope === undefined ? UNNAMED_COMPLETION : reason;
+    // A call that failed still ran, so its prompt was answered.
+    const finished = toolScope === undefined ? UNNAMED_COMPLETION : 'PostToolUse';
+    const why = completion ? finished : reason;
     // An approval outlives its held DM once the DM is sent, and I may still
     // answer in the app after that (A11), so it's cancelled even with no
     // held DM left. Both close together, or neither does. (Every hook event
@@ -1476,6 +1516,44 @@ export class BusService {
       for (const ping of held) this.closeHeldPing(ping, 'cancelled', why);
       for (const ping of sentToClear) {
         if (this.clearSentHeldPing(ping, why)) shouldKick = true;
+      }
+    });
+    if (shouldKick) this.queue.kick();
+  }
+
+  /**
+   * Clears the Claude prompt a finished call may answer (#465). Claude's
+   * PermissionRequest has no call ID, so only the tool name and input hash can
+   * say which, and only when a single prompt of the whole session, of any age
+   * or state, still lacks a completion with them. The call is then recorded as
+   * done, even when its DM was closed earlier. It can only take Slack buttons
+   * away, never approve.
+   */
+  private clearIdenticalCall(
+    session: SessionRecord,
+    scope: ToolScope,
+    durationMs: number | undefined,
+  ): void {
+    const { toolName, toolInputHash, toolCallId, idRejected } = scope;
+    if (idRejected || toolCallId === null || toolName === null || toolInputHash === null) return;
+    const [ping, ...others] = this.store.unfinishedPings(session.id, toolName, toolInputHash);
+    // A prompt that had an ID is matched by it, never by fingerprint.
+    if (ping === undefined || others.length > 0 || ping.toolCallId !== null) return;
+    let shouldKick = false;
+    this.store.transaction(() => {
+      this.store.appendEvent({
+        kind: 'ping.done',
+        sessionId: session.id,
+        data: { pingId: ping.id, durationMs: durationMs ?? null },
+      });
+      this.approvals?.cancelForSession(
+        session.id,
+        IDENTICAL_COMPLETION,
+        (pingId) => pingId === ping.id,
+      );
+      if (ping.state === 'held') this.closeHeldPing(ping, 'cancelled', IDENTICAL_COMPLETION);
+      else if (ping.state === 'sent') {
+        shouldKick = this.clearSentHeldPing(ping, IDENTICAL_COMPLETION);
       }
     });
     if (shouldKick) this.queue.kick();

@@ -1,8 +1,11 @@
 # Clearing a stale Claude approval ping
 
 Design for [#465](https://github.com/nickmagruder/agent-bus/issues/465),
-2027-01-01. **Status: proposed. Nothing is built or installed**, and the
-[decisions](#decisions) are mine to make; the first is made. Background:
+2027-01-01. **Status: step 1's broker change is built (0.69.1). Nothing is
+installed**, and step 2 is only proposed. The checks under
+"Check before building" have not been run: run them before adding the hooks.
+The [decisions](#decisions) are mine to
+make; the first is made. Background:
 [in-app approval signals](claude-approval-signal-research.md).
 
 The problem: I approve a Claude Code prompt in the app, and the Slack DM for it
@@ -16,7 +19,7 @@ do anything.
 2. **Don't install a mod yet.** Have step 1 record how long each call ran, and
    decide from those numbers.
 
-## What happens today
+## What happened before 0.69.1
 
 Nothing clears a Claude permission ping because its call ran.
 `PermissionRequest` sends no `tool_use_id`, so the held ping has none, and the
