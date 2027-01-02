@@ -144,7 +144,11 @@ added (CONTRIBUTING).
 Claude `PostToolUse` requires the same usable invocation ID as the held
 prompt. A matched event edits a sent DM, including for a tool that ran past
 the grace period. Claude's documented `PermissionRequest` has no invocation
-ID, so those prompts still rely on `Stop` or another session-level signal.
+ID, so since #465 a `PostToolUse` or `PostToolUseFailure` may match such a
+prompt by tool name and input hash, `waiting` approvals included, but only when
+one prompt in the whole session has them and no finished call yet. The DM then
+says an identical call finished, not that the prompt was answered. Anything
+else still relies on `Stop` or another session-level signal.
 A `PostToolBatch` cannot tie an ID-less prompt to a completed batch and does
 not clear approvals. See [#278](https://github.com/nickmagruder/agent-bus/issues/278)
 and the approval-time signal research in

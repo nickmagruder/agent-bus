@@ -884,6 +884,9 @@ export interface NewInboxMessage {
 
 type Row = Record<string, unknown>;
 
+/** Whether a completion was matched to the ping `hp` by name and input (#465). */
+const CALL_DONE = `EXISTS (SELECT 1 FROM events d WHERE d.session_id = hp.session_id AND d.kind = 'ping.done' AND json_extract(d.data, '$.pingId') = hp.id)`;
+
 export class Store {
   readonly db: DatabaseSync;
   private readonly now: () => Date;
@@ -1706,6 +1709,7 @@ export class Store {
            SELECT json_extract(e.data, '$.pingId') FROM events e
            WHERE e.session_id = ? AND e.kind IN ('ping.cancelled', 'ping.cleared') AND e.at >= ?
              AND json_extract(e.data, '$.reason') IS NOT 'PostToolUse')
+           AND NOT ${CALL_DONE}
          ORDER BY hp.id`,
       )
       .all(sessionId, sessionId, since.toISOString()) as Row[];
@@ -1730,10 +1734,35 @@ export class Store {
              WHERE a.held_ping_id = hp.id AND (
                a.state IN ('waiting', 'approved', 'expired')
                OR (a.state = 'cancelled' AND a.reason IS NOT 'PostToolUse'))))
-         )
+         ) AND NOT ${CALL_DONE}
          ORDER BY hp.id`,
       )
       .all(sessionId, since.toISOString()) as Row[];
+    return rows.map(toHeldPing);
+  }
+
+  /**
+   * A session's permission pings for this tool name and input hash, of any age
+   * and state, whose call hasn't been seen to finish (#465).
+   */
+  unfinishedPings(sessionId: string, toolName: string, toolInputHash: string): HeldPingRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT hp.* FROM held_pings hp
+         WHERE hp.session_id = ? AND hp.kind = 'permission'
+           AND hp.tool_name = ? AND hp.tool_input_hash = ?
+           AND NOT ${CALL_DONE}
+           AND NOT EXISTS (
+             SELECT 1 FROM events e
+             WHERE e.session_id = hp.session_id AND e.kind IN ('ping.cancelled', 'ping.cleared')
+               AND json_extract(e.data, '$.pingId') = hp.id
+               AND json_extract(e.data, '$.reason') IS 'PostToolUse')
+           AND NOT EXISTS (
+             SELECT 1 FROM approvals a
+             WHERE a.held_ping_id = hp.id AND a.state = 'cancelled' AND a.reason IS 'PostToolUse')
+         ORDER BY hp.id`,
+      )
+      .all(sessionId, toolName, toolInputHash) as Row[];
     return rows.map(toHeldPing);
   }
 

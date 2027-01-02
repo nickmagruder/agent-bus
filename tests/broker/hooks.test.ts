@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Approvals } from '../../src/broker/approvals.ts';
+import type { IdleAlerts } from '../../src/broker/idle-alerts.ts';
 import { Leases } from '../../src/broker/leases.ts';
 import { silentLogger } from '../../src/broker/log.ts';
 import { extractHookRequest } from '../../src/cli/hook-extract.ts';
@@ -785,7 +786,7 @@ describe('tool-scoped cancellation and stale plain DM cleanup (#262)', () => {
       return approvals;
     }
 
-    it('leaves an ID-less Claude approval actionable until Stop after a long command', async () => {
+    it('keeps an ID-less Claude approval until an identical call with an ID finishes (#465)', async () => {
       const update = vi.fn();
       service.useApprovals(
         new Approvals({
@@ -818,17 +819,15 @@ describe('tool-scoped cancellation and stale plain DM cleanup (#262)', () => {
       advance(30_000);
 
       hook(payload('PostToolUse', 'call-identical-command', input));
-      hook({ event: 'PostToolBatch' });
-      expect(store.getApproval(approvalId)?.state).toBe('waiting');
-      expect(update).not.toHaveBeenCalled();
-
-      hook({ event: 'Stop' });
-      expect(store.getApproval(approvalId)).toMatchObject({ state: 'cancelled', reason: 'Stop' });
+      expect(store.getApproval(approvalId)).toMatchObject({
+        state: 'cancelled',
+        reason: 'PostToolUse_identical',
+      });
       await new Promise((resolve) => queueMicrotask(() => resolve(undefined)));
       expect(update).toHaveBeenCalledExactlyOnceWith(
         'D_USER',
         '1700000000.000278',
-        expect.stringContaining('No longer waiting: the session moved on'),
+        expect.stringContaining('An identical call finished'),
         [
           expect.objectContaining({ type: 'section' }),
           expect.objectContaining({ type: 'context' }),
@@ -1320,7 +1319,7 @@ describe('approval prompts for read-only tools (#27)', () => {
 
     it('DMs when another event came in between', () => {
       hook({ event: 'PermissionRequest', toolName: 'Read' });
-      hook({ event: 'PostToolUse' });
+      hook({ event: 'UserPromptSubmit' });
       expect(notification().action).toBe('held');
     });
 
@@ -2760,5 +2759,170 @@ describe('hook sessions and MCP tools', () => {
         dataField: { name: 'action', value: 'ignored' },
       }),
     ).toBe(1);
+  });
+});
+
+describe('Claude completions without a call ID (#465)', () => {
+  /** The prompt (no call ID, as Claude sends it) or a completion, through the real extraction. */
+  function payload(
+    event: 'PermissionRequest' | 'PostToolUse' | 'PostToolUseFailure',
+    command: string,
+  ): Partial<HookInput> {
+    return (
+      extractHookRequest(
+        {
+          hook_event_name: event,
+          session_id: base.appSessionId,
+          tool_name: 'Bash',
+          tool_input: { command },
+          ...(event === 'PermissionRequest'
+            ? {}
+            : { tool_use_id: `toolu_${command}`, duration_ms: 90_000 }),
+        },
+        { platform: 'claude' },
+      ) ?? {}
+    );
+  }
+
+  const prompt = (command: string) => hook(payload('PermissionRequest', command));
+  const done = (command: string) => hook(payload('PostToolUse', command));
+
+  function approvalsWith(edits: string[]): Approvals {
+    const approvals = new Approvals({
+      store,
+      clock: () => now,
+      enabled: new Set(['claude']),
+      queue: { kick: () => undefined },
+      humanUserId: USER_ID,
+      editor: {
+        update(_channel, _ts, text) {
+          edits.push(text);
+        },
+      },
+    });
+    service.useApprovals(approvals);
+    return approvals;
+  }
+
+  function events(kind: string): Record<string, unknown>[] {
+    const rows = store.db
+      .prepare('SELECT data FROM events WHERE kind = ? ORDER BY id')
+      .all(kind) as { data: string }[];
+    return rows.map((row) => JSON.parse(row.data) as Record<string, unknown>);
+  }
+
+  function states(): string[] {
+    const rows = store.db.prepare('SELECT state FROM held_pings ORDER BY id').all() as {
+      state: string;
+    }[];
+    return rows.map((row) => row.state);
+  }
+
+  it.each(['PostToolUse', 'PostToolUseFailure'] as const)(
+    'drops the held DM on %s and records the run time',
+    (event) => {
+      prompt('npm test');
+      hook(payload(event, 'npm test'));
+      expect(states()).toEqual(['cancelled']);
+      expect(events('ping.done')).toEqual([expect.objectContaining({ durationMs: 90_000 })]);
+      advance(APPROVAL.graceMs);
+      expect(service.flushHeldPings()).toBe(0);
+    },
+  );
+
+  it('closes a waiting approval and says only that an identical call finished', async () => {
+    const edits: string[] = [];
+    const approvals = approvalsWith(edits);
+    const held = prompt('npm run build');
+    advance(APPROVAL.graceMs);
+    expect(service.flushHeldPings()).toBe(1);
+    const postId = store.getApproval(held.approvalId ?? '')?.postId ?? -1;
+    store.markSent(postId, 'D_USER', '1700000000.000465');
+    const wait = approvals.wait(held.approvalId ?? '', 'claude', new AbortController().signal);
+
+    done('npm run build');
+
+    expect(await wait).toBe('cancelled');
+    await new Promise((resolve) => queueMicrotask(() => resolve(undefined)));
+    expect(edits).toEqual([expect.stringContaining('An identical call finished')]);
+    expect(edits[0]).not.toContain('Answered in the app');
+  });
+
+  it('edits a sent plain DM the same way', () => {
+    prompt('npm run lint');
+    advance(APPROVAL.graceMs);
+    expect(service.flushHeldPings()).toBe(1);
+    done('npm run lint');
+    expect(queued(DM_TARGET)).toEqual([expect.stringContaining('An identical call finished')]);
+  });
+
+  it('keeps a prompt that another command completes', () => {
+    prompt('npm publish');
+    done('git status');
+    expect(states()).toEqual(['held']);
+  });
+
+  it('clears neither of two identical prompts', () => {
+    prompt('npm test');
+    advance(HOOK_THROTTLE_MS.permission);
+    service.flushHeldPings();
+    prompt('npm test');
+    done('npm test');
+    expect(events('ping.done')).toEqual([]);
+    expect(states()).toEqual(['sent', 'held']);
+  });
+
+  it('counts an unfinished identical prompt older than the stale limit', () => {
+    prompt('npm test');
+    advance(APPROVAL.graceMs);
+    service.flushHeldPings();
+    advance(APPROVAL.staleMs * 4);
+    prompt('npm test');
+    done('npm test');
+    expect(states()).toEqual(['sent', 'held']);
+  });
+
+  it('records a call whose DM a newer prompt had closed, so a later repeat can match', () => {
+    prompt('npm run build');
+    prompt('git push');
+    expect(states()).toEqual(['cancelled', 'held']);
+    done('npm run build');
+    expect(events('ping.done')).toHaveLength(1);
+    expect(states()).toEqual(['cancelled', 'held']);
+    prompt('npm run build');
+    done('npm run build');
+    expect(events('ping.done')).toHaveLength(2);
+    expect(states()).toEqual(['cancelled', 'cancelled', 'cancelled']);
+  });
+
+  it('leaves the idle alert armed', () => {
+    const clear = vi.fn();
+    service.useIdleAlerts({ arm: () => undefined, clear } as unknown as IdleAlerts);
+    done('npm test');
+    hook(payload('PostToolUseFailure', 'npm test'));
+    expect(clear).not.toHaveBeenCalled();
+  });
+
+  it("still treats the Notification as the prompt's own after a parallel completion", () => {
+    prompt('npm test');
+    done('git status');
+    const result = hook({ event: 'Notification', notificationType: 'permission_prompt' });
+    expect(result.action).not.toBe('sent');
+    expect(states()).toEqual(['held']);
+  });
+});
+
+describe('durationMs extraction (#465)', () => {
+  const from = (event: string, platform: Platform) =>
+    extractHookRequest(
+      { hook_event_name: event, session_id: 'app-1', duration_ms: 1234 },
+      { platform },
+    );
+
+  it("sends only a Claude completion's run time, which the broker accepts", () => {
+    expect(from('PostToolUse', 'claude')).toMatchObject({ durationMs: 1234 });
+    expect(hookRequestSchema.safeParse(from('PostToolUseFailure', 'claude')).success).toBe(true);
+    expect(from('PermissionRequest', 'claude')).not.toHaveProperty('durationMs');
+    expect(from('PostToolUse', 'codex')).not.toHaveProperty('durationMs');
   });
 });

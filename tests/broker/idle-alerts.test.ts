@@ -196,7 +196,7 @@ describe('the timer', () => {
     expect(dms()[0]?.text).toContain('Or close it?');
   });
 
-  it.each(['UserPromptSubmit', 'PostToolUse', 'PermissionRequest', 'SessionStart', 'SessionEnd'])(
+  it.each(['UserPromptSubmit', 'PermissionRequest', 'SessionStart', 'SessionEnd'])(
     '%s ends it, and the DM says so',
     (event) => {
       stop();
@@ -207,6 +207,22 @@ describe('the timer', () => {
       expect(pass(HOUR)).toBe(0);
     },
   );
+
+  // Claude's completion hooks run in the background, so one can be late (#465).
+  it.each(['PostToolUse', 'PostToolUseFailure'])('a Claude %s leaves it', (event) => {
+    stop();
+    pass(5 * MINUTE);
+    hook(event);
+    expect(edits).toHaveLength(0);
+    expect(states()).not.toContain('moved');
+  });
+
+  it('a Codex PostToolUse ends it', () => {
+    hook('Stop', { lastMessage: ASKS }, 'codex');
+    pass(5 * MINUTE);
+    hook('PostToolUse', {}, 'codex');
+    expect(edits).toHaveLength(1);
+  });
 
   it('a finished turn or a keyed tool call ends it', () => {
     const session = stop();

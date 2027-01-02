@@ -46,6 +46,8 @@ export const hookRequestSchema = z.strictObject({
     .string()
     .regex(/^[0-9a-f]{64}$/)
     .optional(),
+  /** A finished Claude call's run time, without its permission prompt (#465). */
+  durationMs: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
   /** A browser `computer` call's `action` argument, as given (only for those tools). */
   toolAction: z
     .string()

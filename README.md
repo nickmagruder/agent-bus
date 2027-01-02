@@ -150,7 +150,10 @@ in the app within 60 s reaches me as a DM with buttons:
   arrives and the app's prompt still waits, so check there if nothing runs.
 - If I answer in the app instead, or the session moves on, the DM is edited
   and its buttons go. It says "Answered in the app" only when a finished tool
-  call matches the prompt; otherwise it says the session moved on. The buttons
+  call matches the prompt by its ID. A Claude call matched by tool name and input
+  alone says an identical call finished (the optional
+  completion hooks in [Setup](#setup));
+  anything else says the session moved on. The buttons
   also go once the app has dropped its hook for 15 s. If that happens before
   the 60 s are up, the DM comes without buttons and says the app stopped
   waiting. After 10 minutes, or if the broker restarts, it expires and the
@@ -253,8 +256,8 @@ the agent forgot `ask_human`:
   reminding**.
 - **What ends it:** any later hook or keyed agent-bus call from the session,
   `SessionEnd`, my reply in its thread or DM, or my answer to an `ask_human`
-  from that turn. An idle notification and a background subagent's own hooks
-  don't count.
+  from that turn. An idle notification, a background subagent's own hooks and
+  Claude's `PostToolUse` and `PostToolUseFailure` don't count.
 - **Buttons:** **Snooze 2 h**, and **Stop reminding** for this question. Neither
   answers the agent, and neither does time.
 - **Merge questions stop with the PR** ([#490](https://github.com/nickmagruder/agent-bus/issues/490)):
@@ -612,26 +615,49 @@ Give `Stop` a timeout above 15 s: the hook waits up to 15 s for a busy
 broker before letting the agent stop. Give `SessionEnd` 3 s: the apps allow
 it only 1 to 1.5 s by default, and the hook waits up to 2 s.
 
-If your Claude integration supplies the same tool call ID on both
-`PermissionRequest` and `PostToolUse`, you can add this optional completion
-hook under `hooks`:
+You can also add these optional completion hooks under `hooks`:
 
 ```json
 {
   "PostToolUse": [
     {
       "hooks": [
-        { "type": "command", "command": "node \"<repo>/src/cli/hook.ts\" claude", "timeout": 5 }
+        {
+          "type": "command",
+          "command": "node \"<repo>/src/cli/hook.ts\" claude",
+          "async": true,
+          "timeout": 5
+        }
+      ]
+    }
+  ],
+  "PostToolUseFailure": [
+    {
+      "hooks": [
+        {
+          "type": "command",
+          "command": "node \"<repo>/src/cli/hook.ts\" claude",
+          "async": true,
+          "timeout": 5
+        }
       ]
     }
   ]
 }
 ```
 
-On a matching completion, the broker drops a still-held DM or edits a sent
-DM to "Answered in the app" and removes its buttons. Claude's documented
-`PermissionRequest` omits the call ID, so those prompts still rely on `Stop`
-or another session-level signal.
+Claude's `PermissionRequest` has no tool call ID, so a completion is matched to
+the prompt by tool name and input, and only when a single prompt in the whole
+session still lacks a finished call with them
+([#465](https://github.com/nickmagruder/agent-bus/issues/465)). The broker then
+drops a still-held DM, or edits the sent one and removes its buttons. The DM
+says that an identical call finished, not that yours was answered, because the
+finished call may be another one with the same input. It never approves or
+denies anything. A denied or interrupted call never completes, so its DM still
+waits for `Stop` or another session-level signal, and blocks matching a later
+identical call in that session. The `async` settings and the new matching have
+not been checked against a live Claude session yet.
+
 An already-approved long command can still trigger a DM when the 60-second
 grace ends. See [#281](https://github.com/nickmagruder/agent-bus/issues/281)
 for research into detecting the approval sooner.
@@ -1115,6 +1141,15 @@ This is a personal tool, but issues and suggestions are welcome: open a
 are made.
 
 ## Changelog
+
+### 0.68.4 (2027-01-02)
+
+- A Claude approval DM can now be cleared when the approved command finishes,
+  with the optional `PostToolUse` and `PostToolUseFailure` hooks. Claude's
+  prompt has no call ID, so the match is by tool name and input, only when one
+  prompt in the session has them, and the DM says an identical call finished.
+  Those completions no longer clear the idle alert, and the run time is recorded
+  ([#465](https://github.com/nickmagruder/agent-bus/issues/465)).
 
 ### 0.68.3 (2027-01-01)
 

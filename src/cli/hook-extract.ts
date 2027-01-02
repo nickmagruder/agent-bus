@@ -79,6 +79,11 @@ export function extractHookRequest(
     toolIdRejected,
     toolInputHash: hashToolInvocation(toolName, dialect.invocationInput(toolName, toolInput)),
     toolAction: computerAction(toolName, toolInput),
+    // Only completions: an older broker refuses a field it doesn't know.
+    durationMs:
+      options.platform === 'claude' && event.startsWith('PostToolUse')
+        ? nonNegativeInt(payload.duration_ms)
+        : undefined,
     lastMessage: finalMessage(str(payload.last_assistant_message)),
     stopHookActive: dialect.extractStopActive(payload),
     invocationNum: nonNegativeInt(payload.invocationNum),
